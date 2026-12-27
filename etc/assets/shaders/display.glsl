@@ -1,3 +1,6 @@
+// NY_GL_COMPAT (gl/inspect.ny, compat.frag.glsl) keeps only the display
+// transform: no scene block, no packed prepass words.
+#ifndef NY_GL_COMPAT
 #ifdef NY_LIGHT_PREPASS_COMPUTE
 layout(set=0, binding=3, std140) uniform SceneBlock {
 #else
@@ -55,6 +58,10 @@ vec3 lpNormal(uint w){
   return normalize(n);
 }
 float lpRoughness(uint w){return float(w>>24u)/255.0;}
+#endif
+#ifndef NY_DISPLAY_PARAMS
+#define NY_DISPLAY_PARAMS scene.params
+#endif
 
 const vec3 OVERCAST_RADIANCE = vec3(0.49,0.57,0.60) ;
 vec3 linearToSrgb(vec3 c){
@@ -97,11 +104,23 @@ vec3 agxDisplay(vec3 c){
   return clamp(outset*(even+x*odd),0.0,1.0) ;
 }
 vec3 displayTransform(vec3 c){
-  c = max(vec3(0.0), c*exp2(scene.params.y)) ;
-  if(scene.params.z>1.5){ return srgbToLinear(agxDisplay(c)) ; }
-  if(scene.params.z>0.5){
+  c = max(vec3(0.0), c*exp2(NY_DISPLAY_PARAMS.y)) ;
+  if(NY_DISPLAY_PARAMS.z>1.5){ return srgbToLinear(agxDisplay(c)) ; }
+  if(NY_DISPLAY_PARAMS.z>0.5){
     // ACES filmic fit. Apply only to linear scene radiance, never GUI or text.
     return clamp((c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14),0.0,1.0) ;
   }
   return neutralToneMap(c) ;
+}
+// Triangular-PDF Interleaved Gradient Noise (~1 LSB in 8-bit sRGB) to break
+// smooth sky, fog, water and concrete banding before swapchain quantization.
+float ignNoise(vec2 p){
+  return fract(52.9829189*fract(dot(p,vec2(0.06711056,0.00583715))));
+}
+vec3 ditherSrgb8(vec3 srgb,vec2 fragCoord){
+  float n=ignNoise(fragCoord)+ignNoise(fragCoord+vec2(5.588238,5.588238))-1.0;
+  return clamp(srgb+vec3(n/255.0),0.0,1.0);
+}
+vec3 displayEncode(vec3 linear,vec2 fragCoord){
+  return ditherSrgb8(linearToSrgb(displayTransform(linear)),fragCoord);
 }

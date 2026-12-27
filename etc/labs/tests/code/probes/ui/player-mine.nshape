@@ -15,9 +15,10 @@ use core.os.render.viewer.engine.world.hud as hud
 use core.os.render.viewer.engine.runtime as runtime
 
 def d=training.setup()
-assert(d["tools"].len==5,"construction has no inventory or numbered slot")
+assert(d["tools"].len==6,"construction has no inventory or numbered slot")
 for tool in d["tools"] { assert(tool["kind"]=="weapon" && tool["name"]!="Mine","ordinary weapon inventory only") }
-assert(training.model_index(5)== -1 && training.model_mesh(5)== -1 && training.model_index(7)== -1,"removed slot cannot select a gun model")
+assert(training.model_index(5)==1 && training.model_mesh(5)==20 && d["tools"][5]["name"]=="AK-12","sixth slot uses its own mesh")
+assert(training.model_index(6)== -1 && training.model_mesh(6)== -1 && training.model_index(7)== -1,"removed slot cannot select a gun model")
 d["held"]=1 d["mode"]=1 d["mine_active"]=true
 def state={"drill":d,"walk":true,"trigger":false,"wheel":{"open":false},"inspect":{"open":false},"fall":{}}
 def body={}
@@ -156,11 +157,11 @@ _=training.mine_input(state,body,sim)
 ;; Exercise the runtime's shared wheel boundary with a firearm selected:
 ;; raw mouse/pad triggers must be released, while movement stays untouched.
 d["held"]=0 state["wheel"]={"open":true} state["trigger"]=true d["buffer"]=0.14
-def wheel_sim={"mine_primary":true,"mine_secondary":true,"fire":true,"secondary":true,"grapple":true,"reel":true,"key_w":true}
+def wheel_sim={"mine_primary":true,"mine_secondary":true,"fire":true,"secondary":true,"grapple":true,"reel":true,"key_x":true,"key_w":true}
 runtime._wheel_button_gate(state,wheel_sim)
 _=training.mine_context(state,body,wheel_sim,[],[])
 assert(!state["trigger"] && float(d["buffer"])==0.0,"wheel consumes firearm edge and buffer")
-assert(!wheel_sim["fire"] && !wheel_sim["secondary"] && !wheel_sim["grapple"] && !wheel_sim["reel"],"wheel owns fire and secondary")
+assert(!wheel_sim["fire"] && !wheel_sim["secondary"] && !wheel_sim["grapple"] && !wheel_sim["reel"] && !wheel_sim["key_x"],"wheel owns fire, secondary and quick melee")
 assert(wheel_sim["key_w"],"wheel does not mask movement")
 state["wheel"]={"open":false} wheel_sim["mine_controls"]=true wheel_sim["fire"]=true wheel_sim["secondary"]=true state["trigger"]=true
 runtime._wheel_button_gate(state,wheel_sim)
@@ -184,13 +185,13 @@ _=training.mine_context(state,body,wheel_sim,[],[])
 wheel_sim["mine_primary"]=true wheel_sim["fire"]=true state["trigger"]=true
 _=training.mine_context(state,body,wheel_sim,[],[])
 assert(wheel_sim["fire"] && state["trigger"],"already-released controls resume after focus handoff without a second release")
-;; Real wheel geometry: hands, five weapons and Super make seven wedges.
+;; Real wheel geometry: hands, six weapons and Wings make eight wedges.
 ;; Even a suspended scene carrying the obsolete tail tool has no Mine wedge.
-def list expected=[-1,0,1,2,3,4,-3]
+def list expected=[-1,0,1,2,3,4,5,-3]
 for k in range(expected.len) {
    def f64 angle=float(k)*6.283185307179586/float(expected.len)
    state["wheel"]={"open":true,"x":24.0*sin(angle),"y":24.0*cos(angle)}
-   assert(hud.wheel_pick(state)==int(expected[k]),"wheel exposes only hands, weapons and Super")
+   assert(hud.wheel_pick(state)==int(expected[k]),"wheel exposes only hands, weapons and Wings")
 }
 d["tools"]=d["tools"].append({"name":"Mine","kind":"mine","owned":true})
 state["wheel"]={"open":true,"x":-15.4269026325,"y":18.3850666349}

@@ -111,6 +111,7 @@ typedef struct parser_t {
   bool expr_depth_exceeded;
   bool quiet;
   bool exit_on_limit;
+  bool intern_fast;
   /* Parse compound assignments into NY_S_AUG statements instead of
    * desugaring them inline.  Used by the __parse_ast_raw inspection API so
    * an out-of-parser pass can perform the desugar; the normal compile path

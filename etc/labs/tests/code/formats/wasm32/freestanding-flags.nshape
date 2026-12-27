@@ -1,0 +1,97 @@
+shape wasm32_freestanding_flags {
+  requires_tools "node clang"
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "test", "wasm", "freestanding", "opt-size", "simd", "exports"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (file_exists, file_remove, file_write, run_capture, temp_dir, pid)
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0,
+       "test runner provides the compiler path")
+
+def stem = temp_dir() + "/ny-wasm-freestanding-" + to_str(pid())
+def src_path = stem + ".ny"
+def bad_path = stem + "-bad.ny"
+def o3_path = stem + "-o3.wasm"
+def oz_path = stem + "-oz.wasm"
+def nosimd_path = stem + "-nosimd.wasm"
+def bad_wasm_path = stem + "-bad.wasm"
+
+def src =
+    "fn ny_add(u32 a, u32 b) i64 {\n" +
+    "  return a + b\n" +
+    "}\n" +
+    "fn ny_mul(u32 a, u32 b) u64 {\n" +
+    "  return a * b\n" +
+    "}\n"
+
+def bad_src =
+    "extern \"c\" {\n" +
+    "  fn missing_host_fn(i64 x) i64\n" +
+    "}\n" +
+    "fn ny_call(u32 x) i64 {\n" +
+    "  return missing_host_fn(x)\n" +
+    "}\n"
+
+assert(is_ok(file_write(src_path, src)), "write freestanding wasm fixture")
+assert(is_ok(file_write(bad_path, bad_src)), "write unresolved-import fixture")
+
+def c_o3 = run_capture(
+    [compiler, "--wasm", "--wasm-freestanding", "-no-std", "--opt-level=3",
+     "--no-wasm-opt", "--wasm-stack-size=1048576",
+     "--wasm-export=ny_add,ny_mul", "--emit-wasm=" + o3_path, src_path],
+    [], nil, false)
+def c_oz = run_capture(
+    [compiler, "--wasm", "--wasm-freestanding", "-no-std", "--opt-level=z",
+     "--no-wasm-opt", "--wasm-stack-size=1048576",
+     "--wasm-export=ny_add,ny_mul", "--emit-wasm=" + oz_path, src_path],
+    [], nil, false)
+def c_nosimd = run_capture(
+    [compiler, "--wasm", "--wasm-freestanding", "-no-std", "--opt-level=3",
+     "--no-wasm-simd", "--no-wasm-opt", "--wasm-stack-size=1048576",
+     "--wasm-export=ny_add,ny_mul", "--emit-wasm=" + nosimd_path, src_path],
+    [], nil, false)
+def c_bad = run_capture(
+    [compiler, "--wasm", "--wasm-freestanding", "-no-std", "--no-wasm-opt",
+     "--wasm-export=ny_call", "--emit-wasm=" + bad_wasm_path, bad_path],
+    [], nil, false)
+
+def js =
+    "const fs = require('fs');" +
+    "for (const p of process.argv.slice(1)) {" +
+    "  const b = fs.readFileSync(p);" +
+    "  const m = new WebAssembly.Module(b);" +
+    "  if (WebAssembly.Module.imports(m).length !== 0) throw new Error('imports:' + p);" +
+    "  if (WebAssembly.Module.customSections(m, 'name').length !== 0) throw new Error('name:' + p);" +
+    "  const ex = WebAssembly.Module.exports(m).map(e => e.name).sort().join(',');" +
+    "  if (ex !== 'memory,ny_add,ny_mul') throw new Error('exports:' + ex);" +
+    "  const i = new WebAssembly.Instance(m, {});" +
+    "  if (BigInt(i.exports.ny_add(20, 22)) !== 42n) throw new Error('add:' + p);" +
+    "  if (BigInt(i.exports.ny_mul(6, 7)) !== 42n) throw new Error('mul:' + p);" +
+    "}" +
+    "console.log('NODE_VERIFY_OK');"
+
+def check = run_capture(["node", "-e", js, o3_path, oz_path, nosimd_path], [], nil, false)
+
+if file_exists(src_path) { _= file_remove(src_path) }
+if file_exists(bad_path) { _= file_remove(bad_path) }
+if file_exists(o3_path) { _= file_remove(o3_path) }
+if file_exists(oz_path) { _= file_remove(oz_path) }
+if file_exists(nosimd_path) { _= file_remove(nosimd_path) }
+if file_exists(bad_wasm_path) { _= file_remove(bad_wasm_path) }
+
+assert(c_o3.get("code", 127) == 0, "freestanding -O3 emitted wasm")
+assert(c_oz.get("code", 127) == 0, "freestanding -Oz emitted wasm")
+assert(c_nosimd.get("code", 127) == 0, "freestanding --no-wasm-simd emitted wasm")
+assert(check.get("code", 127) == 0 &&
+       str_contains(check.get("stdout", ""), "NODE_VERIFY_OK"),
+       "freestanding wasm modules have 0 imports, 0 name sections, exact exports, and compute 42")
+assert(c_bad.get("code", 0) != 0,
+       "freestanding mode rejects unresolved host imports")
+print("WASM_FREESTANDING_FLAGS_OK")
+NY
+}

@@ -1,0 +1,54 @@
+shape qualified_enum_parameter {
+  family "runtime/modules/use"
+  generator "regression"
+  features ["ny", "test", "modules", "enum", "alias", "effects", "services"]
+  template ny-test-case
+  timeout 60
+  flags_matrix "--native --run; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "QUALIFIED-ENUM-OK"
+  source ny <<'NY'
+;; An enum keeps one identity whether it is spelled by its leaf in the
+;; declaring module, through an import alias or through a type alias.
+use core
+use core.os.services as sv
+use "./platform/shade.ny" as shade
+
+type Time = sv.Clock
+
+fn through(shade.Tone tone) int { shade.level(tone) }
+
+fn elapsed(sv.Clock clock) int { sv.now(clock) }
+
+fn aliased(Time clock) int { sv.now(clock) }
+
+;; Host capabilities that are only passed in do no host work.
+@effects(none)
+fn unused(sv.Clock clock, sv.Files files, sv.Output sink, int x) int { x + 1 }
+
+assert(through(shade.dark(4)) == 4, "path import")
+def clock = sv.manual(5)
+assert(elapsed(clock) == 5 && aliased(clock) == 5, "module alias and type alias")
+assert(sv.advance(clock, 7) && elapsed(clock) == 12, "manual clock")
+assert(unused(sv.host_clock(), sv.host_files(), sv.stdout(), 2) == 3, "unused providers")
+print("QUALIFIED-ENUM-OK")
+NY
+}
+
+shape same_leaf_enums_stay_distinct {
+  family "typing/enum"
+  generator "regression"
+  features ["ny", "test", "modules", "enum", "alias", "negative"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "function argument: expected shade.Tone, got platform.sound.Tone"
+  source ny <<'NY'
+use core
+use "./platform/shade.ny" as shade
+use "./platform/sound.ny" as sound
+
+fn through(shade.Tone tone) int { shade.level(tone) }
+
+print(through(sound.high(440)))
+NY
+}

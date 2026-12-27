@@ -22,8 +22,9 @@ use core.os.render.viewer.shared.utils as render_utils
 use core.os.render.viewer.geometry.matrix as matrix
 
 ;; [name, width, depth, stops, seconds a round trip, phase]
-;; Laid out over the beach, then moved into the course hall under the
-;; meadow (island.ny COURSE_DX, COURSE_DZ, DEPTH) by _sunk below.
+;; Laid out over the beach, then moved into the course hall (island.ny
+;; COURSE_DX, COURSE_DZ) by sink() below. The hall is in the debug lab only,
+;; on the lab floor (island.halls).
 mut list movers=[
    ["Motion / Ferry",2.6,2.6,[[6.0,0.45,63.5],[13.5,0.95,63.5]],8.0,0.0],
    ["Motion / Lift",2.6,2.6,[[14.0,1.05,74.0],[14.0,4.55,74.0]],9.0,0.25],
@@ -41,8 +42,8 @@ fn sink() {
    "Move the movers and springs into the course hall, once."
    if _sunk { return }
    _sunk=true
-   for m in movers { for p in m[3] { p[0]=float(p[0])+island.COURSE_DX p[1]=float(p[1])+island.DEPTH p[2]=float(p[2])+island.COURSE_DZ } }
-   for sp in springs { sp[1]=float(sp[1])+island.COURSE_DX sp[2]=float(sp[2])+island.DEPTH sp[3]=float(sp[3])+island.COURSE_DZ }
+   for m in movers { for p in m[3] { p[0]=float(p[0])+island.COURSE_DX p[2]=float(p[2])+island.COURSE_DZ } }
+   for sp in springs { sp[1]=float(sp[1])+island.COURSE_DX sp[3]=float(sp[3])+island.COURSE_DZ }
 }
 
 fn where(int i,f64 clock) list {
@@ -79,6 +80,7 @@ fn _bind(dict state,list nodes) {
 
 fn update(dict state,dict b,list nodes,ptr q,f64 dt) {
    "Advance the platforms and carry the player. Call before the controller."
+   if !island.halls() { state["riding"]= -1 return }
    sink()
    def ptr tree=state["tree"]
    if !state.contains("lifts") { _bind(state,nodes) }
@@ -100,7 +102,8 @@ fn update(dict state,dict b,list nodes,ptr q,f64 dt) {
          cast.slide(q,tree,b["x"],b["y"],b["z"],dx,dy>0.0 ? dy : 0.0,dz,0.18,float(b.get("height",1.42)))
          b["x"]=cast.position(q,0) b["y"]=cast.position(q,1)+(dy<0.0 ? dy : 0.0) b["z"]=cast.position(q,2)
       }
-      tri.move(tree,lift["faces"],lift["nodes"],dx,dy,dz)
+      ;; Parked lifts retain their collision bounds until departure.
+      if dx!=0.0 || dy!=0.0 || dz!=0.0 { tri.move(tree,lift["faces"],lift["nodes"],dx,dy,dz) }
       lift["pos"]=n
       lift["vel"]=[dx/step,dy/step,dz/step]
    }
@@ -156,6 +159,7 @@ fn _call(int i,dict lift,dict b,bool rides,f64 dt) list {
 
 fn after(dict state,dict b) {
    "Leave a platform with its speed, and answer the spring pads."
+   if !island.halls() { return }
    sink()
    def int i=int(state.get("riding",-1))
    if i>=0 && b["launched"] && !b["ground"] {
@@ -224,32 +228,48 @@ fn _prepare() {
    }
 }
 
-fn _draw(list world,f64 x,f64 y,f64 z,f64 w,f64 h,f64 d) {
-   def m=matrix.mat4_identity()
-   m[2]=w m[7]=h m[12]=d m[14]=x m[15]=y m[16]=z
-   def placed=matrix.mat4_mul(world,m)
-   for part in _pf_parts {
-      gfx.set_model_matrix(matrix.mat4_mul(placed,part["local"]))
-      _=gfx.draw_mesh(part["mesh"])
+;; The part matrices of each platform and spring from its last draw: most
+;; stand still, so they are rebuilt only when it moved.
+mut list _placed=[]
+
+fn _draw(int slot,list world,f64 x,f64 y,f64 z,f64 w,f64 h,f64 d) {
+   while _placed.len<=slot { _placed=_placed.append([0.0,0.0,0.0,[],[]]) }
+   def list kept=_placed[slot]
+   if kept[3].len!=_pf_parts.len || float(kept[0])!=x || float(kept[1])!=y || float(kept[2])!=z || kept[4]!=world {
+      def m=matrix.mat4_identity()
+      m[2]=w m[7]=h m[12]=d m[14]=x m[15]=y m[16]=z
+      def placed=matrix.mat4_mul(world,m)
+      mut list mats=[]
+      for part in _pf_parts { mats=mats.append(matrix.mat4_mul(placed,part["local"])) }
+      kept[0]=x kept[1]=y kept[2]=z kept[3]=mats kept[4]=clone(world)
+   }
+   def list mats=kept[3]
+   for i in range(_pf_parts.len) {
+      gfx.set_model_matrix(mats[i])
+      _=gfx.draw_mesh(_pf_parts[i]["mesh"])
    }
 }
 
 fn draw(dict state,list world) {
+   if !island.halls() { return }
    sink()
    if !_pf_tried { _prepare() }
    def lifts=state.get("lifts",[])
    gfx.set_unlit(false)
    for i in range(movers.len) {
       def m=movers[i],p=i<lifts.len ? lifts[i]["pos"] : m[3][0]
-      _draw(world,float(p[0]),float(p[1]),float(p[2]),float(m[1]),1.0,float(m[2]))
+      _draw(i,world,float(p[0]),float(p[1]),float(p[2]),float(m[1]),1.0,float(m[2]))
    }
-   for pad in springs { _draw(world,float(pad[1]),float(pad[2]),float(pad[3]),1.4,0.8,1.4) }
+   for i in range(springs.len) {
+      def pad=springs[i]
+      _draw(movers.len+i,world,float(pad[1]),float(pad[2]),float(pad[3]),1.4,0.8,1.4)
+   }
    gfx.set_unlit(true)
    gfx.set_model_matrix(world)
 }
 
 fn release() {
    if _pf_parts.len>0 { gfx.mesh_group_destroy({"parts":_pf_parts}) }
-   _pf_parts=[]
+   _pf_parts=[] _placed=[]
    _pf_tried=false
 }

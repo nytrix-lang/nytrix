@@ -1,0 +1,50 @@
+shape worker_alloc_warning {
+  ci windows-skip
+  family "memory"
+  generator "regression"
+  features [worker allocation diagnostic]
+  template ny-test-case
+  flags "--native-only"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+def ny=env("NYTRIX_NY_FULL_BIN")
+def path=temp_dir()+"/ny-worker-alloc-"+to_str(pid())+".ny"
+defer { file_remove(path) }
+def src="use core\nuse core.os.thread as thread\n"+
+   "extern fn host_pid() int as \"getpid\"\n"+
+   "fn via_ffi(int x) int { x+int(host_pid()>0) }\n"+
+   "@effects(all)\nfn invoke(fnptr f,int x) int { f(x) }\n"+
+   "@effects(all)\nfn indirect(int x) int { invoke(clean_worker,x) }\n"+
+   "@effects(all)\nfn start(fnptr target) any { thread.thread_spawn(target,41) }\n"+
+   "fn build_list(int v) list { [v,v+2] }\n"+
+   "fn worker(int x) int { def l=build_list(x) int(l[0]) }\n"+
+   "fn clean_worker(int x) int { x+1 }\n"+
+   "def a=thread.thread_spawn(worker,42)\n"+
+   "def b=thread.thread_spawn(clean_worker,41)\n"+
+   "def c=thread.thread_spawn(via_ffi,41)\n"+
+   "def d=thread.thread_spawn(indirect,41)\n"+
+   "def e=start(clean_worker)\n"+
+   "print(thread.thread_join(a),thread.thread_join(b),thread.thread_join(c),thread.thread_join(d),thread.thread_join(e))\n"
+assert(is_ok(file_write(path,src)))
+for mode in ["0","1"] {
+   for opt in ["-O0","-O2"] {
+      def out=run_capture(["env","NYTRIX_WARN_WORKER_ALLOC="+mode,"NYTRIX_AOT_CACHE=0","NYTRIX_JIT_CACHE=0",ny,"--native-only",opt,path],[],nil,false)
+      def text=to_str(out.get("stdout",""))+to_str(out.get("stderr",""))
+      assert(out.get("code",1)==0 && text.contains("42 42 42 42 42"),text)
+      assert(text.contains("W2103")==(mode=="1") && !text.contains("worker 'clean_worker'"),text)
+      if mode=="1" {
+         assert(text.contains(path) && text.contains("dynamic worker target"),text)
+         assert(text.contains("worker 'via_ffi' reaches a foreign call") && text.contains("getpid"),text)
+         assert(text.contains("worker 'indirect' reaches a dynamic callback"),text)
+      }
+      if mode=="1" && opt=="-O0" {
+         assert(text.contains("worker 'worker'") && text.contains("build_list") && text.contains("rt_tbuf_new_raw"),text)
+      }
+   }
+}
+0
+NY
+}

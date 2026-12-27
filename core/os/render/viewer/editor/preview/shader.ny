@@ -28,7 +28,6 @@ void main() {
 mut ?handle pipe=0
 mut ?handle device=0
 mut ?handle pass_id=0
-
 mut list controls=[]
 mut str vertex_binary=""
 mut int worker=0

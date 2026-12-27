@@ -1959,6 +1959,9 @@ static bool ny_emit_assign(ny_options *opt, const char *kind, size_t kind_len, c
     opt->output_file = owned_path;
   } else if (NY_EMIT_KIND("wasm")) {
     opt->emit_wasm_path = owned_path;
+    opt->emit_only = true;
+    opt->run_aot = false;
+    opt->run_jit = false;
   } else if (NY_EMIT_KIND("nyr")) {
     opt->native_dump_ir = true;
     opt->nyr_dump_text = true;
@@ -3075,6 +3078,8 @@ static bool ny_options_apply_toggle(ny_options *opt, const char *a) {
       {"--jit-perf-map", offsetof(ny_options, jit_perf_map), 1, NY_OPT_TOGGLE_BOOL},
       {"--no-jit-perf-map", offsetof(ny_options, jit_perf_map), 0, NY_OPT_TOGGLE_BOOL},
       {"--hot-reload", offsetof(ny_options, hot_reload), 1, NY_OPT_TOGGLE_BOOL},
+      {"--no-hot", offsetof(ny_options, no_hot), 1, NY_OPT_TOGGLE_BOOL},
+      {"--no-hot-reload", offsetof(ny_options, no_hot), 1, NY_OPT_TOGGLE_BOOL},
       {"--watch", offsetof(ny_options, watch_files), 1, NY_OPT_TOGGLE_BOOL},
       {NULL, 0, 0, NY_OPT_TOGGLE_BOOL}};
   for (size_t i = 0; toggles[i].name; ++i) {
@@ -3114,6 +3119,8 @@ void ny_options_init(ny_options *opt) {
   opt->dwarf_split_inlining = -1;
   opt->dwarf_profile_info = -1;
   opt->std_mode = STD_MODE_MINIMAL;
+  opt->wasm_simd = -1;
+  opt->wasm_stack_size = 1048576u;
   opt->effect_require_known = true;
   opt->alias_require_known = true;
   opt->ir_include_std = false;
@@ -4216,6 +4223,10 @@ static const ny_option_registry_entry_t ny_option_registry[] = {
     NY_REG_BOOL_OPTION("--no-jit-fast-isel", "jit", "Disable fast JIT instruction selection"),
     NY_REG_BOOL_OPTION("--jit-perf-map", "jit", "Write a Linux perf map for JIT code"),
     NY_REG_BOOL_OPTION("--no-jit-perf-map", "jit", "Disable JIT perf-map output"),
+    NY_REG_BOOL_OPTION("--hot", "run", "Turn live hot reload and file watching on (off by default)"),
+    NY_REG_BOOL_OPTION("-hot", "run", "Turn live hot reload and file watching on (off by default)"),
+    NY_REG_BOOL_OPTION("--no-hot", "run", "Keep live hot reload and file watching off (the default)"),
+    NY_REG_BOOL_OPTION("--no-hot-reload", "run", "Keep live hot reload and file watching off (the default)"),
     NY_REG_BOOL_OPTION("--vm-disasm", "dump", "Disassemble virtual-machine bytecode"),
     NY_REG_BOOL_OPTION("--mixed-disasm", "dump",
                        "Disassemble NYIR, MIR, and native code (mixed view)"),
@@ -4958,12 +4969,13 @@ static void ny_options_print_short_help(const char *prog) {
   fprintf(stdout,
           "%sNytrix compiler%s\n"
           "%sUsage:%s %s [flags] SCRIPT [-- PROGRAM_ARGS...]\n"
+          "       %s check [check flags] PATH...\n"
           "       %s [flags] -c CODE [-- PROGRAM_ARGS...]\n"
           "       %s -h <topic> | --help <topic> | --help all | "
           "--help=json | --completions SHELL\n\n"
           "%sCommon flags%s\n",
           clr(NY_CLR_BOLD NY_CLR_CYAN), clr(NY_CLR_RESET), clr(NY_CLR_BOLD NY_CLR_CYAN),
-          clr(NY_CLR_RESET), prog, prog, prog, clr(NY_CLR_BOLD NY_CLR_MAGENTA), clr(NY_CLR_RESET));
+          clr(NY_CLR_RESET), prog, prog, prog, prog, clr(NY_CLR_BOLD NY_CLR_MAGENTA), clr(NY_CLR_RESET));
   for (size_t i = 0; i < sizeof(ny_option_registry) / sizeof(ny_option_registry[0]); ++i) {
     const ny_option_registry_entry_t *entry = &ny_option_registry[i];
     if (strcmp(entry->visibility, "common") != 0)
@@ -5340,6 +5352,8 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
       {NY_CLR_GREEN, "--native / --native-only",
        "Run through NYR/native object code without LLVM code generation"},
       {NY_CLR_GREEN, "--jit", "Run through LLVM JIT instead of native AOT"},
+      {NY_CLR_GREEN, "--hot", "Run with live code and file reload on, off by default (also -hot, NY_HOT=1)"},
+      {NY_CLR_GREEN, "--no-hot", "Force live code and file reload off (the default)"},
       {NY_CLR_GREEN, "--jit-engine=ENGINE", "LLVM JIT engine: orc | mcjit (default: mcjit)"},
       {NY_CLR_GREEN, "--jit-fast-isel/--no-jit-fast-isel",
        "Enable/disable JIT fast instruction selection"},
@@ -5373,6 +5387,7 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
       {NY_CLR_GREEN, "-ic/-ci <code>, --eval-repl <code>",
        "Execute inline code, then enter the REPL"},
       {NY_CLR_GREEN, "--hot-reload / --watch", "Recompile and rerun on detected source changes"},
+      {NY_CLR_GREEN, "--no-hot", "Disable live hot reload and file watching"},
       {NY_CLR_GREEN, "--watch-poll=N", "File-watch polling interval in ms (default: 250)"},
       {NY_CLR_GREEN, "--comptime-limit=N",
        "Limit compile-time evaluator instructions (default: 1000000)"},
@@ -7960,6 +7975,65 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
                  NULL) {
         opt->bundle_symbols_path = value;
         opt->mode = NY_MODE_BUNDLE;
+      } else if (strcmp(a, "--wasm-freestanding") == 0) {
+        opt->wasm_freestanding = true;
+      } else if (strcmp(a, "--no-wasm-opt") == 0) {
+        opt->wasm_no_opt = true;
+      } else if (strcmp(a, "--wasm-simd") == 0) {
+        opt->wasm_simd = 1;
+      } else if (strcmp(a, "--no-wasm-simd") == 0) {
+        opt->wasm_simd = 0;
+      } else if ((value = ny_option_value_or_die(a, "--wasm-stack-size", &i, argc, argv, argv[0])) !=
+                 NULL) {
+        char *end = NULL;
+        unsigned long long sz = strtoull(value, &end, 0);
+        if (!end || *end != '\0' || sz < 4096ull) {
+          fprintf(stderr, "ny: invalid --wasm-stack-size '%s' (expected integer >= 4096 bytes)\n",
+                  value);
+          exit(2);
+        }
+        opt->wasm_stack_size = (uint64_t)sz;
+      } else if ((value = ny_option_value_or_die(a, "--wasm-initial-memory", &i, argc, argv,
+                                                 argv[0])) != NULL) {
+        char *end = NULL;
+        unsigned long long sz = strtoull(value, &end, 0);
+        if (!end || *end != '\0' || sz < 65536ull) {
+          fprintf(stderr,
+                  "ny: invalid --wasm-initial-memory '%s' (expected integer >= 65536 bytes)\n",
+                  value);
+          exit(2);
+        }
+        opt->wasm_initial_memory = (uint64_t)((sz + 65535ull) & ~65535ull);
+      } else if ((value = ny_option_value_or_die(a, "--wasm-export", &i, argc, argv, argv[0])) !=
+                 NULL) {
+        const char *p = value;
+        while (*p) {
+          while (*p == ',' || *p == ' ')
+            p++;
+          if (!*p)
+            break;
+          const char *start = p;
+          while (*p && *p != ',' && *p != ' ')
+            p++;
+          size_t slen = (size_t)(p - start);
+          if (slen == 0)
+            continue;
+          char **grown = realloc(opt->wasm_exports,
+                                 (opt->wasm_export_count + 1) * sizeof(*opt->wasm_exports));
+          if (!grown) {
+            fprintf(stderr, "ny: out of memory recording --wasm-export\n");
+            exit(1);
+          }
+          opt->wasm_exports = grown;
+          char *sym = malloc(slen + 1);
+          if (!sym) {
+            fprintf(stderr, "ny: out of memory recording --wasm-export\n");
+            exit(1);
+          }
+          memcpy(sym, start, slen);
+          sym[slen] = '\0';
+          opt->wasm_exports[opt->wasm_export_count++] = sym;
+        }
       } else if (strcmp(a, "--run") == 0 && i + 1 < argc &&
                  (strcmp(argv[i + 1], "auto") == 0 || strcmp(argv[i + 1], "aot") == 0 ||
                   strcmp(argv[i + 1], "jit") == 0 || strcmp(argv[i + 1], "native") == 0 ||
@@ -7990,6 +8064,21 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
             strcmp(a, "--run=native") == 0 || strcmp(a, "--run-native") == 0 ||
             ((strcmp(a, "-run") == 0 || strcmp(a, "--run") == 0) && opt->native_only);
         opt->emit_only = false;
+      } else if (strcmp(a, "--hot") == 0 || strcmp(a, "-hot") == 0) {
+        /*
+         * Live reload on (it is off by default); main.c reads the flag
+         * anywhere on the line and sets NY_HOT=1.
+         */
+        setenv("NY_HOT", "1", 1);
+        unsetenv("NYTRIX_HOT_OFF");
+      } else if (strcmp(a, "--no-hot") == 0) {
+        /*
+         * Live reload off for the program: no rebuild child, no file
+         * watches. After the source file it is the program's own argument,
+         * which core.os.hot reads the same way.
+         */
+        setenv("NY_HOT", "0", 1);
+        setenv("NYTRIX_HOT_OFF", "1", 1);
       } else if (strcmp(a, "--jit") == 0 || strcmp(a, "-jit") == 0 || strcmp(a, "--run-jit") == 0 ||
                  strcmp(a, "--run=jit") == 0) {
         opt->run_jit = true;
@@ -8596,6 +8685,11 @@ void ny_options_free(ny_options *opt) {
   for (size_t i = 0; i < opt->link_libs.len; i++)
     free(opt->link_libs.data[i]);
   vec_free(&opt->link_libs);
+  for (size_t i = 0; i < opt->wasm_export_count; i++)
+    free(opt->wasm_exports[i]);
+  free(opt->wasm_exports);
+  opt->wasm_exports = NULL;
+  opt->wasm_export_count = 0;
   free(opt->args);
   ny_option_owned_string_t *owned = (ny_option_owned_string_t *)opt->owned_option_values;
   while (owned) {

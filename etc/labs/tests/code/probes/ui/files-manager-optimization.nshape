@@ -1,0 +1,31 @@
+shape files_manager_optimized_sidebar {
+  family "runtime-ui"
+  generator "regression"
+  features [ui files native optimizer sidebar]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "FILES-MANAGER-OPT-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.files.ui as files
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "backend")
+def win=gfx.init_window(1000,720,"files")
+assert(win,"window")
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.set_dense(true)
+def mgr=files.create("etc/assets",false)
+assert(mgr.get("showPlaces",true),"expanded sidebar remains enabled")
+gui.prepare_input(0,1000.0,720.0)
+gui.begin_frame(0,0,1000.0,720.0)
+files.draw(mgr,win,1000.0,720.0,60,0,0)
+gui.end_frame()
+assert(mgr.get("paneHits",[]).len>0,"file pane drawn")
+print("FILES-MANAGER-OPT-OK")
+NY
+}

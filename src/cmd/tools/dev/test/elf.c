@@ -339,6 +339,20 @@ static void run_child_under_headless_weston(const char *bin,
   }
   ny_setenv("XDG_RUNTIME_DIR", rt_dir, 1);
   ny_setenv("WAYLAND_DISPLAY", sock, 1);
+  /* Weston's noop renderer offers no dma-buf, so a hardware Vulkan driver
+   * cannot create a swapchain on it. The software driver presents through
+   * shared memory. */
+  if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
+    static const char *const software[] = {
+        "/usr/share/vulkan/icd.d/lvp_icd.json",
+        "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+        "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"};
+    for (size_t i = 0; i < sizeof(software) / sizeof(software[0]); ++i)
+      if (access(software[i], R_OK) == 0) {
+        ny_setenv("VK_DRIVER_FILES", software[i], 1);
+        break;
+      }
+  }
   pid_t test_pid = fork();
   if (test_pid == 0) {
     execv(bin, argv);

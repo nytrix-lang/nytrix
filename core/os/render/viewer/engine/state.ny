@@ -455,8 +455,11 @@ fn _ensure_ui_lists() bool {
    true
 }
 
+mut bool _matrices_ready = false
+
 fn ensure_matrices() bool {
    "Initializes reusable engine matrices before the first scene or camera update."
+   if _matrices_ready { return true }
    if !is_list(M_ID) || M_ID.len < 18 { M_ID = rmat.mat4_identity() }
    if !is_list(M_UI_OVERLAY) || M_UI_OVERLAY.len < 18 { M_UI_OVERLAY = rmat.mat4_identity() }
    if !is_list(M_W) || M_W.len < 18 { M_W = rmat.mat4_identity() }
@@ -473,5 +476,6 @@ fn ensure_matrices() bool {
    if !is_list(M_SP) || M_SP.len < 18 { M_SP = rmat.mat4_identity() }
    if !is_list(M_cross_t) || M_cross_t.len < 18 { M_cross_t = rmat.mat4_identity() }
    _ensure_ui_lists()
+   _matrices_ready = true
    true
 }

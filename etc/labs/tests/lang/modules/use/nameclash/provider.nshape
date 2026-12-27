@@ -1,0 +1,16 @@
+shape function_value_name_clash_provider {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules", "function-value"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+module nameclash.provider (tick, opening)
+
+mut int _frame=0
+mut int _start=0
+
+fn tick() int { _frame+=1 _frame }
+fn opening() int { if _start==0 { _start=5 } _start }
+NY
+}

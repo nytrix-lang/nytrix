@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.render.viewer.host.batch
 ;; - core.os.render.window
-module core.os.render.viewer.toolkit.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, mouse_scroll_delta, remaining_w, inline_space, menu_label_width, set_enabled, enabled, set_scale, scale, set_dense, dense, set_fonts, set_accent, accent, theme_color, theme_color_alpha, theme_color_u32, pack_rgba, theme_syntax, theme_revision, theme_axis, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, top_window_at, suppress_mouse_clicks, finish_suppressed_primary, hovered_id, active_id, focused_id, editing_text, mouse_down, mouse_press_seq, mouse_press_xy, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, text_line_height, remaining_h, text, text_cell, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_height, menu_capacity, menu_reveal_row, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, knob, fader, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, drag_feedback, cancel_drag, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state, paint_rounded_rect, paint_line, paint_lines, paint_triangles, paint_transformed_text, register_wheel_region, clear_wheel_regions, set_window_scroll, icon_button_at, finish_layout_row, dial_input, status_rect, motion_clock, text_select, paint_centered_text, grid_canvas_begin, grid_canvas_end, layout_cursor_y)
+module core.os.render.viewer.toolkit.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, mouse_scroll_delta, remaining_w, inline_space, menu_label_width, set_enabled, enabled, set_scale, scale, set_dense, dense, set_fonts, set_accent, accent, theme_color, theme_color_alpha, theme_color_u32, pack_rgba, theme_syntax, theme_revision, theme_axis, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, top_window_at, suppress_mouse_clicks, finish_suppressed_primary, hovered_id, active_id, focused_id, editing_text, mouse_down, input_mods, mouse_press_seq, mouse_press_xy, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, text_line_height, remaining_h, text, text_cell, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, query_field, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, hover_hint, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_height, menu_capacity, menu_reveal_row, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, knob, fader, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, drag_feedback, cancel_drag, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state, paint_rounded_rect, paint_line, paint_lines, paint_triangles, paint_transformed_text, register_wheel_region, clear_wheel_regions, set_window_scroll, icon_button_at, finish_layout_row, dial_input, status_rect, motion_clock, text_select, paint_centered_text, grid_canvas_begin, grid_canvas_end, layout_cursor_y)
 use core
 use core.os.render.viewer.toolkit.anim as ui_anim
 use core.os.render.viewer.toolkit.theme as appearance
@@ -238,6 +238,7 @@ mut _col_stack = []
 mut _tip_x, _tip_y = -1.0, -1.0
 mut _tip_frames, _tip_seen, _tip_delay = 0, -1, 30
 mut _tip_text = ""
+mut str _hover_hint = ""
 mut _toast_text = ""
 mut f64 _toast_left = 0.0
 mut _toast_error = false
@@ -1162,6 +1163,7 @@ fn reset_state() any {
    _widget_state = dict(64)
    _hot_id, _active_widget_id = "", ""
    _kbd_focus_id, _text_focus_id = "", ""
+   _input_mods = 0
    _nav_focus_target, _nav_focus_window = "", ""
    _last_item, _hot_rect, _active_rect = [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]
    _same_line_next, _same_line_gap = false, 0.0
@@ -1172,6 +1174,7 @@ fn reset_state() any {
    _scroll_area_clip_pushed, _scroll_area_capture_window = false, ""
    _scroll_area_capture_rect = [0.0, 0.0, 0.0, 0.0]
    _scroll_area_capture_frame = -1000000
+   _scroll_regions_prev, _scroll_regions_next = [], []
    _scroll_chain_window, _scroll_chain_scroll_y = "", 0.0
    _popup_close_from(0,false)
    _close_open_combo()
@@ -1182,6 +1185,7 @@ fn reset_state() any {
    _menubar_active, _menubar_open = false, ""
    _bar_targets, _menu_keys = [], false
    _toast_text, _toast_left = "", 0.0
+   _hover_hint = ""
    _tip_x, _tip_y, _tip_frames, _tip_seen, _tip_text = -1.0, -1.0, 0, -1, ""
    _dnd_active, _dnd_type, _dnd_label, _dnd_source = false, "", "", ""
    _dnd_payload = nil
@@ -1358,7 +1362,9 @@ fn _text_fit_width(int font_id, str s) f64 {
    def measured_m = _measure_text_ui(font_id, s)
    def measured = float(measured_m.get(0, 0.0))
    def n = str.len(s)
-   if n <= 0 || (_dense && font_id>0 && measured>0.0) { return measured }
+   ;; The estimate only stands in for a font that cannot be measured. Used as a
+   ;; floor it cut labels that fit and pushed shortcuts off their right edge.
+   if n <= 0 || (font_id>0 && measured>0.0) { return measured }
    max(measured, float(n) * _font_h_for(font_id) * 0.56)
 }
 
@@ -1410,15 +1416,14 @@ fn _text_fit(int font_id, any txt, f64 max_w=0.0) str {
       def any hit = _text_fit_cache.get(cache_key, nil)
       if is_str(hit) { return _text_fit_store(s, fid, whole_w, to_str(hit)) }
    }
-   ;; _text_fit_width always reserves at least this much per byte. Start
-   ;; with the longest possible prefix, avoiding multiple full shaping passes
-   ;; over text that cannot fit. Keep measuring the final candidate for kerning.
-   def unit = _font_h_for(fid) * 0.56
-   def capacity = _dense && fid>0 ? n : (unit > 0.0 ? int(whole_w / unit) : n)
+   ;; Bound the prefix worth measuring by a thin glyph's advance, so long text
+   ;; that cannot fit never costs full shaping passes.
+   def unit = _font_h_for(fid) * 0.12
+   def capacity = unit > 0.0 ? min(n, int(whole_w / unit)) : n
    if n <= capacity && _text_fit_width(fid, s) <= whole_w { return _text_fit_store(s, fid, whole_w, _text_fit_cache_put(cache_key, s)) }
    def ell = "..."
    if capacity < ell.len || _text_fit_width(fid, ell) > whole_w { return "" }
-   def limit = _dense && fid>0 ? n-1 : min(n - 1, capacity - ell.len)
+   def limit = min(n - 1, capacity)
    def cut = _utf8_prev_index(s, limit + 1)
    if cut <= 0 { return _text_fit_store(s, fid, whole_w, _text_fit_cache_put(cache_key, ell)) }
    def candidate = str.str_slice(s, 0, cut) + ell
@@ -1981,13 +1986,14 @@ fn _pointer_over_regions(list regions, any window_id) bool {
 }
 
 fn _pointer_over_scroll_area(any window_id) bool {
-   to_str(window_id) == _scroll_area_capture_window &&
+   _pointer_over_regions(_scroll_regions_prev,window_id) ||
+   (to_str(window_id) == _scroll_area_capture_window &&
    int(_scroll_area_capture_frame) >= int(_gui_frame_id) - 1 &&
    _rect_hit(_mouse_x, _mouse_y,
       float(_scroll_area_capture_rect.get(0, 0.0)),
       float(_scroll_area_capture_rect.get(1, 0.0)),
       float(_scroll_area_capture_rect.get(2, 0.0)),
-      float(_scroll_area_capture_rect.get(3, 0.0)))
+      float(_scroll_area_capture_rect.get(3, 0.0))))
 }
 
 fn _window_accepts_wheel(any window_id) bool {
@@ -2227,8 +2233,16 @@ fn prepare_input(any win, f64 ww=0.0, f64 wh=0.0) any {
    }
    if abs(_event_scroll_dx) > 0.000001 || abs(_event_scroll_dy) > 0.000001 {
       _mouse_scroll_dx, _mouse_scroll_dy = _event_scroll_dx, _event_scroll_dy
-      _last_scroll_x += _event_scroll_dx
-      _last_scroll_y += _event_scroll_dy
+      ;; Fed deltas are already normalized. A native window may expose an
+      ;; unrelated cumulative counter; establish its snapshot as the next
+      ;; baseline rather than adding the fed delta and reversing it on idle.
+      if win {
+         def sp=uiw.scroll_pos(win)
+         _last_scroll_x, _last_scroll_y = float(sp.get(0,0.0)),float(sp.get(1,0.0))
+      } else {
+         _last_scroll_x += _event_scroll_dx
+         _last_scroll_y += _event_scroll_dy
+      }
    } elif win {
       def sp, sx = uiw.scroll_pos(win), float(sp.get(0, 0.0))
       def sy = float(sp.get(1, 0.0))
@@ -2265,6 +2279,12 @@ fn _record_press_position(bool secondary,f64 x,f64 y) {
 fn feed_event(int typ, dict data) bool {
    "Feeds a window/input event into the GUI and returns whether it was claimed."
    if !_enabled { return false }
+   ;; Modifier state for pointer gestures (Ctrl/Shift click, Alt drag).
+   if typ == EVENT_MOUSE_BUTTON_PRESSED || typ == EVENT_KEY_PRESSED || typ == EVENT_KEY_RELEASED {
+      _input_mods = int(data.get("mods", data.get("mod", 0)))
+   } elif typ == EVENT_MOUSE_BUTTON_RELEASED || typ == EVENT_MOUSE_POS_CHANGED {
+      if data.contains("mods") || data.contains("mod") { _input_mods = int(data.get("mods", data.get("mod", 0))) }
+   }
    def pointer_touch = !data.get("indirect", false)
    if typ == EVENT_TOUCH_BEGIN { return feed_touch(data.get("id", nil), "down", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
    if typ == EVENT_TOUCH_MOVE { return feed_touch(data.get("id", nil), "move", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
@@ -2652,6 +2672,7 @@ fn begin_frame(any win=0, int font=0, f64 ww=0.0, f64 wh=0.0, f64 dt=0.016666667
    def prev_focus_rows = _focus_rows_prev
    _focus_rows_prev = _focus_rows
    if is_dict(prev_focus_rows) { clear(prev_focus_rows) _focus_rows = prev_focus_rows } else { _focus_rows = dict(64) }
+   _hover_hint = ""
    _tip_text, _last_item_id = "", ""
    _scroll_chain_window, _scroll_chain_scroll_y = "", 0.0
    if _disabled_on > 0 { _disabled_restore() }
@@ -2731,6 +2752,8 @@ fn end_frame() any {
    ;; available to the next frame's parent scroll routing.
    _wheel_regions_prev = _wheel_regions_next
    _wheel_regions_next = []
+   _scroll_regions_prev = _scroll_regions_next
+   _scroll_regions_next = []
    if is_list(_key_events) { clear(_key_events) } else { _key_events = [] }
    _clear_key_masks()
    _text_events = ""
@@ -2778,6 +2801,8 @@ fn focused_id() str {
 fn mouse_scroll_delta() list { [_mouse_scroll_dx,_mouse_scroll_dy] }
 
 fn mouse_down() bool { "Returns whether GUI sees the primary mouse button held." _mouse_down0 }
+
+fn input_mods() int { "Returns the modifier bits of the latest key or pointer event." _input_mods }
 
 fn mouse_press_seq() int { "Returns the GUI mouse press sequence number." _mouse_press_seq }
 
@@ -4592,8 +4617,10 @@ fn selectable(any id, any label, bool selected=false, f64 w=0.0, f64 h=0.0, any 
       if stacked {
          _draw_text_ui_small_clipped(d, text_x, y + _sx(5.0) + _text_h() + _tiny_gap(), _text_dim_u32, text_w, clip)
       } elif column > 0.0 {
-         _draw_text_ui_small_clipped(d, text_x + text_w - column + _item_pad_x(),
-            _text_center_y_for(_font_small_id(), y, rhf), _text_dim_u32, column - _item_pad_x(), clip)
+         ;; Details end on one shared edge, whatever their length.
+         def f64 detail_w=min(column - _item_pad_x(),_text_fit_width(_font_small_id(),d))
+         _draw_text_ui_small_clipped(d, text_x + text_w - detail_w,
+            _text_center_y_for(_font_small_id(), y, rhf), _text_dim_u32, detail_w + 1.0, clip)
       }
    }
    clicked
@@ -4967,7 +4994,30 @@ fn input_text(any id, any label, any value, any placeholder="", f64 w=0.0, any s
    _input_text_at(id, lbl, value, placeholder, rect, style)
 }
 
-fn _input_text_at(any id, str lbl, any value, any placeholder, list rect, any style) str {
+fn query_field(str id,str value,str hint,bool focus=false,f64 w=0.0) str {
+   "Single-line query with an accessible clear action. The field and action share one layout cell."
+   def rect=_layout_rect(_pick_positive(w,_current_body_w()),_item_h())
+   def width=float(rect[2]),height=float(rect[3])
+   def clear=value.len>0 && width>=_sx(92.0)
+   def edge=max(height,_sx(24.0))
+   def box=clear ? [rect[0],rect[1],width-edge-_sx(3.0),height] : rect
+   def full=_wid(id)
+   if focus { _=request_focus(full) }
+   def out=_input_text_at(id,"",value,hint,box,nil,hint)
+   if clear {
+      def bounds=[float(rect[0])+width-edge,rect[1],edge,height]
+      if button_at(id+"Clear","×",bounds,nil,false,false,false,"Clear "+hint) {
+         _text_state_set_cursor(full,0)
+         _text_set_selected_all(full,false)
+         _=request_focus(full)
+         return ""
+      }
+      tooltip("Clear "+hint)
+   }
+   out
+}
+
+fn _input_text_at(any id, str lbl, any value, any placeholder, list rect, any style,str accessible_name="") str {
    mut out = _ui_text(value)
    def full = _wid(id)
    def ph = _ui_text(placeholder)
@@ -5065,7 +5115,7 @@ fn _input_text_at(any id, str lbl, any value, any placeholder, list rect, any st
    def field_rect = caption > 0.0 ? [x, field_y, rwf, field_h] : rect
    _last_item = field_rect
    if _iw_visible {
-      _accessibility_record(full, "textbox", lbl.len > 0 ? lbl : "Text input", out, field_rect, false, false, false, false, {"placeholder": ph, "multiline": false})
+      _accessibility_record(full, "textbox", accessible_name!="" ? accessible_name : (lbl.len > 0 ? lbl : "Text input"), out, field_rect, false, false, false, false, {"placeholder": ph, "multiline": false})
    }
    out
 }
@@ -5748,7 +5798,7 @@ fn slider_float(any id, any label, f64 value, f64 min_v, f64 max_v, f64 w=0.0, a
    _slider_float_at(id, label, value, min_v, max_v, rect, style)
 }
 
-fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rect, any style) f64 {
+fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rect, any style, bool whole=false) f64 {
    mut lo = float(min_v)
    mut hi = float(max_v)
    if hi < lo {
@@ -5768,7 +5818,7 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
    def full = _wid(id)
    _register_focusable(full)
    _begin_interact_widget(full, x, y, rw, height, true)
-   def step = max((hi - lo) / 100.0, 0.0001)
+   def step = whole ? 1.0 : max((hi - lo) / 100.0, 0.0001)
    if _accessibility_request_count > 0 {
       def set_action = _accessibility_take(full, "set_value")
       if set_action.get("found", false) { out = clamp(float(set_action.get("value", out)), lo, hi) }
@@ -5785,6 +5835,7 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
       def t = clamp((_mouse_x - track_x) / track_w, 0.0, 1.0)
       out = lo + (hi - lo) * t
    }
+   if whole { out = float(int(out + (out < 0.0 ? -0.5 : 0.5))) }
    if _iw_visible {
       def lbl_txt = _ui_text(label)
       def tw = max(_sx(24.0), rw - pad_x * 2.0)
@@ -5800,19 +5851,20 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
       def any fentry = _slider_fmt_cache.get(full, 0)
       mut val_s = ""
       mut val_w = 0.0
-      if is_list(fentry) && fentry.len >= 4 && float(fentry[0]) == out && int(fentry[2]) == value_font {
+      if is_list(fentry) && fentry.len >= 5 && fentry[4] == whole && float(fentry[0]) == out && int(fentry[2]) == value_font {
          val_s = to_str(fentry[1])
          val_w = float(fentry[3])
       } else {
-         val_s = f"{out:.3f}"
+         val_s = whole ? to_str(int(out)) : f"{out:.3f}"
          val_w = float(_measure_text_ui(value_font, val_s).get(0, 0.0))
-         if is_list(fentry) && fentry.len >= 4 {
+         if is_list(fentry) && fentry.len >= 5 {
             fentry[0] = out
             fentry[1] = val_s
             fentry[2] = value_font
             fentry[3] = val_w
+            fentry[4] = whole
          } else if _slider_fmt_cache.len < 256 {
-            _slider_fmt_cache[full] = [out, val_s, value_font, val_w]
+            _slider_fmt_cache[full] = [out, val_s, value_font, val_w, whole]
          }
       }
       def hot = _iw_hovered || _iw_held || _kbd_focus_id == full
@@ -5846,8 +5898,8 @@ fn _slider_float_at(any id, any label, f64 value, f64 min_v, f64 max_v, list rec
 
 fn slider_int(any id, any label, any value, any min_v, any max_v, any w=0.0, any style=nil) int {
    "Draws an integer slider and returns the rounded adjusted value. Optional state styles use slider_float's color contract."
-   def fv = slider_float(id, label, float(value), float(min_v), float(max_v), w, style)
-   int(fv + (fv < 0.0 ? -0.5 : 0.5))
+   def rect = _layout_rect(_pick_positive(w, _current_body_w()), _label_h() + _sx(18.0))
+   int(_slider_float_at(id, label, float(value), float(min_v), float(max_v), rect, style, true))
 }
 
 fn progress_bar(any id, any value, any label="", any w=0.0, any style=nil) any {
@@ -6983,8 +7035,17 @@ fn begin_scroll_area(any id, any w=0.0, any h=0.0) bool {
    def inner_h = max(1.0, rhf - _sx(_dense || flat ? 4.0 : 8.0))
    def max_scroll = max(0.0, content_h - inner_h)
    mut scroll_y = clamp(float(area_st.get("scroll_y", 0.0)), 0.0, max_scroll)
+   ;; Parent windows process wheel input before laying out their children.
+   ;; Record every scrollable child from this frame, even when the pointer is
+   ;; elsewhere, so a motion-and-wheel batch can target it next frame.
+   if visible && max_scroll > 1.0 {
+      def list clipped=_wheel_rect(rect)
+      if clipped.len==4 && _scroll_regions_next.len<64 {
+         _scroll_regions_next=_scroll_regions_next.append([win_id,clipped[0],clipped[1],clipped[2],clipped[3]])
+      }
+   }
    def hovered = visible && _current_window_pointer_hit(x, y, rwf, rhf)
-   if hovered && abs(_mouse_scroll_dy) > 0.000001 {
+   if hovered && _window_accepts_wheel(win_id) && abs(_mouse_scroll_dy) > 0.000001 {
       def want = scroll_y - _mouse_scroll_dy * _scroll_step()
       scroll_y = clamp(want, 0.0, max_scroll)
       def remainder = want - scroll_y
@@ -8425,6 +8486,11 @@ fn set_tooltip_delay(int frames) any {
    if _tip_delay < 1 { _tip_delay = 1 }
 }
 
+fn hover_hint() str {
+   "Current hovered item help for a status bar, before the floating tooltip delay."
+   _hover_hint
+}
+
 fn tooltip(any text) bool {
    "Shows `text` near the pointer once the previous item has been hovered for the tooltip delay. Returns true while the tooltip is shown."
    if !_enabled || _mouse_down0 || _dnd_active { return false }
@@ -8440,8 +8506,9 @@ fn tooltip(any text) bool {
       _tip_frames = 1
    }
    _tip_seen = _gui_frame_id
+   _hover_hint = _ui_text(text)
    if _tip_frames < _tip_delay { return false }
-   _tip_text = _ui_text(text)
+   _tip_text = _hover_hint
    true
 }
 
@@ -9722,7 +9789,6 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
             if t>0.0 { _surface(x+_sx(4.0),fy+fh-_sx(4.0),(rwf-_sx(8.0))*t,_sx(2.0),fill,_sx(1.0)) }
          }
          if !axis && lbl.len > 0 { _draw_text_ui_small_clipped(lbl, x, y, is_nil(style) ? _text_dim_u32 : text_col, rwf, _clip_rect_inset(x, y, rwf, _label_h(), 0.0)) }
-         def shown = editing ? buf : _fmt_fixed(out, decimals)
          def value_font = _numeric_font(_font_body())
          if editing {
             def tx = x + _item_pad_x()
@@ -9731,9 +9797,10 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
                def measured_buf = _measure_text_ui(value_font, buf)
                _gui_rect_fast(tx - 1.0, fy + _sx(4.0), min(rwf - _item_pad_x() * 2.0, float(measured_buf.get(0, 0.0)) + _sx(3.0)), max(_sx(8.0), fh - _sx(8.0)), _select_u32)
             }
-            _draw_text_ui_ex_clipped(value_font, shown, tx, ty, text_col, 0.0,
+            _draw_text_ui_ex_clipped(value_font, buf, tx, ty, text_col, 0.0,
                rwf - _item_pad_x() * 2.0, _clip_rect_inset(x, fy, rwf, fh, 1.0))
          } else {
+            def str shown=_fmt_fixed(out,decimals)
             if axis {
                def al=_axis_label(lbl,style)
                def tint=al=="X" ? _danger_u32 : al=="Y" ? _ok_u32 : _accent_u32

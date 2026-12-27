@@ -40,6 +40,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -2092,6 +2093,29 @@ static void ny_run_doctor(void) {
   }
 #endif
   fputc('\n', stdout);
+  ny_cli_section("Graphics debugging");
+  /*
+   * Lavapipe runs Vulkan on the CPU: a shader that hangs or writes out of
+   * bounds crashes only the test process, never the GPU or the desktop
+   * compositor. Run with VK_ICD_FILENAMES set to its ICD file.
+   */
+  {
+    const char *lvp = access("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", F_OK) == 0
+                          ? "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+                          : "/usr/share/vulkan/icd.d/lvp_icd.json";
+    ny_doctor_file_check(false, "lavapipe (CPU)", lvp);
+  }
+  ny_doctor_file_check(false, "vk validation",
+                       "/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json");
+  ny_doctor_check(false, "glslangValidator", "glslangValidator", NULL);
+  ny_doctor_check(false, "glslc", "glslc", NULL);
+  ny_doctor_check(false, "spirv-val", "spirv-val", NULL);
+  ny_doctor_check(false, "vulkaninfo", "vulkaninfo", NULL);
+  printf("  %s  CPU Vulkan: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json (package\n"
+         "     vulkan-swrast / mesa-vulkan-drivers); validation: VK_INSTANCE_LAYERS=\n"
+         "     VK_LAYER_KHRONOS_validation (vulkan-validation-layers)%s\n",
+         clr(NY_CLR_GRAY), clr(NY_CLR_RESET));
+  fputc('\n', stdout);
   ny_cli_section("Built tools");
   ny_doctor_file_check(false, "ny", "build/release/ny");
   ny_doctor_file_check(false, "ny-fmt", "build/release/ny-fmt");
@@ -2198,6 +2222,482 @@ static void ny_run_targets(void) {
   printf("  Raw triples also accepted: ny --cross=aarch64-linux-gnu file.ny\n");
   printf("\n%s%s%s Targets complete.\n", clr(NY_CLR_GREEN),
          ny_ui_mark("success"), clr(NY_CLR_RESET));
+}
+
+static int ny_wasm_name_cmp(const void *a, const void *b) {
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/*
+ * Wasm function values are table slots 1, 2, 3...: an odd slot reads as a
+ * tagged integer and every slot fails the runtime's "< 0x1000 is not a
+ * pointer" checks. Before clang sees the IR, rewrite each value use of a
+ * defined function, `ptrtoint (ptr @f to i64)`, into an even address above
+ * linear memory, 2*slot + NY_WASM_FN_BASE. The browser host decodes it in
+ * rt_call*. Calls never go through these values (they use rt_call*), and
+ * LLVM still folds the add/add constant expressions.
+ */
+#define NY_WASM_FN_BASE "1610612736" /* 0x60000000, above the 1 GiB cap */
+static char *ny_wasm_read_file(const char *path, size_t *len_out) {
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return NULL;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  char *buf = n >= 0 ? malloc((size_t)n + 1) : NULL;
+  if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n) {
+    free(buf);
+    buf = NULL;
+  }
+  fclose(f);
+  if (buf) {
+    buf[n] = 0;
+    *len_out = (size_t)n;
+  }
+  return buf;
+}
+
+static bool ny_wasm_symbol_end(const char *p, const char **end) {
+  if (*p == '"') {
+    const char *q = strchr(p + 1, '"');
+    if (!q)
+      return false;
+    *end = q + 1;
+    return true;
+  }
+  const char *q = p;
+  while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '.' ||
+                *q == '$' || *q == '-'))
+    q++;
+  *end = q;
+  return q > p;
+}
+
+
+/* Pure scalar runtime helpers defined inside the wasm module. Imported from
+ * JS they cost a wasm-to-JS call each (rt_store32_idx ran 50M times for one
+ * CPU-rendered Museum frame); defined here clang inlines them. Each body
+ * matches the native runtime fast path (src/code/backend/runtime). A helper
+ * is replaced only when its declaration has exactly this signature. */
+typedef struct {
+  const char *decl;
+  const char *body;
+  const char *needs;
+} ny_wasm_prelude_fn;
+
+static const ny_wasm_prelude_fn ny_wasm_prelude[] = {
+    {"declare i64 @rt_store8_idx(i64, i64, i64)",
+     "define internal i64 @rt_store8_idx(i64 %a, i64 %i, i64 %v) {\n"
+     "  %io = and i64 %i, 1\n  %is = ashr i64 %i, 1\n"
+     "  %iodd = icmp ne i64 %io, 0\n"
+     "  %off = select i1 %iodd, i64 %is, i64 %i\n"
+     "  %vo = and i64 %v, 1\n  %vs = ashr i64 %v, 1\n"
+     "  %vodd = icmp ne i64 %vo, 0\n"
+     "  %v1 = select i1 %vodd, i64 %vs, i64 %v\n"
+     "  %p = add i64 %a, %off\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %b = trunc i64 %v1 to i8\n  store i8 %b, ptr %pp, align 1\n"
+     "  ret i64 %v\n}",
+     NULL},
+    {"declare i64 @rt_load8_idx(i64, i64)",
+     "define internal i64 @rt_load8_idx(i64 %a, i64 %i) {\n"
+     "  %io = and i64 %i, 1\n  %is = ashr i64 %i, 1\n"
+     "  %iodd = icmp ne i64 %io, 0\n"
+     "  %off = select i1 %iodd, i64 %is, i64 %i\n"
+     "  %p = add i64 %a, %off\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %b = load i8, ptr %pp, align 1\n"
+     "  %z = zext i8 %b to i64\n"
+     "  %s = shl i64 %z, 1\n  %r = or i64 %s, 1\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_load32_idx(i64, i64)",
+     "define internal i64 @rt_load32_idx(i64 %a, i64 %i) {\n"
+     "  %io = and i64 %i, 1\n  %is = ashr i64 %i, 1\n"
+     "  %iodd = icmp ne i64 %io, 0\n"
+     "  %off = select i1 %iodd, i64 %is, i64 %i\n"
+     "  %p = add i64 %a, %off\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %w = load i32, ptr %pp, align 1\n"
+     "  %z = zext i32 %w to i64\n"
+     "  %s = shl i64 %z, 1\n  %r = or i64 %s, 1\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_load64_idx(i64, i64)",
+     "define internal i64 @rt_load64_idx(i64 %a, i64 %i) {\n"
+     "  %io = and i64 %i, 1\n  %is = ashr i64 %i, 1\n"
+     "  %iodd = icmp ne i64 %io, 0\n"
+     "  %off = select i1 %iodd, i64 %is, i64 %i\n"
+     "  %p = add i64 %a, %off\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %r = load i64, ptr %pp, align 1\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_store32_idx(i64, i64, i64)",
+     "define internal i64 @rt_store32_idx(i64 %a, i64 %i, i64 %v) {\n"
+     "  %io = and i64 %i, 1\n  %is = ashr i64 %i, 1\n"
+     "  %iodd = icmp ne i64 %io, 0\n"
+     "  %off = select i1 %iodd, i64 %is, i64 %i\n"
+     "  %vo = and i64 %v, 1\n  %vs = ashr i64 %v, 1\n"
+     "  %vodd = icmp ne i64 %vo, 0\n"
+     "  %v1 = select i1 %vodd, i64 %vs, i64 %v\n"
+     "  %vf = icmp eq i64 %v, 2\n  %v2 = select i1 %vf, i64 0, i64 %v1\n"
+     "  %vt = icmp eq i64 %v, 8\n  %v3 = select i1 %vt, i64 1, i64 %v2\n"
+     "  %p = add i64 %a, %off\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %w = trunc i64 %v3 to i32\n  store i32 %w, ptr %pp, align 1\n"
+     "  ret i64 %v\n}",
+     NULL},
+    {"declare i64 @rt_store64_idx(i64, i64, i64)",
+     "define internal i64 @rt_store64_idx(i64 %a, i64 %i, i64 %v) {\n"
+     "  %io = and i64 %i, 1\n  %is = ashr i64 %i, 1\n"
+     "  %iodd = icmp ne i64 %io, 0\n"
+     "  %off = select i1 %iodd, i64 %is, i64 %i\n"
+     "  %p = add i64 %a, %off\n  %pp = inttoptr i64 %p to ptr\n"
+     "  store i64 %v, ptr %pp, align 1\n  ret i64 %v\n}",
+     NULL},
+    {"declare i64 @rt_memcpy_raw(i64, i64, i64)",
+     "define internal i64 @rt_memcpy_raw(i64 %dst, i64 %src, i64 %n) {\n"
+     "  %pos = icmp sgt i64 %n, 0\n  %dok = icmp ne i64 %dst, 0\n  %sok = icmp ne i64 %src, 0\n"
+     "  %ok1 = and i1 %pos, %dok\n  %ok = and i1 %ok1, %sok\n"
+     "  br i1 %ok, label %do, label %done\n"
+     "do:\n"
+     "  %dp = inttoptr i64 %dst to ptr\n  %sp = inttoptr i64 %src to ptr\n"
+     "  call void @llvm.memcpy.p0.p0.i64(ptr %dp, ptr %sp, i64 %n, i1 false)\n"
+     "  br label %done\n"
+     "done:\n  ret i64 %dst\n}",
+     "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"},
+    {"declare i64 @rt_memmove_raw(i64, i64, i64)",
+     "define internal i64 @rt_memmove_raw(i64 %dst, i64 %src, i64 %n) {\n"
+     "  %pos = icmp sgt i64 %n, 0\n  %dok = icmp ne i64 %dst, 0\n  %sok = icmp ne i64 %src, 0\n"
+     "  %ok1 = and i1 %pos, %dok\n  %ok = and i1 %ok1, %sok\n"
+     "  br i1 %ok, label %do, label %done\n"
+     "do:\n"
+     "  %dp = inttoptr i64 %dst to ptr\n  %sp = inttoptr i64 %src to ptr\n"
+     "  call void @llvm.memmove.p0.p0.i64(ptr %dp, ptr %sp, i64 %n, i1 false)\n"
+     "  br label %done\n"
+     "done:\n  ret i64 %dst\n}",
+     "declare void @llvm.memmove.p0.p0.i64(ptr, ptr readonly, i64, i1 immarg)"},
+    {"declare i64 @rt_memset_raw(i64, i64, i64)",
+     "define internal i64 @rt_memset_raw(i64 %dst, i64 %v, i64 %n) {\n"
+     "  %pos = icmp sgt i64 %n, 0\n  %dok = icmp ne i64 %dst, 0\n"
+     "  %ok = and i1 %pos, %dok\n"
+     "  br i1 %ok, label %do, label %done\n"
+     "do:\n"
+     "  %dp = inttoptr i64 %dst to ptr\n  %b = trunc i64 %v to i8\n"
+     "  call void @llvm.memset.p0.i64(ptr %dp, i8 %b, i64 %n, i1 false)\n"
+     "  br label %done\n"
+     "done:\n  ret i64 %dst\n}",
+     "declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)"},
+    {"declare i64 @rt_f64_bits(double)",
+     "define internal i64 @rt_f64_bits(double %x) {\n"
+     "  %b = bitcast double %x to i64\n  ret i64 %b\n}",
+     NULL},
+    {"declare double @rt_f64_from_bits(i64)",
+     "define internal double @rt_f64_from_bits(i64 %x) {\n"
+     "  %b = bitcast i64 %x to double\n  ret double %b\n}",
+     NULL},
+    {"declare i64 @rt_bool_not(i64)",
+     "define internal i64 @rt_bool_not(i64 %v) {\n"
+     "  %z = icmp eq i64 %v, 0\n  %f = icmp eq i64 %v, 2\n"
+     "  %o = or i1 %z, %f\n  %r = zext i1 %o to i64\n  ret i64 %r\n}",
+     NULL},
+    {"declare double @rt_f64_max(double, double)",
+     "define internal double @rt_f64_max(double %a, double %b) {\n"
+     "  %c = fcmp ogt double %a, %b\n"
+     "  %r = select i1 %c, double %a, double %b\n  ret double %r\n}",
+     NULL},
+    {"declare double @rt_f64_min(double, double)",
+     "define internal double @rt_f64_min(double %a, double %b) {\n"
+     "  %c = fcmp olt double %a, %b\n"
+     "  %r = select i1 %c, double %a, double %b\n  ret double %r\n}",
+     NULL},
+    {"declare double @rt_f64_abs(double)",
+     "define internal double @rt_f64_abs(double %x) {\n"
+     "  %r = call double @llvm.fabs.f64(double %x)\n  ret double %r\n}",
+     "declare double @llvm.fabs.f64(double)"},
+    {"declare double @rt_f64_floor(double)",
+     "define internal double @rt_f64_floor(double %x) {\n"
+     "  %r = call double @llvm.floor.f64(double %x)\n  ret double %r\n}",
+     "declare double @llvm.floor.f64(double)"},
+    {"declare double @rt_f64_ceil(double)",
+     "define internal double @rt_f64_ceil(double %x) {\n"
+     "  %r = call double @llvm.ceil.f64(double %x)\n  ret double %r\n}",
+     "declare double @llvm.ceil.f64(double)"},
+    {"declare double @rt_f64_trunc(double)",
+     "define internal double @rt_f64_trunc(double %x) {\n"
+     "  %r = call double @llvm.trunc.f64(double %x)\n  ret double %r\n}",
+     "declare double @llvm.trunc.f64(double)"},
+    {"declare double @rt_sqrt_f64(double)",
+     "define internal double @rt_sqrt_f64(double %x) {\n"
+     "  %r = call double @llvm.sqrt.f64(double %x)\n  ret double %r\n}",
+     "declare double @llvm.sqrt.f64(double)"},
+    /* Native casts with (int64_t)v; wasm traps on NaN or out-of-range
+     * truncation, so saturate instead (NaN gives 0). */
+    {"declare i64 @rt_f64_to_i64(double)",
+     "define internal i64 @rt_f64_to_i64(double %x) {\n"
+     "  %r = call i64 @llvm.fptosi.sat.i64.f64(double %x)\n  ret i64 %r\n}",
+     "declare i64 @llvm.fptosi.sat.i64.f64(double)"},
+    {"declare i64 @rt_box_i64(i64)",
+     "define internal i64 @rt_box_i64(i64 %v) {\n"
+     "  %s = shl i64 %v, 1\n  %r = or i64 %s, 1\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_unbox_i64(i64)",
+     "define internal i64 @rt_unbox_i64(i64 %v) {\n"
+     "  %o = and i64 %v, 1\n  %odd = icmp ne i64 %o, 0\n"
+     "  %s = ashr i64 %v, 1\n  %r = select i1 %odd, i64 %s, i64 %v\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_tag_i64(i64)",
+     "define internal i64 @rt_tag_i64(i64 %v) {\n"
+     "  %s = shl i64 %v, 1\n  %r = or i64 %s, 1\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_tag(i64)",
+     "define internal i64 @rt_tag(i64 %v) {\n"
+     "  %s = shl i64 %v, 1\n  %r = or i64 %s, 1\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_ffi_untag_ptr(i64)",
+     "define internal i64 @rt_ffi_untag_ptr(i64 %v) {\n"
+     "  %o = and i64 %v, 1\n  %odd = icmp ne i64 %o, 0\n"
+     "  %s = ashr i64 %v, 1\n  %r = select i1 %odd, i64 %s, i64 %v\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_is_bool_obj(i64)",
+     "define internal i64 @rt_is_bool_obj(i64 %v) {\n"
+     "  %f = icmp eq i64 %v, 2\n  %t = icmp eq i64 %v, 4\n"
+     "  %b = or i1 %f, %t\n  %r = select i1 %b, i64 4, i64 2\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_ptr_add_i64(i64, i64)",
+     "define internal i64 @rt_ptr_add_i64(i64 %p, i64 %off) {\n"
+     "  %r = add i64 %p, %off\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_tbuf_len_raw(i64)",
+     "define internal i64 @rt_tbuf_len_raw(i64 %b) {\n"
+     "  %ge = icmp uge i64 %b, 4096\n"
+     "  %al = and i64 %b, 7\n  %ok_al = icmp eq i64 %al, 0\n"
+     "  %pg = call i32 @llvm.wasm.memory.size.i32(i32 0)\n"
+     "  %pg64 = zext i32 %pg to i64\n  %lim = shl i64 %pg64, 16\n"
+     "  %lt = icmp ule i64 %b, %lim\n"
+     "  %ok1 = and i1 %ge, %ok_al\n  %ok = and i1 %ok1, %lt\n"
+     "  br i1 %ok, label %chk, label %zero\n"
+     "chk:\n"
+     "  %mp = add i64 %b, -32\n  %mptr = inttoptr i64 %mp to ptr\n"
+     "  %magic = load i64, ptr %mptr, align 8\n"
+     "  %ism = icmp eq i64 %magic, 5645636251760872775\n"
+     "  br i1 %ism, label %rd, label %zero\n"
+     "rd:\n"
+     "  %cp = add i64 %b, -24\n  %cptr = inttoptr i64 %cp to ptr\n"
+     "  %cnt = load i64, ptr %cptr, align 8\n  ret i64 %cnt\n"
+     "zero:\n  ret i64 0\n}",
+     "declare i32 @llvm.wasm.memory.size.i32(i32)"},
+    {"declare i64 @rt_any_to_i64(i64)",
+     "define internal i64 @rt_any_to_i64(i64 %v) {\n"
+     "  %o = and i64 %v, 1\n  %odd = icmp ne i64 %o, 0\n"
+     "  br i1 %odd, label %untag, label %even\n"
+     "untag:\n"
+     "  %s = ashr i64 %v, 1\n  ret i64 %s\n"
+     "even:\n"
+     "  %is_t = icmp eq i64 %v, 4\n  br i1 %is_t, label %ret1, label %not_t\n"
+     "ret1:\n  ret i64 1\n"
+     "not_t:\n"
+     "  %is_z = icmp eq i64 %v, 0\n  %is_f = icmp eq i64 %v, 2\n"
+     "  %is_zf = or i1 %is_z, %is_f\n  br i1 %is_zf, label %ret0, label %chk_ptr\n"
+     "ret0:\n  ret i64 0\n"
+     "chk_ptr:\n"
+     "  %ge = icmp uge i64 %v, 4096\n"
+     "  %al = and i64 %v, 7\n  %ok_al = icmp eq i64 %al, 0\n"
+     "  %pg = call i32 @llvm.wasm.memory.size.i32(i32 0)\n"
+     "  %pg64 = zext i32 %pg to i64\n  %lim = shl i64 %pg64, 16\n"
+     "  %end = add i64 %v, 8\n  %lt = icmp ule i64 %end, %lim\n"
+     "  %ok1 = and i1 %ge, %ok_al\n  %ok = and i1 %ok1, %lt\n"
+     "  br i1 %ok, label %chk_tag, label %ret_v\n"
+     "chk_tag:\n"
+     "  %tp = add i64 %v, -8\n  %tptr = inttoptr i64 %tp to ptr\n"
+     "  %tag = load i64, ptr %tptr, align 8\n"
+     "  %is_flt = icmp eq i64 %tag, 110\n  br i1 %is_flt, label %unflt, label %ret_v\n"
+     "unflt:\n"
+     "  %fptr = inttoptr i64 %v to ptr\n"
+     "  %fv = load double, ptr %fptr, align 8\n"
+     "  %iv = call i64 @llvm.fptosi.sat.i64.f64(double %fv)\n  ret i64 %iv\n"
+     "ret_v:\n  ret i64 %v\n}",
+     "declare i32 @llvm.wasm.memory.size.i32(i32)"},
+    {"declare i64 @rt_free_local(i64)",
+     "define internal i64 @rt_free_local(i64 %v) {\n  ret i64 0\n}", NULL},
+    {"declare i64 @rt_free_local_str(i64)",
+     "define internal i64 @rt_free_local_str(i64 %v) {\n  ret i64 0\n}", NULL},
+    {"declare i64 @rt_wasm_heap_base()",
+     "define internal i64 @rt_wasm_heap_base() {\n"
+     "  %p = ptrtoint ptr @__heap_base to i32\n"
+     "  %r = zext i32 %p to i64\n  ret i64 %r\n}",
+     "@__heap_base = external global i8"},
+    {"declare i64 @rt_wasm_memory_size()",
+     "define internal i64 @rt_wasm_memory_size() {\n"
+     "  %n = call i32 @llvm.wasm.memory.size.i32(i32 0)\n"
+     "  %r = zext i32 %n to i64\n  ret i64 %r\n}",
+     "declare i32 @llvm.wasm.memory.size.i32(i32)"},
+    {"declare i64 @rt_wasm_memory_grow(i64)",
+     "define internal i64 @rt_wasm_memory_grow(i64 %pages) {\n"
+     "  %p = trunc i64 %pages to i32\n"
+     "  %n = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %p)\n"
+     "  %r = sext i32 %n to i64\n  ret i64 %r\n}",
+     "declare i32 @llvm.wasm.memory.grow.i32(i32, i32)"},
+    {"declare i64 @rt_wasm_black_box(i64)",
+     "define internal i64 @rt_wasm_black_box(i64 %x) {\n"
+     "  %r = tail call i64 asm sideeffect \"\", \"=r,0,~{memory}\"(i64 %x)\n"
+     "  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_wasm_load8(i64, i64)",
+     "define internal i64 @rt_wasm_load8(i64 %a, i64 %i) {\n"
+     "  %p = add i64 %a, %i\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %b = load i8, ptr %pp, align 1\n"
+     "  %r = zext i8 %b to i64\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_wasm_load32_le(i64, i64)",
+     "define internal i64 @rt_wasm_load32_le(i64 %a, i64 %i) {\n"
+     "  %p = add i64 %a, %i\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %w = load i32, ptr %pp, align 1\n"
+     "  %r = zext i32 %w to i64\n  ret i64 %r\n}",
+     NULL},
+    {"declare i64 @rt_wasm_store32_le(i64, i64, i64)",
+     "define internal i64 @rt_wasm_store32_le(i64 %a, i64 %i, i64 %v) {\n"
+     "  %p = add i64 %a, %i\n  %pp = inttoptr i64 %p to ptr\n"
+     "  %w = trunc i64 %v to i32\n  store i32 %w, ptr %pp, align 1\n"
+     "  ret i64 %v\n}",
+     NULL},
+    {"declare i64 @rt_wasm_store64_le(i64, i64, i64)",
+     "define internal i64 @rt_wasm_store64_le(i64 %a, i64 %i, i64 %v) {\n"
+     "  %p = add i64 %a, %i\n  %pp = inttoptr i64 %p to ptr\n"
+     "  store i64 %v, ptr %pp, align 1\n  ret i64 %v\n}",
+     NULL},
+};
+
+/* Replaces matching declaration lines in IR with the prelude bodies. */
+static char *ny_wasm_apply_prelude(char *ir, size_t *len) {
+  for (size_t k = 0; k < sizeof(ny_wasm_prelude) / sizeof(ny_wasm_prelude[0]);
+       k++) {
+    const ny_wasm_prelude_fn *fn = &ny_wasm_prelude[k];
+    size_t dl = strlen(fn->decl);
+    char *hit = ir;
+    while ((hit = strstr(hit, fn->decl)) != NULL) {
+      if ((hit == ir || hit[-1] == '\n') &&
+          (hit[dl] == ' ' || hit[dl] == '\n'))
+        break;
+      hit += dl;
+    }
+    if (!hit)
+      continue;
+    char *eol = strchr(hit, '\n');
+    if (!eol)
+      eol = hit + strlen(hit);
+    bool add_need = false;
+    if (fn->needs) {
+      const char *paren = strchr(fn->needs, '(');
+      if (paren) {
+        size_t plen = (size_t)(paren - fn->needs) + 1;
+        char prefix[128];
+        if (plen < sizeof(prefix)) {
+          memcpy(prefix, fn->needs, plen);
+          prefix[plen] = '\0';
+          add_need = !strstr(ir, prefix);
+        } else {
+          add_need = !strstr(ir, fn->needs);
+        }
+      } else {
+        add_need = !strstr(ir, fn->needs);
+      }
+    }
+    size_t body_len = strlen(fn->body) + (add_need ? strlen(fn->needs) + 1 : 0);
+    size_t head = (size_t)(hit - ir), tail = *len - (size_t)(eol - ir);
+    char *out = malloc(head + body_len + tail + 1);
+    memcpy(out, ir, head);
+    size_t o = head;
+    if (add_need) {
+      o += (size_t)sprintf(out + o, "%s\n", fn->needs);
+    }
+    memcpy(out + o, fn->body, strlen(fn->body));
+    o += strlen(fn->body);
+    memcpy(out + o, eol, tail);
+    o += tail;
+    out[o] = '\0';
+    free(ir);
+    ir = out;
+    *len = o;
+  }
+  return ir;
+}
+
+static int ny_wasm_encode_function_values(const char *path) {
+  size_t len = 0;
+  char *ir = ny_wasm_read_file(path, &len);
+  if (!ir)
+    return -1;
+  /* Defined function names, as written after "define ... @". */
+  size_t cap = 1024, count = 0;
+  char **names = malloc(cap * sizeof(char *));
+  for (const char *line = ir; line && *line;) {
+    if (strncmp(line, "define ", 7) == 0) {
+      const char *at = strchr(line, '@');
+      const char *nl = strchr(line, '\n');
+      const char *end = NULL;
+      if (at && (!nl || at < nl) && ny_wasm_symbol_end(at + 1, &end)) {
+        if (count == cap)
+          names = realloc(names, (cap *= 2) * sizeof(char *));
+        names[count++] = strndup(at + 1, (size_t)(end - at - 1));
+      }
+    }
+    const char *nl = strchr(line, '\n');
+    line = nl ? nl + 1 : NULL;
+  }
+  /* A sorted list keeps the membership test cheap on 100k functions. */
+  qsort(names, count, sizeof(char *),
+        ny_wasm_name_cmp);
+  static const char pat[] = "ptrtoint (ptr @";
+  size_t out_cap = len + len / 4 + 1024, out_len = 0, rewritten = 0;
+  char *out = malloc(out_cap);
+  const char *p = ir;
+  while (*p) {
+    const char *hit = strstr(p, pat);
+    if (!hit)
+      hit = p + strlen(p);
+    size_t chunk = (size_t)(hit - p);
+    if (out_len + chunk + 1 >= out_cap)
+      out = realloc(out, out_cap = (out_len + chunk) * 2 + 1024);
+    memcpy(out + out_len, p, chunk);
+    out_len += chunk;
+    if (!*hit)
+      break;
+    const char *sym = hit + sizeof(pat) - 1, *end = NULL;
+    bool done = false;
+    if (ny_wasm_symbol_end(sym, &end) && strncmp(end, " to i64)", 8) == 0) {
+      char *name = strndup(sym, (size_t)(end - sym));
+      bool is_fn = bsearch(&name, names, count, sizeof(char *),
+                           ny_wasm_name_cmp) != NULL;
+      if (is_fn) {
+        size_t sl = (size_t)(end - sym);
+        size_t need = 3 * sl + 160;
+        if (out_len + need >= out_cap)
+          out = realloc(out, out_cap = (out_len + need) * 2);
+        out_len += (size_t)sprintf(
+            out + out_len,
+            "add (i64 add (i64 ptrtoint (ptr @%s to i64), i64 ptrtoint (ptr @%s to i64)), i64 " NY_WASM_FN_BASE ")",
+            name, name);
+        p = end + 8;
+        done = true;
+        rewritten++;
+      }
+      free(name);
+    }
+    if (!done) {
+      if (out_len + sizeof(pat) >= out_cap)
+        out = realloc(out, out_cap = out_cap * 2);
+      memcpy(out + out_len, hit, sizeof(pat) - 1);
+      out_len += sizeof(pat) - 1;
+      p = hit + sizeof(pat) - 1;
+    }
+  }
+  for (size_t i = 0; i < count; i++)
+    free(names[i]);
+  free(names);
+  free(ir);
+  out[out_len] = '\0';
+  out = ny_wasm_apply_prelude(out, &out_len);
+  FILE *f = fopen(path, "wb");
+  int rc = f && fwrite(out, 1, out_len, f) == out_len ? (int)rewritten : -1;
+  if (f)
+    fclose(f);
+  free(out);
+  return rc;
 }
 
 static int ny_run_wasm_info(const char *path) {
@@ -2358,6 +2858,56 @@ int main(int argc, char **argv, char **envp) {
   }
 #endif
   ny_load_default_config();
+  uint64_t check_identity = 0;
+  if (argc > 1 && !strcmp(argv[1], "check")) {
+    int first = 2;
+    while (first < argc && argv[first][0] == '-') {
+      const char *a = argv[first++];
+      if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
+        puts("ny check [--strict] [--check=...] [--target=...] PATH...\n"
+             "Validate through ABI checking without executing. See ny --help check.");
+        return 0;
+      }
+      if (strcmp(a, "--strict") && strcmp(a, "-no-std") &&
+          strncmp(a, "--target=", 9) && strncmp(a, "--check=", 8) &&
+          strncmp(a, "--type-solver=", 14) && strncmp(a, "--warn=", 7) &&
+          strncmp(a, "--proof-solver=", 15) && strncmp(a, "--native-backend=", 17)) {
+        fprintf(stderr, "ny check: unsupported option %s\n", a);
+        return 2;
+      }
+    }
+    if (first == argc) {
+      fputs("usage: ny check [flags] PATH...\n", stderr);
+      return 2;
+    }
+    for (int i = first; i < argc; ++i) {
+      struct stat st;
+      if (*argv[i] == '-' || *argv[i] == '@' || stat(argv[i], &st) ||
+          !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "ny check: expected source file: %s\n", argv[i]);
+        return 2;
+      }
+    }
+    if (first + 1 < argc) {
+      /* Registries and arenas are per compilation. Isolate independent roots. */
+      const char **args = calloc(first + 2, sizeof(*args));
+      if (!args) return 2;
+      for (int i = 0; i < first; ++i) args[i] = argv[i];
+      args[0] = ny_get_executable_path();
+      int failed = 0;
+      for (int i = first; i < argc; ++i) {
+        args[first] = argv[i];
+        if (ny_exec_spawn(args)) failed = 1;
+      }
+      free(args);
+      return failed;
+    }
+    check_identity = 1;
+    for (int i = 1; i < argc; ++i)
+      check_identity = ny_hash64_u64(check_identity, ny_hash64_cstr(argv[i]));
+    if (!check_identity) check_identity = 1;
+    argv[1] = "--stop-after=abi";
+  }
   int unified_rc = 0;
   if (ny_try_unified_tool(argc, argv, &unified_rc))
     return unified_rc;
@@ -2707,6 +3257,16 @@ int main(int argc, char **argv, char **envp) {
   ny_options opt;
   ny_options_init(&opt);
   ny_options_parse(&opt, argc, argv);
+  if (check_identity) {
+    opt.check_identity = check_identity;
+    opt.native_only = opt.run_jit = opt.run_aot = false;
+    opt.no_progress = opt.emit_only = true;
+    opt.stop_after = NY_STOP_AFTER_ABI;
+    ny_setenv("NYTRIX_STD_CACHE", "0", 1);
+    ny_setenv("NYTRIX_STD_BC_CACHE_AUTO", "0", 1);
+    ny_unsetenv("NYTRIX_STD_BC_CACHE");
+    opt.std_bc_path = NULL;
+  }
   if (cross_run) {
     opt.cross_runner = getenv("NYTRIX_CROSS_RUNNER");
     opt.run_aot = true;
@@ -2899,6 +3459,35 @@ int main(int argc, char **argv, char **envp) {
       opt.mode != NY_MODE_VERSION_ID && opt.mode != NY_MODE_BUNDLE &&
       opt.mode != NY_MODE_CLEAN_CACHE) {
     opt.mode = NY_MODE_REPL;
+  }
+
+  /*
+   * Live hot reload is off unless asked for: `--hot` or `-hot` anywhere on
+   * the line (before the source file or among the program's own
+   * arguments), or NY_HOT=1. `--no-hot` still wins.
+   */
+  bool hot_on = false;
+  {
+    const char *env = getenv("NY_HOT");
+    if (env && (strcmp(env, "1") == 0 || strcmp(env, "true") == 0 || strcmp(env, "on") == 0))
+      hot_on = true;
+    for (int k = 1; k < argc; k++) {
+      if (!argv[k])
+        continue;
+      if (strcmp(argv[k], "--hot") == 0 || strcmp(argv[k], "-hot") == 0)
+        hot_on = true;
+      if (strcmp(argv[k], "--no-hot") == 0 || strcmp(argv[k], "--no-hot-reload") == 0)
+        opt.no_hot = true;
+    }
+  }
+  if (opt.no_hot || !hot_on) {
+    ny_setenv_force("NYTRIX_HOT_OFF", "1");
+    ny_setenv_force("NY_HOT", "0");
+    opt.watch_files = false;
+    opt.hot_reload = false;
+  } else {
+    ny_setenv_force("NY_HOT", "1");
+    unsetenv("NYTRIX_HOT_OFF");
   }
 
   char **runtime_envp = ny_current_envp(envp);
@@ -3329,15 +3918,185 @@ int main(int argc, char **argv, char **envp) {
       exit_code = 1;
       free(clang);
     } else {
-      const char *args[] = {clang, "--target=wasm32", "-O2", "-nostdlib",
-          "-Wl,--no-entry", "-Wl,--export-memory", "-Wl,--allow-undefined",
-          "-Wl,--export-if-defined=_ny_top_entry", "-Wl,--export-if-defined=main",
-          "-Wl,--export-if-defined=ny_web_init", "-Wl,--export-if-defined=ny_web_main",
-          "-Wl,--export-if-defined=ny_web_frame", "-Wl,--export-if-defined=ny_web_render",
-          "-Wl,--initial-memory=16777216", "-Wl,--max-memory=67108864",
-          "-x", "ir", "-o", opt.emit_wasm_path, "--", ir, NULL};
+      /* clang's driver would run `wasm-opt -O2` itself, and Binaryen then
+       * inlines every once-called function: the whole std init and main
+       * loop became one 235 KB _ny_top_entry that Asyncify flattened past
+       * V8's 50000-local limit ("local count too large"). Link without it
+       * and run wasm-opt here with a cap on one-caller inlining. The 1 GiB
+       * cap keeps every address below 2^31 for the browser host. */
+      int fn_values_rewritten = ny_wasm_encode_function_values(ir);
+      if (fn_values_rewritten < 0)
+        fprintf(stderr, "ny: --emit-wasm: cannot encode function values in %s\n", ir);
+
+      const char *opt_flag = "-O2";
+      const char *lto_flag = "-Wl,--lto-O2";
+      const char *wopt_flag = "-O2";
+      if (opt.opt_size && opt.opt_level == 0) {
+        opt_flag = "-Oz";
+        lto_flag = "-Wl,--lto-O2";
+        wopt_flag = "-Oz";
+      } else if (opt.opt_size) {
+        opt_flag = "-Os";
+        lto_flag = "-Wl,--lto-O2";
+        wopt_flag = "-Os";
+      } else if (opt.opt_level >= 3) {
+        opt_flag = "-O3";
+        lto_flag = "-Wl,--lto-O3";
+        wopt_flag = "-O3";
+      } else if (opt.opt_level == 2) {
+        opt_flag = "-O2";
+        lto_flag = "-Wl,--lto-O2";
+        wopt_flag = "-O2";
+      } else if (opt.opt_level == 1) {
+        opt_flag = "-O1";
+        lto_flag = "-Wl,--lto-O1";
+        wopt_flag = "-O1";
+      } else {
+        opt_flag = "-O0";
+        lto_flag = "-Wl,--lto-O0";
+        wopt_flag = NULL;
+      }
+
+      uint64_t stack_sz = opt.wasm_stack_size >= 4096u ? opt.wasm_stack_size : 1048576u;
+      uint64_t init_mem = opt.wasm_initial_memory
+                              ? opt.wasm_initial_memory
+                              : (opt.wasm_freestanding ? 2097152u : 16777216u);
+      if (init_mem < stack_sz + 65536u)
+        init_mem = ((stack_sz + 65536u + 65535u) & ~65535ull);
+      init_mem = ((init_mem + 65535u) & ~65535ull);
+
+      char stack_arg[64], init_mem_arg[64];
+      snprintf(stack_arg, sizeof(stack_arg), "-Wl,-z,stack-size=%llu",
+               (unsigned long long)stack_sz);
+      snprintf(init_mem_arg, sizeof(init_mem_arg), "-Wl,--initial-memory=%llu",
+               (unsigned long long)init_mem);
+
+      /* Collect defined C-ABI functions in the emitted IR for --export-if-defined. */
+      size_t auto_exp_cap = 32, auto_exp_cnt = 0;
+      char **auto_exp = malloc(auto_exp_cap * sizeof(char *));
+      size_t ir_len = 0;
+      char *ir_buf = ny_wasm_read_file(ir, &ir_len);
+      if (ir_buf && auto_exp) {
+        for (const char *ln = ir_buf; ln && *ln;) {
+          if (strncmp(ln, "define ", 7) == 0 && strncmp(ln, "define internal ", 16) != 0 &&
+              strncmp(ln, "define private ", 15) != 0) {
+            const char *at = strchr(ln, '@');
+            const char *nl = strchr(ln, '\n');
+            const char *end = NULL;
+            if (at && (!nl || at < nl) && ny_wasm_symbol_end(at + 1, &end)) {
+              size_t slen = (size_t)(end - at - 1);
+              if (slen > 0 && slen < 128) {
+                char tmp_name[128];
+                memcpy(tmp_name, at + 1, slen);
+                tmp_name[slen] = '\0';
+                if (tmp_name[0] != '"' && strncmp(tmp_name, "_ny_", 4) != 0 &&
+                    strncmp(tmp_name, "ny_fn_", 6) != 0 &&
+                    strncmp(tmp_name, "rt_", 3) != 0 &&
+                    strncmp(tmp_name, "__", 2) != 0 &&
+                    strcmp(tmp_name, "main") != 0 &&
+                    strcmp(tmp_name, "ny_web_init") != 0 &&
+                    strcmp(tmp_name, "ny_web_main") != 0 &&
+                    strcmp(tmp_name, "ny_web_frame") != 0 &&
+                    strcmp(tmp_name, "ny_web_render") != 0) {
+                  if (auto_exp_cnt == auto_exp_cap)
+                    auto_exp = realloc(auto_exp, (auto_exp_cap *= 2) * sizeof(char *));
+                  if (auto_exp)
+                    auto_exp[auto_exp_cnt++] = strdup(tmp_name);
+                }
+              }
+            }
+          }
+          const char *nl = strchr(ln, '\n');
+          ln = nl ? nl + 1 : NULL;
+        }
+      }
+      free(ir_buf);
+
+      size_t max_args = 40 + opt.wasm_export_count + auto_exp_cnt;
+      const char **args = calloc(max_args, sizeof(const char *));
+      char **owned = calloc(opt.wasm_export_count + auto_exp_cnt + 1, sizeof(char *));
+      size_t an = 0, on = 0;
+      args[an++] = clang;
+      args[an++] = "--target=wasm32-unknown-unknown";
+      args[an++] = opt_flag;
+      args[an++] = (opt.wasm_simd == 0) ? "-mno-simd128" : "-msimd128";
+      args[an++] = "-mbulk-memory";
+      args[an++] = "-mnontrapping-fptoint";
+      args[an++] = "-msign-ext";
+      args[an++] = "-mmutable-globals";
+      args[an++] = "--no-wasm-opt";
+      args[an++] = "-nostdlib";
+      args[an++] = lto_flag;
+      args[an++] = "-Wl,--no-entry";
+      args[an++] = "-Wl,--gc-sections";
+      args[an++] = "-Wl,--merge-data-segments";
+      args[an++] = "-Wl,--stack-first";
+      args[an++] = stack_arg;
+      args[an++] = "-Wl,--export-memory";
+      if (!opt.debug_symbols)
+        args[an++] = "-Wl,--strip-all";
+      if (!opt.wasm_freestanding) {
+        args[an++] = "-Wl,--export-table";
+        args[an++] = "-Wl,--allow-undefined";
+        args[an++] = "-Wl,--export-if-defined=_ny_top_entry";
+        args[an++] = "-Wl,--export-if-defined=__heap_base";
+        args[an++] = "-Wl,--export-if-defined=main";
+        args[an++] = "-Wl,--export-if-defined=ny_web_init";
+        args[an++] = "-Wl,--export-if-defined=ny_web_main";
+        args[an++] = "-Wl,--export-if-defined=ny_web_frame";
+        args[an++] = "-Wl,--export-if-defined=ny_web_render";
+      } else if (fn_values_rewritten > 0) {
+        args[an++] = "-Wl,--export-table";
+      }
+      for (size_t k = 0; k < opt.wasm_export_count; k++) {
+        size_t l = strlen(opt.wasm_exports[k]) + 16;
+        char *buf = malloc(l);
+        snprintf(buf, l, "-Wl,--export=%s", opt.wasm_exports[k]);
+        owned[on++] = buf;
+        args[an++] = buf;
+      }
+      for (size_t k = 0; k < auto_exp_cnt; k++) {
+        size_t l = strlen(auto_exp[k]) + 28;
+        char *buf = malloc(l);
+        snprintf(buf, l, "-Wl,--export-if-defined=%s", auto_exp[k]);
+        owned[on++] = buf;
+        args[an++] = buf;
+      }
+      args[an++] = init_mem_arg;
+      args[an++] = "-Wl,--max-memory=1073741824";
+      args[an++] = "-x";
+      args[an++] = "ir";
+      args[an++] = "-o";
+      args[an++] = opt.emit_wasm_path;
+      args[an++] = "--";
+      args[an++] = ir;
+      args[an] = NULL;
+
       int rc = ny_exec_spawn(args);
+      for (size_t k = 0; k < on; k++)
+        free(owned[k]);
+      free(owned);
+      free(args);
+      if (auto_exp) {
+        for (size_t k = 0; k < auto_exp_cnt; k++)
+          free(auto_exp[k]);
+        free(auto_exp);
+      }
       free(clang);
+      char *wasm_opt = (rc == 0 && !opt.wasm_no_opt && wopt_flag) ? ny_doctor_which("wasm-opt") : NULL;
+      if (wasm_opt) {
+        const char *simd_flag = (opt.wasm_simd == 0) ? "--disable-simd" : "--enable-simd";
+        const char *opt_args[] = {wasm_opt, opt.emit_wasm_path, wopt_flag,
+            simd_flag, "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
+            "--enable-sign-ext", "--enable-mutable-globals", "--enable-multivalue",
+            "--enable-reference-types",
+            "--one-caller-inline-max-function-size", "1500",
+            opt.debug_symbols ? "-g" : "--strip-debug",
+            "-o", opt.emit_wasm_path, NULL};
+        if (ny_exec_spawn(opt_args) != 0)
+          fprintf(stderr, "ny: --emit-wasm: wasm-opt failed; keeping the unoptimized module\n");
+        free(wasm_opt);
+      }
       if (rc != 0) {
         fprintf(stderr, "ny: --emit-wasm: clang failed (exit %d)\n", rc);
         exit_code = 1;

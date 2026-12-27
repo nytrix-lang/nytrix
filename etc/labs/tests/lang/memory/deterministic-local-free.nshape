@@ -74,6 +74,17 @@ while pi < 200000 {
 assert(pt_acc == 200000 * 42, "passthrough lookup exact")
 assert(__heap_collect(20) - b_pt < 65536, "passthrough default dict freed on hit")
 
+;; A returned append result may be a new handle for the same allocation.
+@noinline
+fn grow(list values,int count) list {
+   mut list result=values
+   for i in range(count) { result=result.append(i) }
+   result
+}
+mut list grown=grow([],512)
+grown=grown.append(512)
+assert(grown.len==513 && grown[511]==511 && grown[512]==512,"passthrough growth preserves returned list")
+
 ;; 4. Owned-child container drop + negative escape test
 fn child_loop(int n) int {
    mut acc = 0
@@ -101,6 +112,22 @@ fn escape_child(int i) list {
 }
 def esc = escape_child(10)
 assert(esc[0] == 10 && esc[1] == 17, "escaped child survives intact")
+
+;; A helper may borrow a list but retain individual elements.
+@noinline
+fn publish(dict output,list entries) {
+   for item in entries { output["nodes"]=output["nodes"].append(item) }
+}
+@noinline
+fn build_nodes(dict output,int n) {
+   def entries=[{"value":n},{"value":n+1}]
+   publish(output,entries)
+}
+def retained={"nodes":[]}
+for j in range(64) { build_nodes(retained,j) }
+for j in range(64) {
+   assert(retained["nodes"][2*j]["value"]==j && retained["nodes"][2*j+1]["value"]==j+1,"borrowed elements stay live")
+}
 
 ;; 5. Non-escaping bytes buffer freed deterministically
 fn bytes_loop(int n) int {

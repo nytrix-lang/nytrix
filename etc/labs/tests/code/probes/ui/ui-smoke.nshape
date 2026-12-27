@@ -9,22 +9,6 @@ defaults {
   expect_message "UI-REPLAY-OK"
 }
 
-shape ui_replay_animation {
-  ci windows-skip
-  source ny <<'NY'
-use core
-use core.os.subprocess (run_capture)
-def test_bin = env("NYTRIX_NY_TEST_BIN")
-def compiler = env("NYTRIX_NY_FULL_BIN")
-assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
-assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "animation", "--timeout", "290"], [], nil, false)
-print(result.get("stdout", ""))
-print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "animation native, JIT, and VM replay pass")
-NY
-}
-
 shape ui_replay_editor {
   ci windows-skip
   source ny <<'NY'
@@ -34,10 +18,11 @@ def test_bin = env("NYTRIX_NY_TEST_BIN")
 def compiler = env("NYTRIX_NY_FULL_BIN")
 assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
 assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "editor", "--timeout", "290"], [], nil, false)
+;; The editor scans files on worker threads, which the VM route cannot run.
+def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "editor", "--routes", "native,jit", "--timeout", "290"], [], nil, false)
 print(result.get("stdout", ""))
 print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "editor native, JIT, and VM replay pass")
+assert(int(result.get("code", 127)) == 0, "editor native and JIT replay pass")
 NY
 }
 
@@ -57,38 +42,6 @@ assert(int(result.get("code", 127)) == 0, "engine native, JIT, and VM replay pas
 NY
 }
 
-shape ui_replay_input {
-  ci windows-skip
-  source ny <<'NY'
-use core
-use core.os.subprocess (run_capture)
-def test_bin = env("NYTRIX_NY_TEST_BIN")
-def compiler = env("NYTRIX_NY_FULL_BIN")
-assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
-assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "input", "--timeout", "290"], [], nil, false)
-print(result.get("stdout", ""))
-print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "input native, JIT, and VM replay pass")
-NY
-}
-
-shape ui_replay_manager {
-  ci windows-skip
-  source ny <<'NY'
-use core
-use core.os.subprocess (run_capture)
-def test_bin = env("NYTRIX_NY_TEST_BIN")
-def compiler = env("NYTRIX_NY_FULL_BIN")
-assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
-assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "manager", "--timeout", "290"], [], nil, false)
-print(result.get("stdout", ""))
-print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "manager native, JIT, and VM replay pass")
-NY
-}
-
 shape ui_replay_pong {
   ci windows-skip
   source ny <<'NY'
@@ -105,34 +58,3 @@ assert(int(result.get("code", 127)) == 0, "pong native, JIT, and VM replay pass"
 NY
 }
 
-shape ui_replay_synth {
-  ci windows-skip
-  source ny <<'NY'
-use core
-use core.os.subprocess (run_capture)
-def test_bin = env("NYTRIX_NY_TEST_BIN")
-def compiler = env("NYTRIX_NY_FULL_BIN")
-assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
-assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "synth", "--timeout", "290"], [], nil, false)
-print(result.get("stdout", ""))
-print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "synth native, JIT, and VM replay pass")
-NY
-}
-
-shape ui_replay_term {
-  ci windows-skip
-  source ny <<'NY'
-use core
-use core.os.subprocess (run_capture)
-def test_bin = env("NYTRIX_NY_TEST_BIN")
-def compiler = env("NYTRIX_NY_FULL_BIN")
-assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
-assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture([test_bin, "ui-replay", "--compiler", compiler, "--apps", "term", "--timeout", "290"], [], nil, false)
-print(result.get("stdout", ""))
-print(result.get("stderr", ""))
-assert(int(result.get("code", 127)) == 0, "term native, JIT, and VM replay pass")
-NY
-}

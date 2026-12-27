@@ -1,0 +1,33 @@
+shape extern_leaf_private_fn {
+  family "runtime/compiler"
+  generator "embedded"
+  features ["ny", "codegen"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "EXTERN_LEAF_PRIVATE_FN_OK"
+  source ny <<'NY'
+;; An extern in one module must not capture an unqualified call to a
+;; same-named private function in another module. The editor's files panel
+;; called its own `_poll(s)` and got the libc `poll` a DAW module declared,
+;; which wrote poll results into the dict argument.
+use core
+module xa(
+   via_c,
+){
+   extern "" {
+      fn _pick(i64 x) i64 as "labs"
+   }
+   fn via_c(int x) int { int(_pick(x)) }
+}
+module xb(
+   via_ny,
+){
+   fn _pick(int x) int { x*100 }
+   fn via_ny(int x) int { _pick(x) }
+}
+assert(xa.via_c(-5) == 5, "extern binds to its C symbol")
+assert(xb.via_ny(-5) == -500, "a module's own function wins over another module's extern")
+print("EXTERN_LEAF_PRIVATE_FN_OK")
+NY
+}

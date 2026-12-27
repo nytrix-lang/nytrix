@@ -1,0 +1,157 @@
+shape museum_pickup_transaction {
+  family "runtime-ui"
+  generator "regression"
+  features [physics gameplay inventory]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "PICKUP-TRANSACTION-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+use core.math.physics.controller as controller
+use core.os (temp_dir,pid,ticks,file_remove)
+use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.engine.world.hud as hud
+use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.engine.world.savegame as savegame
+use core.os.render.viewer.shared.sessionfile as sessionfile
+
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"test uses no player save")
+assert(setenv(cstr("NY_HELD"),cstr("-1"),1)==0,"start with empty hands")
+island.set_halls(false)
+
+def ptr tree=tri.create(2)
+assert(tri.add(tree,-10.0,0.0,-10.0,10.0,0.0,-10.0,10.0,0.0,10.0,1) &&
+   tri.add(tree,-10.0,0.0,-10.0,10.0,0.0,10.0,-10.0,0.0,10.0,1) &&
+   tri.build(tree),"isolated floor collision tree")
+def ptr q=trace.query()
+
+fn fresh(int slot) dict {
+   def d=training.setup()
+   d["save_loaded"]=true
+   d["targets"]=[]
+   d["tools"][slot]["owned"]=false
+   d["tools"][slot]["pos"]=[0.35,0.28,0.0]
+   d["tools"][slot]["body"]=0
+   {"drill":d,"action":"use"}
+}
+
+fn move(dict state,dict b,dict sim,ptr q,ptr tree) {
+   training.update(state,b,[0.0,1.52,0.0],q,tree,sim,0.1)
+}
+
+;; The use press starts the crouch/reach, and ownership remains unchanged
+;; all the way to contact. Pending ownership may render in the hands but
+;; cannot be selected as inventory until the rise ends.
+def dict state=fresh(1)
+def dict b=controller.spawn(0.0,0.28,0.0,0.0)
+b["ground"]=true b["first_person"]=true
+def d=state["drill"],tool=d["tools"][1]
+d["credits"]=13
+def str saved=savegame._text(d)
+move(state,b,{},q,tree)
+assert(d.contains("grab") && int(d["held"])<0 && !tool["owned"],"use starts reaching without owning")
+assert(hud._display_slot(d)== -1,"HUD starts with Hands before the reach")
+for step in range(3) { move(state,b,{},q,tree) }
+assert(d.contains("grab") && !tool["owned"],"reach is still in progress at 0.4 seconds")
+move(state,b,{},q,tree)
+assert(!d.contains("grab") && d.contains("pickup_pending") && d.contains("lift") &&
+   int(d["held"])==1 && !tool["owned"] && int(tool["body"])==0,
+   "hand contact transfers the floor mesh to a pending hand, not inventory")
+assert(hud._display_slot(d)== -1,"HUD holds Hands while the held index only drives the hand mesh")
+assert(savegame._text(d)==saved,"transient pickup state never changes the persistent save")
+
+;; Traversal pauses a hand lift; returning to standing finishes it normally.
+b["roll"]=0.5
+move(state,b,{},q,tree)
+assert(d.contains("pickup_pending") && !tool["owned"] &&
+   abs(float(d["lift_t"]))<1e-8,"roll pauses the pending lift")
+b["roll"]=0.0
+
+def int rounds=int(tool["rounds"])
+for step in range(3) {
+   state["action"]=step==0 ? "cycle" : step==1 ? "drop" : "select"
+   state["slot"]=0
+   state["trigger"]=true
+   move(state,b,{"fire":true,"key_x":true},q,tree)
+   assert(d.contains("pickup_pending") && int(d["held"])==1 && !tool["owned"] &&
+      int(tool["rounds"])==rounds && !d.get("queued_shot",false) &&
+      int(tool["body"])==0,"pending pickup ignores switch, drop and fire")
+}
+move(state,b,{},q,tree)
+assert(tool["owned"] && !d.contains("pickup_pending") && !d.contains("lift") &&
+   int(d["held"])==1 && int(tool["body"])==0 && abs(float(d["lift_t"])-1.0)<1e-8,
+   "inventory commits once as the lift animation finishes")
+assert(hud._display_slot(d)==1,"HUD names the actual weapon only after ownership commits")
+assert(savegame._text(d)==saved,"weapon ownership stays session-local as before")
+;; A persisted player progress record must reload credits without carrying
+;; the transient pickup animation or a held slot into the next session.
+def str save_at=temp_dir()+"/ny-pickup-"+to_str(pid())+"-"+to_str(ticks())+".txt"
+assert(sessionfile.write_text(save_at,saved),"scratch progress save")
+assert(setenv(cstr("NY_SAVE"),cstr("1"),1)==0 &&
+   setenv(cstr("NY_SAVE_FILE"),cstr(save_at),1)==0,"read only our scratch save")
+def dict loaded=fresh(1)["drill"]
+assert(savegame.load(loaded) && int(loaded["credits"])==13 &&
+   !loaded["tools"][1]["owned"] && !loaded.contains("pickup_pending") &&
+   !loaded.contains("lift") && int(loaded["held"])<0,
+   "reload preserves progress without restoring a half-complete pickup")
+_=file_remove(save_at)
+assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"restore disabled saving")
+state["action"]="equip"
+move(state,b,{},q,tree)
+assert(tool["owned"] && !d.contains("grab") && !d.contains("pickup_pending"),
+   "collected weapon cannot start another reach")
+loose.destroy(d["loose"])
+
+;; An interrupted reach before hand contact leaves the weapon on the floor.
+def dict canceled=fresh(1)
+def dict cb=controller.spawn(0.0,0.28,0.0,0.0)
+cb["ground"]=true
+move(canceled,cb,{},q,tree)
+assert(canceled["drill"].contains("grab"),"second reach starts")
+cb["roll"]=0.5
+move(canceled,cb,{},q,tree)
+assert(!canceled["drill"].contains("grab") && !canceled["drill"].contains("pickup_pending") &&
+   !canceled["drill"]["tools"][1]["owned"] && int(canceled["drill"]["tools"][1].get("body",0))==0,
+   "roll interrupts reach without collecting")
+loose.destroy(canceled["drill"]["loose"])
+
+;; The katana's independent rig must advance the same pending transaction.
+def dict blade=fresh(4)
+def dict bb=controller.spawn(0.0,0.28,0.0,0.0)
+bb["ground"]=true
+for step in range(5) { move(blade,bb,{},q,tree) }
+assert(blade["drill"].contains("pickup_pending") && !blade["drill"]["tools"][4]["owned"],
+   "katana hand contact is pending")
+assert(hud._display_slot(blade["drill"])== -1,"HUD hides an unowned katana slot while it lifts")
+for step in range(4) { move(blade,bb,{},q,tree) }
+assert(blade["drill"]["tools"][4]["owned"] && !blade["drill"].contains("pickup_pending"),
+   "katana also commits when the lift is complete")
+assert(hud._display_slot(blade["drill"])==4,"HUD reveals the katana slot at commit")
+loose.destroy(blade["drill"]["loose"])
+
+;; F is shared with crates. A full crate in reach consumes that press, even
+;; when a weapon lies close enough to be picked up.
+island.set_halls(true)
+def dict crate=fresh(1)
+def dict crate_body=controller.spawn(48.0,0.28,14.2,0.0)
+crate_body["ground"]=true
+crate["drill"]["tools"][1]["pos"]=[48.35,0.28,14.2]
+training.update(crate,crate_body,[48.0,1.52,14.2],q,tree,{},0.1)
+assert(int(crate["drill"].get("crates_opened",0))==1 &&
+   !crate["drill"].contains("grab") && !crate["drill"].contains("pickup_pending") &&
+   !crate["drill"]["tools"][1]["owned"],
+   "a nearby loot crate consumes Use before weapon pickup")
+loose.destroy(crate["drill"]["loose"])
+
+free(q)
+tri.destroy(tree)
+print("PICKUP-TRANSACTION-OK")
+NY
+}

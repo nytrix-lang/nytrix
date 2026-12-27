@@ -169,6 +169,7 @@ fn _regex_line(list out, any rx, str line, int li, bool whole_word) list {
       def end = regex.end(m, 0)
       if end > start && (!whole_word || _word_boundary(line, start, end)) {
          out = _add_result(out, li, start, end, regex.group(m, 0))
+         out[out.len-1]["match"]=m
       }
       i += 1
    }
@@ -245,75 +246,67 @@ fn summary(dict st) str {
 }
 
 fn _drop_last(str s) str {
-   s.len <= 0 ? "" : str.str_slice(s, 0, s.len - 1)
+   if s.len==0 { return "" }
+   mut int at=s.len-1
+   while at>0 && (load8(s,at)&192)==128 { at-=1 }
+   str.str_slice(s,0,at)
 }
 
-fn _flags(dict st) int { case_on(st) ? 0 : regex.IGNORECASE }
-
-fn _replace_span(str line, int start, int end, str repl) str {
-   str.str_slice(line, 0, start) + repl + str.str_slice(line, end, line.len)
+fn _replacement(dict st,dict hit) str {
+   def text=replacement(st)
+   if regex_on(st) && is_dict(hit.get("match")) { return regex.expand(text,hit["match"]) }
+   text
 }
 
-fn _replacement_for(dict st, dict r, str line) dict {
-   def repl = replacement(st)
-   if !regex_on(st) { return {"ok": true, "text": repl, "error": ""} }
-   def start = min(max(int(r.get("start", 0)), 0), line.len)
-   def end = min(max(int(r.get("end", start)), start), line.len)
-   def segment = str.str_slice(line, start, end)
-   try {
-      return {"ok": true, "text": regex.sub(query(st), repl, segment, 1, _flags(st)), "error": ""}
-   } catch e {
-      return {"ok": false, "text": "", "error": to_str(e)}
-   }
+fn _failure(dict st,list lines,str message) dict {
+   st["error"]=message
+   {"ok":false,"st":st,"lines":lines,"count":0,"error":message,"line":0,"col":0}
 }
 
-fn _replace_result(dict st, list lines, dict r) dict {
-   def li = int(r.get("line", -1))
-   if li < 0 || li >= lines.len { return {"ok": false, "lines": lines, "error": "match out of range", "line": 0, "col": 0} }
-   def line = to_str(lines.get(li, ""))
-   def start = min(max(int(r.get("start", 0)), 0), line.len)
-   def end = min(max(int(r.get("end", start)), start), line.len)
-   def rr = _replacement_for(st, r, line)
-   if !bool(rr.get("ok", false)) { return {"ok": false, "lines": lines, "error": to_str(rr.get("error", "replace failed")), "line": li, "col": start} }
-   mut out = clone(lines)
-   def repl = to_str(rr.get("text", ""))
-   out[li] = _replace_span(line, start, end, repl)
-   {"ok": true, "lines": out, "error": "", "line": li, "col": start + repl.len}
-}
-
-;; Updates the current and returns the resulting state.
-fn replace_current(dict st, list lines) dict {
-   if count(st) <= 0 { return {"ok": true, "st": st, "lines": lines, "count": 0, "error": "", "line": 0, "col": 0} }
-   def r = current(st)
-   def rr = _replace_result(st, lines, r)
-   st["error"] = to_str(rr.get("error", ""))
-   {"ok": bool(rr.get("ok", false)), "st": st, "lines": rr.get("lines", lines), "count": bool(rr.get("ok", false)) ? 1 : 0, "error": to_str(rr.get("error", "")), "line": int(rr.get("line", 0)), "col": int(rr.get("col", 0))}
-}
-
-;; Updates the all and returns the resulting state.
-fn replace_all(dict st, list lines) dict {
-   def rs = results(st)
-   if rs.len <= 0 { return {"ok": true, "st": st, "lines": lines, "count": 0, "error": "", "line": 0, "col": 0} }
-   mut out = clone(lines)
-   mut count = 0
-   mut last_line = 0
-   mut last_col = 0
-   mut i = rs.len - 1
-   while i >= 0 {
-      def rr = _replace_result(st, out, rs.get(i, dict(0)))
-      if !bool(rr.get("ok", false)) {
-         st["error"] = to_str(rr.get("error", "replace failed"))
-         return {"ok": false, "st": st, "lines": out, "count": count, "error": to_str(rr.get("error", "replace failed")), "line": last_line, "col": last_col}
+;; The search engine emits non-overlapping spans in document order. Validate
+;; every span before editing, so a stale search never commits a partial change.
+fn _replace(dict st,list lines,list hits) dict {
+   if hits.len==0 { return {"ok":true,"st":st,"lines":lines,"count":0,"error":"","line":0,"col":0} }
+   mut int row= -1,offset=0
+   for hit in hits {
+      def int li=int(hit["line"]),start=int(hit["start"]),end=int(hit["end"])
+      if li<0 || li>=lines.len || li<row || (li==row && start<offset) || start<0 || end<=start ||
+      end>lines[li].len || str.str_slice(lines[li],start,end)!=hit["text"] {
+         return _failure(st,lines,"Search results changed")
       }
-      out = rr.get("lines", out)
-      last_line = int(rr.get("line", last_line))
-      last_col = int(rr.get("col", last_col))
-      count += 1
-      i -= 1
+      row=li offset=end
    }
-   st["error"] = ""
-   {"ok": true, "st": st, "lines": out, "count": count, "error": "", "line": last_line, "col": last_col}
+   def list out=clone(lines)
+   mut int i=0,col=0
+   while i<hits.len {
+      def int li=int(hits[i]["line"])
+      def str line=lines[li]
+      mut ptr buffer=str.Builder(line.len+16)
+      mut int pos=0
+      while i<hits.len && int(hits[i]["line"])==li {
+         def hit=hits[i]
+         def int start=int(hit["start"])
+         def str repl=_replacement(st,hit)
+         if i==0 { col=start+repl.len }
+         buffer=str.builder_append(buffer,str.str_slice(line,pos,start))
+         buffer=str.builder_append(buffer,repl)
+         pos=int(hit["end"])
+         i+=1
+      }
+      buffer=str.builder_append(buffer,str.str_slice(line,pos,line.len))
+      out[li]=str.builder_to_str(buffer)
+      str.builder_free(buffer)
+   }
+   st["error"]=""
+   {"ok":true,"st":st,"lines":out,"count":hits.len,"error":"","line":int(hits[0]["line"]),"col":col}
 }
+
+fn replace_current(dict st,list lines) dict {
+   if count(st)==0 { return _replace(st,lines,[]) }
+   _replace(st,lines,[current(st)])
+}
+
+fn replace_all(dict st,list lines) dict { _replace(st,lines,results(st)) }
 
 ;; Handles the key operation and returns the resulting state.
 fn handle_key(dict st, any data) dict {

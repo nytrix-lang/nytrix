@@ -14,8 +14,10 @@
 #include <string.h>
 
 #if !defined(_WIN32) && defined(__x86_64__)
-/* Weak: the backend library also links into standalone test tools that
- * carry neither the runtime nor the pipeline; there hot reload stays off. */
+/*
+ * Weak: the backend library also links into standalone test tools that
+ * carry neither the runtime nor the pipeline; there hot reload stays off.
+ */
 extern void rt_hot_attach(const rt_hot_backend_t *backend)
     __attribute__((weak));
 extern const nyr_runtime_services_t *ny_pipeline_runtime_services_get(void)

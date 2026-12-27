@@ -1,0 +1,216 @@
+shape nav_grid_search {
+  family "nav"
+  generator "regression"
+  features [nav astar jps flowfield hpa]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_stdout "NAV-GRID-OK"
+  source ny <<'NY'
+use core
+use core.math (abs, sqrt)
+use core.math.nav.grid as G
+use core.math.nav.hpa as H
+
+mut int _seed = 12345
+fn rnd(int n) int {
+   _seed = (_seed*1103515245+12345) & 0x7fffffff
+   (_seed >> 8) % n
+}
+
+;; Bellman-Ford style relaxation from src: the reference distances.
+fn brute(ptr g, int src) list {
+   def int w = G.grid_width(g), h = G.grid_height(g)
+   def int n = w*h
+   mut list d = list(n)
+   mut int i = 0
+   while i < n { d = d.append(1e30) i += 1 }
+   d[src] = 0.0
+   mut bool changed = true
+   while changed {
+      changed = false
+      mut int c = 0
+      while c < n {
+         def f64 dc = d[c]
+         if dc < 1e29 {
+            def int cx = c-(c/w)*w, cy = c/w
+            mut int dy = -1
+            while dy <= 1 {
+               mut int dx = -1
+               while dx <= 1 {
+                  if (dx != 0 || dy != 0) && G.can_step(g, cx, cy, dx, dy) {
+                     def int nb = (cy+dy)*w+cx+dx
+                     def f64 len = dx != 0 && dy != 0 ? G.SQRT2 : 1.0
+                     def f64 nd = dc+len*float(G.grid_get(g, cx, cy)+G.grid_get(g, cx+dx, cy+dy))*0.5
+                     def f64 old = d[nb]
+                     if nd < old-1e-12 { d[nb] = nd changed = true }
+                  }
+                  dx += 1
+               }
+               dy += 1
+            }
+         }
+         c += 1
+      }
+   }
+   d
+}
+
+fn random_grid(int w, int h, int density, bool weighted) ptr {
+   def ptr g = G.grid_new(w, h)
+   mut int y = 0
+   while y < h {
+      mut int x = 0
+      while x < w {
+         if rnd(100) < density { G.grid_set(g, x, y, 0) }
+         elif weighted { G.grid_set(g, x, y, 1+rnd(4)) }
+         x += 1
+      }
+      y += 1
+   }
+   g
+}
+
+mut int checks = 0
+mut int unreach = 0
+mut int trial = 0
+while trial < 40 {
+   def int mode = trial % 4
+   def bool weighted = trial % 3 != 0
+   def int w = 12+rnd(14), h = 10+rnd(14)
+   def ptr g = random_grid(w, h, 15+rnd(25), weighted)
+   G.grid_set_diagonal(g, mode)
+   def int src = rnd(w*h)
+   def list ref = brute(g, src)
+   def ptr ff = G.flow_new(g)
+   G.flow_build(ff, [src])
+   mut int k = 0
+   while k < 12 {
+      def int dst = rnd(w*h)
+      def f64 want = ref[dst]
+      def bool ok_src = G.grid_get(g, src-(src/w)*w, src/w) != 0
+      def list p = G.astar(g, src-(src/w)*w, src/w, dst-(dst/w)*w, dst/w)
+      def f64 fc = G.flow_cost(ff, dst-(dst/w)*w, dst/w)
+      if !ok_src || want > 1e29 {
+         assert(p.len == 0, "unreachable gives empty path")
+         assert(fc < 0.0 || !ok_src, "flow unreachable")
+         unreach += 1
+      } else {
+         assert(p.len > 0, "reachable gives a path")
+         assert(G.path_valid(g, p), "path legal")
+         assert(abs(G.last_cost(g)-want) < 1e-6, "astar optimal")
+         assert(abs(G.path_cost(g, p)-want) < 1e-6, "path cost matches")
+         assert(abs(fc-want) < 1e-6, "flow optimal")
+         ;; Following flow_next reaches the goal with the same cost.
+         def list sm = G.smooth(g, p)
+         assert(sm[0] == p[0] && sm[sm.len-1] == p[p.len-1], "smooth endpoints")
+         mut int si = 1
+         while si < sm.len {
+            def int a = sm[si-1], b = sm[si]
+            def int ddx = b-(b/w)*w-(a-(a/w)*w), ddy = b/w-a/w
+            def bool step = ddx >= -1 && ddx <= 1 && ddy >= -1 && ddy <= 1 && G.can_step(g, a-(a/w)*w, a/w, ddx, ddy)
+            assert(step || G.line_of_sight(g, a-(a/w)*w, a/w, b-(b/w)*w, b/w), "smooth segments visible")
+            si += 1
+         }
+         if !weighted && mode == G.DIAG_SAFE {
+            def list q = G.jps(g, src-(src/w)*w, src/w, dst-(dst/w)*w, dst/w)
+            assert(G.path_valid(g, q), "jps path legal")
+            assert(abs(G.last_cost(g)-want) < 1e-6, "jps optimal")
+         }
+         checks += 1
+      }
+      k += 1
+   }
+   G.flow_free(ff)
+   G.grid_free(g)
+   trial += 1
+}
+assert(checks > 150 && unreach > 50, "both outcomes covered")
+
+;; Jump Point Search against A* on uniform grids (many corridors and open space).
+mut int jchecks = 0
+trial = 0
+while trial < 30 {
+   def int w = 20+rnd(30), h = 20+rnd(30)
+   def ptr g = random_grid(w, h, 5+rnd(30), false)
+   mut int k = 0
+   while k < 10 {
+      def int sx = rnd(w), sy = rnd(h), gx = rnd(w), gy = rnd(h)
+      def list p = G.astar(g, sx, sy, gx, gy)
+      def f64 ca = G.last_cost(g)
+      def list q = G.jps(g, sx, sy, gx, gy)
+      assert((p.len == 0) == (q.len == 0), "jps reachability")
+      if q.len > 0 {
+         assert(G.path_valid(g, q) && abs(G.last_cost(g)-ca) < 1e-6 && abs(G.path_cost(g, q)-ca) < 1e-6, "jps optimal and legal")
+         def int q0 = q[0], q1 = q[q.len-1]
+         assert(q0 == sy*w+sx && q1 == gy*w+gx, "jps endpoints")
+         jchecks += 1
+      }
+      k += 1
+   }
+   G.grid_free(g)
+   trial += 1
+}
+assert(jchecks > 100, "jps coverage")
+
+;; Flow field: following next steps from any reachable cell costs exactly the field value.
+def ptr fg = random_grid(40, 30, 25, true)
+def ptr ff = G.flow_new(fg)
+G.flow_build(ff, [G.grid_index(fg, 3, 3), G.grid_index(fg, 36, 26)])
+mut int fy = 0
+while fy < 30 {
+   mut int fx = 0
+   while fx < 40 {
+      def f64 want = G.flow_cost(ff, fx, fy)
+      if want > 0.0 {
+         mut list walk = [fy*40+fx]
+         mut int at = fy*40+fx
+         mut int guard = 0
+         while G.flow_dir(ff, at % 40, at / 40) != 8 && guard < 2000 {
+            at = G.flow_next(ff, at % 40, at / 40)
+            walk = walk.append(at)
+            guard += 1
+         }
+         assert(abs(G.path_cost(fg, walk)-want) < 1e-6 && G.path_valid(fg, walk), "flow descent")
+      }
+      fx += 1
+   }
+   fy += 1
+}
+G.flow_free(ff)
+G.grid_free(fg)
+
+;; HPA*: same reachability as A*, legal paths, close to optimal; a rebuild sees new walls.
+mut f64 sa = 0.0, sh = 0.0
+trial = 0
+while trial < 4 {
+   def ptr g = random_grid(96, 80, 8+rnd(20), trial % 2 == 0)
+   def list hp = H.hpa_new(g, 8+8*(trial % 3))
+   mut int k = 0
+   while k < 25 {
+      def int sx = rnd(96), sy = rnd(80), gx = rnd(96), gy = rnd(80)
+      def list p = G.astar(g, sx, sy, gx, gy)
+      def f64 ca = G.last_cost(g)
+      def list r = H.hpa_path(hp, sx, sy, gx, gy)
+      assert((p.len == 0) == (r.len == 0), "hpa reachability")
+      if r.len > 0 {
+         def int r0 = r[0], r1 = r[r.len-1]
+         assert(G.path_valid(g, r) && r0 == sy*96+sx && r1 == gy*96+gx, "hpa legal")
+         def f64 hc = G.path_cost(g, r)
+         assert(abs(hc-H.hpa_last_cost(hp)) < 1e-6 && hc >= ca-1e-6, "hpa cost")
+         sa += ca
+         sh += hc
+      }
+      k += 1
+   }
+   G.grid_fill(g, 48, 0, 49, 80, 0)
+   H.hpa_rebuild(hp)
+   assert(H.hpa_path(hp, 2, 40, 90, 40).len == 0, "hpa sees the new wall")
+   G.grid_free(g)
+   trial += 1
+}
+assert(sh <= sa*1.1, "hpa within 10% overall")
+print("NAV-GRID-OK")
+NY
+}

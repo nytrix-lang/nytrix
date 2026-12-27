@@ -6,6 +6,7 @@
 #include "code/backend/passes/loops/polyhedral/domain.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -328,8 +329,14 @@ static bool plan_recompute(emitter_t *e,const nyr_poly_region_t *a,
    * outside that loop, then carry the next value in one SSA PHI. A tile,
    * skew, or unrelated third reference falls back to recomputation.
    */
-  const char *sliding=getenv("NYTRIX_POLY_SLIDING");
-  if ((!sliding||strcmp(sliding,"0"))&&!e->schedule.tile&&!e->schedule.wavefront) {
+  static _Atomic int sliding_cached = -1;
+  int sliding_on = atomic_load_explicit(&sliding_cached, memory_order_relaxed);
+  if (sliding_on < 0) {
+    const char *sliding = getenv("NYTRIX_POLY_SLIDING");
+    sliding_on = (!sliding || strcmp(sliding, "0")) ? 1 : 0;
+    atomic_store_explicit(&sliding_cached, sliding_on, memory_order_relaxed);
+  }
+  if (sliding_on && !e->schedule.tile && !e->schedule.wavefront) {
     unsigned inner=nyr_poly_axis(e->schedule,2,1),outer=inner^1u;
     size_t lo=SIZE_MAX,hi=SIZE_MAX;
     for (size_t k=0;k<b->access_count;++k) if (b->access[k].offset.base==e->inline_root) {
@@ -1283,10 +1290,16 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
    * release the candidate's string pool.
    */
   emitter_t e={.src=f,.r=r,.second=recompute?NULL:second,.third=third,.schedule=s,.ok=true,.block_count=block_count,.vector=vector,.horizontal=horizontal,.inline_root=-1,.inline_root2=-1};
-  const char *inline_stage=getenv("NYTRIX_POLY_INLINE_STAGE");
+  static _Atomic int inline_stage_cached = -1;
+  int inline_stage_on = atomic_load_explicit(&inline_stage_cached, memory_order_relaxed);
+  if (inline_stage_on < 0) {
+    const char *inline_stage = getenv("NYTRIX_POLY_INLINE_STAGE");
+    inline_stage_on = (!inline_stage || strcmp(inline_stage, "0")) ? 1 : 0;
+    atomic_store_explicit(&inline_stage_cached, inline_stage_on, memory_order_relaxed);
+  }
   if (recompute) {
     if (!plan_recompute(&e,first,second)) return false;
-  } else if (second&&(!inline_stage||strcmp(inline_stage,"0")))
+  } else if (second && inline_stage_on)
     e.inline_root=inline_plan(f,first,second,e.inline_values,&e.inline_count);
   /*
    * Reject an unsupported recurrence before cloning the whole function.
@@ -1360,9 +1373,15 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
    * vectorizable point loop. Start with one strip axis and bounded body
    * size. The flag is opt-in until the downstream cost model is calibrated.
    */
-  const char *isolate=getenv("NYTRIX_POLY_EXPERIMENTAL_ISOLATE");
+  static _Atomic int isolate_cached = -1;
+  int isolate_on = atomic_load_explicit(&isolate_cached, memory_order_relaxed);
+  if (isolate_on < 0) {
+    const char *isolate = getenv("NYTRIX_POLY_EXPERIMENTAL_ISOLATE");
+    isolate_on = (isolate && !strcmp(isolate, "1")) ? 1 : 0;
+    atomic_store_explicit(&isolate_cached, isolate_on, memory_order_relaxed);
+  }
   unsigned axis=nyr_poly_axis(s,dims,0);
-  if (isolate&&!strcmp(isolate,"1")&&!second&&!third&&!block_count&&!r->external&&
+  if (isolate_on&&!second&&!third&&!block_count&&!r->external&&
       dims==2&&!r->triangle&&s.tile>1&&s.inner_tile==1&&
       r->extent[axis]>s.tile&&r->body_end-r->body_begin<=32&&
       (r->symbolic[axis]||r->extent[axis]%s.tile)&&f->next_value<INT_MAX-1024) {
@@ -1541,9 +1560,16 @@ static unsigned profitable_horizontal(const nyr_func_t *f,const nyr_poly_region_
  * override. The recurrence planner still checks every lane.
  */
 static unsigned requested_block_width(void) {
-  const char *value=getenv("NYTRIX_POLY_EXPERIMENTAL_REGISTER_BLOCK");
-  if (!value||value[0]<'1'||value[0]>'8'||value[1]) return 1;
-  return (unsigned)(value[0]-'0');
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    const char *value = getenv("NYTRIX_POLY_EXPERIMENTAL_REGISTER_BLOCK");
+    v = (!value || value[0] < '1' || value[0] > '8' || value[1])
+            ? 1
+            : (int)(value[0] - '0');
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return (unsigned)v;
 }
 
 bool nyr_poly_apply(nyr_func_t *f,const nyr_poly_region_t *r,bool allow_3d,
@@ -1559,18 +1585,34 @@ bool nyr_poly_apply(nyr_func_t *f,const nyr_poly_region_t *r,bool allow_3d,
      * the stronger local recurrence and disjoint-lane conditions.
      */
     nyr_poly_schedule_t identity={0};
-    const char *simd=getenv("NYTRIX_POLY_EXPERIMENTAL_SIMD");
-    const char *horizontal=getenv("NYTRIX_POLY_HORIZONTAL");
-    unsigned groups=0;
-    if (horizontal) {
-      if (!strcmp(horizontal,"1")||!strcmp(horizontal,"2"))
-        groups=(unsigned)(horizontal[0]-'0');
-    } else if (!forced&&auto_horizontal) groups=profitable_horizontal(f,r);
+    static _Atomic int simd_cached = -1;
+    int simd_on = atomic_load_explicit(&simd_cached, memory_order_relaxed);
+    if (simd_on < 0) {
+      const char *simd = getenv("NYTRIX_POLY_EXPERIMENTAL_SIMD");
+      simd_on = (simd && !strcmp(simd, "1")) ? 1 : 0;
+      atomic_store_explicit(&simd_cached, simd_on, memory_order_relaxed);
+    }
+    static _Atomic int horiz_cached = -2;
+    int horiz_val = atomic_load_explicit(&horiz_cached, memory_order_relaxed);
+    if (horiz_val == -2) {
+      const char *horizontal = getenv("NYTRIX_POLY_HORIZONTAL");
+      if (!horizontal)
+        horiz_val = -1;
+      else if (!strcmp(horizontal, "1") || !strcmp(horizontal, "2"))
+        horiz_val = (int)(horizontal[0] - '0');
+      else
+        horiz_val = 0;
+      atomic_store_explicit(&horiz_cached, horiz_val, memory_order_relaxed);
+    }
+    unsigned groups = 0;
+    if (horiz_val >= 0) {
+      groups = (unsigned)horiz_val;
+    } else if (!forced && auto_horizontal) groups = profitable_horizontal(f, r);
     if (allow_simd&&auto_horizontal&&groups&&
         emit_region(f,r,NULL,NULL,identity,true,groups,NYR_POLY_VECTOR_REDUCTION,false,false)) {
       *selected=identity;return true;
     }
-    allow_simd=allow_simd&&simd&&!strcmp(simd,"1");
+    allow_simd=allow_simd&&simd_on;
     if (lanes&&(((lanes==4||lanes==8)&&allow_simd&&emit_region(f,r,NULL,NULL,identity,true,lanes,NYR_POLY_VECTOR_BLOCK,false,false))||
         emit_region(f,r,NULL,NULL,identity,true,lanes,NYR_POLY_SCALAR,false,false)||
         (lanes>1&&emit_region(f,r,NULL,NULL,identity,true,1,NYR_POLY_SCALAR,false,false)))) {

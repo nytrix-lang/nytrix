@@ -11,7 +11,7 @@ use core.str as str
 
 ;; Scene names the Museum game answers to (museum/game.ny). The CLI only
 ;; spells them; the registered game decides whether it can build them.
-def str museum_path = "museum:park"
+def str museum_path = "museum:lab"
 def int motion_scene = 0
 
 fn argv_list() list {
@@ -75,7 +75,7 @@ fn _set_headless(out, bool bench=false, bool sim=false) {
 }
 
 fn _parse_mode_option(out, str key) bool {
-   if key == "--museum-chamber" || key == "--museum-motion" || key == "--museum-servo" {
+   if key == "--museum-motion" || key == "--museum-servo" {
       if !out.contains("scene_index") { out["scene_index"] = motion_scene }
    } elif key == "--headless" {
       _set_headless(out)
@@ -241,14 +241,16 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          i += 1
          continue
       }
-      if token_l == "--museum-chamber" || token_l == "--museum-motion" || token_l == "--museum-servo" {
-         direct_scene = token_l=="--museum-chamber" ? "museum:chamber" : token_l=="--museum-motion" ? "museum:motion" : "museum:servo"
+      if token_l == "--museum-motion" || token_l == "--museum-servo" {
+         direct_scene = token_l=="--museum-motion" ? "museum:motion" : "museum:servo"
          actions = actions.append({"kind":"scene","value":direct_scene})
          i += 1
          continue
       }
-      if token_l == "--museum" || token_l == "--museum-park" {
-         direct_scene = museum_path
+      ;; --museum-chamber is deprecated: the Physics Chamber was removed and
+      ;; its fixtures (contact bay, calibrated stair) stand in the lab.
+      if token_l == "--museum" || token_l == "--museum-park" || token_l == "--museum-lab" || token_l == "--museum-terrain" || token_l == "--museum-chamber" {
+         direct_scene = token_l=="--museum-park" || token_l=="--museum-terrain" ? "museum:park" : museum_path
          actions = actions.append({"kind": "scene", "value": direct_scene})
          i += 1
          continue
@@ -353,15 +355,17 @@ fn print_help() any {
    print("")
    print(_ui_cli_color("1;33", "Scenes / commands"))
    _ui_help_line("load NAME", "load asset/model by catalog name")
+   _ui_help_line("load terrain:42:alpine", "seed from 0 to 4294967295, presets valley, alpine and mesa")
+   _ui_help_line("--ex \"terrain next\"", "advance the seed, use terrain help in the console for more controls")
+   _ui_help_line("--hot", "reload code, procedural generators and Vulkan shaders on save")
    _ui_help_line("--studio", "Vulkan shadows, horizon AO, indirect light, bloom and AgX")
    _ui_help_line("--spawn NODE", "Duplicate a mesh from the active glTF by node index")
    _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, react, nudge, walk, follow, left, kick, fly, record, replay, colliders, bvh, hide")
    _ui_help_line("--shading MODE", "Inspect lit, normals, mr, ao, gi or wireframe")
    _ui_help_line("F3", "toggle the compact all-in-one frame profiler HUD")
    _ui_help_line("F3 + Tab/arrows", "cycle optional HUD focus modes")
-   _ui_help_line("--museum", "generate the native Museum demo (default when no scene is selected)")
+   _ui_help_line("--museum", "open the lab (default when no scene is selected)")
    _ui_help_line("museum tests", "list in-memory diagnostics, e.g. load museum:probe/morph-targets-12")
-   _ui_help_line("--museum-chamber", "generate the isolated physics chamber")
    _ui_help_line("--museum-motion", "generate the native animated Motion Lab")
    _ui_help_line("--museum-servo", "generate the native animated Servo Lab")
    _ui_help_line("--empty", "start with an empty viewport instead of the Museum")
@@ -372,7 +376,9 @@ fn print_help() any {
    _ui_help_line("G / R / S", "grab / rotate / scale selected scene root; X/Y/Z constrain, Enter confirms, Esc cancels")
    _ui_help_line("W / E / T", "move / rotate / scale gizmo; Shift+Tab toggles snapping")
    _ui_help_line("Mouse", "LMB select/edit; hold RMB to fly; MMB pan; Alt+LMB/MMB orbit")
-   _ui_help_line("--museum-park", "alias for --museum")
+   _ui_help_line("--museum-lab", "open the lab and its test stations")
+   _ui_help_line("--museum-terrain", "open the island without lab fixtures")
+   _ui_help_line("--museum-park", "alias for --museum-terrain")
    _ui_help_line("--camera NAME", "select an embedded camera by name or number")
    _ui_help_line("--save-camera FILE", "append current view to a new glTF or GLB copy")
    _ui_help_line("--scene-index N", "load a zero-based glTF scene")

@@ -631,6 +631,7 @@ def views=[{"node_idx":0,"camera_idx":0,"camera":lens,"name":"Same","world_matri
 def doc={"gltf":{"nodes":[{"name":"Same","camera":0},{"name":"Same","camera":0}],"cameras":[lens]}}
 def scene={"gltf_data":doc,"parts":[],"fit_scale":1.0,"physics":{},"camera_instances":views}
 assert(ensure_matrices(),"engine matrix initialization")
+scenes.bind(scene)
 runtime._setup_camera()
 runtime._init_scene_cameras(scene)
 assert(shots.resolve_node(_shots,0)==0 && shots.resolve_node(_shots,1)==1 && shots.resolve_node(_shots,99)==-1,"node identity not duplicate names")
@@ -659,9 +660,9 @@ assert(runtime._rmb_drag_delta([10.0,10.0],[11.0,11.0],1.0).len==0,"right-click 
 def d=runtime._rmb_drag_delta([10.0,10.0],[16.0,10.0],1.0)
 assert(d.len==2 && float(d[0])==6.0,"initial drag sample retained")
 print("stage right tap")
-_rmb_context_origin=[120.0,100.0]
-_rmb_hold_ns=ticks()
-runtime._app_handle_mouse_button_released({"button":1,"x":120.0,"y":100.0})
+def tap={"button":1,"x":475.0,"y":330.0}
+assert(runtime._app_handle_mouse_button_pressed(tap,true,false) && _rmb_context_origin.len==2,"right press arms viewport context")
+runtime._app_handle_mouse_button_released(tap)
 assert(_viewport_context_request.len==2 && !_rmb_look_active,"right tap queues context menu without capture")
 runtime._app_handle_focus_out()
 assert(_viewport_context_request.len==0 && _rmb_context_origin.len==0,"focus loss clears queued menu")
@@ -1208,8 +1209,11 @@ for entry in [[5,"undo"],[6,"redo"],[7,"focus"],[8,"autofit"],[10,"shading lit"]
    [16,"snap"],[18,"select"],[19,"gizmo move"],[20,"gizmo rotate"],[21,"gizmo scale"],[45,"stats"]] {
    assert(commands.rows[entry[0]][2]==entry[1],"stable action ID "+to_str(entry[0]))
 }
-for opt in ["--museum","--museum-park"] {
-   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="museum:park","native museum")
+for opt in ["--museum","--museum-lab"] {
+   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="museum:lab","native lab")
+}
+for opt in ["--museum-park","--museum-terrain"] {
+   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="museum:park","explicit terrain")
 }
 def path="museum:motion"
 def index=0
@@ -1928,6 +1932,7 @@ shape engine_frame_profiler {
   expect_message "ENGINE-FRAME-PROFILER-OK"
   source ny <<'NY'
 use core
+use core.math (abs)
 use core.os (file_remove)
 use core.os.path as path
 use core.os.fs as fs
@@ -1989,21 +1994,29 @@ for s in [0.8,1.0,1.5,2.0] {
    def z=float(s)
    for logical in [180.0,320.0,600.0] {
       def view=[32.0,20.0,float(logical)*z,300.0*z]
-      def hud=meter.hud_rect(view,z)
       def panel=meter.panel_rect(view,z)
-      assert(inside(hud,view) && float(hud[2])<=440.0*z && float(hud[3])<=111.0*z,"bounded tiled dense HUD")
+      for m in range(7) {
+         assert(meter.set_mode(m),"select HUD page")
+         def f64 limit=m==5 ? 500.0 : 262.0
+         def f64 expected=logical-20.0<limit ? logical-20.0 : limit
+         for playing in [false,true] {
+            def hud=meter.hud_rect(view,z,playing)
+            assert(inside(hud,view) && abs(float(hud[2])-expected*z)<0.001 && abs(float(hud[3])-226.0*z)<0.001,"HUD page fits viewport with gutters")
+         }
+      }
+      assert(meter.set_mode(0),"restore overview")
       assert(inside(panel,view) && float(panel[2])<=326.0*z && float(panel[3])<=216.0*z,"bounded folded panel")
       assert(inside(meter.panel_rect(view,z,true),view),"expanded detail window scrolls within viewport")
    }
    assert(meter.hud_rect([0.0,0.0,90.0*z,100.0*z],z).len==0,"tiny viewport skips HUD")
 }
-assert(float(meter.hud_rect([0.0,0.0,120.0,150.0])[3])==111.0,"narrow HUD stacks the compact tiled card")
+assert(meter.hud_rect([0.0,0.0,120.0,150.0])==[10.0,10.0,100.0,130.0],"narrow HUD preserves gutters")
 
 ;; The actual F3 route remains a passive HUD, including legacy command aliases.
 APP_STATS=false
 assert(runtime._ui_handle_menu_hotkey(EVENT_KEY_PRESSED,{"key":key.KEY_F3,"action":1}),"F3 route")
 assert(APP_STATS && !meter.details_visible() && !workspace._gui_enabled_now(),"F3 enables passive overlay without opening GUI")
-assert(meter.mode()==0 && meter.mode_count()==6 && meter.mode_name()=="Overview","HUD starts on rich overview")
+assert(meter.mode()==0 && meter.mode_count()==7 && meter.mode_name(6)=="System" && meter.mode_name()=="Overview","HUD starts on rich overview")
 assert(!runtime._ui_handle_menu_hotkey(EVENT_KEY_PRESSED,{"key":key.KEY_4,"action":1}) && meter.mode()==0,"extra number hotkey removed")
 assert(runtime._ui_handle_menu_hotkey(EVENT_KEY_PRESSED,{"key":key.KEY_TAB,"action":1}) && meter.mode()==1,"F3+Tab cycles HUD mode")
 assert(runtime._ui_handle_menu_hotkey(EVENT_KEY_PRESSED,{"key":key.KEY_LEFT,"action":1}) && meter.mode()==0,"F3+Left returns to overview")
@@ -2040,7 +2053,8 @@ assert(is_dict(fb),"software framebuffer")
 def ptr px=__ffi_untag_ptr(fb.get("data",0))
 def bg=load32(px,0)
 def x0,y0,w0,h0=int(hud[0]),int(hud[1]),int(hud[2]),int(hud[3])
-def fill=load32(px,(y0*640+x0)*4)
+;; Sample the interior, clear of the rounded corner and title.
+def fill=load32(px,((y0+5)*640+x0+10)*4)
 mut outside=0
 mut letters=0
 for y in range(360) {
@@ -2905,6 +2919,7 @@ for zoom in [0.85,1.0,1.25] {
 def landing=compact_state()
 landing["backend"]="vk"
 landing["appearance_panel"]=true
+def initial_shadows=lighting.shadows
 def opened_landing=draw(landing,"studio-landing",280.0,0.85,0,880.0,true)
 def landing_tree=nodes("studio-landing")
 for id in ["inspect_obj_t_x","inspect_obj_r_y","inspect_obj_s_z","inspect_material_select",
@@ -2924,6 +2939,7 @@ assert(!landing_tree.contains("studio-landing::inspect_material_normal_scale") &
 assert(opened_landing.get("action","")=="" && !opened_landing.get("transform_changed",false) &&
    !opened_landing.get("material_changed",false) && !opened_landing.get("lighting_changed",false),
    "showing primary settings does not edit anything")
+assert(lighting.shadows==initial_shadows,"opening the inspector preserves directional shadows")
 root_values(opened_landing)
 def metallic_rect=landing_tree["studio-landing::inspect_material_metallic"]["bounds"]
 def rough_rect=landing_tree["studio-landing::inspect_material_roughness"]["bounds"]
@@ -4677,6 +4693,7 @@ shape engine_mesh {
 use core
 use core.os (file_remove)
 use core.os.render.viewer.engine.editor.inspect.mesh as tool
+use core.os.render.viewer.engine.editor.inspect.passes as passes
 use core.os.render.viewer.geometry.matrix as mat
 use core.os.render.window.consts
 use core.os.render.viewer.engine.editor.navigation as nav
@@ -4687,6 +4704,8 @@ def src="etc/assets/models/tests/triangle.gltf"
 def dest="/tmp/ny-vertex-"+to_str(ticks())+".gltf"
 def data=ld.load_gltf_file(src)
 def test_scene={"gltf_data":{"gltf":{"nodes":[{"mesh":0},{"mesh":0},{"mesh":0,"skin":0}],"meshes":[{"name":"Sample"}],"scenes":[{"nodes":[0]},{"nodes":[1,2]}],"scene":0},"scene_index":1}}
+;; Both modules export catalog. Only the mesh result accepts string keys.
+assert(is_list(passes.catalog()),"pass catalog remains a list")
 assert(tool.catalog(test_scene)["ids"]==[1],"only active rigid nodes in mesh selector")
 assert(tool.catalog({"gltf_data":data})["ids"]==[0],"single mesh selector")
 def mesh=vertices.open_mesh(data,0)
@@ -5288,7 +5307,7 @@ fn rects_in(list packet,list bounds,int color,bool exact=false) int {
       def seg=action.get(1,[])
       def ptr base=seg.get(0,0)
       for i in range(int(seg.get(1,0))) {
-         def ptr p=base+i*24
+         def ptr p=base+i*batch.RECT_STRIDE
          if (load32(p,16)&0xffffffff)!=(color&0xffffffff) { continue }
          def f64 px=float(load32_f32(p,0)),py=float(load32_f32(p,4))
          def f64 pw=float(load32_f32(p,8)),ph=float(load32_f32(p,12))
@@ -8268,6 +8287,7 @@ assert(preview.is_live() && preview.wants_update(),"initial live preview request
 assert(!_startup_post_load_pending && !runtime._scene_load_async_active() && !runtime._scene_loading_input_guard_active(),"startup flags and input guard released")
 assert(!runtime._poll_scene_load_async() && APP_WIRE,"polling again cannot repeat post command")
 assert(runtime.render_thread_obj(),"next scene frame submits after finalization")
+assert(!profile.env_truthy_cached("NY_UI_PROOF_SKYBOX"),"automatic sky keeps interactive startup and input enabled")
 
 ;; Replacement preparation keeps the old visible scene interactive. A
 ;; malformed replacement must never discard that scene or rerun startup.
@@ -8652,9 +8672,13 @@ use core.os.render.viewer.scene as scene
 
 def ptr ix=malloc(3072)
 def ptr edges=zalloc(289*289)
+def ptr samples=terrain.build_field(42)
+def ptr patch=malloc(17*17*64)
+for row in range(17) { memcpy(patch+row*17*64,samples+row*65*64,17*64) }
+free(samples)
 mut previous=1537
 for step in [1,2,4] {
-   def int count=terrain.indices(ix,step)
+   def int count=terrain.indices(ix,step,patch)
    assert(count==terrain.index_count(step) && count<previous && count%3==0,"strictly reduced triangles")
    previous=count
    memset(edges,0,289*289)
@@ -8689,8 +8713,37 @@ for step in [1,2,4] {
    }
    assert(boundary==64,"entire identical patch border")
 }
-free(ix) free(edges)
+free(ix) free(edges) free(patch)
 assert(proc.seed_from_name("terrain:42")==42 && proc.seed_from_name("terrain:4294967295")==4294967295 && proc.seed_from_name("terrain:4294967296")==-1,"seed bounds")
+for invalid in ["terrain:", "terrain:-1","terrain::mesa","terrain:0:bad","terrain:3:alpine:extra","terrain:3:"] {
+   assert(proc.seed_from_name(invalid)== -1,"reject invalid preset or seed "+invalid)
+}
+assert(proc.command(["terrain","mesa"],{}).get("load","")=="terrain:42:mesa","menu default")
+assert(proc.command(["terrain","42","alpine"],{}).get("load","")=="terrain:42:alpine","choose seed and style")
+assert(!proc.command(["terrain","4294967296"],{}).contains("load"),"bad command cannot change scene")
+def active={"procedural_kind":"terrain","procedural_seed":4294967295,"terrain_style":"mesa"}
+assert(proc.command(["terrain","next"],active).get("load","")=="terrain:0:mesa","wrap seed with same preset")
+assert(proc.command(["terrain","prev"],{"procedural_kind":"terrain","procedural_seed":0}).get("load","")=="terrain:4294967295","previous wraps at zero")
+assert(proc.command(["terrain","copy"],active).get("copy","")=="load terrain:4294967295:mesa","reusable editor command")
+assert(!proc.command(["terrain","copy"],{}).contains("copy"),"no recipe for unrelated assets")
+assert(proc.command(["terrain","regenerate"],active).get("load","")=="terrain:4294967295:mesa","replay recipe")
+assert(proc.command(["terrain","valley"],active).get("load","")=="terrain:4294967295","switch style in place")
+assert(!proc.command(["terrain","off"],{}).get("unload",false),"never unload an unrelated scene")
+assert(terrain.height(42,19.0,12.0)!=terrain.height(1039,19.0,12.0),"seed no longer repeats every 997")
+for style in range(3) {
+   def ptr field=terrain.build_field(42,style)
+   assert(field,"field storage")
+   for z in range(65) {
+      for x in range(65) {
+         def ptr v=field+64*(z*65+x)
+         def f64 h=load32_f32(v,4)
+         def f64 nx=load32_f32(v,24),ny=load32_f32(v,28),nz=load32_f32(v,32)
+         assert(h>=0.0 && h<=7.0 && abs(h-terrain.height(42,float(x-32),float(z-32),style))<0.00001,"height bounds and query parity")
+         assert(ny>0.0 && abs(nx*nx+ny*ny+nz*nz-1.0)<0.00001,"upward unit normal")
+      }
+   }
+   free(field)
+}
 def group=proc.create_scene(42,false)
 assert(group.get("parts_count",0)==48,"16 tiles with three immutable tiers")
 def parts=group.get("parts")
@@ -8714,6 +8767,27 @@ for p in range(16) {
    visible+=selected
 }
 assert(visible==16 && proc.update(group,200.0,200.0,200.0) && group.get("terrain_triangles",0)==coarse,"far camera coarsens every patch")
+group["terrain_detail"]=proc.command(["terrain","detail","fine"],group)["detail"]
+assert(proc.update(group,200.0,200.0,200.0) && group["terrain_triangles"]==16*512,"force full detail at the same camera")
+group["terrain_detail"]="auto"
+assert(proc.update(group,200.0,200.0,200.0) && group["terrain_triangles"]==coarse,"restore automatic tiers")
+_ = proc.update(group,45.0,42.0,50.0)
+assert(group["terrain_triangles"]>coarse,"fitted overview retains river detail")
+;; Sweep through the hysteresis bands in both directions. The reference
+;; always reevaluates all patches, even for tiny camera displacements.
+def reference=proc.create_scene(42,false)
+for i in range(601) {
+   def f64 z=abs(float(i)-300.0)*0.6-24.0
+   def ref_eye=reference["terrain_eye"]
+   ref_eye[3]= -1.0
+   _=proc.update(reference,-24.0,3.5,z)
+   _=proc.update(group,-24.0,3.5,z)
+   assert(group["terrain_triangles"]==reference["terrain_triangles"],"motion cache matches full selection")
+   for k in range(48) {
+      assert(parts[k]["visible"]==reference["parts"][k]["visible"],"every moving tier matches")
+   }
+}
+assert(scene.destroy_scene(reference),"release reference")
 assert(scene.destroy_scene(group) && group.get("parts",[]).len==0,"ordinary scene cleanup owns all LOD variants")
 print("TERRAIN-OK near="+to_str(near)+" coarse="+to_str(coarse))
 NY

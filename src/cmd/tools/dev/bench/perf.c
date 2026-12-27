@@ -7,6 +7,7 @@
 #endif
 
 #include "perf.h"
+#include "cmd/tools/dev/bench/compare.h"
 #include "base/args.h"
 #include "base/json.h"
 #include "base/util.h"
@@ -14,9 +15,10 @@
 #include "base/repo.h"
 
 #ifdef _WIN32
+#include <string.h>
 int ny_perf_main(int argc, char **argv) {
-  (void)argc;
-  (void)argv;
+  if (argc > 1 && strcmp(argv[1], "bench-compare") == 0)
+    return ny_bench_compare_main(argc - 1, argv + 1);
   nyt_err("ny-perf", "perf tooling is not available on Windows");
   return 2;
 }
@@ -2139,7 +2141,7 @@ static int run_compare_mode(const char *repo, const char *bin,
 static void usage(void) {
   nyt_heading("Nytrix Performance");
   nyt_subheading("Usage");
-  printf("%susage:%s %sny perf%s %s[options] {gate,matrix,profile,compile,compare,bench,loops} "
+  printf("%susage:%s %sny perf%s %s[options] {gate,matrix,profile,compile,compare,bench-compare,bench,loops} "
          "[target] [-- args...]%s\n",
          nyt_clr(NYT_BOLD), nyt_clr(NYT_RESET), nyt_clr(NYT_CYAN),
          nyt_clr(NYT_RESET), nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -2155,6 +2157,8 @@ static void usage(void) {
   printf(
       "  %scompare%s  Ny benchmark matrix or arbitrary executable targets\n",
       nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
+  printf("  %sbench-compare%s  compare two saved JSON reports without running targets\n",
+         nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   printf("  %sbench%s  benchmark evidence collection with assembly\n\n",
          nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   printf("  %sloops%s  inspect loops and instruction mix in an executable\n",
@@ -2190,6 +2194,8 @@ static void usage(void) {
 
 int ny_perf_main(int argc, char **argv) {
 #ifndef _WIN32
+  if (argc > 1 && strcmp(argv[1], "bench-compare") == 0)
+    return ny_bench_compare_main(argc - 1, argv + 1);
   if (argc > 1 && strcmp(argv[1], "loops") == 0)
     return ny_perf_loops_main(argc - 1, argv + 1);
 #endif

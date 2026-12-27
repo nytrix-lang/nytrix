@@ -1,0 +1,61 @@
+shape weapon_clearance {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "WEAPON-CLEARANCE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,cos,sin)
+use core.math.physics.trace as cast
+use core.math.physics.bvh as tri
+use core.os.render.viewer.engine.world.training as range
+use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.engine.world.sandbox as lab
+use core.os.render.viewer.engine.world.attachments as mounts
+use core.os.render.viewer.engine.world.island as island
+
+def ptr floor=tri.create(2)
+tri.add(floor,-3.0,0.0,-3.0,3.0,0.0,3.0,3.0,0.0,-3.0)
+tri.add(floor,-3.0,0.0,-3.0,-3.0,0.0,3.0,3.0,0.0,3.0)
+tri.build(floor)
+def q=cast.query()
+def set=loose.create(floor)
+def d={"loose":set}
+def zero=[0.0,0.0,0.0],identity=[0.0,0.0,0.0,1.0]
+def p=[0.0,1.35,0.0],f=[0.0,0.0,-1.0]
+def id=loose.toss(set,"crate",[0.0,1.35,-0.65],[0.0,sin(0.25),0.0,cos(0.25)],[0.18,0.18,0.18],4.0,zero,zero)
+def hit=range._weapon_hit(d,q,floor,p,f,0.75,0.045)
+assert(abs(float(hit[0])-(0.65-0.225/cos(0.5)))<0.0001 && float(hit[1][2])>0.85,"moving oriented face and world normal")
+assert(float(lab.ray(set,p,f,0.75)[1])>float(hit[0])+0.04,"projectiles keep unexpanded bounds")
+loose.relocate(set,id,[0.0,1.35,0.36],zero,identity,zero)
+def gun={"hold":{"box":[-0.02,-0.15,-0.402,0.02,0.07,0.30]}}
+fn stock(dict d,dict gun,ptr q,ptr floor) list {
+   range._clearance({},q,floor,[0.0,1.35,0.10],[[0.0,1.35,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]],1,0.016,0.0,d,gun)
+}
+assert(float(stock(d,gun,q,floor)[0][2])< -0.15,"stock clears box behind grip")
+assert(mounts.fit(d,1,"Stock","Stockless") && abs(float(stock(d,gun,q,floor)[0][2]))<0.001,"removed stock does not push")
+loose.relocate(set,id,[1.5,1.35,0.36],zero,identity,zero)
+def moving=loose.toss(set,"moving mesh",[0.0,1.48,0.087],identity,[0.05,0.02,0.02],2.0,zero,zero)
+assert(mounts.fit(d,1,"Optic","5x scope"),"mount tube")
+assert(range._weapon_hit(d,q,floor,p,f,0.75,0.045)[1].len==0,"low bore misses overhang")
+assert(float(stock(d,gun,q,floor)[0][1])<1.335,"rear ocular clears moving overhang")
+assert(mounts.fit(d,1,"Optic","Iron sights") && abs(float(stock(d,gun,q,floor)[0][1])-1.35)<1e-6,"no phantom scope")
+loose.relocate(set,moving,[0.0,1.48,-0.02],zero,identity,zero)
+assert(mounts.fit(d,1,"Optic","Holo") && float(stock(d,gun,q,floor)[0][1])<1.34,"reflex body clears mesh")
+loose.relocate(set,moving,[1.5,1.48,-0.02],zero,identity,zero)
+assert(abs(float(stock(d,gun,q,floor)[0][1])-1.35)<1e-6,"moving proxy follows current pose")
+island.set_halls(true)
+def door={"door_open":[0.0,0.0,0.0]}
+def look=[1.0,0.0,0.0],a=[65.75,1.2,31.5]
+assert(abs(float(range._weapon_hit(door,q,floor,a,look,0.7,0.045)[0])-0.345)<0.001,"door thickness and barrel radius")
+door["door_open"][0]=1.0
+assert(range._weapon_hit(door,q,floor,a,look,0.7,0.045)[1].len==0,"moving panel clears the bore")
+loose.destroy(set)
+tri.destroy(floor)
+free(q)
+print("WEAPON-CLEARANCE-OK")
+NY
+}

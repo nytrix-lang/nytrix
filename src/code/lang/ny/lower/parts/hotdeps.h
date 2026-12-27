@@ -450,7 +450,7 @@ static bool nyr_hotrec_save(const nyr_hotrec_t *r, const char *path) {
   return true;
 }
 
-/* ---- per-build state ------------------------------------------------- */
+/* per-build state */
 
 /* Recorded by the build that is running in this process. */
 static nyr_hotrec_t *g_nyr_hot_build_rec;
@@ -726,7 +726,7 @@ static bool nyr_hot_find_twin_record(const char *rec_path, char *out,
 #endif
 }
 
-/* ---- partial build: selection ---------------------------------------- */
+/* partial build: selection */
 
 static bool g_nyr_hot_partial_active;
 static nyr_hotrec_t *g_nyr_hot_emit;    /* emitted function names */
@@ -1186,7 +1186,7 @@ done:
   return result;
 }
 
-/* ---- partial build: verification and emitted set --------------------- */
+/* partial build: verification and emitted set */
 
 /*
  * Keep only the emitted functions, after checking that the facts unchanged

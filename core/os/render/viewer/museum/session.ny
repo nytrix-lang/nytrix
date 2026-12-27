@@ -1,7 +1,7 @@
 ;; Generate only the scene the Engine actually requests. Source lifetime is
 ;; transferred to the renderer on successful load.
 ;;
-;; The park and chamber GLBs are cached on disk under cache_dir()/museum.
+;; The park, lab and pieces GLBs are cached on disk under cache_dir()/museum.
 ;; The key covers everything generation reads: the scene and its options,
 ;; the model folder, CACHE_EDITION, and the size and mtime of exactly the
 ;; source files the generator imports, found by walking `use` lines from
@@ -128,7 +128,7 @@ fn cache_key(str spec,bool live_ground) str {
    def str models=author.model_root()
    if models=="" { return "" }
    def str root=path.dirname(path.dirname(path.dirname(models)))
-   mut str text="museum-glb-"+to_str(CACHE_EDITION)+"|"+spec+"|"+(live_ground ? "1" : "0")
+   mut str text="museum-glb-"+to_str(CACHE_EDITION)+"|"+spec+"|"+(live_ground && spec==route.park ? "1" : "0")
    ;; Hall layout changes authored geometry and miniature world transforms.
    ;; Hash the effective toggle so equivalent spellings share one cache entry.
    text=text+"|compact:"+(cmn.env_toggle("NY_MUSEUM_COMPACT",true) ? "1" : "0")
@@ -152,11 +152,11 @@ fn cache_key(str spec,bool live_ground) str {
    digest.sha256_hex(text)
 }
 
-fn _cache_slug(str spec) str { spec==route.chamber ? "chamber" : (spec==route.lab ? "lab" : (spec==route.pieces ? "pieces" : "park")) }
+fn _cache_slug(str spec) str { spec==route.lab ? "lab" : (spec==route.pieces ? "pieces" : "park") }
 
 fn _cached(str spec,bool live_ground) dict {
    "Cached blob for this exact input set, or {key} to store under after generating."
-   if !(spec==route.park || spec==route.pieces || spec==route.chamber || spec==route.lab) || cmn.env_falsey("NY_MUSEUM_CACHE") { return {} }
+   if !(spec==route.park || spec==route.pieces || spec==route.lab) || cmn.env_falsey("NY_MUSEUM_CACHE") { return {} }
    def str key=cache_key(spec,live_ground)
    if key.len<16 { return {} }
    def str dir=path.join(path.cache_dir(),"museum")
@@ -194,13 +194,13 @@ fn _remember(dict slot,any blob) {
 fn generate(str spec,bool live_ground=false) dict {
    if !route.is_scene(spec) { return {"error":"Unknown generated Museum scene"} }
    mut bytes blob=bytes(0)
-   if spec==route.park || spec==route.pieces || spec==route.chamber || spec==route.lab {
+   if spec==route.park || spec==route.pieces || spec==route.lab {
       def dict slot=_cached(spec,live_ground)
       if slot.contains("blob") {
          if cmn.env_truthy("NY_SCENE_STAGE_TRACE") { print("[scene:stage] cache hit",slot["file"]) }
          return {"name":route.title(spec),"blob":slot["blob"]}
       }
-      def dict model=author.create("",{"chamber":spec==route.chamber,"lab":spec==route.lab,"live_ground":live_ground,"merge":spec!=route.pieces})
+      def dict model=author.create("",{"lab":spec==route.lab || spec==route.pieces,"live_ground":live_ground && spec==route.park,"merge":spec!=route.pieces})
       if !bool(model.get("ok",false)) { return {"error":model.get("error","Museum generation failed")} }
       blob=compose.encode_model(model)
       if blob.len>0 {

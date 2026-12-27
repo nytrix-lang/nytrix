@@ -2218,12 +2218,8 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change,
  * provenance must never be treated as evidence that speculation is safe.
  */
 static bool ifc_private_memory_enabled(void) {
-  static int c = -1;
-  if (c < 0) {
-    const char *env = getenv("NYTRIX_IFCONV_PRIVATE_MEMORY");
-    c = (env && strcmp(env, "1") == 0) ? 1 : 0;
-  }
-  return c != 0;
+  const char *env = getenv("NYTRIX_IFCONV_PRIVATE_MEMORY");
+  return env && strcmp(env, "1") == 0;
 }
 
 /*
@@ -2547,7 +2543,16 @@ static bool ifc_try_private_short_circuit(nyr_func_t *f, const nyr_cfg_t *cfg,
 
 bool nyr_if_convert_with_changes(nyr_func_t *f, bool *any_change) {
   *any_change = false;
-  if (!f || f->next_value <= 0)
+  if (!f || f->next_value <= 0 || f->len < 3)
+    return true;
+  bool has_br_if = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op == NYIR_BR_IF) {
+      has_br_if = true;
+      break;
+    }
+  }
+  if (!has_br_if)
     return true;
   /*
    * A split join becomes an empty bridge once its inner diamond converts;

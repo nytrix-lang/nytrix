@@ -501,6 +501,56 @@ static bool hm_generic_name_compatible(ny_hm_state_t *hm, const char *want,
   return true;
 }
 
+/*
+ * The enum a written type name denotes. An annotation may spell it by its
+ * canonical name, through an import alias (`sv.Clock`) or, inside the
+ * declaring module, by its leaf. A leaf shared by several modules stays
+ * unresolved: those enums are distinct types.
+ */
+static const enum_def_t *hm_enum_identity(ny_hm_state_t *hm,
+                                          const char *name) {
+  if (!hm || !hm->ctx || !hm->ctx->cg || !name || !*name || strchr(name, '<'))
+    return NULL;
+  codegen_t *cg = hm->ctx->cg;
+  const char *dot = strrchr(name, '.');
+  char canonical[512];
+  const char *full = name;
+  if (dot) {
+    char owner[256];
+    size_t len = (size_t)(dot - name);
+    if (len < sizeof(owner)) {
+      memcpy(owner, name, len);
+      owner[len] = '\0';
+      const char *module =
+          ny_lookup_module_alias(cg, NULL, 0, owner, len, ny_hash_name(owner, len));
+      if (!module)
+        module = resolve_import_alias(cg, owner);
+      if (module && *module) {
+        int n = snprintf(canonical, sizeof(canonical), "%s%s", module, dot);
+        if (n > 0 && (size_t)n < sizeof(canonical))
+          full = canonical;
+      }
+    }
+  }
+  const enum_def_t *found = NULL;
+  for (size_t i = 0; i < cg->enums.len; ++i) {
+    const enum_def_t *def = cg->enums.data[i];
+    if (!def || !def->name)
+      continue;
+    if (strcmp(def->name, name) == 0 || strcmp(def->name, full) == 0)
+      return def;
+    if (dot)
+      continue;
+    const char *leaf = strrchr(def->name, '.');
+    if (leaf && strcmp(leaf + 1, name) == 0) {
+      if (found && found != def && strcmp(found->name, def->name) != 0)
+        return NULL;
+      found = def;
+    }
+  }
+  return found;
+}
+
 static bool hm_name_compatible(ny_hm_state_t *hm, const char *want,
                                const char *got) {
   if (!want || !got)
@@ -508,6 +558,12 @@ static bool hm_name_compatible(ny_hm_state_t *hm, const char *want,
   if (strcmp(want, got) == 0 || strcmp(want, "any") == 0 ||
       strcmp(got, "any") == 0)
     return true;
+  if (strchr(want, '.') || strchr(got, '.')) {
+    const enum_def_t *a = hm_enum_identity(hm, want);
+    const enum_def_t *b = a ? hm_enum_identity(hm, got) : NULL;
+    if (a && b && (a == b || strcmp(a->name, b->name) == 0))
+      return true;
+  }
   const char *r_want = hm_resolve_refine_root_base(hm, want);
   const char *r_got = hm_resolve_refine_root_base(hm, got);
   if (r_want || r_got) {
@@ -5001,6 +5057,42 @@ static char *hm_owner_enum_name(ny_hm_state_t *hm, const char *owner,
   return NULL;
 }
 
+/*
+ * A signature is written in the callee's module. Resolve its bare enum names
+ * there: two modules may each declare a `Tone`.
+ */
+static ny_hm_type_t *hm_callee_type(ny_hm_state_t *hm,
+                                          const stmt_t *callee,
+                                          const char *text,
+                                          const char *self_name) {
+  if (hm && hm->ctx && hm->ctx->cg && callee && text && !strchr(text, '.') &&
+      !strchr(text, '<')) {
+    codegen_t *cg = hm->ctx->cg;
+    bool names_enum = false;
+    for (size_t i = 0; i < cg->enums.len && !names_enum; ++i) {
+      const enum_def_t *def = cg->enums.data[i];
+      const char *leaf = def && def->name ? strrchr(def->name, '.') : NULL;
+      names_enum = leaf && strcmp(leaf + 1, text) == 0;
+    }
+    for (size_t i = 0; names_enum && i < cg->fun_sigs.len; ++i) {
+      const fun_sig *sig = &cg->fun_sigs.data[i];
+      const char *dot =
+          sig->stmt_t == callee && sig->name ? strrchr(sig->name, '.') : NULL;
+      if (!dot)
+        continue;
+      char *owner = ny_strndup(sig->name, (size_t)(dot - sig->name));
+      char *name = hm_owner_enum_name(hm, owner, text);
+      free(owner);
+      if (name) {
+        ny_hm_type_t *type = hm_name(hm, name);
+        free(name);
+        return type;
+      }
+    }
+  }
+  return hm_parse_type_name(hm, text, self_name);
+}
+
 static char *hm_qualify_nested_type_name(ny_hm_state_t *hm, const char *owner,
                                          const char *raw) {
   if (!raw || !*raw)
@@ -6809,8 +6901,10 @@ static ny_hm_type_t *hm_sig_return_type_for_call(ny_hm_state_t *hm,
                                                  ny_call_arg_list *args,
                                                  size_t arg_offset,
                                                  const char *self_name) {
-  return hm_subst_return_indices(hm, fn, hm_sig_return_type(hm, sig, self_name),
-                                 args, arg_offset, self_name);
+  ny_hm_type_t *result = hm_prune(hm_sig_return_type(hm, sig, self_name));
+  if (result && result->kind == NY_HM_NAME && result->name)
+    result = hm_callee_type(hm, fn, result->name, self_name);
+  return hm_subst_return_indices(hm, fn, result, args, arg_offset, self_name);
 }
 
 static ny_hm_type_t *hm_infer_lambda(ny_hm_state_t *hm, ny_hm_env_list *env,
@@ -7838,6 +7932,24 @@ static void hm_fill_implicit_binders(ny_hm_state_t *hm, ny_hm_env_list *env,
   args->cap = len;
 }
 
+/* The signature lookup ignores arity, so it can return another module's
+ * function of the same name. Look for one that takes no arguments. */
+static bool hm_zero_arg_fn_exists(codegen_t *cg, const char *name) {
+  /* A resolved module path already identifies its owner. An unrelated
+   * zero-argument overload must not satisfy a qualified call. */
+  bool qualified = name && strchr(name, '.');
+  for (size_t i = 0; cg && name && i < cg->fun_sigs.len; ++i) {
+    const fun_sig *sig = &cg->fun_sigs.data[i];
+    if (!sig->name || !sig->stmt_t || sig->stmt_t->kind != NY_S_FUNC)
+      continue;
+    const char *other = qualified ? sig->name : ny_name_leaf(sig->name);
+    if (strcmp(other, name) == 0 &&
+        hm_param_min_args(&sig->stmt_t->as.fn.params, 0) == 0)
+      return true;
+  }
+  return false;
+}
+
 static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
                                    const char *name, expr_t *target,
                                    ny_call_arg_list *args, token_t tok,
@@ -8148,6 +8260,18 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
         }
         size_t offset = target ? 1u : 0u;
         ny_param_list *params = &stmt->as.fn.params;
+        /* A zero-argument call cannot be a partial application. Imported
+         * signatures without a local scheme must still require their inputs. */
+        if (!target && (!args || !args->len) && !stmt->as.fn.is_variadic &&
+            !ny_is_stdlib_tok(tok) && hm_param_min_args(params, 0) > 0 &&
+            !hm_zero_arg_fn_exists(hm->ctx->cg, name)) {
+          tp_add_diag_ex(hm->ctx, tok, "hm", "hm-arity-mismatch",
+                         "function call", "required arguments", "none", "call",
+                         "the imported function has required parameters",
+                         "supply the missing arguments",
+                         "function '%s' expects at least %zu arguments, got 0",
+                         name, hm_param_min_args(params, 0));
+        }
         if (target && params->len > 0) {
           ny_hm_type_t *want =
               params->data[0].type
@@ -8169,7 +8293,7 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
             const char *param_text = instantiated ? instantiated
                                                   : params->data[param].type;
             ny_hm_type_t *param_ty =
-                hm_parse_type_name(hm, param_text, self_name);
+                hm_callee_type(hm, stmt, param_text, self_name);
             if (!hm_type_is_refined_instance(hm, arg_t, param_text))
               hm_check_indexed_initializer(
                   hm, param_text, args->data[i].val,
@@ -8329,7 +8453,8 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
           const char *param_type_text =
               subst_param ? subst_param : sparams->data[param].type;
           ny_hm_type_t *param_ty =
-              hm_parse_type_name(hm, param_type_text, self_name);
+              hm_callee_type(hm, scheme->stmt, param_type_text,
+                                   self_name);
           hm_check_sigma_initializer(
               hm, env, param_type_text, args->data[i].val, self_name,
               args->data[i].val ? args->data[i].val->tok : tok);
@@ -9605,6 +9730,8 @@ static ny_hm_type_t *hm_infer_expr_impl(ny_hm_state_t *hm, ny_hm_env_list *env,
                  e->as.index.start ? e->as.index.start->tok : e->tok,
                  "index expression");
     }
+    if (target->kind == NY_HM_LIST && (e->as.index.stop || e->as.index.step))
+      return target;
     if (target->kind == NY_HM_INDEXABLE)
       return target->a ? target->a : hm_any(hm);
     if (target->kind == NY_HM_LIST || target->kind == NY_HM_TUPLE ||
@@ -10183,6 +10310,16 @@ static void hm_persist_member_target(ny_hm_state_t *hm, ny_hm_env_list *env,
   }
   if (!target || !method || !hm || !hm->ctx)
     return;
+  if (getenv("NYTRIX_DEBUG_QUALIFIED_GLOBAL") &&
+      target->kind == NY_E_IDENT && target->as.ident.name &&
+      strcmp(target->as.ident.name, "z") == 0) {
+    char mod[1024];
+    bool resolved = tp_resolve_module_expr_path(hm->ctx->cg,target,mod,sizeof(mod));
+    ny_hm_type_t *root_type = hm_env_get_ctx(env,"z",target->as.ident.syntax_ctx);
+    char *type_name = root_type ? hm_type_string(root_type) : NULL;
+    fprintf(stderr,"[qz-persist] member=%s kind=%d root=%s module=%s\n",method,(int)e->kind,type_name?type_name:"<none>",resolved?mod:"<none>");
+    free(type_name);
+  }
   /*
    * Later module-global completion visits can widen a locally inferred
    * receiver to any. Preserve its already resolved attached method.
@@ -11364,6 +11501,22 @@ static void hm_infer_stmt_mode(ny_hm_state_t *hm, ny_hm_env_list *env,
         if (prev && hm_type_known_collection(prev) && prev != final_t)
           final_t = prev;
       }
+      /*
+       * A reassignment must fit the binding's declared type: `mut int n = 10`
+       * then `n = "text"` was accepted and later reads saw a string handle
+       * as an integer. Only concrete named types are compared, so dynamic
+       * values and inference variables keep flowing.
+       */
+      if (!s->as.var.is_decl && init && (!decl || !*decl) && name) {
+        ny_hm_env_entry_t *entry = hm_env_entry_ctx(env, name, s->syntax_ctx);
+        if (entry && entry->declared_type) {
+          ny_hm_type_t *declared =
+              hm_parse_type_name(hm, entry->declared_type, self_name);
+          if (declared && declared->kind == NY_HM_NAME && !hm_is_any(declared) &&
+              it && it->kind == NY_HM_NAME && !hm_is_any(it))
+            hm_unify(hm, declared, it, init->tok, "assignment");
+        }
+      }
       if (decl && strcmp(decl, "proof") == 0 && it && it->kind == NY_HM_NAME &&
           it->name && strncmp(it->name, "proof<", 6) == 0)
         final_t = it;
@@ -11426,6 +11579,11 @@ static void hm_infer_stmt_mode(ny_hm_state_t *hm, ny_hm_env_list *env,
               : NY_SEM_OWN_UNKNOWN;
       hm_env_set_value_facts(hm, env, name, s->syntax_ctx, s->as.var.is_mut,
                              ownership, !s->as.var.is_decl);
+      if (s->as.var.is_decl && !s->as.var.is_destructure) {
+        ny_hm_env_entry_t *entry = hm_env_entry_ctx(env, name, s->syntax_ctx);
+        if (entry)
+          entry->declared_type = decl && *decl ? decl : NULL;
+      }
       if (init) {
         ny_hm_env_entry_t *entry = hm_env_entry_ctx(env, name, s->syntax_ctx);
         if (entry) {

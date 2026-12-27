@@ -1,0 +1,59 @@
+shape test_cloned_list_float_imported {
+  family "runtime/memory"
+  generator "regression"
+  features ["ny", "test", "list", "float", "modules"]
+  template ny-test-case
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os as os
+use core.str as str
+
+def str dir = os.temp_dir() + "/ny-cloned-list-float-" + to_str(os.pid())
+os.shell("rm -rf " + dir + " && mkdir -p " + dir)
+defer { os.shell("rm -rf " + dir) }
+
+def str cwd = os.shell("pwd", false, true)
+def str ny_bin = os.env("NYTRIX_NY_FULL_BIN")
+def str rel_compiler = (ny_bin.len > 0 && os.file_exists(ny_bin)) ? ny_bin : "build/release/ny-full"
+def str compiler = (rel_compiler.len > 0 && load8(rel_compiler, 0) == 47) ? rel_compiler : (cwd + "/" + rel_compiler)
+
+os.file_write(dir + "/submod.ny",
+   "module submod(moved)\n" +
+   "use core\n" +
+   "fn moved(list row, list xs) list {\n" +
+   "   mut list out = row.clone()\n" +
+   "   for k in xs {\n" +
+   "      def int idx = int(k)\n" +
+   "      out[idx] = float(out[idx]) + 0.75\n" +
+   "   }\n" +
+   "   out\n" +
+   "}\n")
+
+os.file_write(dir + "/main.ny",
+   "use core\n" +
+   "use submod as sm\n" +
+   "def list res = sm.moved([10.5, 1.5, 3.5], [0, 1, 2])\n" +
+   "def f64 a = float(res[0])\n" +
+   "def f64 b = float(res[1])\n" +
+   "def f64 c = float(res[2])\n" +
+   "print(to_str(a) + \",\" + to_str(b) + \",\" + to_str(c))\n" +
+   "def f64 da = a - 11.25\n" +
+   "def f64 db = b - 2.25\n" +
+   "def f64 dc = c - 4.25\n" +
+   "assert(da > -1e-9 && da < 1e-9, \"res[0] mismatch\")\n" +
+   "assert(db > -1e-9 && db < 1e-9, \"res[1] mismatch\")\n" +
+   "assert(dc > -1e-9 && dc < 1e-9, \"res[2] mismatch\")\n" +
+   "print(\"cloned-list-float-imported ok\")\n")
+
+def str r0 = os.shell("cd " + dir + " && " + compiler + " -O0 " + dir + "/main.ny 2>&1", false)
+assert(str.find(r0, "cloned-list-float-imported ok") >= 0, "O0 failed:\n" + r0)
+
+def str r2 = os.shell("cd " + dir + " && " + compiler + " -O2 " + dir + "/main.ny 2>&1", false)
+assert(str.find(r2, "cloned-list-float-imported ok") >= 0, "O2 failed:\n" + r2)
+
+os.shell("rm -rf " + dir)
+print("cloned list float imported passed")
+NY
+}

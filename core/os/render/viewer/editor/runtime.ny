@@ -11,7 +11,7 @@ use core.str as str
 use core.math (max, min, ceil)
 use core.math.encoding.base as b64
 use core.encoding as encoding
-use core.os (exit, file_exists, file_read, file_write, ticks, msleep, getcwd)
+use core.os (exit, file_exists, file_read, file_write, file_remove, ticks, msleep, getcwd)
 use core.os.fixture (ready as fixture_ready)
 use core.os.args as cli
 use core.os.fs as osfs
@@ -69,7 +69,7 @@ use core.os.render.window.platform.api (ACTION_REPEAT)
 use core.os.render.viewer.files.runtime as files_workspace
 use core.os.render.viewer.events.input as input_view
 use core.os.render.viewer.editor.player as sound_player
-use core.os.render.viewer.editor.daw_link as daw_link
+use core.os.render.viewer.editor.studio as studio
 use core.os.render.viewer.boot as boot_view
 use core.os.render.viewer.engine.runtime as scene_view
 
@@ -388,12 +388,12 @@ fn _workspace_filter_event(int typ, any data) bool {
    if !is_dict(data) { return false }
    if typ==key.EVENT_KEY_PRESSED && int(data.get("action",1))==ACTION_REPEAT &&
    int(data.get("mods",data.get("mod",0)))==(key.MOD_CONTROL | key.MOD_SHIFT) &&
-   (data.get("key")==key.KEY_M || data.get("key")==key.KEY_G) { return true }
+   (data.get("key")==key.KEY_M || data.get("key")==key.KEY_G || data.get("key")==key.KEY_U) { return true }
    if typ == key.EVENT_KEY_CHAR || typ == key.EVENT_KEY_CHAR_MODS {
       def mods = int(data.get("mods",data.get("mod",0)))
       def cp = int(data.get("char",0))
       if (mods & (key.MOD_CONTROL | key.MOD_SHIFT)) == (key.MOD_CONTROL | key.MOD_SHIFT) &&
-      (cp == 77 || cp == 109 || cp == 13 || cp==71 || cp==103 || cp==7) { return true }
+      (cp == 77 || cp == 109 || cp == 13 || cp==71 || cp==103 || cp==7 || cp==85 || cp==117 || cp==21) { return true }
    }
    if typ == key.EVENT_MOUSE_BUTTON_RELEASED || typ == key.EVENT_MOUSE_BUTTON_PRESSED {
       def b = int(data.get("button",-1))
@@ -733,7 +733,7 @@ fn _workspace_transition() bool {
    }
    def manager_only=target=="manager"
    if target=="legacy-files" || manager_only { target="files" }
-   if (target == "files" || target == "input" || target == "scene") && _editor_get("workspace") == "code" {
+   if (target == "files" || target == "input" || target == "studio" || target == "scene") && _editor_get("workspace") == "code" {
       def sidebar=_sidebar_host()
       if sidebar.len>0 && sidebar.get("state").get("sidebar",false) {
          if target=="files" { files_workspace.disable_sidebar(sidebar) }
@@ -757,8 +757,9 @@ fn _workspace_transition() bool {
       if target=="scene" {
          def win=_editor_get("win")
          def file=to_str(_editor_get("scene_start").get("file",_current_path()))
+         def recipe=to_str(_editor_get("scene_start").get("recipe",""))
          _editor_values["scene_start"]={}
-         def selected=finder.scene_file(file) && osfs.is_file(file) ? session.file_identity(file) : ""
+         def selected=recipe!="" ? recipe : (finder.scene_file(file) && osfs.is_file(file) ? session.file_identity(file) : "")
          _editor_values["workspace"]="scene"
          _editor_values["scene_theme"]=gui.theme_revision()
          _set_cursor_kind("arrow")
@@ -767,6 +768,15 @@ fn _workspace_transition() bool {
          _editor_values["boot_next"]=""
          _editor_values["boot_scene"]=boot_time>=0.0
          scene_view.enter_workspace(win,project.root(_editor_get("project_state")),selected,_editor_font_set(),boot_time)
+         return true
+      }
+      if target=="studio" {
+         _editor_values["workspace"]="studio"
+         gui.set_enabled(true)
+         gui.set_dense(common.env_toggle("NY_DAW_DENSE",true))
+         gui.set_fonts(int(_editor_get("font_small")),int(_editor_get("font_body")),int(_editor_get("font_modeline")))
+         _set_cursor_kind("arrow")
+         window.set_title(_editor_get("win"),"Nytrix Editor - Studio")
          return true
       }
       if target == "input" {
@@ -806,6 +816,7 @@ fn _workspace_transition() bool {
    if target == "code" && _editor_get("workspace") != "code" {
       def input_mode = _editor_get("workspace") == "input"
       def scene_mode=_editor_get("workspace")=="scene"
+      def studio_mode=_editor_get("workspace")=="studio"
       mut scene_result={}
       if scene_mode {
          if bool(_editor_values.get("boot_scene",false)) { _finish_boot() }
@@ -819,6 +830,7 @@ fn _workspace_transition() bool {
          }
       }
       elif input_mode { input_view.suspend() }
+      elif studio_mode { studio.suspend(_editor_get("studio")) }
       elif !files_workspace.suspend(_editor_get("files_host")) {
          _editor_values["workspace_open"] = ""
          _editor_values["workspace_buffer"] = -1
@@ -846,7 +858,7 @@ fn _workspace_transition() bool {
          }
          _release_image_preview_cache()
       }
-      if !input_mode && !scene_mode {
+      if !input_mode && !scene_mode && !studio_mode {
          def file = to_str(_editor_get("workspace_open"))
          def idx=int(_editor_values.get("workspace_buffer",-1))
          def view=to_str(_editor_values.get("workspace_view",""))
@@ -889,6 +901,7 @@ fn _workspace_collect_request(dict host) bool {
 fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int ui_replay_limit=0, bool auto_dump_on=false) {
    def scene_mode=_editor_get("workspace")=="scene"
    def input_mode = _editor_get("workspace") == "input"
+   def studio_mode=_editor_get("workspace")=="studio"
    def host = _editor_get("files_host")
    def win = _editor_get("win")
    mut int n = 0
@@ -899,12 +912,20 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
       def typ = window.event_type(e)
       def data = window.event_data(e)
       if typ==window.EVENT_QUIT && _quit_native_guard() { return }
-      def manager_palette=!input_mode && is_dict(host) && pal.is_open(host.get("state",{}).get("commandCenter",{}))
+      def manager_palette=!input_mode && !studio_mode && is_dict(host) && pal.is_open(host.get("state",{}).get("commandCenter",{}))
       if _escape_filter(typ,data,manager_palette) { continue }
       if _workspace_filter_event(typ,data) { continue }
       if typ == key.EVENT_KEY_PRESSED && (_workspace_key(data) || (input_mode && data.get("key",0)==key.KEY_ESCAPE)) {
          _editor_values["workspace_pending"] = "code"
          break
+      }
+      if studio_mode {
+         if typ==key.EVENT_KEY_PRESSED && data.get("key")==key.KEY_U && int(data.get("mods",data.get("mod",0)))==(key.MOD_CONTROL|key.MOD_SHIFT) {
+            _editor_values["workspace_pending"]="code"
+            break
+         }
+         studio.event(_editor_get("studio"),typ,data)
+         continue
       }
       if input_mode {
          if input_view.tool_event(win,typ,data,sw,sh)==2 {
@@ -937,7 +958,7 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
       _=_workspace_transition()
       return
    }
-   def drawn = scene_mode ? result==1 : input_mode ? input_view.frame(win,int(_editor_get("font_title")),int(_editor_get("font_body")),
+   def drawn = scene_mode ? result==1 : studio_mode ? studio.frame(_editor_get("studio"),win,int(_editor_get("font_small")),sw,sh,dt) : input_mode ? input_view.frame(win,int(_editor_get("font_title")),int(_editor_get("font_body")),
       int(_editor_get("font_small")),sw,sh,fps,dt,n,capture || (auto_dump_on && !dump_done)) :
    files_workspace.frame(host,win,sw,sh,fps)
    if drawn {
@@ -948,7 +969,7 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
       if int(_editor_get("begin_fail_count")) >= BEGIN_FAIL_LIMIT { window.set_should_close(win,true) }
    }
    def int next_fc = fc + 1
-   if !input_mode && !scene_mode {
+   if !input_mode && !scene_mode && !studio_mode {
       _=_workspace_collect_request(host)
       if ui_replay && !ALLOC_GATE {
          print("NYTRIX_UI_APP_STATE demo=editor workspace=files frame=" + to_str(next_fc) +
@@ -960,8 +981,20 @@ fn _workspace_frame(f64 sw, f64 sh, int fps, f64 dt, bool ui_replay=false, int u
    if ui_replay && next_fc >= ui_replay_limit {
       window.set_should_close(win,true)
    }
-   _editor_values["auto_dump_done"] = ui_dump.auto_dump_post_frame(win,dump_done,next_fc,auto_dump_delay,scene_mode ? "build/cache/fb/ui/editor-scene.png" : input_mode ? "build/cache/fb/ui/editor-input.png" : "build/cache/fb/ui/editor-files.png")
+   _editor_values["auto_dump_done"] = ui_dump.auto_dump_post_frame(win,dump_done,next_fc,auto_dump_delay,scene_mode ? "build/cache/fb/ui/editor-scene.png" : studio_mode ? "build/cache/fb/ui/editor-studio.png" : input_mode ? "build/cache/fb/ui/editor-input.png" : "build/cache/fb/ui/editor-files.png")
    ui_runtime.close_on_timeout(win,int(_editor_get("fps_state").get("start",0)),timeout_limit)
+   if studio_mode && drawn {
+      def target=to_str(_editor_get("studio").get("editor_target",""))
+      if target!="" {
+         ;; Transition through Code so each tool restores its renderer and
+         ;; input state before another takes ownership of the same window.
+         _editor_values["workspace_pending"]="code"
+         if _workspace_transition() {
+            if target=="audio" { _audio_workspace_open() }
+            elif target!="code" { _workspace_request(target) }
+         }
+      }
+   }
 }
 
 def FONT_PRIME = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/#[]{}().,:;+-=<>!?$%@&|\\\"'`~*" + chr(0x2022) + chr(0x2026) + chr(0x2190) + chr(0x2191) + chr(0x2192) + chr(0x2193) + chr(0x2713) + chr(0x2717) + chr(0x03BB)
@@ -989,9 +1022,9 @@ def RAIL_TABS_H = 28.0
 def CONTEXT_W = 330.0
 def CONTEXT_ROW_H = 24.0
 def FIND_BAR_H = 48.0
-def f64 PALETTE_HEADER_H = 44.0
+def f64 PALETTE_HEADER_H = 30.0
 def f64 PALETTE_ROW_H = 26.0
-def f64 PALETTE_DETAIL_H = 44.0
+def f64 PALETTE_DETAIL_H = 40.0
 def int PALETTE_MAX_ROWS = 12
 def f64 WHICH_KEY_ROW_H = 34.0
 def int WHICH_KEY_MAX_ROWS = 14
@@ -2477,12 +2510,6 @@ fn _current_path() str { _buffer_source_path(ed.current_buffer(_editor_get("st")
 
 fn _current_text() str { ed.join_lines(ed.current_lines(_editor_get("st"))) }
 
-fn _find_seed() str {
-   def selected = _selected_text_all()
-   if selected.len > 0 && selected.len <= 160 && !str.str_contains(selected, "\n") { return selected }
-   _word_at_cursor()
-}
-
 fn _find_refresh_now() int {
    _editor_values["find_state"] = find.refresh(_editor_get("find_state"), ed.current_lines(_editor_get("st")), int(_editor_get("st").get("cursor_line", 0)), int(_editor_get("st").get("cursor_col", 0)))
    _editor_values["find_content_rev"] = int(_editor_get("content_rev"))
@@ -2501,9 +2528,12 @@ fn _find_message() str {
 
 fn _find_open() int {
    def old = find.query(_editor_get("find_state"))
-   def seed = old.len > 0 ? old : _find_seed()
+   def selected=_selected_text_all()
+   def seed=selected.len>0 && selected.len<=160 && !str.str_contains(selected,"\n") ? selected : (old.len>0 ? old : _word_at_cursor())
    if seed.len > 0 { _editor_values["find_state"] = find.set_query(_editor_get("find_state"), seed) }
    _editor_values["find_state"] = find.open(_editor_get("find_state"))
+   _editor_get("find_state")["field"]="find"
+   _editor_values["find_focus"]=true
    _editor_values["context_state"] = prompt.context_close(_editor_get("context_state"))
    _editor_values["palette_state"] = pal.dismiss(_editor_get("palette_state"))
    _completion_close()
@@ -2554,6 +2584,7 @@ fn _find_toggle(str what) int {
    elif what == "case" { _editor_values["find_state"] = find.toggle_case(_editor_get("find_state")) }
    elif what == "word" { _editor_values["find_state"] = find.toggle_word(_editor_get("find_state")) }
    elif what == "replace" { _editor_values["find_state"] = find.toggle_replace(_editor_get("find_state")) }
+   _editor_values["find_focus"]=true
    _find_refresh_now()
    _status(_find_message())
    0
@@ -2625,6 +2656,11 @@ fn _lsp_sync_current(bool force=false) int {
 }
 
 fn _buffer_changed(bool force_lsp=true) int {
+   _editor_values["md_pointer"]=false
+   _editor_values["md_keyboard"]=false
+   _editor_values["md_offset"]=0.0
+   _editor_values["md_time"]=-1.0
+   _editor_get("st")["drag_select"]=false
    _editor_values["md_edit"] = false
    _editor_values["md_key"] = ""
    _editor_values["md_rows"] = []
@@ -3262,7 +3298,7 @@ fn _insert_text_in_lines(list lines, int row, int col, str text) dict {
       mut dict result = dict(3)
       result["lines"] = lines
       result["row"] = row
-      result["col"] = col + text.len
+      result["col"] = col + str.utf8_len(text)
       return result
    }
    def before = str.str_slice(line, 0, col)
@@ -3280,7 +3316,7 @@ fn _insert_text_in_lines(list lines, int row, int col, str text) dict {
    mut dict result = dict(3)
    result["lines"] = out
    result["row"] = row + parts.len - 1
-   result["col"] = tail.len
+   result["col"] = str.utf8_len(tail)
    result
 }
 
@@ -3456,13 +3492,22 @@ fn _undo() int { _apply_hist(history.undo(_editor_get("hist"), _editor_get("st")
 
 fn _redo() int { _apply_hist(history.redo(_editor_get("hist"), _editor_get("st"))) }
 
+fn _preview_begin_edit() {
+   if _editor_values.get("md_pointer",false) || _markdown_buffer() && _view_mode()=="preview" {
+      _editor_values["md_pointer"]=false
+      _editor_values["md_edit"]=true
+   }
+}
+
 fn _edit_insert(str text) int {
    if ed.current_buffer(_editor_get("st")).get("readonly",false) { _status("Read-only preview") return 0 }
+   _preview_begin_edit()
    _edit_insert_extra(text)
 }
 
 fn _edit_newline() int {
    if ed.current_buffer(_editor_get("st")).get("readonly",false) { _status("Read-only preview") return 0 }
+   _preview_begin_edit()
    if _selection_any_valid() { return _replace_multi_selections("\n") }
    if _extra_cursor_count() <= 0 { return _apply_hist(history.newline(_editor_get("hist"), _editor_get("st"))) }
    _edit_insert_extra("\n")
@@ -3470,11 +3515,13 @@ fn _edit_newline() int {
 
 fn _edit_backspace() int {
    if ed.current_buffer(_editor_get("st")).get("readonly",false) { _status("Read-only preview") return 0 }
+   _preview_begin_edit()
    _edit_backspace_extra()
 }
 
 fn _edit_delete() int {
    if ed.current_buffer(_editor_get("st")).get("readonly",false) { _status("Read-only preview") return 0 }
+   _preview_begin_edit()
    _edit_delete_extra()
 }
 
@@ -4239,6 +4286,11 @@ fn _paste_clipboard(bool plain=false) int {
 }
 
 fn _copy_selection_or_buffer() int {
+   if ed.selection_valid(_editor_get("st")) && _markdown_buffer() && (_view_mode()=="preview" || _editor_values.get("md_pointer",false)) {
+      def text=_preview_selection_text()
+      if text!="" { _remember_clip(text) window.set_clipboard(_editor_get("win"),text) _status("Copied preview text") }
+      return 0
+   }
    def selected = _selected_text_all()
    if selected.len > 0 {
       _remember_clip(selected)
@@ -4373,9 +4425,11 @@ fn _mutate_lines(list lines, str msg) int {
 }
 
 fn _save_all() int {
+   def song=studio.dirty(_editor_get("studio"))
+   def song_saved=song && studio.save(_editor_get("studio"))
    mut bs = _editor_get("st").get("buffers", [])
-   mut saved = 0
-   mut failed = 0
+   mut saved = song_saved ? 1 : 0
+   mut failed = song && !song_saved ? 1 : 0
    mut i = 0
    while i < bs.len {
       mut b = bs.get(i, {})
@@ -7115,7 +7169,18 @@ fn _handle_palette_char(any data) int {
    0
 }
 
+fn _find_editing() bool {
+   if !_gui_overlay_live || !gui.editing_text() { return false }
+   def id=gui.focused_id()
+   id=="ed_find::query" || id=="ed_find::replacement"
+}
+
 fn _handle_find_key(any data) int {
+   if _ctrl(data) && window.event_key_is(data,key.KEY_F) {
+      _editor_get("find_state")["field"]="find"
+      _editor_values["find_focus"]=true
+      return 0
+   }
    if _ctrl(data) && window.event_key_is(data, key.KEY_G) { _find_close() return 0 }
    if _ctrl(data) && window.event_key_is(data, key.KEY_R) { _find_toggle("regex") return 0 }
    if _ctrl(data) && window.event_key_is(data, key.KEY_C) { _find_toggle("case") return 0 }
@@ -7124,10 +7189,16 @@ fn _handle_find_key(any data) int {
    if window.event_key_is(data, key.KEY_UP) { _find_step(-1) return 0 }
    if window.event_key_is(data, key.KEY_DOWN) { _find_step(1) return 0 }
    if window.event_key_is(data, key.KEY_F3) { _find_step(_shift(data) ? -1 : 1) return 0 }
+   def k=int(data.get("key",0))
+   if _find_editing() && ([key.KEY_LEFT,key.KEY_RIGHT,key.KEY_HOME,key.KEY_END,key.KEY_DELETE,key.KEY_BACKSPACE].contains(k) || (_ctrl(data) && [key.KEY_V,key.KEY_X,key.KEY_A].contains(k))) {
+      _=gui.feed_event(key.EVENT_KEY_PRESSED,data)
+      return 0
+   }
    def res = find.handle_key(_editor_get("find_state"), data)
    _editor_values["find_state"] = res.get("st", _editor_get("find_state"))
    def action = to_str(res.get("action", ""))
-   if action == "refresh" {
+   if action=="field" { _editor_values["find_focus"]=true }
+   elif action == "refresh" {
       _find_refresh_now()
       _status(_find_message())
    } elif action == "jump" {
@@ -7143,6 +7214,10 @@ fn _handle_find_key(any data) int {
 }
 
 fn _handle_find_char(any data) int {
+   if _find_editing() {
+      if (int(data.get("mods",data.get("mod",0)))&(key.MOD_CONTROL|key.MOD_SUPER|key.MOD_META))==0 { _=gui.feed_event(key.EVENT_KEY_CHAR,data) }
+      return 0
+   }
    def before = find.query(_editor_get("find_state"))
    def repl_before = find.replacement(_editor_get("find_state"))
    _editor_values["find_state"] = find.handle_char(_editor_get("find_state"), data)
@@ -7445,7 +7520,7 @@ fn _direct_key_fallback(any data) bool {
 }
 
 fn _quit_dirty() int {
-   inspector.dirty_count(_editor_get("st").get("buffers",[]))
+   inspector.dirty_count(_editor_get("st").get("buffers",[]))+(studio.dirty(_editor_get("studio")) ? 1 : 0)
 }
 
 fn _quit_open() int {
@@ -7585,6 +7660,12 @@ fn _handle_key(any data) int {
    if _handle_ctrl_space(data) { return 0 }
    if _completion_handle_key(data) { return 0 }
    def key_chord = chord.event_chord(data)
+   def nav_key=int(data.get("key",-1))
+   if nav_key>=key.KEY_RIGHT && nav_key<=key.KEY_END && !_editor_get("st").get("drag_select",false) && _markdown_buffer() {
+      _editor_values["md_pointer"]=false
+      _editor_values["md_keyboard"]=_view_mode()=="preview"
+      _editor_values["md_anchor"]=-1
+   }
    if INPUT_TRACE {
       print("[editor:key] chord=" + key_chord + " key=" + to_str(int(data.get("key", -1))) + " mods=" + to_str(int(data.get("mods", data.get("mod", 0)))))
    }
@@ -7686,6 +7767,7 @@ fn _handle_escape_key(any data) bool {
    if _quit_key(data) { return true }
    if bool(_editor_get("perf_visible")) && bool(_editor_get("inspector_focus")) && !_gui_overlay_open() { _inspector_close() return true }
    mut cleared = false
+   if _editor_values.get("md_edit",false) { _editor_values["md_edit"]=false cleared=true }
    if _editor_values.get("describe_key",false) { _editor_values["describe_key"]=false cleared=true }
    if prompt.rename_is_open(_editor_get("rename_state")) { _editor_values["rename_state"] = prompt.rename_close(_editor_get("rename_state")) cleared = true }
    if find.is_open(_editor_get("find_state")) { _editor_values["find_state"] = find.dismiss(_editor_get("find_state")) cleared = true }
@@ -7761,9 +7843,10 @@ fn _handle_mouse_press(dict lay, any data) int {
    }
    if button==0 && _markdown_hit(lay,mx,my) {
       if lay.get("live",false) { return _live_click(lay,mx,my) }
-      return _preview_jump(lay,mx,my)
+      if _preview_run_click(mx,my) { return 0 }
+      return _preview_jump(lay,mx,my,true,_shift(data))
    }
-   if button==0 { _editor_values["md_edit"]=false }
+   if button==0 { _editor_values["md_edit"]=false _editor_values["md_pointer"]=false }
    def tab_hit_top = _top_tab_hit(lay, mx, my)
    def top_action = to_str(tab_hit_top.get("action", ""))
    if top_action.len > 0 {
@@ -7957,6 +8040,7 @@ fn _handle_mouse_move(dict lay, any data) int {
       }
    }
    if _editor_get("st").get("drag_select", false) {
+      if _editor_values.get("md_pointer",false) { return _preview_drag(lay,mx,my) }
       _place_cursor(lay, mx, my)
       _editor_values["st"] = ed.update_selection(_editor_get("st"))
       return 0
@@ -8163,6 +8247,7 @@ fn _handle_mouse_release(dict lay, any data) int {
    def p = window.mouse_pos(_editor_get("win"))
    def mx = is_dict(data) ? float(data.get("x", p.get(0, 0.0))) : float(p.get(0, 0.0))
    def my = is_dict(data) ? float(data.get("y", p.get(1, 0.0))) : float(p.get(1, 0.0))
+   if _editor_values.get("md_pointer",false) && _editor_get("st").get("drag_select",false) { _preview_drag(lay,mx,my) }
    _finish_section_drag(mx, my)
    _finish_project_drag(lay, mx, my)
    _editor_get("st")["drag_divider"] = false
@@ -8260,13 +8345,10 @@ fn _handle_scroll(dict lay, any data) int {
    if !widgets.hit(mx, my, float(lay.get("edit_x", 0.0)), float(lay.get("edit_y", 0.0)), float(lay.get("edit_w", 0.0)), float(lay.get("edit_h", 0.0))) {
       if _markdown_hit(lay,mx,my) {
          if lay.get("live",false) { return 0 }
-         def first=int(_editor_values.get("md_start",0))
-         def limit=ed.current_lines(_editor_get("st")).len-1
          def accum=float(_editor_values.get("md_scroll_accum",0.0))-dy*3.0
          def step=int(accum)
          _editor_values["md_scroll_accum"]=accum-float(step)
-         _editor_values["md_anchor"]=_clamp_int(first+step,0,max(0,limit))
-         _request_full_redraw()
+         _preview_scroll(step)
          return 0
       }
       if INPUT_TRACE { print("[editor:scroll] miss") }
@@ -8546,6 +8628,11 @@ fn _process_events(dict lay) int {
          e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
+      if (typ==window.EVENT_TEXT_PREEDIT || typ==window.EVENT_TEXT_DELETE_SURROUNDING) && find.is_open(_editor_get("find_state")) && _find_editing() {
+         _gui_feed_mouse(typ,data)
+         e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
+         continue
+      }
       ;; The inline color picker's text/number fields belong to the toolkit.
       ;; Their input must never edit the source underneath the popup.
       if _color_keyboard_active() && (is_key_char || typ == key.EVENT_KEY_CHAR_MODS || typ == window.EVENT_TEXT_PREEDIT || typ == window.EVENT_TEXT_DELETE_SURROUNDING) {
@@ -8662,6 +8749,13 @@ fn _process_events(dict lay) int {
          consumed = bool(tres.get(1, false))
       }
       if !consumed { _handle_mouse_move(lay, motion_data) }
+   } elif _editor_values.get("md_pointer",false) && _editor_get("st").get("drag_select",false) &&
+   window.mouse_down(_editor_get("win"),0) && lay.contains("md_y") {
+      def pos=window.mouse_pos(_editor_get("win"))
+      def py=float(pos.get(1,0.0))
+      if py<float(lay["md_y"]) || py>=float(lay["md_y"])+float(lay["md_h"]) {
+         _preview_drag(lay,float(pos.get(0,0.0)),py)
+      }
    }
    if INPUT_TRACE && ev_count > 0 {
       print("[editor:input] events=" + to_str(ev_count) + " motion=" + to_str(motion_count) + " scroll=" + to_str(scroll_count))
@@ -8780,7 +8874,7 @@ fn _markdown_fenced_lang_at(int target_li) str {
       def prefix=int(row[0])
       visible=visible.append(prefix)
       if prefix<0 { langs=langs.append("") continue }
-      def line=prefix>0 ? str.str_slice(raw,prefix,raw.len) : raw
+      def line=prefix>0 ? str._substr(raw,prefix,raw.len) : raw
       def m=_markdown_fence_marker(line)
       mut boundary=false
       if m!=0 && marker==0 {
@@ -10121,6 +10215,26 @@ fn _draw_rail_tabs(f64 x, f64 y, f64 w) int {
    0
 }
 
+fn _append_path_run(list runs, str rel, f64 x, f64 y, f64 w, int color) list {
+   "File name first, then as much of its folder as fits: a narrow rail must not cut the name."
+   def int font=int(_editor_get("font_small"))
+   def name=_fit_chrome_text(font,ospath.basename(rel),w)
+   runs=_append_text_run(runs,name,x,y,color)
+   def f64 used=_measure_ui(font,name,0.0)+8.0
+   def folder=ospath.dirname(rel)
+   if folder=="" || folder=="." || w-used<28.0 { return runs }
+   ;; The nearest folder says most. Drop leading ones until the rest fits.
+   mut tail=folder
+   mut bool cut=false
+   while _measure_ui(font,(cut ? "…/" : "")+tail,0.0)>w-used {
+      def int slash=str.find(tail,"/")
+      if slash<0 { return runs }
+      tail=str._substr(tail,slash+1,tail.len)
+      cut=true
+   }
+   _append_text_run(runs,(cut ? "…/" : "")+tail,x+used,y,U_DIM)
+}
+
 fn _draw_git_panel(f64 x, f64 y, f64 w, f64 h) int {
    _ensure_project_git()
    def rows = project.changes(_editor_get("project_state"))
@@ -10140,7 +10254,7 @@ fn _draw_git_panel(f64 x, f64 y, f64 w, f64 h) int {
       def baseline_y = _row_baseline_y(int(_editor_get("font_small")), yy, _ui_px(project.TREE_ROW_H))
       def text_y = _row_text_y_from_baseline(int(_editor_get("font_small")), baseline_y, _ui_px(project.TREE_ROW_H))
       _draw_icon(_editor_file_icon(e), x + 10.0, _center_y(yy, _ui_px(project.TREE_ROW_H), 16.0), 16.0, col)
-      runs = _append_text_run(runs, _fit_chrome_text(int(_editor_get("font_small")), to_str(e.get("rel", "")), w - 64.0), x + 34.0, text_y, U_MUTED)
+      _=_append_path_run(runs, to_str(e.get("rel", "")), x + 34.0, text_y, w - 64.0, U_TEXT)
       runs = _queue_git_badge(runs, code, x + w - 8.0, yy)
       i += 1
    }
@@ -10165,7 +10279,7 @@ fn _timeline_rows() list {
    while hi >= 0 && out.len < 64 {
       def id = to_str(hist_rows.get(hi, ""))
       def row = cmd.by_id(id)
-      out = out.append(["command", row.len > 0 ? to_str(row.get(0, id)) : id, id])
+      out = out.append(["command", row.len > 0 ? to_str(row.get(0, id)) : id, row.len > 0 ? cmd.row_key(row) : ""])
       hi -= 1
    }
    out
@@ -10189,6 +10303,11 @@ fn _draw_timeline_panel(f64 x, f64 y, f64 w, f64 h) int {
       def text_y = _row_text_y_from_baseline(int(_editor_get("font_small")), baseline_y, _ui_px(project.TREE_ROW_H))
       _draw_icon(kind == "buffer" ? "text_file" : "info", x + 10.0, _center_y(yy, _ui_px(project.TREE_ROW_H), 16.0), 16.0, kind == "buffer" ? C_ACCENT_2 : C_MUTED)
       def int font = int(_editor_get("font_small"))
+      if kind=="buffer" && detail!="" {
+         _=_append_path_run(runs,_project_relative_path(detail),x+34.0,text_y,w-42.0,U_TEXT)
+         i+=1
+         continue
+      }
       def tail = _fit_chrome_text(font, detail, max(0.0, w * 0.32 - 8.0))
       def f64 tail_w = _measure_ui(font, tail, 0.0)
       runs = _append_text_run(runs, _fit_chrome_text(font, label, w - 50.0 - tail_w), x + 34.0, text_y, kind == "buffer" ? U_TEXT : U_MUTED)
@@ -10785,7 +10904,7 @@ fn _queue_fold_markers(dict lay, list view, int start, int rows) int {
 
 fn _markdown_buffer() bool {
    def b=ed.current_buffer(_editor_get("st"))
-   !b.get("readonly",false) && _syntax_lang(to_str(b.get("name",""))) == "markdown"
+   _syntax_lang(to_str(b.get("name",""))) == "markdown"
 }
 
 fn _preview_supported() bool {
@@ -10794,13 +10913,18 @@ fn _preview_supported() bool {
 
 fn _view_mode() str {
    if !_preview_supported() { return "source" }
-   to_str(ed.current_buffer(_editor_get("st")).get("preview_mode","split"))
+   to_str(ed.current_buffer(_editor_get("st")).get("preview_mode",_markdown_buffer() ? "preview" : "split"))
 }
 
 fn _set_view_mode(str mode) int {
    if !_preview_supported() { _status("No live preview for this buffer") return 0 }
    def b=ed.current_buffer(_editor_get("st"))
    b["preview_mode"]=mode
+   _editor_values["md_pointer"]=false
+   _editor_values["md_keyboard"]=false
+   _editor_values["md_offset"]=0.0
+   _editor_values["md_time"]=-1.0
+   _editor_get("st")["drag_select"]=false
    _editor_values["md_edit"]=false
    _editor_values["md_key"]=""
    _editor_values["md_rows"]=[]
@@ -10835,7 +10959,7 @@ fn _top_toolbar(dict lay) dict {
    def label=target=="" ? "Scene" : "Scene · "+_modeline_text(ospath.basename(target))
    def font=int(_editor_get("font_modeline"))
    def width=min(_ui_px(224.0),_measure_ui(font,label,_ui_px(48.0))+_ui_px(38.0))
-   def bar=chrome.view_toolbar(_layout_sw(lay),actions.append("scene"),width,_code_ratio)
+   def bar=chrome.view_toolbar(_layout_sw(lay),actions.append("studio").append("scene"),width,_code_ratio)
    bar["scene_label"]=label
    _editor_values["toolbar_cache_key"]=key
    _editor_values["toolbar_cache"]=bar
@@ -10843,6 +10967,7 @@ fn _top_toolbar(dict lay) dict {
 }
 
 fn _toolbar_selected(str id) bool {
+   if id=="studio" { return studio.dirty(_editor_get("studio")) }
    if id=="sidebar" { return bool(_editor_get("st").get("show_hierarchy",true)) }
    if id=="terminal" { return _terminal_open() }
    _preview_supported() && id==_view_mode()
@@ -10853,6 +10978,7 @@ fn _toolbar_icon(str id) str {
       "source" -> "code_edit"
       "split" -> "split_view"
       "preview" -> "preview"
+      "studio" -> "sound"
       "scene" -> "file_3d"
       "asset" -> "play"
       "sidebar" -> "view_files"
@@ -10870,6 +10996,11 @@ fn _toolbar_label(str id) str {
       "sidebar" -> "Toggle sidebar   Ctrl+B"
       "terminal" -> "Toggle terminal   C-SPC t t"
       "help" -> "Commands and keybindings   F1"
+      "studio" -> {
+         def state=_editor_get("studio")
+         def name=is_dict(state) ? ospath.basename(state["file"])+(studio.dirty(state) ? " *" : "") : "Music and mixer"
+         "Studio · "+name+"   Ctrl+Shift+U"
+      }
       "scene" -> {
          def file=_current_path()
          def last=to_str(_editor_values.get("scene_file",""))
@@ -10905,6 +11036,7 @@ fn _draw_toolbar_tip(dict lay,f64 mx,f64 my) {
 }
 
 fn _toolbar_action(str id) int {
+   if id=="studio" { return _run_command("open-daw") }
    if id=="scene" { return _workspace_request("scene") }
    if id=="source" || id=="split" || id=="preview" { return _set_view_mode(id) }
    if id=="sidebar" { return _run_command("toggle-sidebar") }
@@ -10921,7 +11053,7 @@ fn _toolbar_action(str id) int {
 
 fn _toggle_markdown() int {
    if !_preview_supported() { _status("Open a Markdown file or fragment shader to preview it") return 0 }
-   _set_view_mode(_view_mode()=="source" ? "split" : "source")
+   _set_view_mode(_view_mode()=="source" ? (_markdown_buffer() ? "preview" : "split") : "source")
 }
 
 mut str _live_path=""
@@ -11158,7 +11290,7 @@ fn _preview_layout(dict lay) dict {
    if _live_path!="" && _live_path!=file { _close_live() }
    mut str mode="split"
    if _markdown_buffer() {
-      mode=to_str(b.get("preview_mode","split"))
+      mode=_view_mode()
       if mode=="source" { return lay }
    } elif kind=="shader" {
       def stage=tools.shader_stage(file)
@@ -11184,59 +11316,167 @@ fn _markdown_hit(dict lay, f64 mx, f64 my) bool {
    lay.contains("md_x") && widgets.hit(mx,my,float(lay["md_x"]),float(lay["md_y"]),float(lay["md_w"]),float(lay["md_h"]))
 }
 
-fn _preview_jump(dict lay, f64 mx, f64 my) int {
-   for row in _editor_values.get("md_rows",[]) {
-      if my>=float(row["y"]) && my<float(row["y"])+float(row["height"]) {
-         mut int li=int(row["line"])
-         mut int badge_source=-1
-         if row["kind"]=="badges" {
-            ;; A physical row may contain badges from several document
-            ;; lines. Choose the individual badge, not the first line.
-            for badge in row.get("badges",[]) {
-               if widgets.hit(mx,my,float(badge["x"]),float(badge["y"]),float(badge["w"]),float(badge["h"])) {
-                  li=int(badge["line"])
-                  badge_source=int(badge["source_col"])
-                  break
-               }
-            }
-            ;; The inter-badge gaps are not editable content.
-            if badge_source<0 { return 0 }
-         }
-         def line=to_str(ed.current_lines(_editor_get("st")).get(li,""))
-         _clear_selections()
-         _clear_extra_cursors(false)
-         _set_focus("editor",false)
-         _editor_get("st")["cursor_line"]=li
-         def marker_x=float(row.get("marker_x",-30.0))
-         if row["first"] && (row["kind"]=="task" || row["kind"]=="done") && mx>=marker_x-3.0 && mx<marker_x+16.0 {
-            def at=str.find(line,"[")+1
-            if at>0 && at<line.len {
-               _editor_get("st")["cursor_col"]=at
-               _editor_values["st"]=ed.set_selection_anchor(_editor_get("st"))
-               _editor_get("st")["cursor_col"]=at+1
-               _editor_values["st"]=ed.update_selection(_editor_get("st"))
-               _editor_values["md_edit"]=false
-               return _edit_insert(row["kind"]=="task" ? "x" : " ")
-            }
-         }
-         mut col=badge_source>=0 ? badge_source : int(row.get("source_col",0))
-         def runs=row["runs"]
-         def offsets=row.get("offsets",[])
-         for i in range(offsets.len) {
-            def left=float(runs[i*4+1])
-            def value=to_str(runs[i*4])
-            def n=_preview_col_at(int(row["font"]),value,mx-left)
-            col=int(offsets[i])+n
-            if n<str.utf8_len(value) { break }
-         }
-         _editor_values["md_edit"]=true
-         _editor_get("st")["cursor_col"]=col
-         _editor_values["st"]=ed.clamp_cursor(_editor_get("st"))
-         _follow_cursor()
-         _request_full_redraw()
-         break
+fn _preview_scroll(int step) {
+   if step==0 { return }
+   def rows=_editor_values.get("md_rows",[])
+   if rows.len==0 { return }
+   def first=rows[0]
+   mut line=int(first["line"])
+   mut offset=float(first.get("inset",0.0))
+   if step>0 {
+      def row=rows[min(step,rows.len-1)]
+      line=int(row["line"])
+      offset=float(row.get("inset",0.0))
+      if rows.len==1 && line+1<ed.current_lines(_editor_get("st")).len { line+=1 offset=0.0 }
+   } else {
+      ;; Retain the last measured continuation of wrapped paragraphs when
+      ;; returning from the next source line. Hidden rows count as zero.
+      def wraps=_editor_values.get("md_wraps",{})
+      mut remain=min(100,-step)
+      mut height=float(first["height"])
+      while remain>0 {
+         if offset>0.0 { offset=max(0.0,offset-height) }
+         elif line>0 {
+            line-=1
+            if int(_editor_values.get("md_visible",[]).get(line,0))<0 { continue }
+            def known=wraps.get(line,[])
+            offset=float(known.get(0,0.0))
+            height=float(known.get(1,height))
+         } else { break }
+         remain-=1
       }
    }
+   _editor_values["md_anchor"]=line
+   _editor_values["md_offset"]=offset
+   _request_full_redraw()
+}
+
+fn _preview_selection_text() str {
+   def st=_editor_get("st")
+   def selection=ed.selection_range(st)
+   _=_markdown_fenced_lang_at(int(selection[2]))
+   def editing=_editor_values.get("md_edit",false) ? int(st["cursor_line"]) : -1
+   md.visible_text(ed.current_lines(st),selection,_editor_values["md_langs"],_editor_values["md_visible"],editing)
+}
+
+fn _preview_row_at(f64 my) dict {
+   def rows=_editor_values.get("md_rows",[])
+   if rows.len==0 { return dict(0) }
+   ;; Clamp in the margins so a drag can finish outside the pane.
+   mut prev=rows[0]
+   for row in rows {
+      if my<float(row["y"]) {
+         def edge=float(prev["y"])+float(prev["height"])
+         if my-edge<float(row["y"])-my { return prev }
+      }
+      if my<float(row["y"])+float(row["height"]) { return row }
+      prev=row
+   }
+   prev
+}
+
+fn _preview_position(dict row,f64 mx) list {
+   def li=int(row["line"])
+   if row["kind"]=="badges" {
+      for badge in row["badges"] {
+         if mx<float(badge["x"])+float(badge["w"]) {
+            return [int(badge["line"]),int(badge["source_col"])]
+         }
+      }
+      def last=_preview_row_last_line(row)
+      return [last,str.utf8_len(to_str(ed.current_lines(_editor_get("st")).get(last,"")))]
+   }
+   def runs=row["runs"]
+   def offsets=row.get("offsets",[])
+   def font=int(row["font"])
+   mut col=int(row.get("source_col",0))
+   mut edge=-1.0
+   for i in range(offsets.len) {
+      def left=float(runs[i*4+1])
+      if i>0 && mx<(edge+left)*0.5 { break }
+      def value=to_str(runs[i*4])
+      edge=left+_preview_text_width(font,value,max(1.0,gfx.font_cell_advance(font)))
+      if mx<edge { return [li,int(offsets[i])+_preview_col_at(font,value,mx-left)] }
+      col=int(offsets[i])+str.utf8_len(value)
+   }
+   [li,col]
+}
+
+fn _preview_jump(dict lay,f64 mx,f64 my,bool pointer=false,bool extend=false) int {
+   def row=_preview_row_at(my)
+   if row.len==0 { return 0 }
+   def pos=_preview_position(row,mx)
+   def li=int(pos[0]),col=int(pos[1])
+   def st=_editor_get("st")
+   def line=to_str(ed.current_lines(st).get(li,""))
+   _clear_extra_cursors(false)
+   _set_focus("editor",false)
+   if extend && !ed.selection_valid(st) { _=ed.set_selection_anchor(st) }
+   if !extend { _clear_selections() }
+   st["cursor_line"]=li
+   st["cursor_col"]=col
+   _=ed.clamp_cursor(st)
+   def marker_x=float(row.get("marker_x",-30.0))
+   if !extend && !ed.current_buffer(st).get("readonly",false) && row["first"] &&
+   (row["kind"]=="task" || row["kind"]=="done") && widgets.hit(mx,my,marker_x-3.0,float(row["y"]),19.0,float(row["height"])) {
+      def at=str.find(line,"[")+1
+      if at>0 && at<line.len {
+         st["cursor_col"]=at
+         _=ed.set_selection_anchor(st)
+         st["cursor_col"]=at+1
+         _=ed.update_selection(st)
+         _=_edit_insert(row["kind"]=="task" ? "x" : " ")
+         _editor_values["md_edit"]=false
+         return 0
+      }
+   }
+   def now=gfx.get_time()
+   def repeat=pointer && !extend && now-float(_editor_values.get("md_time",-1.0))<0.38 &&
+   abs(mx-float(_editor_values.get("md_mx",mx)))<4.0 && abs(my-float(_editor_values.get("md_my",my)))<4.0
+   def clicks=repeat ? int(_editor_values.get("md_clicks",0))%3+1 : 1
+   _editor_values["md_clicks"]=clicks
+   _editor_values["md_time"]=pointer && !extend ? now : -1.0
+   _editor_values["md_moved"]=false
+   _editor_values["md_mx"]=mx
+   _editor_values["md_my"]=my
+   if extend { _=ed.update_selection(st) }
+   elif clicks>1 {
+      def bounds=clicks==2 ? md.word_range(line,col) : [0,str.utf8_len(line)]
+      st["cursor_col"]=int(bounds[0])
+      _=ed.set_selection_anchor(st)
+      st["cursor_col"]=int(bounds[1])
+      _=ed.update_selection(st)
+   } else { _=ed.set_selection_anchor(st) }
+   if _editor_values.get("md_edit",false) { _editor_values["md_offset"]=0.0 }
+   _editor_values["md_edit"]=false
+   _editor_values["md_pointer"]=true
+   st["drag_select"]=pointer
+   _editor_values["md_anchor"]=int(_editor_values.get("md_start",0))
+   _follow_cursor()
+   _request_full_redraw()
+   0
+}
+
+fn _preview_drag(dict lay,f64 mx,f64 my) int {
+   def st=_editor_get("st")
+   if !lay.contains("md_x") || !st.get("drag_select",false) { return 0 }
+   if abs(mx-float(_editor_values["md_mx"]))<2.0 && abs(my-float(_editor_values["md_my"]))<2.0 && !_editor_values.get("md_moved",false) { return 0 }
+   _editor_values["md_moved"]=true
+   _editor_values["md_time"]=-1.0
+   def row=_preview_row_at(my)
+   if row.len==0 { return 0 }
+   def pos=_preview_position(row,mx)
+   st["cursor_line"]=int(pos[0])
+   st["cursor_col"]=int(pos[1])
+   _=ed.clamp_cursor(st)
+   _=ed.update_selection(st)
+   def y=float(lay.get("md_y",0.0))
+   def step=my<y ? -1 : (my>=y+float(lay.get("md_h",100000.0)) ? 1 : 0)
+   if step!=0 && gfx.get_time()>=float(_editor_values.get("md_next_scroll",0.0)) {
+      _editor_values["md_next_scroll"]=gfx.get_time()+0.055
+      _preview_scroll(step)
+   }
+   _request_full_redraw()
    0
 }
 
@@ -11249,6 +11489,13 @@ fn _preview_color(str style, str kind) int {
    U_TEXT
 }
 
+fn _all_digits(str s) bool {
+   if s.len==0 { return false }
+   mut int i=0
+   while i<s.len { if !str.ascii_is_digit(load8(s,i)) { return false } i+=1 }
+   true
+}
+
 fn _markdown_image_path(str destination) str {
    if destination=="" || destination.len>4096 || str.startswith(destination,"//") { return "" }
    def target=encoding.percent_decode(destination)
@@ -11257,8 +11504,21 @@ fn _markdown_image_path(str destination) str {
    def file=_current_path()
    def base=file=="" ? getcwd() : ospath.dirname(file)
    def path=ospath.normalize(ospath.is_abs(target) ? target : ospath.join(base,target))
-   if session.file_kind(path)!="image" || !osfs.is_file(path) { return "" }
-   path
+   if session.file_kind(path)!="image" { return "" }
+   if osfs.is_file(path) { return path }
+   ;; Project pages write image paths from the repository root, so a page kept
+   ;; in a subfolder looks for `etc/logo.svg` or `/etc/logo.svg` in its parents.
+   def inner=str.startswith(target,"/") ? str._substr(target,1,target.len) : target
+   if inner=="" || str.startswith(inner,"..") { return "" }
+   mut dir=base
+   for _ in range(12) {
+      def candidate=ospath.normalize(ospath.join(dir,inner))
+      if osfs.is_file(candidate) { return candidate }
+      def up=ospath.dirname(dir)
+      if up==dir || up=="" { break }
+      dir=up
+   }
+   ""
 }
 
 fn _preview_text_width(int font,str value,f64 advance) f64 {
@@ -11417,13 +11677,13 @@ fn _preview_badge_row(list badges,int font,f64 left,f64 right,f64 yy,f64 bh,f64 
 
 ;; Cache only the visible rows, with their original document indices. Resizing
 ;; or editing reflows text without inserting hard breaks into the buffer.
-fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
+fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h,f64 skip=0.0) list {
    def font=int(_editor_get("font_body"))
    def title=int(_editor_get("font_title"))
    def small=int(_editor_get("font_small"))
    def editing=_editor_values.get("md_edit",false) ? int(_editor_get("st").get("cursor_line",0)) : -1
    def filename=to_str(ed.current_buffer(_editor_get("st")).get("name",""))
-   def key=[_editor_get("content_rev"),_editor_get("st").get("active",0),start,x,y,w,h,font,title,small,editing]
+   def key=[_editor_get("content_rev"),_editor_get("st").get("active",0),start,x,y,w,h,font,title,small,editing,skip]
    def cache_key=to_str(key)
    if cache_key==_editor_values.get("md_key","") { return _editor_values.get("md_rows",[]) }
    def bottom=y+h
@@ -11437,8 +11697,11 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
    defer { if resume { _start_render_worker() } }
    def centers=_preview_center_rows(lines)
    mut rows=[]
-   mut yy=y+10.0
+   mut yy=y+14.0-skip
    mut li=start
+   ;; Blank rows separated only by hidden HTML comments collapse into one
+   ;; gap (README metadata comments otherwise left a tall empty band).
+   mut bool after_space=false
    while li<lines.len && yy<bottom {
       def line=to_str(lines.get(li,""))
       def fenced=_markdown_fenced_lang_at(li)
@@ -11450,11 +11713,14 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
       (marker!=0 && fenced=="" ? ["fence",_markdown_fence_lang(visible)] : md.block(visible,fenced.len>0))
       def str kind=to_str(block[0])
       if kind=="hidden" { li+=1 continue }
+      if kind=="space" && after_space { li+=1 continue }
+      after_space=kind=="space"
       def centered=li!=editing && bool(centers.get(li,false))
       def heading=kind=="title" || kind=="heading"
       def face=heading ? title : (kind=="fence" ? int(_editor_get("font_small")) : font)
       if str.utf8_len(line)!=line.len { _=gfx.font_prepare(face,line) }
-      def lh=heading ? max(float(_line_h())+5.0,float(_editor_get("font_title_size"))+6.0) : float(_line_h())
+      if heading && rows.len>0 { yy+=kind=="title" ? 13.0 : 9.0 }
+      def lh=heading ? max(float(_line_h())+9.0,float(_editor_get("font_title_size"))+10.0) : float(_line_h())+(kind=="code" ? 1.0 : 4.0)
       def step=kind=="space" ? lh*0.42 : (kind=="rule" || kind=="table_rule" || (kind=="fence" && block[1]=="") ? 7.0 : lh)
       def indent=kind=="ordered" ? max(22.0,_measure_ui(font,to_str(block.get(2,"")),22.0)+10.0) : ((kind=="task" || kind=="done" || kind=="bullet") ? 22.0 : (kind=="quote" || kind=="code" ? 12.0 : 0.0))
       def pad=min(18.0,w*0.08)
@@ -11501,23 +11767,54 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
          }
       }
       if kind=="table" {
-         def cells=str.split(str.strip(block[1]),"|")
-         def end=cells.len-(cells[cells.len-1]=="" ? 1 : 0)
-         def cell_w=(right-left)/float(max(1,end-1))
-         mut cells_run=[]
-         mut cell_offsets=[]
-         mut cell_start=str.find(line,"|")+1
-         for j in range(1,end) {
-            def txt=_fit_chrome_text(face,str.strip(cells[j]),cell_w-10.0)
-            if txt!="" {
-               def at=str.find_from(line,str.strip(cells[j]),cell_start)
-               cell_offsets=cell_offsets.append(str.utf8_len(str._substr(line,0,max(0,at))))
+         def cells=md.table_cells(visible)
+         def cols=max(1,cells.len)
+         def cell_w=(right-left)/float(cols)
+         def header=li+1<lines.len && md.block(to_str(lines[li+1]))[0]=="table_rule"
+         mut bands=[]
+         for j in range(cells.len) {
+            def cell=cells[j]
+            def origin=left+float(j)*cell_w+6.0
+            def limit=origin+max(adv,cell_w-12.0)
+            mut xx=origin
+            mut band=0
+            for piece in md.spans(to_str(cell[0])) {
+               def int at=prefix+int(cell[1])+int(piece[2])
+               def source=str.utf8_len(str._substr(line,0,at))
+               def value=to_str(piece[0])
+               def count=str.utf8_len(value)
+               def style=to_str(piece[1])
+               mut pos=0
+               while pos<count && yy+float(band)*lh<bottom {
+                  if xx+adv>limit && xx>origin { band+=1 xx=origin continue }
+                  if bands.len<=band { bands=bands.append({"line":li,"y":yy+float(band)*lh,"height":lh,"kind":kind,"font":face,"runs":[],"offsets":[],"marks":[],"first":band==0,"header":header,"cols":cols}) }
+                  def r=bands[band]
+                  mut stop=min(count,pos+max(1,int((limit-xx)/adv)))
+                  mut part=str.utf8_slice(value,pos,stop)
+                  while stop>pos+1 && _preview_text_width(face,part,adv)>limit-xx {
+                     stop-=1
+                     part=str.utf8_slice(value,pos,stop)
+                  }
+                  if stop<count {
+                     def space=str.find_last(part," ")
+                     if space>0 {
+                        part=str._substr(part,0,space+1)
+                        stop=pos+str.utf8_len(part)
+                     } elif xx>origin { band+=1 xx=origin continue }
+                  }
+                  def width=_preview_text_width(face,part,adv)
+                  r["offsets"]=r["offsets"].append(__box_i64(source+pos))
+                  r["runs"]=_append_text_run(r["runs"],part,xx,_row_text_y(face,float(r["y"]),lh),header ? U_ACCENT : _preview_color(style,kind))
+                  if style=="link" || style=="code" || style=="strike" { r["marks"]=r["marks"].append([style,xx,width]) }
+                  xx+=width
+                  pos=stop
+                  if pos<count { band+=1 xx=origin }
+               }
             }
-            cell_start+=cells[j].len+1
-            cells_run=_append_text_run(cells_run,txt,left+float(j-1)*cell_w,_row_text_y(face,yy,lh),j==1 ? U_ACCENT : U_TEXT)
          }
-         rows=rows.append({"line":li,"y":yy,"height":lh,"kind":kind,"font":face,"runs":cells_run,"offsets":cell_offsets,"marks":[],"first":true})
-         yy+=lh li+=1
+         for band in bands { rows=rows.append(band) }
+         yy+=lh*float(max(1,bands.len))
+         li+=1
          continue
       }
       def raw=kind=="code" || kind=="edit"
@@ -11574,7 +11871,15 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
                   runs=[] offsets=[] decorations=[] first=false
                   yy+=lh xx=left
                }
-               def scale=min(1.0,min(max(1.0,right-left)/iw,max(1.0,min(320.0,h*0.55))/ih))
+               ;; `![alt|150](src)` (also what a README `<img width="150">`
+               ;; becomes) asks for that display width in pixels.
+               mut f64 want_w=iw
+               def bar=str.find_last(value,"|")
+               if bar>=0 && bar+1<value.len {
+                  def hint=str._substr(value,bar+1,value.len)
+                  if hint.len<6 && _all_digits(hint) && int(hint)>0 { want_w=float(int(hint)) }
+               }
+               def scale=min(want_w/iw,min(max(1.0,right-left)/iw,max(1.0,min(want_w==iw ? 320.0 : 2048.0,h*0.55))/ih))
                def dw=iw*scale,dh=ih*scale
                def image_y=yy+4.0
                def image_x=center_text ? left+_snap_px(max(0.0,right-left-dw)*0.5) : left
@@ -11583,6 +11888,9 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
                first=false
                continue
             }
+            ;; The width in `alt|150` sizes the picture, it is not a caption.
+            def bar=str.find_last(value,"|")
+            if bar>=0 && bar+1<value.len && _all_digits(str._substr(value,bar+1,value.len)) { value=str._substr(value,0,bar) }
             if value=="" { value="Image" }
          }
          def int count=str.utf8_len(value)
@@ -11624,17 +11932,60 @@ fn _preview_rows(list lines, int start, f64 x, f64 y, f64 w, f64 h) list {
          rows=rows.append(_preview_center_row({"line":li,"y":yy,"height":step,"kind":kind,"font":face,"runs":runs,"offsets":offsets,"marks":decorations,"first":first,"marker":block.get(2,""),"marker_x":marker_x},center_text,left,right,xx))
          yy+=step
       }
+      if heading { yy+=kind=="title" ? 8.0 : 3.0 }
       li+=1
    }
+   def geometry=to_str([_editor_get("content_rev"),_editor_get("st").get("active",0),w,h,font,title,small,editing])
+   if _editor_values.get("md_geometry","")!=geometry {
+      _editor_values["md_geometry"]=geometry
+      _editor_values["md_wraps"]={}
+   }
+   def wraps=_editor_values["md_wraps"]
+   mut last=-1
+   mut origin=0.0
+   mut shown=[]
+   for row in rows {
+      def line=int(row["line"])
+      def top=float(row["y"])
+      if last!=line { last=line origin=top }
+      def inset=top-origin
+      row["inset"]=inset
+      if inset>0.0 { wraps[line]=[inset,row["height"]] }
+      if top>=y+13.5 { shown=shown.append(row) }
+   }
+   rows=shown
    _editor_values["md_key"]=cache_key
    _editor_values["md_rows"]=borrow(rows)
    rows
 }
 
+fn _preview_paint_selection(dict row,list selection) {
+   def li=int(row["line"])
+   if li<int(selection[0]) || li>int(selection[2]) { return }
+   def face=int(row["font"])
+   def runs=row["runs"]
+   def offsets=row.get("offsets",[])
+   def adv=max(1.0,gfx.font_cell_advance(face))
+   for i in range(offsets.len) {
+      def value=to_str(runs[i*4])
+      def start=int(offsets[i])
+      def n=str.utf8_len(value)
+      def a=li==int(selection[0]) ? max(0,int(selection[1])-start) : 0
+      def b=li==int(selection[2]) ? min(n,int(selection[3])-start) : n
+      if b<=a { continue }
+      def x=float(runs[i*4+1])
+      def left=_preview_text_width(face,str.utf8_slice(value,0,a),adv)
+      def right=_preview_text_width(face,str.utf8_slice(value,0,b),adv)
+      _fill_rect(x+left,float(row["y"])+1.0,max(1.0,right-left),float(row["height"])-2.0,C_SELECT)
+   }
+}
+
 fn _draw_markdown(dict lay, bool caret) int {
    if !lay.contains("md_x") { return 0 }
-   def x=float(lay["md_x"]), y=float(lay["md_y"])
-   def w=float(lay["md_w"]), h=float(lay["md_h"])
+   def pane_x=float(lay["md_x"]), y=float(lay["md_y"])
+   def pane_w=float(lay["md_w"]), h=float(lay["md_h"])
+   def w=min(pane_w,104.0*float(_editor_get("FONT_BODY_ADV"))+36.0)
+   def x=pane_x+_snap_px((pane_w-w)*0.5)
    if w<=2.0 || h<=2.0 { return 0 }
    def lines=ed.current_lines(_editor_get("st"))
    def cursor=int(_editor_get("st").get("cursor_line",0))
@@ -11642,22 +11993,34 @@ fn _draw_markdown(dict lay, bool caret) int {
    def sync=to_str([_editor_get("content_rev"),_editor_get("st").get("active",0),scroll,cursor])
    if sync!=_editor_values.get("md_sync","") {
       _editor_values["md_sync"]=sync
-      _editor_values["md_anchor"]=-1
+      if !_editor_values.get("md_pointer",false) { _editor_values["md_anchor"]=-1 }
    }
    def anchor=int(_editor_values.get("md_anchor",-1))
    mut start=anchor<0 ? scroll : anchor
-   mut rows=_preview_rows(lines,start,x,y,w,h)
+   if anchor<0 && lay.get("preview_only",false) && (_editor_values.get("md_edit",false) || _editor_values.get("md_keyboard",false)) {
+      start=min(cursor,int(_editor_values.get("md_start",scroll)))
+   }
+   if anchor<0 || float(_editor_values.get("md_width",w))!=w { _editor_values["md_offset"]=0.0 }
+   _editor_values["md_width"]=w
+   def offset=float(_editor_values.get("md_offset",0.0))
+   mut rows=_preview_rows(lines,start,x,y,w,h,offset)
+   if offset>0.0 && rows.len==0 {
+      _editor_values["md_offset"]=0.0
+      rows=_preview_rows(lines,start,x,y,w,h)
+   }
    if anchor<0 && _editor_get("st").get("scroll_follow",true) && rows.len>0 && _preview_row_last_line(rows[rows.len-1])<cursor {
       start=max(0,cursor-3)
       rows=_preview_rows(lines,start,x,y,w,h)
       if rows.len>0 && _preview_row_last_line(rows[rows.len-1])<cursor { start=cursor rows=_preview_rows(lines,start,x,y,w,h) }
    }
    _editor_values["md_start"]=start
-   _fill_rect(x,y,w,h,C_PANE)
-   _fill_rect(x,y,1.0,h,C_LINE_2)
-   _fill_rect(x,y,w,1.0,C_LINE_2)
+   def selection=ed.selection_valid(_editor_get("st")) ? ed.selection_range(_editor_get("st")) : []
+   _fill_rect(pane_x,y,pane_w,h,C_PANE)
+   _fill_rect(pane_x,y,1.0,h,C_LINE_2)
+   _fill_rect(pane_x,y,pane_w,1.0,C_LINE_2)
    _flush_rects()
    ui_batch.queue_scissor_push(x+1.0,y+1.0,max(1.0,w-2.0),max(1.0,h-2.0))
+   mut list run_buttons=[]
    for row in rows {
       def yy=float(row["y"]), lh=float(row["height"])
       def str kind=to_str(row["kind"])
@@ -11669,19 +12032,42 @@ fn _draw_markdown(dict lay, bool caret) int {
             if bw>lw { _fill_rect(bx+lw,by,bw-lw,bh,int(badge["mc"])) }
          }
       }
-      if kind=="code" || kind=="fence" || kind=="table" { _fill_rect(x+12.0,yy,w-24.0,lh,C_PANE_2) }
-      if int(row["line"])==cursor && _editor_values.get("md_edit",false) {
-         _fill_rect(x+3.0,yy,w-6.0,lh,C_ACTIVE_LINE)
-         if caret {
+      if kind=="code" || kind=="fence" || kind=="quote" {
+         _fill_rect(x+12.0,yy,w-24.0,lh,C_PANE_2)
+         _fill_rect(x+12.0,yy,3.0,lh,kind=="quote" ? C_ACCENT : C_LINE_2)
+      }
+      if kind=="fence" && _preview_runnable_fence(lines,int(row["line"])) {
+         def sf=int(_editor_get("font_small"))
+         def label=">  Run"
+         def bw=_measure_ui(sf,label,48.0)+16.0
+         def bh=max(16.0,lh-4.0)
+         def bx=x+w-14.0-bw
+         def by=yy+(lh-bh)*0.5
+         _fill_rect(bx,by,bw,bh,C_ACTIVE_LINE)
+         _fill_rect(bx,by,2.0,bh,C_ACCENT)
+         run_buttons=run_buttons.append([bx,by,bw,bh,int(row["line"]),label,sf])
+      }
+      if kind=="title" { _fill_rect(x+18.0,yy+lh-1.0,w-36.0,1.0,C_LINE_2) }
+      if kind=="table" {
+         def header=bool(row.get("header",false))
+         def cols=int(row.get("cols",1))
+         def cell_w=(w-2.0*min(18.0,w*0.08))/float(cols)
+         def edge=x+min(18.0,w*0.08)
+         if header || int(row["line"])%2==0 { _fill_rect(edge,yy,cell_w*float(cols),lh,header ? C_ACTIVE_LINE : C_PANE_2) }
+         for j in range(cols+1) { _fill_rect(edge+float(j)*cell_w,yy,1.0,lh,C_LINE_2) }
+      }
+      if int(row["line"])==cursor && selection.len==0 {
+         if _editor_values.get("md_edit",false) { _fill_rect(x+3.0,yy,w-6.0,lh,C_ACTIVE_LINE) }
+         if caret && (_editor_values.get("md_edit",false) || _editor_values.get("md_pointer",false) || _editor_values.get("md_keyboard",false)) {
             def col=int(_editor_get("st").get("cursor_col",0))
             def offsets=row.get("offsets",[])
             def runs=row["runs"]
             mut xx=x+(kind=="code" ? 30.0 : 18.0)
-            mut visible=offsets.len==0
+            mut visible=offsets.len==0 && (kind=="edit" || kind=="space" || kind=="code")
             for i in range(offsets.len) {
                def value=to_str(runs[i*4])
                def n=col-int(offsets[i])
-               if n>=0 && (n<str.utf8_len(value) || (n==str.utf8_len(value) && col==str.utf8_len(to_str(lines[cursor])))) {
+               if n>=0 && (n<str.utf8_len(value) || (n==str.utf8_len(value) && (i+1==offsets.len || col<int(offsets[i+1])))) {
                   def face=int(row["font"])
                   xx=float(runs[i*4+1])+_preview_text_width(face,str.utf8_slice(value,0,n),max(1.0,gfx.font_cell_advance(face)))
                   visible=true
@@ -11691,7 +12077,6 @@ fn _draw_markdown(dict lay, bool caret) int {
          }
       }
       if kind=="rule" || kind=="table_rule" { _fill_rect(x+min(18.0,w*0.08),yy+lh*0.5,max(0.0,w-36.0),1.0,C_LINE_2) }
-      if kind=="quote" { _fill_rect(x+18.0,yy,3.0,lh,C_ACCENT) }
       def marker_x=float(row.get("marker_x",x+min(18.0,w*0.08)))
       if row["first"] && kind=="bullet" { _fill_rect(marker_x+4.0,yy+lh*0.5-2.0,4.0,4.0,C_ACCENT) }
       if row["first"] && (kind=="task" || kind=="done") {
@@ -11702,6 +12087,7 @@ fn _draw_markdown(dict lay, bool caret) int {
          if mark[0]=="code" { _fill_rect(float(mark[1]),yy+1.0,float(mark[2]),lh-2.0,C_LINE_2) }
          else { _fill_rect(float(mark[1]),yy+(mark[0]=="strike" ? lh*0.5 : lh-2.0),float(mark[2]),1.0,mark[0]=="strike" ? C_MUTED : C_CYAN) }
       }
+      if selection.len==4 { _preview_paint_selection(row,selection) }
    }
    _flush_rects()
    for row in rows {
@@ -11714,8 +12100,50 @@ fn _draw_markdown(dict lay, bool caret) int {
       }
       if row["runs"].len>0 { ui_batch.queue_text_runs_flat_colors(int(row["font"]),row["runs"]) }
    }
+   for b in run_buttons {
+      def sf=int(b[6])
+      _text(sf,to_str(b[5]),float(b[0])+8.0,_row_text_y(sf,float(b[1]),float(b[3])),C_TEXT)
+   }
+   _editor_values["md_run_rects"]=run_buttons
    ui_batch.queue_scissor_pop()
    0
+}
+
+fn _preview_runnable_fence(list lines,int li) bool {
+   "True for the opening fence of a Nytrix code block (```ny / ```nytrix)."
+   if li<0 || li>=lines.len { return false }
+   if _markdown_fenced_lang_at(li)!="" { return false }
+   def lang=str.lower(str.strip(_markdown_fence_lang(str.strip(to_str(lines[li])))))
+   lang=="ny" || lang=="nytrix"
+}
+
+fn _preview_run_click(f64 mx,f64 my) bool {
+   "Runs the Nytrix code block whose Run button is under the pointer."
+   for b in _editor_values.get("md_run_rects",[]) {
+      if !widgets.hit(mx,my,float(b[0]),float(b[1]),float(b[2]),float(b[3])) { continue }
+      def lines=ed.current_lines(_editor_get("st"))
+      def open=int(b[4])
+      mut list body=[]
+      mut int i=open+1
+      while i<lines.len {
+         def l=to_str(lines[i])
+         if _markdown_fence_marker(str.strip(l))!=0 && _markdown_fence_lang(str.strip(l))=="" { break }
+         body=body.append(l)
+         i+=1
+      }
+      def path=_current_path()
+      def base=path=="" ? ospath.join(getcwd(),"snippet") : path
+      ;; The runner picks the interpreter from the extension, so run the
+      ;; block as a .ny file next to the document (relative `use` works).
+      def src=ospath.join(ospath.dirname(base),ospath.basename(base)+"-L"+to_str(open+1)+".ny")
+      def res=runner.run_text(src,str.join(body,"\n"),"block")
+      _editor_values["st"]=session.set_output_buffer(_editor_get("st"),runner.output_name(src),runner.output_text(res))
+      _status(res.get("ok",false) ? "ran block at line "+to_str(open+1) : "block at line "+to_str(open+1)+" exit "+to_str(int(res.get("code",0))))
+      _follow_cursor()
+      _touch_content()
+      return true
+   }
+   false
 }
 
 fn _draw_editor(dict lay, bool caret) int {
@@ -11947,6 +12375,17 @@ fn _command_icon(str tag, str id) str {
    if id == "format" { return "format" }
    if id == "diff-clipboard" { return "git_branch" }
    if id == "palette" || tag == "search" { return "search" }
+   if id == "workspace-scene" { return "asset_model" }
+   if id == "workspace-input" { return "tool_precise" }
+   if id == "workspace-audio" { return "sound" }
+   if id == "open-daw" { return "piano_roll" }
+   if id == "file-manager" || id == "browse-files" || id == "workspace-files" { return "view_files" }
+   if id == "system-processes" { return "view_system" }
+   if id == "system-performance" { return "gauge" }
+   if id == "system-network" { return "network" }
+   if id == "disk-usage" { return "database" }
+   if tag == "git" { return "git_branch" }
+   if tag == "view" { return "eye" }
    if tag == "file" { return "file" }
    if tag == "diff" { return "git_branch" }
    if tag == "run" { return "script" }
@@ -11988,11 +12427,36 @@ fn _draw_find_bar(f64 sw, f64 sh) int {
    def fit=chrome.find_layout(sw,sh,bool(_editor_get("st").get("show_status",true)) ? _status_h() : 0.0,replace_on,scale,gui.overlay_offset("ed_find",true))
    _gui_overlay_window("ed_find",float(fit[0]),float(fit[1]),float(fit[2]),float(fit[3]))
    def q=find.query(fs),repl=find.replacement(fs),field=find.active_field(fs)
-   gui.layout_row([0.72,0.28],6.0*scale)
-   gui.text_colored((field=="find" ? "> " : "  ")+(q.len>0 ? q : "find in buffer"),field=="find" ? "accent" : (q.len>0 ? "text" : "text_dim"))
-   gui.text_colored(find.summary(fs),find.error(fs).len>0 ? "warn" : "text_dim")
-   if replace_on { gui.text_colored((field=="replace" ? "> " : "  ")+(repl.len>0 ? repl : "replace with"),field=="replace" ? "accent" : (repl.len>0 ? "text" : "text_dim")) }
+   def focus=_editor_values.get("find_focus",false)
+   _editor_values["find_focus"]=false
+   def f64 meter=min(108.0*scale,gui.remaining_w()*0.32)
+   gui.layout_row([0.0,meter],6.0*scale)
+   def entered=gui.query_field("query",q,"Find in buffer",focus && field=="find")
+   if gui.focused_id()=="ed_find::query" { fs["field"]="find" }
+   if entered!=q {
+      _editor_values["find_state"]=find.set_query(fs,entered)
+      _find_refresh_now()
+      _status(_find_message())
+   }
+   def current=_editor_get("find_state")
+   def issue=find.error(current)
+   def total=find.count(current)
+   def status=issue!="" ? "Bad regex" : (entered=="" ? "" : (total==0 ? "No matches" : find.summary(current)))
+   gui.text_colored(status,issue!="" || (total==0 && entered!="") ? "warn" : "text_dim")
+   if issue!="" { gui.tooltip(issue) }
+   if replace_on {
+      gui.layout_row([0.0,meter],6.0*scale)
+      def next=gui.query_field("replacement",repl,"Replace with",focus && field=="replace")
+      if gui.focused_id()=="ed_find::replacement" { current["field"]="replace" }
+      if next!=repl { _editor_values["find_state"]=find.set_replacement(current,next) }
+      gui.begin_disabled(total==0 || issue!="")
+      def once=gui.small_button("f_once","Replace",meter,24.0*scale)
+      gui.tooltip("Replace this match · Enter in the replacement field")
+      gui.end_disabled()
+      if once { _find_replace_current() _editor_values["find_focus"]=true }
+   }
    mut str act=""
+   def help={"regex":"Regular expression · Ctrl+R","case":"Match case · Ctrl+C","word":"Whole words · Ctrl+W","replace":"Show replacement · Ctrl+H","all":"Replace every match · Ctrl+Enter","next":"Next match · Enter","prev":"Previous match · Shift+Enter","close":"Close search · Esc"}
    for row in chrome.find_rows(gui.remaining_w(),replace_on,scale) {
       mut list widths=[]
       for item in row { widths=widths.append(float(item[2])) }
@@ -12006,6 +12470,7 @@ fn _draw_find_bar(f64 sw, f64 sh) int {
          } else {
             if gui.small_button("f_"+id,label,width,24.0*scale) { act=id }
          }
+         gui.tooltip(help.get(id,label))
          _probe_note_rect("f_"+id)
       }
    }
@@ -12042,7 +12507,7 @@ fn _draw_palette(f64 sw, f64 sh) int {
    def ring_mode=pal.items_mode(ps)=="kill-ring"
    def buffers_mode=pal.items_mode(ps)=="buffers"
    def pos_label = matches.len > 0 ? to_str(min(matches.len, sel_idx + 1)) + "/" + to_str(matches.len) : "0/0"
-   gui.layout_row([0.80,0.20],8.0)
+   gui.layout_row([0.0,_measure_ui(int(_editor_get("font_body")),pos_label,70.0)+4.0],8.0)
    def prompt_text=help_mode ? "search keys, commands, descriptions" : (ring_mode ? "search kill ring" : (buffers_mode ? "switch buffer by name or path" : (searching ? "search open buffers" : files_mode ? "find project file" : line_mode ? "go to line number" : "type a command")))
    gui.text_colored("> " + (q.len > 0 ? q : prompt_text), q.len > 0 ? "text" : "text_dim")
    gui.text_colored(pos_label, "text_dim")
@@ -12063,7 +12528,7 @@ fn _draw_palette(f64 sw, f64 sh) int {
    if matches.len > 0 {
       def sel = matches.get(min(max(sel_idx, 0), matches.len - 1), [])
       gui.separator()
-      def detail=searching || files_mode || buffers_mode || ring_mode || help_mode ? to_str(sel.get(3,"")) : to_str(sel.get(1,""))+"  "+to_str(sel.get(4,""))+"   "+to_str(sel.get(3,""))
+      def detail=searching || files_mode || buffers_mode || ring_mode || help_mode ? to_str(sel.get(3,"")) : to_str(sel.get(3,""))
       gui.text_colored(detail,"accent")
       def hint=help_mode ? "Read-only help · Esc close" : (ring_mode ? "Enter insert · Esc cancel" : (searching || files_mode || buffers_mode ? "Enter open  Tab next" : "Enter run  Tab next"))
       def keys=to_str(sel.get(2,""))
@@ -12211,8 +12676,9 @@ fn _draw_which_key(f64 sw, f64 sh) int {
    def visible = int(rect.get(5, 1))
    _editor_values["which_key_scroll"] = _clamp_which_key_scroll(rows.len, visible)
    def start = int(_editor_get("which_key_scroll"))
-   _fill_rect(x, y, w, h, gfx.color_alpha(C_RAIL, 0.94))
-   _stroke_rect(x, y, w, h, C_ACCENT, 1.0)
+   ;; Opaque: code showing through made the descriptions unreadable.
+   _fill_rect(x, y, w, h, C_RAIL)
+   _stroke_rect(x, y, w, h, C_LINE_2, 1.0)
    _fill_rect(x + _ui_px(10.0), y + _ui_px(34.0), w - _ui_px(20.0), 1.0, C_LINE)
    mut body_runs = []
    mut small_runs = []
@@ -12225,7 +12691,8 @@ fn _draw_which_key(f64 sw, f64 sh) int {
    while i < visible && start+i<rows.len {
       def row = rows.get(start + i, ["", ""])
       def cx = x + _ui_px(10.0) + float(i % cols) * col_w
-      def f64 cy = y + _ui_px(42.0) + float(i / cols) * key_row_h
+      ;; Whole rows: a fractional quotient set the second column half a row low.
+      def f64 cy = y + _ui_px(42.0) + float(int(i / cols)) * key_row_h
       def mouse=window.mouse_pos(_editor_get("win"))
       if widgets.hit(float(mouse[0]),float(mouse[1]),cx,cy,col_w,key_row_h) { _fill_rect(cx,cy,col_w-_ui_px(2.0),key_row_h-1.0,C_LINE_2) }
       def head = to_str(row.get(0, ""))
@@ -12370,13 +12837,17 @@ fn _probe_popups_step(int f) any {
    if f == 0 {
       _handle_key({"key": key.KEY_P, "mods": key.MOD_CONTROL | key.MOD_SHIFT})
       assert(pal.is_open(_editor_get("palette_state")), "palette opens")
+      ;; Filter to a command that keeps the editor in front: the unfiltered
+      ;; second row switches the window to the input tool, after which this
+      ;; probe (an editor frame hook) never runs again.
+      _editor_get("palette_state")["query"] = "copy line info"
    } elif f == 1 {
       _editor_values["probe_palette_slide_y"] = float(gui.window_rect("ed_palette").get(1, 0.0))
    } elif f == 2 {
       assert(float(gui.window_rect("ed_palette").get(1, 0.0)) < float(_editor_values.get("probe_palette_slide_y", 0.0)), "the palette slides into place")
    } elif f == 3 {
       assert(float(gui.window_rect("ed_palette").get(2, 0.0)) > 0.0, "palette is a toolkit window")
-      _probe_click("pal_1")
+      _probe_click("pal_0")
    } elif f == 6 {
       assert(!pal.is_open(_editor_get("palette_state")), "clicking a palette row runs it and closes the palette")
       _open_context(200.0, 160.0, _editor_context_entry(), "editor")
@@ -12542,9 +13013,16 @@ fn _boot_presented(f64 timeline,int result,bool destination_ready=true) {
 }
 
 fn _launch_daw(str file="") bool {
-   if daw_link.launch(file) { _status("Opening Nytrix Studio in a separate window") return true }
-   _status("Run ny core/os/render/viewer/daw/app.ny to open Studio")
-   false
+   _workspace_request("studio")
+   if _editor_get("workspace_pending")!="studio" { return false }
+   def state=studio.open(_editor_get("studio"),file,file=="" && cli.flag("--demo"))
+   if !is_dict(state) {
+      _editor_values["workspace_pending"]=""
+      _status("Cannot open Studio project · "+file)
+      return false
+   }
+   _editor_values["studio"]=state
+   true
 }
 
 fn _audio_workspace_open(str file="") {
@@ -12634,17 +13112,32 @@ fn _draw_audio_workspace(f64 sw,f64 sh) {
    def z=gui.scale()
    def margin=5.0*z
    def head=32.0*z
-   def close_w=74.0*z
-   def right=max(margin,sw-margin-close_w)
+   def close_w=88.0*z
+   def bool wide=sw>=510.0*z
+   def str file=to_str(_editor_get("sound_player").get("file",""))
+   def f64 send_w=wide && file!="" ? 172.0*z : 0.0
+   def right=max(margin,sw-margin-close_w*2.0-send_w)
    def int font=int(_editor_get("font_body"))
    _fill_rect(0.0,0.0,sw,sh,C_BG)
    _fill_rect(margin,margin,max(1.0,sw-margin*2.0),head,C_RAIL)
    _fill_rect(margin,margin+head,max(1.0,sw-margin*2.0),1.0,C_LINE)
-   _text(font,"Sound player  /  Audio assets",margin+7.0*z,margin+6.0*z,C_TEXT)
+   if right>115.0*z { _text(font,right>310.0*z ? "Sound player  /  Audio assets" : "Player",margin+7.0*z,margin+6.0*z,C_TEXT) }
    _flush_rects()
-   gui.apply_window_rect("audio_host",[right,margin,close_w,head])
-   if gui.begin_window("audio_host","",right,margin,close_w,head,GUI_OVERLAY_OPTS) {
-      if gui.button_at("audio_close","Editor",[right+2.0*z,margin+3.0*z,close_w-4.0*z,head-6.0*z]) { _editor_values["audio_close_pending"]=true }
+   def f64 host_w=close_w*2.0+send_w
+   gui.apply_window_rect("audio_host",[right,margin,host_w,head])
+   if gui.begin_window("audio_host","",right,margin,host_w,head,GUI_OVERLAY_OPTS) {
+      def f64 top=margin+3.0*z,h=head-6.0*z
+      if send_w>0.0 {
+         def state=_editor_get("studio")
+         def int lane=is_dict(state) ? int(state["track"]) : 0
+         if gui.button_at("audio_send","Use on track "+to_str(lane+1),[right+2.0*z,top,send_w-4.0*z,h]) {
+            _editor_values["audio_send_pending"]=file
+         }
+         gui.tooltip("Load "+ospath.basename(file)+" as this track's instrument · Ctrl+Z to undo")
+      }
+      if gui.button_at("audio_studio","Studio",[right+send_w+2.0*z,top,close_w-4.0*z,h]) { _editor_values["audio_send_pending"]="" }
+      gui.tooltip("Resume Studio without changing the song")
+      if gui.button_at("audio_close","Editor",[right+send_w+close_w+2.0*z,top,close_w-4.0*z,h]) { _editor_values["audio_close_pending"]=true }
       gui.tooltip("Return to editor / Ctrl Shift M")
       gui.end_window()
    }
@@ -12718,7 +13211,11 @@ fn _draw_gui_overlays(dict lay, f64 sw, f64 sh) int {
    if audio {
       _draw_audio_workspace(sw,sh)
       gui.end_frame()
-      if _editor_values.get("audio_close_pending",false) {
+      if is_str(_editor_get("audio_send_pending")) {
+         def str file=_editor_get("audio_send_pending")
+         _editor_values["audio_send_pending"]=nil
+         if _launch_daw() && file!="" { _=studio.import_sample(_editor_get("studio"),file) }
+      } elif _editor_values.get("audio_close_pending",false) {
          _editor_values["audio_close_pending"]=false
          _audio_workspace_hide()
       }
@@ -12756,10 +13253,10 @@ fn _draw_quit(f64 sw,f64 sh) int {
    _stroke_rect(x,y,w,h,C_LINE_2)
    _fill_rect(x,y,w,3.0,dirty ? C_WARN : C_ACCENT)
    _text(title,_fit_chrome_text(title,"Quit editor?",w-2.0*pad),x+pad,y+14.0,C_TEXT)
-   def message=dirty ? to_str(n)+" unsaved document"+(n==1 ? "" : "s") : "All documents are saved."
+   def message=dirty ? to_str(n)+" unsaved document"+(n==1 ? "" : "s")+(studio.dirty(_editor_get("studio")) ? " · Studio project" : "") : "All documents are saved."
    _text(body,_fit_chrome_text(body,message,w-2.0*pad),x+pad,y+45.0,dirty ? C_WARN : C_TEXT)
    def notice=to_str(_editor_get("quit_notice"))
-   def hint=notice!="" ? "Unsaved buffers remain; cancel to save individually." : (dirty ? "Save changes or explicitly discard them." : "Esc again quits · Enter activates selection")
+   def hint=notice!="" ? "Save failed. Cancel and save each document." : (dirty ? "Save changes or explicitly discard them." : "Esc again quits · Enter activates selection")
    _text(small,_fit_chrome_text(small,hint,w-2.0*pad),x+pad,y+72.0,notice!="" ? C_WARN : C_MUTED)
    def buttons=inspector.quit_buttons(r,dirty)
    def labels=dirty ? ["Keep editing","Save & quit","Discard & quit"] : ["Keep editing","Quit editor"]
@@ -13169,12 +13666,13 @@ fn _configure() {
 fn _initialize_window() bool {
    ;; Post passes that read scene depth (depth of field, TAA, FXAA) need
    ;; the single-sample scene; FXAA then stands in for MSAA.
-   def int samples=dof.requested() || common.env_truthy("NY_UI_TAA") ||
-   common.env_truthy("NY_UI_FXAA") ? 1 : 4
+   def bool post=dof.requested() || common.env_truthy("NY_UI_TAA") || common.env_truthy("NY_UI_FXAA")
+   def config=ui_app.app_startup_render_config(4,false,false)
+   def int samples=post ? 1 : int(config["msaa"])
    _editor_values["win"] = gfx.init_window(START_W, START_H, "Nytrix Editor", START_FLAGS, EDITOR_PRESENT_MODE, false, samples)
    if !_editor_get("win") { panic("window init failed") }
    window.set_exit_key(_editor_get("win"), key.KEY_NULL)
-   if is_dict(_editor_get("win")) && !!_editor_get("win").get("_mock", false) && !common.env_truthy("NYTRIX_UI_REPLAY") {
+   if is_dict(_editor_get("win")) && !!_editor_get("win").get("_mock", false) && !common.env_truthy("NYTRIX_UI_REPLAY") && !ui_dump.auto_dump_enabled() {
       if gfx.begin_frame_clear(gui.theme_color("bg_canvas")) { gfx.end_frame() }
       gfx.close_window()
       return false
@@ -13932,19 +14430,65 @@ fn _run_startup_probes() {
       assert(_markdown_fenced_lang_at(7)=="nytrix","shorter fence stays inside code")
       _preview_jump({"md_x":0.0},18.0,float(preview[4]["y"])+1.0)
       assert(_editor_get("st")["cursor_col"]==2 && _editor_get("st")["cursor_line"]==4,"click maps past bold markup")
+      def hit_lay={"md_x":0.0,"md_y":0.0,"md_h":300.0}
+      _preview_jump(hit_lay,18.0,float(preview[4]["y"])+1.0,true)
+      _preview_drag(hit_lay,450.0,float(preview[4]["y"])+1.0)
+      assert(_preview_selection_text()=="bold and more","drag copies visible runs without markup")
+      _preview_drag(hit_lay,18.0,float(preview[3]["y"])+2.0)
+      assert(_preview_selection_text()=="test\n","backward drag uses original anchor")
+      _handle_mouse_release(hit_lay,{"x":450.0,"y":float(preview[4]["y"])+1.0})
+      assert(!_editor_get("st").get("drag_select",false) && _preview_selection_text()=="bold and more","release commits last position")
+      _preview_jump(hit_lay,18.0,float(preview[4]["y"])+1.0,true)
+      _preview_jump(hit_lay,18.0,float(preview[4]["y"])+1.0,true)
+      assert(ed.selection_text(_editor_get("st"))=="bold","double click selects word without markers")
+      _preview_jump(hit_lay,450.0,float(preview[4]["y"])+1.0,true,true)
+      assert(_preview_selection_text()=="bold and more","Shift extends preview selection")
       _preview_jump({"md_x":0.0},22.0,float(preview[3]["y"])+1.0)
       assert(ed.current_lines(_editor_get("st"))[3]=="- [x] test","click toggles task")
       _undo()
       assert(ed.current_lines(_editor_get("st"))[3]=="- [ ] test","undo restores task")
+      ;; The page sits in a subfolder and names its picture from the top folder.
+      def picture_root=ospath.join(ospath.temp_dir(),"ny_preview_picture_"+to_str(ticks()))
+      def picture=ospath.join(ospath.join(picture_root,"art"),"mark.svg")
+      for part in ["","art","docs","docs/notes"] { _=osfs.make_dir(part=="" ? picture_root : ospath.join(picture_root,part)) }
+      _=file_write(picture,"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"#6366F1\"/></svg>")
+      _editor_get("st")["buffers"]=[ed.buffer("page.md",ospath.join(picture_root,"docs/notes/page.md"),"![Mark](art/mark.svg)")]
+      _buffer_changed(false)
+      assert(_markdown_image_path("art/mark.svg")==ospath.normalize(picture) && _markdown_image_path("/art/mark.svg")==ospath.normalize(picture),"parent folder supplies the picture")
+      assert(_markdown_image_path("art/none.svg")=="" && _markdown_image_path("../mark.svg")=="","missing picture keeps its caption")
+      _=file_remove(picture)
+      for part in ["docs/notes","docs","art",""] { _=osfs.remove_dir(part=="" ? picture_root : ospath.join(picture_root,part)) }
+      _editor_get("st")["buffers"]=[ed.buffer("narrow.md","","**Café** long words wrap onto another line with more and more rows for scrolling")]
+      _buffer_changed(false)
+      def narrow=_preview_rows(ed.current_lines(_editor_get("st")),0,0.0,0.0,105.0,150.0)
+      assert(narrow.len>=3,"narrow preview wraps")
+      _preview_scroll(1)
+      def shifted=_preview_rows(ed.current_lines(_editor_get("st")),0,0.0,0.0,105.0,150.0,float(_editor_values["md_offset"]))
+      assert(shifted[0]["offsets"][0]==narrow[1]["offsets"][0],"scroll by a visual row within a single paragraph")
+      _preview_scroll(-1)
+      assert(float(_editor_values["md_offset"])==0.0,"scroll back to start")
+      _editor_get("st")["buffers"]=[ed.buffer("table.md","","| Café | **été** |\n| --- | --- |\n| [one](page) | two |")]
+      _buffer_changed(false)
+      def table=_preview_rows(ed.current_lines(_editor_get("st")),0,0.0,0.0,500.0,300.0)
+      assert(table[0]["header"] && table[0]["runs"][4]=="été" && table[0]["offsets"][1]==11,"table maps Unicode headings to source")
+      _preview_jump(hit_lay,float(table[0]["runs"][5]),float(table[0]["y"])+1.0,true)
+      _preview_drag(hit_lay,480.0,float(table[0]["y"])+1.0)
+      assert(_preview_selection_text()=="été","table selection omits pipes and markup")
+      _edit_insert("茶")
+      assert(ed.current_lines(_editor_get("st"))[0]=="| Café | **茶** |" && _editor_get("st")["cursor_col"]==12,"replace selection with one Unicode character")
+      _undo()
+      assert(ed.current_lines(_editor_get("st"))[0]=="| Café | **été** |","undo rendered edit")
       _editor_get("st")["buffers"] = [ed.buffer("one.md", "", "# One"), ed.buffer("two.markdown", "", "<!-- site metadata\n# Hidden\n-->\n# Two")]
       _editor_get("st")["active"] = 0
       _buffer_changed(false)
-      assert(_view_mode()=="split","Markdown defaults to live split")
+      assert(_view_mode()=="preview","Markdown defaults to full live preview")
       _toolbar_action("source")
       assert(_view_mode()=="source" && !_preview_layout(chrome.shell_layout(1000.0,720.0,250.0,26.0,26.0)).contains("md_x"),"source toolbar hides preview")
       _editor_values["st"]=ed.select_buffer(_editor_get("st"),1)
       _buffer_changed(false)
-      assert(_view_mode()=="split","second Markdown buffer retains independent default")
+      assert(_view_mode()=="preview","second Markdown buffer retains independent default")
+      _toolbar_action("split")
+      assert(_view_mode()=="split","split remains available")
       _toolbar_action("preview")
       def full=_preview_layout(chrome.shell_layout(1000.0,720.0,250.0,26.0,26.0))
       assert(full.get("preview_only",false) && float(full["edit_w"])==0.0,"full preview uses the editor body")
@@ -14059,6 +14603,7 @@ fn _run_startup_probes() {
 }
 
 fn _start_render_worker() {
+   if live.enabled() { live.set_render_wait(fn() { _editor_render_wait() }) }
    ;; Upload the two immutable splash layers while the application thread
    ;; still owns GL. Resume/restart paths reuse the existing texture IDs.
    if _boot_enabled() && !bool(_editor_values.get("boot_done",false)) && !boot_view.prepared() {
@@ -14142,12 +14687,7 @@ fn _frame_loop() {
       def int alloc_frame_start = ALLOC_GATE ? int(__runtime_alloc_count()) : 0
       if _editor_should_close() { break }
       _inspector_poll()
-      def int _hot_swapped = hot.step()
-      def int _sh_before = live.shader_reloads()
-      live.frame(_hot_swapped)
-      if _hot_swapped != 0 || live.shader_reloads() != _sh_before {
-         _status("Live: " + live.last())
-      }
+      if live.frame(hot.step()) { _status("Live · " + live.last()) }
       mut perf_visible = bool(_editor_get("perf_visible"))
       def bool profile_timing = FRAME_TRACE || PERF_ADVISOR || PERF_LOG || perf_visible || ALLOC_GATE
       def t_frame0 = profile_timing ? ticks() : 0
@@ -14608,6 +15148,7 @@ fn _frame_loop() {
 fn _shutdown() {
    _editor_render_stop()
    _close_live()
+   if _editor_get("workspace")=="studio" { studio.suspend(_editor_get("studio")) }
    scene_view.close_workspace()
    if _editor_get("workspace")=="input" { input_view.suspend() }
    boot_view.release()
@@ -14655,6 +15196,7 @@ fn run(dict scene={},bool engine=false) int {
    _initialize_state()
    _initialize_buffers()
    if cli.flag("--source") { _set_view_mode("source") }
+   elif cli.flag("--split") { _set_view_mode("split") }
    elif cli.flag("--preview") { _set_view_mode("preview") }
    if common.env_truthy("NY_EDITOR_SHADER_PREVIEW") && tools.shader_stage(_current_path())=="frag" { _set_view_mode("split") }
    _run_startup_probes()
@@ -14680,9 +15222,35 @@ fn run(dict scene={},bool engine=false) int {
          if str.endswith(str.lower(arg),".nydaw") && osfs.is_file(arg) && project_file=="" { project_file=session.file_identity(arg) }
          elif audio_file=="" && (sound_player.accepts(arg) && osfs.is_file(arg) || (audio_mode && osfs.is_dir(arg))) { audio_file=session.file_identity(arg) }
       }
-      if project_file!="" { _=_launch_daw(project_file) }
-      if audio_file!="" || (audio_mode && project_file=="") { _audio_workspace_open(audio_file) }
+      if project_file!="" || cli.flag("--studio") { _=_launch_daw(project_file) }
+      elif audio_file!="" || (audio_mode && project_file=="") { _audio_workspace_open(audio_file) }
       if req.get("mode","")=="files" { _sidebar_focus() }
+   }
+   if probe_flags.get("STUDIO",false) {
+      def win=_editor_get("win")
+      def original=window.id(win)
+      def file=_current_path()
+      def shortcut={"key":key.KEY_U,"mods":key.MOD_CONTROL|key.MOD_SHIFT,"action":1}
+      def before=_quit_dirty()
+      for i in range(2) {
+         if i==0 { _toolbar_action("studio") } else { _handle_key(shortcut) }
+         assert(_workspace_transition() && _editor_get("workspace")=="studio","enter Studio")
+         def state=_editor_get("studio")
+         _workspace_frame(1000.0,720.0,60,0.016)
+         if i==0 { state["doc"]["swing"]=0.173 state["dirty"]=true state["tab"]=5 }
+         else {
+            assert(state["tab"]==5 && state["undo"].len==1,"restore mixer and history")
+            def retained=studio.open(state,"different.nydaw")
+            assert(is_dict(retained) && retained["doc"]["swing"]==0.173 && studio.dirty(retained),"dirty project survives a replacement request")
+         }
+         _=window.push_event(win,key.EVENT_KEY_PRESSED,shortcut)
+         _workspace_frame(1000.0,720.0,60,0.016)
+         assert(_editor_get("workspace")=="code" && window.id(win)==original,"return to editor")
+         assert(_current_path()==file && ui_batch.packet_recording(),"restore code renderer")
+         assert(_quit_dirty()==before+1 && !state["engine"],"quit protects suspended edits")
+      }
+      print("EDITOR-STUDIO-OK")
+      window.set_should_close(win,true)
    }
    if probe_flags.get("SCENE",false) {
       def win=_editor_get("win")

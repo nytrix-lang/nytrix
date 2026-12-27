@@ -3,6 +3,7 @@
 module core.math.physics.contacts(generate, record, sync_compound, warm)
 use core
 use core.math (abs,sqrt)
+use core.tbuf (f32buf_load)
 use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.storage as arena
 use core.math.physics.trace as trace
@@ -25,7 +26,7 @@ fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key,int samples=0,f6
    def j=arena.contact(w,n)
    write_f(w,j,float(a)) write_f(w,j+1,float(b))
    write_f(w,j+2,x) write_f(w,j+3,y) write_f(w,j+4,z) write_f(w,j+5,gap)
-   memset(w+(j+6)*8,0,4*8)
+   memset(w+(j+6)*8,0,4*8) memset(w+(j+91)*8,0,3*8) write_f(w,j+102,0.0)
    ;; Pair friction is the geometric mean. Sliding caps the impulse at
    ;; 80% of that shared static limit, independent of body ordering.
    write_f(w,j+10,sqrt(read_f(w,a+12)*read_f(w,b+12)))
@@ -49,6 +50,9 @@ fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key,int samples=0,f6
          write_f(w,prev+13,0.0)
          mut i=6
          while i<10 { write_f(w,j+i,read_f(w,prev+i)*read_f(w,21)) i+=1 }
+         i=91
+         while i<94 { write_f(w,j+i,read_f(w,prev+i)*read_f(w,21)) i+=1 }
+         write_f(w,j+102,read_f(w,prev+102)*read_f(w,21))
          break
       }
       prev=int(read_f(w,prev+14))
@@ -139,6 +143,18 @@ fn _field(ptr w,int a,int b) {
    }
 }
 
+;; Rotational CCD only when a tick's turn can carry a corner through half
+;; the thinner shape. Slower turns stay with the speculative manifold: the
+;; cast's own contact row has another feature key, so taking it for a slow
+;; spin dropped the warm start every other tick and resting piles chattered.
+fn _sweeps(ptr w,int a,int b) bool {
+   def sa,sb=read_f(w,a+47),read_f(w,b+47)
+   if sa<=0.0 && sb<=0.0 { return false }
+   def reach=(sa*gjk.sweep_radius(w,a)+sb*gjk.sweep_radius(w,b))*read_f(w,4)
+   def thin=low(low(read_f(w,a+7),low(read_f(w,a+8),read_f(w,a+9))),low(read_f(w,b+7),low(read_f(w,b+8),read_f(w,b+9))))
+   reach>0.5*thin
+}
+
 fn _pair(ptr w,int a,int b) {
    if read_f(w,a+14)>0.0 || read_f(w,b+14)>0.0 {
       def mover=read_f(w,a+14)>0.0 ? b : a
@@ -147,14 +163,17 @@ fn _pair(ptr w,int a,int b) {
    def ta,tb=int(read_f(w,a+10)),int(read_f(w,b+10))
    if tb==arena.FIELD { _field(w,a,b) return }
    if ta==arena.FIELD { _field(w,b,a) return }
-   if read_f(w,a+47)>0.0 || read_f(w,b+47)>0.0 {
+   if _sweeps(w,a,b) {
       def q=arena.scratch(w)
       def dt=read_f(w,4)
       def f=gjk.linear_cast(w,a,b,q,dt)
       if f<1.0 {
          def x,y,z=read_f(q,0),read_f(q,1),read_f(q,2)
          def approach=x*(read_f(w,b+3)-read_f(w,a+3))+y*(read_f(w,b+4)-read_f(w,a+4))+z*(read_f(w,b+5)-read_f(w,a+5))
-         if read_f(w,a+31)==0.0 && read_f(w,b+31)==0.0 {
+         ;; f==0 means the pair already touches: the contact rows own that
+         ;; motion. Clamping spin there zeroed every tick the turn of a box
+         ;; pivoting on an edge, so tipping crawled and dominoes stalled.
+         if f>0.0 && read_f(w,a+31)==0.0 && read_f(w,b+31)==0.0 {
             mut k=20
             while k<=22 {
                if read_f(w,a+6)>0.0 { write_f(w,a+k,read_f(w,a+k)*f) }
@@ -224,6 +243,22 @@ fn _pair(ptr w,int a,int b) {
    else { record(w,a,b,0.0,0.0,z<0.0 ? -1.0 : 1.0,dz,7) }
 }
 
+;; A BVH leaf contains several triangles. Its box can overlap the swept
+;; convex bounds even when most of its triangles cannot: reject those before
+;; the much costlier GJK cast. Inclusive bounds retain grazing contacts.
+@inline
+fn _triangle_in_sweep(ptr p,int k,ptr bounds) bool {
+   def f64 ax=read_f(p,k),bx=read_f(p,k+3),cx=read_f(p,k+6)
+   def f64 lx=read_f(bounds,0),hx=read_f(bounds,3)
+   if (ax<lx && bx<lx && cx<lx) || (ax>hx && bx>hx && cx>hx) { return false }
+   def f64 ay=read_f(p,k+1),by=read_f(p,k+4),cy=read_f(p,k+7)
+   def f64 ly=read_f(bounds,1),hy=read_f(bounds,4)
+   if (ay<ly && by<ly && cy<ly) || (ay>hy && by>hy && cy>hy) { return false }
+   def f64 az=read_f(p,k+2),bz=read_f(p,k+5),cz=read_f(p,k+8)
+   def f64 lz=read_f(bounds,2),hz=read_f(bounds,5)
+   !((az<lz && bz<lz && cz<lz) || (az>hz && bz>hz && cz>hz))
+}
+
 fn _convex_mesh(ptr w,int a,ptr tree,f64 dt) {
    ;; Slot zero is the immovable world. Use just the candidate triangle as
    ;; its temporary support map, never the convex hull of a whole level.
@@ -267,6 +302,7 @@ fn _convex_mesh(ptr w,int a,ptr tree,f64 dt) {
             mut k=tri.face(p,int(read_f(p,node+6)))
             def end=k+tri.triangle*int(read_f(p,node+7))
             while k<end {
+               if !_triangle_in_sweep(p,k,bounds) { k+=tri.triangle continue }
                memcpy(shape+32,p+k*8,72)
                def t=gjk.linear_cast(w,a,b,q,dt)
                if t<second {
@@ -330,24 +366,27 @@ fn _convex_mesh(ptr w,int a,ptr tree,f64 dt) {
    }
 }
 
-def int _LEAF_CAP=4096
-mut ptr _leaf_buf=0
+;; A sphere cast and closest-point tests need only the first 38 f64s.
+;; The rest of the world's 2048-slot scratch is free until the next
+;; manifold. Keep the query and the packed int32 offsets disjoint.
+def int _LEAF_START=64
+def int _LEAF_CAP=(2048-_LEAF_START)*2
 
 fn warm() {
-   "Pre-allocate contact leaf scratch so solver steps perform zero allocations."
-   if !_leaf_buf { _leaf_buf=malloc(_LEAF_CAP*4) }
+   "Compatibility hook. World creation now reserves all contact scratch."
 }
+
 ;; How far behind a field sample its cast starts, along the motion.
 def f64 _BACK=0.02
 
-fn _front(ptr q,ptr p,int leaves,f64 x,f64 y,f64 z,f64 nx,f64 ny,f64 nz) bool {
+fn _front(ptr q,ptr p,ptr leaf_buf,int leaves,f64 x,f64 y,f64 z,f64 nx,f64 ny,f64 nz) bool {
    "Whether the gathered face nearest (x, y, z), a struck point, faces along n. Without gathered leaves, or none near, assume so."
    if leaves<=0 { return true }
    mut f64 best=1e-4
    mut bool front=true
    mut int i=0
    while i<leaves {
-      def int node=load32(_leaf_buf,i*4)
+      def int node=load32(leaf_buf,i*4)
       mut int k=tri.face(p,int(read_f(p,node+6)))
       def stop=k+int(read_f(p,node+7))*tri.triangle
       while k<stop {
@@ -387,8 +426,8 @@ fn _static(ptr w,int a,f64 dt) {
       ;; every sample's swept box: gather the leaves it overlaps once and
       ;; test only those (same leaves, same order, same result). Too many
       ;; leaves: full walk.
-      if !_leaf_buf { _leaf_buf=malloc(_LEAF_CAP*4) }
-      def int leaves=_leaf_buf ? trace.gather(q,p,x,y,z,dx,dy,dz,gjk.sweep_radius(w,a)+0.01+_BACK+turn,_leaf_buf,_LEAF_CAP) : -1
+      def ptr leaf_buf=q+_LEAF_START*8
+      def int leaves=trace.gather(q,p,x,y,z,dx,dy,dz,gjk.sweep_radius(w,a)+0.01+_BACK+turn,leaf_buf,_LEAF_CAP)
       ;; Attached (editable) trees are not in the gathered set: with any,
       ;; neither "no leaves" nor the leaf box below can rule a sample out.
       ;; gather left its box in q[0..5]: only an attached tree whose root
@@ -406,7 +445,7 @@ fn _static(ptr w,int a,f64 dt) {
       mut f64 lx,ly,lz,hx,hy,hz=1e30,1e30,1e30,-1e30,-1e30,-1e30
       mut int k=0
       while k<leaves {
-         def int node=load32(_leaf_buf,k*4)
+         def int node=load32(leaf_buf,k*4)
          lx=low(lx,read_f(p,node)) ly=low(ly,read_f(p,node+1)) lz=low(lz,read_f(p,node+2))
          hx=high(hx,read_f(p,node+3)) hy=high(hy,read_f(p,node+4)) hz=high(hz,read_f(p,node+5))
          k+=1
@@ -422,10 +461,16 @@ fn _static(ptr w,int a,f64 dt) {
       mut ax,ay,az,bx,by,bz=0.0,0.0,0.0,0.0,0.0,0.0
       mut gap1,gap2=0.0,0.0
       mut feature1,feature2=0,0
+      ;; The orientation and sample block are constant throughout this
+      ;; sweep. Keep rotate's operation order for deterministic replays.
+      def qx,qy,qz,qs=read_f(w,a+23),read_f(w,a+24),read_f(w,a+25),read_f(w,a+26)
+      def int first=sdf.surface_offset(grid)
       mut i=0
       while i<count {
-         gjk.rotate(w,a,q,40,sdf.surface(grid,i,0),sdf.surface(grid,i,1),sdf.surface(grid,i,2))
-         def ox,oy,oz=read_f(q,40),read_f(q,41),read_f(q,42)
+         def int pos=first+3*i
+         def f64 px,py,pz=float(f32buf_load(grid,pos)),float(f32buf_load(grid,pos+1)),float(f32buf_load(grid,pos+2))
+         def rx,ry,rz=2.0*(qy*pz-qz*py),2.0*(qz*px-qx*pz),2.0*(qx*py-qy*px)
+         def ox,oy,oz=px+qs*rx+qy*rz-qz*ry,py+qs*ry+qz*rx-qx*rz,pz+qs*rz+qx*ry-qy*rx
          def u,v,t=x+ox,y+oy,z+oz
          if leaves>0 && !attached && (u<lx || u>hx || v+0.006<ly || v+0.006>hy || t<lz || t>hz) { i+=1 continue }
          ;; The cast starts 6 mm up and BACK cm behind the sample along its
@@ -436,14 +481,15 @@ fn _static(ptr w,int a,f64 dt) {
          def f64 back=run>1e-6 ? _BACK/run : 0.0
          def f64 bx0,by0,bz0= -mx0*back,0.006-my0*back,-mz0*back
          def sx,sy,sz=mx0-bx0,my0-by0,mz0-bz0
-         def bool struck=leaves>=0 ? trace.sphere_in(q,p,_leaf_buf,leaves,u+bx0,v+by0,t+bz0,sx,sy,sz,0.003) : trace.sphere(q,p,u+bx0,v+by0,t+bz0,sx,sy,sz,0.003)
-         mut f64 f=struck ? trace.fraction(q) : 2.0
+         def bool struck=leaves>=0 ? trace.sphere_in(q,p,leaf_buf,leaves,u+bx0,v+by0,t+bz0,sx,sy,sz,0.003,attached) : trace.sphere(q,p,u+bx0,v+by0,t+bz0,sx,sy,sz,0.003)
+         if !struck { i+=1 continue }
+         mut f64 f=trace.fraction(q)
          def mx,my,mz=trace.normal(q,0),trace.normal(q,1),trace.normal(q,2)
          def g= -f*(sx*mx+sy*my+sz*mz)-(bx0*mx+by0*my+bz0*mz)
          ;; Faces are struck from either side. A start behind the sample
          ;; can lie inside the solid it is leaving: its face, met from the
          ;; back, would pull the sample in. Only a face's front side counts.
-         if struck && g< -0.0005 && !_front(q,p,leaves,u+bx0+f*sx,v+by0+f*sy,t+bz0+f*sz,mx,my,mz) { f=2.0 }
+         if g< -0.0005 && !_front(q,p,leaf_buf,leaves,u+bx0+f*sx,v+by0+f*sy,t+bz0+f*sz,mx,my,mz) { f=2.0 }
          if f<=1.0 {
             def int owner=trace.owner(q)
             if best1<=1.0 && mx*ax+my*ay+mz*az>0.8 {

@@ -1,5 +1,5 @@
 ;; Compatibility facade: graph drawing is shared by Studio and the toolkit.
-module core.os.render.viewer.daw.graph(panel,rounded,begin_clip,end_clip,grid,line,stroke,segments,curve,handle,snap_rect,curve_points)
+module core.os.render.viewer.daw.graph(panel,rounded,begin_clip,end_clip,grid,line,stroke,segments,curve,handle,snap_rect,curve_points,area)
 use core
 use core.os.render.viewer.toolkit.graph as sharedgraph
 
@@ -26,3 +26,5 @@ fn handle(f64 x,f64 y,f64 radius,any color,any edge=nil) bool { sharedgraph.hand
 fn snap_rect(list rect) list { sharedgraph.snap_rect(rect) }
 
 fn curve_points(f64 x1,f64 y1,f64 c1x,f64 c1y,f64 c2x,f64 c2y,f64 x2,f64 y2) list { sharedgraph.curve_points(x1,y1,c1x,c1y,c2x,c2y,x2,y2) }
+
+fn area(list points,f64 baseline,any color) bool { sharedgraph.area(points,baseline,color) }

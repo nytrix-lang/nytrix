@@ -1481,7 +1481,13 @@ bool nyr_loop_idiom(nyr_func_t *f) {
    * local pattern shape. Applied to an arbitrary loaded value it
    * changed results outright.
    */
-  if (getenv("NYTRIX_NO_BIT_ASSEMBLY") == NULL)
+  static _Atomic int no_bit_asm_cached = -1;
+  int no_bit_asm = atomic_load_explicit(&no_bit_asm_cached, memory_order_relaxed);
+  if (no_bit_asm < 0) {
+    no_bit_asm = getenv("NYTRIX_NO_BIT_ASSEMBLY") != NULL ? 1 : 0;
+    atomic_store_explicit(&no_bit_asm_cached, no_bit_asm, memory_order_relaxed);
+  }
+  if (!no_bit_asm)
     (void)nir_loop_bit_assembly(f);
   return true;
 }
@@ -4287,7 +4293,13 @@ out:
 }
 
 bool nyr_loop_single_trip(nyr_func_t *f) {
-  if (!f || f->len == 0 || getenv("NYTRIX_NO_SINGLE_TRIP_COLLAPSE"))
+  static _Atomic int disabled_cached = -1;
+  int disabled = atomic_load_explicit(&disabled_cached, memory_order_relaxed);
+  if (disabled < 0) {
+    disabled = getenv("NYTRIX_NO_SINGLE_TRIP_COLLAPSE") != NULL ? 1 : 0;
+    atomic_store_explicit(&disabled_cached, disabled, memory_order_relaxed);
+  }
+  if (!f || f->len == 0 || disabled)
     return true;
   for (unsigned round = 0; round < 8; ++round) {
     nyr_scev_info_t info = {0};
@@ -4321,7 +4333,13 @@ bool nyr_loop_single_trip(nyr_func_t *f) {
         nyr_ir_func_free(&probe);
       }
       if (collapse_ok) {
-        if (getenv("NY_TRACE_SINGLE_TRIP"))
+        static _Atomic int trace_st_cached = -1;
+        int trace_st = atomic_load_explicit(&trace_st_cached, memory_order_relaxed);
+        if (trace_st < 0) {
+          trace_st = getenv("NY_TRACE_SINGLE_TRIP") != NULL ? 1 : 0;
+          atomic_store_explicit(&trace_st_cached, trace_st, memory_order_relaxed);
+        }
+        if (trace_st)
           fprintf(stderr, "[single-trip] %s:%u header=L%lld len=%zu\n",
                   f->data[loop->header_index].debug.file
                       ? f->data[loop->header_index].debug.file
@@ -4425,8 +4443,13 @@ static bool exit_eq_rewrite_use(nyr_inst_t *in, const nyr_cfg_t *cfg,
  */
 bool nyr_loop_exit_eq_prop(nyr_func_t *f);
 bool nyr_loop_exit_eq_prop(nyr_func_t *f) {
-  if (!f || f->len < 4 || f->next_value <= 0 ||
-      getenv("NYTRIX_NO_LOOP_EXIT_EQ_PROP"))
+  static _Atomic int disabled_cached = -1;
+  int disabled = atomic_load_explicit(&disabled_cached, memory_order_relaxed);
+  if (disabled < 0) {
+    disabled = getenv("NYTRIX_NO_LOOP_EXIT_EQ_PROP") != NULL ? 1 : 0;
+    atomic_store_explicit(&disabled_cached, disabled, memory_order_relaxed);
+  }
+  if (!f || f->len < 4 || f->next_value <= 0 || disabled)
     return true;
   bool has_cmp = false, has_br_if = false;
   for (size_t i = 0; i < f->len; ++i) {
@@ -5411,7 +5434,13 @@ bool nyr_loop_peel(nyr_func_t *f) {
     nyr_ir_func_free(&candidate);
   }
 
-  if (!getenv("NYTRIX_NO_MULTI_BLOCK_PEEL")) {
+  static _Atomic int no_mbp_cached = -1;
+  int no_mbp = atomic_load_explicit(&no_mbp_cached, memory_order_relaxed);
+  if (no_mbp < 0) {
+    no_mbp = getenv("NYTRIX_NO_MULTI_BLOCK_PEEL") != NULL ? 1 : 0;
+    atomic_store_explicit(&no_mbp_cached, no_mbp, memory_order_relaxed);
+  }
+  if (!no_mbp) {
     for (size_t i = 0; i < info.count; ++i) {
       const nyr_scev_loop_t *loop = &info.loops[i];
       if (!peel_probe_disabled()) {
@@ -5839,8 +5868,14 @@ static bool last_overwrite_header_value_escapes(const nyr_func_t *f,
                                                 const nyr_cfg_t *cfg,
                                                 const bool *in_loop,
                                                 size_t header) {
-  const char *env = getenv("NYTRIX_NO_LAST_OVERWRITE_HEADER_CHECK");
-  if (env && *env && strcmp(env, "0") != 0)
+  static _Atomic int no_low_hc_cached = -1;
+  int no_low_hc = atomic_load_explicit(&no_low_hc_cached, memory_order_relaxed);
+  if (no_low_hc < 0) {
+    const char *env = getenv("NYTRIX_NO_LAST_OVERWRITE_HEADER_CHECK");
+    no_low_hc = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&no_low_hc_cached, no_low_hc, memory_order_relaxed);
+  }
+  if (no_low_hc)
     return false;
   bool *computed = calloc((size_t)f->next_value, sizeof(*computed));
   if (!computed)

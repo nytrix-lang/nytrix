@@ -15,12 +15,11 @@ use core.os (temp_dir,pid,ticks,file_remove,file_exists)
 use core.os.path as path
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as source
-use core.math.parse.3d.gltf.compose as compose
+use core.os.render.viewer.player.rig.gait as gait
 use core.math.parse.3d.gltf.cameras as cameras
 use core.os.render.viewer.shared.utils as utils
 use core.os.render.viewer.museum.author as author
 use core.os.render.viewer.museum.design as design
-use core.os.render.viewer.museum.prototype as prototype
 use core.os.render.viewer.museum.session as session
 use core.os.render.viewer.engine.assets.museum as route
 use core.os.render.viewer.engine.world.blocks as blocks
@@ -40,26 +39,29 @@ fn _probe_light_power(list lights,list nodes,str name) f64 {
    power
 }
 
-assert(route.startup_scene("")==route.park,"first empty Engine defaults to Museum")
+assert(route.startup_scene("")==route.lab,"empty Engine starts in the lab")
 assert(route.startup_scene("",false)=="","explicit blank viewport")
 assert(route.startup_scene("Duck")== "Duck","explicit model wins")
 assert(route.startup_scene(route.mannequin)==route.mannequin,"explicit rig wins")
-assert(cli.startup_plan(["engine","--museum"]).get("direct_scene")==route.park,"Museum CLI")
-assert(cli.startup_plan(["engine","--museum-chamber"]).get("direct_scene")==route.chamber,"Chamber CLI")
+assert(cli.startup_plan(["engine","--museum"]).get("direct_scene")==route.lab,"Museum CLI")
+assert(cli.startup_plan(["engine","--museum-chamber"]).get("direct_scene")==route.lab,"deprecated Chamber CLI opens the lab")
+assert(!route.is_scene("museum:chamber"),"no Physics Chamber scene")
 assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==route.mannequin,"Motion CLI")
 assert(cli.startup_plan(["engine","--museum-servo"]).get("direct_scene")==route.servo,"Servo CLI")
 assert(cli.startup_plan(["engine","--empty"])["direct_scene"]=="","explicit blank requests no load")
 assert(cli.startup_plan(["engine","--empty","load","Duck"])["direct_scene"]=="Duck","model beats empty")
+assert(cli.startup_plan(["engine","--museum-lab"])["direct_scene"]==route.lab,"Lab CLI")
+assert(cli.startup_plan(["engine","--museum-terrain"])["direct_scene"]==route.park,"Terrain CLI")
 assert(author.available(),"six bundled model sources available")
-def dict ready=session.prepare(route.startup_scene(""))
+def dict ready=session.prepare(route.lab)
 assert(!ready.contains("error"),"native scene generated")
 def str file=ready.get("path","")
 assert(source.is_memory(file) && !file_exists(file),"generated scene is not a disk asset")
 def any original=unwrap(source.read(file))
-def any repeat=author.encode()
+def any repeat=author.encode("",{"lab":true})
 def ptr first_bytes=original
 def ptr second_bytes=repeat
-assert(original.len==repeat.len && memcmp(first_bytes,second_bytes,repeat.len)==0,"deterministic park bytes")
+assert(original.len==repeat.len && memcmp(first_bytes,second_bytes,repeat.len)==0,"deterministic lab bytes")
 def data=gltf.load_gltf_file(file)
 assert(is_dict(data) && !data.contains("error"),"ordinary glTF loader accepts generated scene")
 def dict doc=data.get("gltf",{})
@@ -92,17 +94,17 @@ for root in roots {
 assert(exhibits==names.len && used.len==names.len,"one exhibit root per model")
 for name in names { assert(used.contains(name),"allowlisted exhibit "+to_str(name)) }
 ;; Meshless exhibit anchors and the orrery hierarchy are authored nodes too.
-def recipe=design.create()
+def recipe=design.create({"lab":true})
 def dict recipe_parents=recipe.get("parents",{})
 mut int non_root_meshes=0
 for item in recipe["objects"] {
    if item["primitive"]=="group" || recipe_parents.contains(item["name"]) { non_root_meshes+=1 }
 }
 assert(physical+non_root_meshes==recipe.get("objects",[]).len,"all architecture, meshless anchors and parented meshes")
-prototype.prepare(recipe)
+
 mut int projected=0
 mut int ramp_edges=0
-mut int promenade_edges=0
+mut int pad_edges=0
 mut int castings=0
 def profiles={}
 for item in recipe["objects"] {
@@ -120,14 +122,14 @@ for item in recipe["objects"] {
       profiles[shape]=true
       castings+=1
    }
-   if !str.startswith(item["primitive"],"Grid / ") { continue }
+   if !str.startswith(item["primitive"],"Grid / ") && !str.startswith(item["primitive"],"Merged / Prototype / Promenade") { continue }
    def dict shapes=recipe["geometry"]
    def str key=item["primitive"]
    def dict geo=shapes.get(key,{})
    def list uv=geo.get("uv",[])
    assert(uv.len>=6,"projected geometry")
    for value in uv { assert(abs(float(value))<64.0,"bounded signed prototype UV") }
-   if item["name"]=="Central promenade" || item["name"]=="Range / Incline" || item["name"]=="Accessible ramp" {
+   if item["name"]=="Plaza / Rendering gallery / Pad" || item["name"]=="Range / Incline" || item["name"]=="Accessible ramp" {
       def pos=geo["positions"]
       def indices=geo["indices"]
       for i in range(0,indices.len,3) {
@@ -139,7 +141,7 @@ for item in recipe["objects"] {
          }
          def f64 du=float(uv[a*2])-float(uv[b*2]),dv=float(uv[a*2+1])-float(uv[b*2+1])
          assert(abs(distance-4.0*(du*du+dv*dv))<0.001,"two metres per grid repeat along the actual surface")
-         if item["name"]=="Central promenade" { promenade_edges+=1 } else { ramp_edges+=1 }
+         if item["name"]=="Plaza / Rendering gallery / Pad" { pad_edges+=1 } else { ramp_edges+=1 }
       }
    }
    projected+=1
@@ -148,13 +150,15 @@ def bool compact_hall=common.env_toggle("NY_MUSEUM_COMPACT",true)
 assert(castings==(compact_hall ? 0 : 14) && profiles.len==(compact_hall ? 0 : 2),
    "compact avenue is clear; wide hall keeps two shared concrete profiles across both canopies")
 assert(ramp_edges>0,"checked sloping faces")
-assert(promenade_edges>0,"checked promenade faces independently of compact hall placement")
-assert(projected>20,"projection covers the floors, ramps and fixtures")
+assert(pad_edges>0,"checked gallery pad faces")
+assert(projected>20,"projection covers the plaza, ramps and paths")
 assert(meshes.len<physical,"primitive variants share meshes")
 def list views=gltf.gltf_camera_instances(data)
-assert(views.len==89 && doc.get("cameras",[]).len==views.len,"89 active viewpoints including both miniatures, no detached source cameras")
-assert(doc["cameras"][68]["type"]=="orthographic","color transfer uses parallel projection")
-assert(!doc["cameras"][70]["perspective"].contains("zfar"),"infinite perspective archive")
+assert(views.len==92 && doc.get("cameras",[]).len==views.len,"all lab bookmarks active, no detached source cameras")
+def lenses={}
+for lens in doc["cameras"] { lenses[lens["name"]]=lens }
+assert(lenses["Color transfer"]["type"]=="orthographic","color transfer uses parallel projection")
+assert(!lenses["Transmission archive"]["perspective"].contains("zfar"),"infinite perspective archive")
 def list expected=["Cow","Dragon","Milky","Suzanne","Teapot"]
 assert(names==expected && design.model_path(".","../Museum")=="","exact import policy")
 mut list camera_names=[]
@@ -187,7 +191,7 @@ for node in nodes {
    }
 }
 for name in expected { assert(camera_names.contains(name+" / Exhibit"),"each exhibit has its own lens") }
-for name in ["Museum Entry","Museum / East concourse","Museum / Materials laboratory","Museum / Surface","Museum / Optics","Museum / Kinetics","Museum / Light","Reflectance chart","Daylight stair","Contacts","Material library","Skylight gallery","Tessellation","Cascade","Morph storage","Hill climb","Winding / Normal Basis","Stained Glass Lamp"] {
+for name in ["Lab Entry","Lab / Plan","Museum hall / Entry","Museum / East concourse","Museum / Materials laboratory","Museum / Surface","Museum / Optics","Museum / Kinetics","Museum / Light","Reflectance chart","Daylight stair","Contacts","Material library","Skylight gallery","Tessellation","Cascade","Morph storage","Hill climb","Winding / Normal Basis","Stained Glass Lamp"] {
    assert(camera_names.contains(name),"gallery camera "+name)
 }
 assert(controls.len==6,"one sampler bench with three pairs")
@@ -195,9 +199,19 @@ assert(baked==3 && scaled==3,"paired normal matrix controls")
 assert(cascade==10 && fixtures==18 && patches==24,"cascade, contact lab and full swatch chart")
 assert(stops==18,"two studies and a detail per wing")
 assert(dynamic_count==7,"three rebound gauges, two sliders and two paired collision spheres")
-assert(doc["scenes"].len==1,"every arcade and skin belongs to the active island")
-assert(gltf.gltf_skin_count(data)==4 && doc["skins"][0]["name"]=="Player / Humanoid" &&
-   doc["skins"][0]["joints"].len==52,"Motion is the only humanoid, with the full articulated player hands")
+assert(doc["scenes"].len==1,"every arcade and skin belongs to the active lab")
+mut int controlled=0
+for node in nodes {
+   if node.get("extras",{}).get("playerSkin",false) {
+      assert(node["skin"]==1,"the active mesh uses the walker's skin")
+      controlled+=1
+   }
+}
+assert(controlled==1,"the gallery skin is independent of the walk update")
+def binding=gait.player_binding(doc)
+assert(binding["skin"]==1 && binding["clips"].len==9,"only the walker owns player input and locomotion")
+assert(gltf.gltf_skin_count(data)==5 && doc["skins"][0]["name"]=="Player / Humanoid" &&
+   doc["skins"][0]["joints"].len==52 && doc["skins"][1]["joints"].len==52,"walker and motion exhibit keep articulated hands")
 mut list motion_joints=[]
 for joint in doc["skins"][0]["joints"] { motion_joints=motion_joints.append(nodes[int(joint)]["name"]) }
 for side in [".L",".R"] {
@@ -205,8 +219,8 @@ for side in [".L",".R"] {
       assert(motion_joints.contains(finger+side),"Motion retains each articulated fingertip")
    }
 }
-for i in [1,2,3] { assert(doc["skins"][i]["joints"].len==3,"three-joint kinetic studies") }
-assert(gltf.gltf_morph_target_count(data)==12 && gltf.gltf_animation_count(data)==21,"complete kinetic archive")
+for i in [2,3,4] { assert(doc["skins"][i]["joints"].len==3,"three-joint kinetic studies") }
+assert(gltf.gltf_morph_target_count(data)==12 && gltf.gltf_animation_count(data)==30,"complete kinetic archive")
 def named={}
 for i in range(nodes.len) { named[nodes[i].get("name","")]=i }
 def world=gltf.gltf_rebuild_animated_mats(data,{})["__world_list"]
@@ -325,8 +339,8 @@ def updated=utils.gltf_anim_apply_material_pointer_overrides(part,pointers)
 assert(updated["emissive_u32"]==utils.pack_emissive_u32(pointers[3]["value"],9.0),"emissive strength applied once")
 def lit=gltf.gltf_scene_punctual_lights(data,pulse)
 assert(abs(_probe_light_power(lit,nodes,"Motion / Pointer-driven fill")-1.8)<0.001,"sampled light power")
-assert(abs(_probe_light_power(lit,nodes,"Entrance / Ladder lamp")-60.0)<0.001,
-   "the animated fill never changes the later entrance light")
+assert(abs(_probe_light_power(lit,nodes,"Vault / Lamp")-9.0)<0.001,
+   "the animated fill never changes the later vault light")
 def combined=gltf.gltf_sample_animation_merged(data,2.0)
 def int tile=named["pointer-color-and-visibility / 0"],bulb=named["pointer-color-and-visibility / 1"]
 def hidden=gltf.gltf_resolve_node_visibility(data,combined)
@@ -349,13 +363,11 @@ for image in doc["images"] {
    assert(!grids.contains(key) && image.contains("bufferView"),"prototype image embedded once")
    grids=grids.append(key)
 }
-mut list expected_grids=["prototype_grid_light_dotted","prototype_grid_dark_large",
-   "prototype_grid_dark_small","prototype_grid_light_small"]
-if !compact_hall { expected_grids=expected_grids.extend(["prototype_grid_light_large","prototype_grid_dark_dotted"]) }
+def list expected_grids=["prototype_grid_light_dotted","prototype_grid_dark_large","prototype_grid_dark_dotted","prototype_grid_dark_small"]
 assert(grids.len==expected_grids.len,"only the selected hall's distinct prototype grids are embedded")
 for name in expected_grids { assert(grids.contains(name),"required prototype grid "+name) }
 def book=shots.catalog(data,views)
-assert(shots.for_clip(book,data,-1)== -1 && shots.for_clip(book,data,21)== -1,"free camera for merged and absent clips")
+assert(shots.for_clip(book,data,-1)== -1 && shots.for_clip(book,data,doc["animations"].len)== -1,"free camera for merged and absent clips")
 for i in range(doc["animations"].len) {
    def int view=shots.for_clip(book,data,i)
    assert(view>=0 && book["names"][view]==doc["animations"][i]["extras"]["camera"],"recall study by clip name")

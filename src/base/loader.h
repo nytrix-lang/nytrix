@@ -31,6 +31,7 @@ int ny_std_find_module_by_name(const char *name);
 bool ny_std_has_module_or_package(const char *name);
 ny_module_id_t ny_std_find_module_id_by_path(const char *path);
 ny_module_id_t ny_user_module_id(const char *name);
+bool ny_check_relative_import(const char *file, const char *name);
 char *ny_read_declared_module_name(const char *path);
 size_t ny_std_package_count(void);
 const char *ny_std_package_name(size_t idx);

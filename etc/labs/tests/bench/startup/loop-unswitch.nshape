@@ -22,7 +22,7 @@ fn loop(i64 n, i64 flag, i64 salt) i64 {
   }
   sum
 }
-def seed = argc()
+def seed = argc() - 1
 mut r = 0
 mut i = 0
 def int t0 = ticks()

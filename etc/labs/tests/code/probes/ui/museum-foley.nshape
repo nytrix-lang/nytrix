@@ -8,8 +8,11 @@ shape museum_foley {
   expect_message "MIX-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.engine.world.foley as f
-use core.os.render.viewer.engine.world.synth as synth
+use core.os.sound.game as game_audio
+use core.os.sound.game.acoustics as acoustics
+use core.os.sound.backend as backend
+use core.os.sound.game.foley as f
+use core.os.sound.game.synth as synth
 fn check(list clip) int {
    def data=clip[1]
    def ptr p=data["ptr"]
@@ -22,21 +25,37 @@ fn check(list clip) int {
    }
    assert(peak>1000 && peak<32000,"clip has signal and headroom")
    assert(load16(p,0)==0 && load16(p,2)==0 && load16(p,2*count-4)==0 && load16(p,2*count-2)==0,"silent endpoints in stereo")
-   synth.release(clip)
    peak
 }
 fn test_bank() {
    def bank=f.render()
    ;; A bank entry is one clip or a list of takes (brass, boom, clunk, crate).
-   for k in ["shots","out","in","bolt","dry","steel","dirt","brass","hit","palm","cloth","spring","rush","push","flap","boom","clunk","crate","whoosh","chime"] {
+   for k in ["shots","out","in","bolt","dry","steel","dirt","brass","hit","palm","cloth","spring","rush","push","flap","boom","clunk","crate","whoosh","chime","ak","hushed","hushed_rifle","tail","rocket","splash","zap","scrape","servo","beat","click","refuse"] {
       def v=bank.get(k)
       if k=="shots" { for gun in v { for clip in gun { _=check(clip) } } }
       elif is_list(v[0]) { for clip in v { _=check(clip) } }
       else { _=check(v) }
    }
+   f.release(bank)
    for surface in ["water","sand","grass","rock"] {
-      for i in range(3) { _=check(synth.footstep(surface,i)) }
+      for i in range(3) {
+         def clip=synth.footstep(surface,i)
+         _=check(clip)
+         synth.release(clip)
+      }
    }
+   ;; Preparation and teardown do not require a live audio device.
+   for i in range(2) {
+      game_audio.prepare_steps()
+      game_audio.prepare()
+      game_audio.listen(0,[0.0,1.0,0.0],[0.0,0.0,-1.0],[1.0,0.0,0.0],0.016)
+      def heard={}
+      game_audio.events({"steps":0,"ground":true,"roll":0.0,"mantle":0.0},{},heard,0)
+      assert(heard["_settle"]==1 && !backend.is_ready(),"inactive player stays silent")
+      game_audio.close()
+      assert(acoustics.room()==[0.5,0.4,0.3,0.0],"reset room")
+   }
+   game_audio.close()
    print("MIX-OK")
 }
 test_bank()

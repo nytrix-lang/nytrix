@@ -7,6 +7,7 @@ module core.os.render.viewer.player.diagnostics.holdsheet(draw,WEAPONS)
 use core
 use core.math (sqrt)
 use core.str as cstr
+use core.common as cmn
 use core.math.parse.3d.gltf.animation as anim
 use core.os.path as path
 use core.tbuf (f64buf_new,f64buf_load,f64buf_store,i32buf_new,i32buf_load,i32buf_store)
@@ -17,7 +18,16 @@ use core.math.physics.grasp as grasp
 use core.math.physics.bvh as tri
 use core.os.render.viewer.engine.world.grips as grips
 
-def WEAPONS=["Mk23","Mk18","FAL","Katana"]
+def WEAPONS=["Mk23","Mk18","FAL","Katana","Ak12"]
+
+;; NY_HOLD_WEAPONS=Mk23,Katana draws only those rows.
+fn _weapons() list {
+   def str pick=cmn.env_trim("NY_HOLD_WEAPONS")
+   if pick.len==0 { return WEAPONS }
+   mut list out=[]
+   for w in pick.split(",") { if to_str(w).len>0 { out=out.append(to_str(w)) } }
+   out
+}
 
 fn _model(str stem) str { path.resolve_repo_asset("etc/assets/models/"+stem+".glb") }
 
@@ -106,9 +116,10 @@ fn draw(str out,int tile=260) bool {
    "One row per weapon: the solved hold from left, right, top, front and three-quarter."
    def str rig=_model("Player")
    def list views=["left","right","top","front","three"]
-   def s=sheet.create(views.len,WEAPONS.len,tile,tile,[0.075,0.08,0.10])
-   for row in range(WEAPONS.len) {
-      def str stem=to_str(WEAPONS[row])
+   def list weapons=_weapons()
+   def s=sheet.create(views.len,weapons.len,tile,tile,[0.075,0.08,0.10])
+   for row in range(weapons.len) {
+      def str stem=to_str(weapons[row])
       def data=gltf.load_gltf_file(_model(stem))
       if !is_dict(data) || !data.contains("gltf") { continue }
       def solved=grips.solve(_model(stem),rig,data)

@@ -25,6 +25,8 @@ fn render(bool filter) ptr {
    gfx.draw_triangle([20.0,20.0,0.0],[128.0,82.0,0.0],[20.0,98.0,0.0],gfx.WHITE)
    gfx.draw_rect_fast(4.0,4.0,12.0,12.0,GREEN)
    gfx.draw_rect_fast(140.0,96.0,12.0,12.0,RED)
+   ;; A lone bright sample has no directional gradient.
+   gfx.draw_rect_fast(75.0,12.0,1.0,1.0,WHITE)
    assert(fxaa.apply() == (filter && !MSAA_TEST), "real pass follows the opt-in on supported targets")
    ;; An opaque high-contrast UI checker must remain identical with FXAA on.
    gfx.set_ortho_2d(0.0,float(W),0.0,float(H))
@@ -50,6 +52,7 @@ assert(gfx.vk_available(),"real Vulkan, no mock fallback")
 assert(MSAA_TEST ? int(vks._cfg_msaa) == 4 && !fxaa.supported() : fxaa.supported(), "requested native target and FXAA compatibility")
 def ptr raw = render(false)
 def ptr aa = render(true)
+def ptr warm = render(true)
 def ptr again = render(false)
 mut int softened = 0
 mut int changed = 0
@@ -77,6 +80,7 @@ for y in range(H) {
       def int at = (sy*W+x)*4
       def int a = load8(raw,at)
       def int b = load8(aa,at)
+      if load8(warm,at)!=b { assert(false,"repeat resolve agrees with first capture") }
       def bool same = int(abs(a-b)) <= 1 && int(abs(load8(raw,at+1)-load8(aa,at+1))) <= 1 && int(abs(load8(raw,at+2)-load8(aa,at+2))) <= 1
       if !same { changed += 1 }
       if x>=132 && x<156 && y>=4 && y<28 {
@@ -96,6 +100,8 @@ print(["FXAA pixels",changed,softened,flat_changes,overlay_changes,overlay_white
 if MSAA_TEST {
    assert(changed == 0 && softened == 0,"unsupported multisample target remains unchanged")
 } else {
+   def int dot=((flipped ? H-1-12 : 12)*W+75)*4
+   assert(load8(raw,dot)>250 && load8(aa,dot)>150 && load8(aa,dot)<245,"isolated highlights soften without disappearing")
    assert(softened>40 && changed>40 && changed<W*H/4,"FXAA changes hard edges, not the entire framebuffer")
 }
 
@@ -106,7 +112,7 @@ def int green = ((flipped ? H-1-10 : 10)*W+10)*4
 def int red = ((flipped ? H-1-102 : 102)*W+146)*4
 assert(load8(raw,green)<5 && load8(raw,green+1)>250 && load8(aa,green)<5 && load8(aa,green+1)>250,"green landmark keeps location and channels")
 assert(load8(raw,red)>250 && load8(raw,red+1)<5 && load8(aa,red)>250 && load8(aa,red+1)<5,"red landmark keeps location and channels")
-free(raw,aa,again)
+free(raw,aa,warm,again)
 fxaa.release()
 gfx.shutdown()
 print(MSAA_TEST ? "VULKAN-FXAA-MSAA-NOOP-OK" : "VULKAN-FXAA-PIXELS-OK")

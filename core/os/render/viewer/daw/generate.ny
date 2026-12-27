@@ -419,12 +419,20 @@ fn scene_notes(dict doc,int seed,int key=0,int scale=0,int style=0,int density=2
 
 @noinline
 @effects(all)
-fn _preview(list rows,int steps,int lane,int role,f64 z,str id="preview",f64 height=120.0) {
+fn _preview(list rows,int steps,int lane,int role,f64 z,str id="preview",f64 height=120.0,bool docked=false) {
    def list rect=gui.status_rect(id,"group","Generated note preview, track "+to_str(lane+1),
       to_str(rows.len)+" notes in "+to_str(steps)+" steps",gui.remaining_w(),height*z)
    if rect.len<4 { return }
    def f64 x=float(rect[0]),y=float(rect[1]),w=float(rect[2]),h=float(rect[3])
-   gui.paint_rounded_rect(x,y,w,h,4.0*z,gui.theme_color("border"))
+   mut bool hover=false
+   if docked && rows.len>0 {
+      def name=to_str(roles[role])+" pattern"
+      _=gui.button_at(id=="preview" ? "dragResult" : id+"Drag","",rect,nil,false,false,false,"Drag "+name+" to a clip slot")
+      _=gui.drag_source("daw_gen",{"rows":rows,"steps":steps},name)
+      hover=gui.item_hovered()
+      gui.tooltip("Drag to the timeline or launcher to replace the first "+to_str(steps)+" steps. Commands stay in place.")
+   }
+   gui.paint_rounded_rect(x,y,w,h,4.0*z,hover ? design.track_color(lane) : gui.theme_color("border"))
    gui.paint_rounded_rect(x+1.0,y+1.0,w-2.0,h-2.0,3.0*z,gui.theme_color("window"))
    if w<24.0*z || rows.len==0 { return }
    def f64 pad=6.0*z
@@ -458,13 +466,13 @@ fn _preview(list rows,int steps,int lane,int role,f64 z,str id="preview",f64 hei
 
 @noinline
 @effects(all)
-fn draw(dict s,f64 scale) {
+fn draw(dict s,f64 scale,bool docked=false) {
    "Compact deterministic generator for the selected track and pattern bank."
    gui.push_id("generate")
    def f64 z=max(0.5,scale)
    if !is_dict(s.get("generate_state")) { s["generate_state"]={} }
    def dict st=s["generate_state"]
-   def int tool=gui.tab_strip("tool",["Generate","Arpeggiate"],_clamp(int(st.get("tool",0)),0,1))
+   def int tool=gui.tab_strip("tool",["Pattern","Arpeggio"],_clamp(int(st.get("tool",0)),0,1))
    st["tool"]=tool
    if tool==1 { arp.draw(s,scale) gui.pop_id() return }
    def int lane=_clamp(int(s.get("track",0)),0,tl.TRACKS-1)
@@ -475,18 +483,27 @@ fn draw(dict s,f64 scale) {
    def list bank_names=["A","B","C","D"]
    def f64 width=gui.remaining_w()
    def bool wide=width>=530.0*z
-   gui.text_colored("Generate music","accent")
-   def int scope=gui.combo_box("scope","Generate into",["Selected clip","Whole scene"],_clamp(int(st.get("scope",0)),0,1))
+   def bool compact=docked && wide
+   if compact { gui.layout_row([165.0*z,0.0],8.0*z) }
+   else { gui.text_colored("Generate music","accent") }
+   def int scope=gui.combo_box("scope",compact ? "" : "Generate into",["Selected clip","Whole scene"],_clamp(int(st.get("scope",0)),0,1))
    def bool scene_mode=scope==1
    def str bank=to_str(bank_names[_clamp(clip,0,tl.PATTERNS-1)])
    mut str target=""
    if scene_mode { target="All 6 tracks / Pattern "+bank }
    else { target=to_str(track.get("name","Track"))+" / Pattern "+bank }
-   gui.text_colored(target+"  |  "+to_str(count)+" steps","text")
-   gui.text_colored("Preview is local. Apply changes your notes.","text_dim")
+   if compact {
+      gui.text_cell(target+"  ·  "+to_str(count)+" steps  ·  Drag preview to a slot")
+      gui.finish_layout_row()
+   } else {
+      gui.text_colored(target+"  |  "+to_str(count)+" steps","text")
+      gui.text_colored(docked ? "Drag the preview to a slot" : "Preview is local. Apply changes your notes.","text_dim")
+   }
    def list role_choices=["Auto (track)","Drums","Bass","Chords","Arpeggio","Melody"]
    gui.spacing(1.0)
-   if wide { gui.layout_row([0.0,0.0,0.0,0.0],5.0*z) }
+   def bool inline=compact && width>=855.0*z
+   if inline { gui.layout_row([82.0*z,0.0,0.0,0.0,105.0*z,112.0*z,124.0*z],5.0*z) }
+   elif wide { gui.layout_row([0.0,0.0,0.0,0.0],5.0*z) }
    else { gui.layout_row([0.0,0.0],5.0*z) }
    def int key=gui.combo_box("key","Key",keys,_clamp(int(st.get("key",9)),0,keys.len-1))
    def int scale_id=gui.combo_box("scale","Scale",scales,_clamp(int(st.get("scale",1)),0,scales.len-1))
@@ -498,16 +515,15 @@ fn draw(dict s,f64 scale) {
       _=gui.combo_box("sceneRole","Role",["Auto per track"],0)
       gui.end_disabled()
    } else { chosen=gui.combo_box("role","Role",role_choices,chosen) }
-   _=gui.begin_columns([1.0,1.0,1.0],5.0*z)
+   if !inline { _=gui.begin_columns([1.0,1.0,1.0],5.0*z) }
    mut int seed=gui.drag_int("seed","Seed",_clamp(int(st.get("seed",1)),0,999999),1.0,0,999999)
-   _=gui.next_column()
+   if !inline { _=gui.next_column() }
    def int density=gui.combo_box("density","Density",_density_names,_clamp(int(st.get("density",2)),1,4)-1)+1
-   _=gui.next_column()
-   gui.text_colored("Variation","text_dim")
+   if !inline { _=gui.next_column() gui.text_colored("Variation","text_dim") }
    if actions.button("next","dice","Next seed","Generate a different deterministic variation",0.0,26.0*z) {
       seed=(seed+1)%1000000
    }
-   gui.end_columns()
+   if inline { gui.finish_layout_row() } else { gui.end_columns() }
    def int role=chosen==0 ? _auto_role(track,lane) : chosen-1
    st["seed"]=seed st["key"]=key st["scale"]=scale_id st["style"]=style st["role"]=chosen st["density"]=density st["scope"]=scope
    mut list patches=[]
@@ -550,7 +566,7 @@ fn draw(dict s,f64 scale) {
             mut str label=to_str(t.get("name","Track"))+" · "+to_str(roles[scene_role])
             if int(t.get("patch",0))==9 { label=to_str(t.get("name","Track"))+" · Texture" }
             gui.text_colored(label+" | "+to_str(rows.len)+" new","text")
-            _preview(rows,count,i,scene_role,z,"scenePreview"+to_str(i),48.0)
+            _preview(rows,count,i,scene_role,z,"scenePreview"+to_str(i),48.0,docked)
             if unchanged { gui.text_colored("Already matches","ok") }
             elif n>0 { gui.text_colored(to_str(n)+" note onsets replaced","warn") }
             else { gui.text_colored("Empty step range","text_dim") }
@@ -568,27 +584,36 @@ fn draw(dict s,f64 scale) {
       }
       total=generated.len
       def str role_name=to_str(roles[role])
-      gui.text_colored(role_name+" | "+to_str(total)+" notes | Seed "+to_str(seed),"text")
-      if role!=0 { gui.text_colored(to_str(keys[key])+" "+to_str(scales[scale_id])+" | "+to_str(styles[style]),"text_dim") }
-      _preview(generated,count,lane,role,z)
+      if !compact {
+         gui.text_colored(role_name+" | "+to_str(total)+" notes | Seed "+to_str(seed),"text")
+         if role!=0 { gui.text_colored(to_str(keys[key])+" "+to_str(scales[scale_id])+" | "+to_str(styles[style]),"text_dim") }
+      }
+      def f64 height=compact ? min(136.0,max(46.0,gui.remaining_h()/z-68.0)) : 120.0
+      _preview(generated,count,lane,role,z,"preview",height,docked)
    }
    gui.spacing(1.0)
    mut int references=0
    def list bars=doc["bars"]
    for bar in bars { if int(bar[0])==clip { references+=1 } }
-   if references>0 {
-      gui.text_colored("Bank shared by "+to_str(references)+" arrangement bar(s).","warn")
-   }
-   if count<tl.STEPS {
-      gui.text_colored("Only the first "+to_str(count)+" steps are replaced.","text_dim")
-      gui.text_colored("Later note onsets and all step commands stay.","text_dim")
+   if compact {
+      def str changed=matches ? "Already matches" : (existing>0 ? "Replaces "+to_str(existing)+" notes" : "Empty range")
+      def str linked=references>1 ? "  ·  "+to_str(references)+" linked bars" : ""
+      gui.text_colored(to_str(total)+" notes  ·  "+changed+linked+"  ·  Commands stay",matches ? "ok" : (existing>0 ? "warn" : "text_dim"))
    } else {
-      gui.text_colored("Replaces all note onsets in this bank.","text_dim")
-      gui.text_colored("Step commands stay.","text_dim")
+      if references>0 {
+         gui.text_colored("Bank shared by "+to_str(references)+" arrangement bar(s).","warn")
+      }
+      if count<tl.STEPS {
+         gui.text_colored("Only the first "+to_str(count)+" steps are replaced.","text_dim")
+         gui.text_colored("Later note onsets and all step commands stay.","text_dim")
+      } else {
+         gui.text_colored("Replaces all note onsets in this bank.","text_dim")
+         gui.text_colored("Step commands stay.","text_dim")
+      }
+      if matches { gui.text_colored("Preview matches the current notes.","ok") }
+      elif existing>0 { gui.text_colored("Replace "+to_str(existing)+" existing notes. Undo available.","warn") }
+      else { gui.text_colored("Selected step range is empty.","text_dim") }
    }
-   if matches { gui.text_colored("Preview matches the current notes.","ok") }
-   elif existing>0 { gui.text_colored("Replace "+to_str(existing)+" existing notes. Undo available.","warn") }
-   else { gui.text_colored("Selected step range is empty.","text_dim") }
    def bool in_session=s.get("session_mode",false)
    if in_session { gui.layout_row([0.0,0.0],6.0*z) }
    gui.begin_disabled(!usable || matches)

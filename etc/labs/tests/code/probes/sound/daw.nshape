@@ -481,7 +481,7 @@ fn toolbar(dict s,f64 w,f64 h,f64 scale) {
          }
       }
    }
-   assert(tabs==5,"five workspaces, generation belongs to Notes")
+   assert(tabs==4,"four workspaces: Session and generation live on the Arrangement page")
    assert(float(body[1])+float(body[3])<=float(status[1])+1.0,"status does not cover workspace")
    for id in ["projectMenu","restart","play","stop","tempo","swing","inspector"] {
       def list bounds=node("transport::"+id).get("bounds",[])
@@ -501,6 +501,8 @@ assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Compa
 gui.set_headless_input(true)
 def s=session.create("Untitled.nydaw",true)
 s["studio"]=true s["tab"]=4 s["last_workspace"]=4 s["note_workspace"]=1
+;; Pads below the timeline: the docked editor is covered by daw_clip_selection.
+s["detail_open"]=false
 s["inspector_open"]=false
 mut int frames=0
 for dense in [true,false] {
@@ -517,6 +519,17 @@ gui.reset_state()
 gui.set_dense(true)
 frame(s,1280.0,960.0)
 assert(node("transport::songMap1").len>0 && node("sequencer::pad36.1").len>0,"real song overview and pitch pads")
+assert(s["pad_pitches"].len==3 && node("sequencer::padKey3").len==0,"one drum row per distinct pitch")
+def old_swing=s["doc"]["swing"]
+s["doc"]["swing"]=0.173
+frame(s,1280.0,960.0)
+assert(s["doc"]["swing"]==0.173 && !session.changed(s),"display precision does not edit swing")
+s["doc"]["swing"]=old_swing
+assert(gui.accessibility_action("studioNav::trackFocus3","activate"),"choose a track from navigation")
+frame(s,1280.0,960.0)
+assert(s["track"]==3 && !session.changed(s),"track focus leaves song intact")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_1,"mods":key.MOD_ALT}) && s["track"]==0,"Alt+1 returns to first track")
+frame(s,1280.0,960.0)
 def str before_pad=tl.encode(s["doc"])
 assert(gui.accessibility_action("sequencer::pad36.1","activate"),"add a note on the selected row")
 frame(s,1280.0,960.0)
@@ -555,6 +568,15 @@ monitor.release(meter)
 assert(gui.accessibility_action("sequencer::mixPanel#tab0","activate"),"return to channel")
 frame(s,1280.0,960.0)
 assert(s["mix_panel"]==0 && node("sequencer::mixroute").len>0,"mix controls remain available")
+session.update(s,s["doc"]["tracks"][0],"solo",true)
+session.update(s,s["doc"]["tracks"][1],"solo",true)
+session.flush(s)
+frame(s,1280.0,960.0)
+assert(gui.accessibility_action("sequencer::mixClearSolo","activate"),"clear all solos")
+frame(s,1280.0,960.0)
+session.flush(s)
+assert(!s["doc"]["tracks"][0]["solo"] && !s["doc"]["tracks"][1]["solo"],"cleared both solos")
+assert(session.history(s,false) && s["doc"]["tracks"][0]["solo"] && s["doc"]["tracks"][1]["solo"],"one undo restores all solos")
 session.close(s)
 gfx.shutdown()
 print("DAW-COMPACT-SHELL-OK "+to_str(frames))
@@ -739,13 +761,12 @@ fn press(dict s,int k,int mods=0,f64 w=1280.0,f64 h=960.0) {
 }
 
 fn primary_tabs(bool compact=false) {
-   def list names=["Arrangement","Session","Notes","Instrument","Mixer"]
+   def list names=["Arrangement","Notes","Instrument","Mixer"]
+   def list short=["Song","Notes","Synth","Mix"]
    for i in range(names.len) {
       mut str id="studioNav::studioView#tab"+to_str(i)
       mut str label=names[i]
-      if compact {
-         label=["Song","Live","Notes","Synth","Mix"][i]
-      }
+      if compact { label=short[i] }
       assert(node(id).get("name","")==label,"primary tab "+label)
    }
    assert(node("sequencer::view#tab0").len==0 && node("sequencer::viewTop#tab0").len==0,"legacy workspace tabs absent")
@@ -818,7 +839,7 @@ activate(s,"sequencer::noteMode#tab3")
 assert(s["tab"]==8 && s["generate_state"]["events"].len>0 && tl.encode(s["doc"])==snapshot,"generator previews without project mutation")
 activate(s,"sequencer::generateBack")
 assert(s["tab"]==1,"generator returns to prior workspace")
-activate(s,"studioNav::studioView#tab1")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 assert(s["session_mode"] && s["tab"]==3,"Session accessible without changing document")
 frame(s)
 assert(node("sequencer::timeline_edit").len==0 && node("sequencer::clip_map").len==0,"no arrangement controls in live Session")
@@ -840,11 +861,11 @@ activate(s,"sequencer::noteMode#tab1")
 assert(s["tab"]==0 && session.active_clip(s)==1,"Steps mode edits same bank")
 activate(s,"sequencer::noteMode#tab2")
 assert(s["tab"]==2 && session.active_clip(s)==1,"Tracker edits same bank")
-activate(s,"studioNav::studioView#tab1")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 assert(s["tab"]==3,"Session primary tab")
-activate(s,"studioNav::studioView#tab2")
-assert(s["tab"]==2 && s["track"]==2 && session.active_clip(s)==1,"Notes returns to last mode: "+to_str([s["tab"],s["note_workspace"],s["track"],session.active_clip(s)]))
 activate(s,"studioNav::studioView#tab1")
+assert(s["tab"]==2 && s["track"]==2 && session.active_clip(s)==1,"Notes returns to last mode: "+to_str([s["tab"],s["note_workspace"],s["track"],session.active_clip(s)]))
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 activate(s,"sequencer::clip_edit")
 assert(s["tab"]==1 && s["note_workspace"]==1 && s["last_workspace"]==1,"clip Edit opens Piano and remembers the workspace")
 frame(s)
@@ -877,7 +898,7 @@ assert(!s["inspector_open"],"close desktop inspector")
 
 ;; Instrument, Mixer and Session share the selected track. Arming a new
 ;; track must also select it, and an armed track follows explicit selection.
-activate(s,"studioNav::studioView#tab1")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 activate(s,"sequencer::launch1.3")
 activate(s,"sequencer::launch2")
 assert(s["track"]==2,"arm another track without first selecting it")
@@ -889,13 +910,13 @@ frame(s)
 assert(node("sequencer::synth/track").get("value","")==s["doc"]["tracks"][1]["name"],"instrument selector reflects track")
 choose_end(s,"sequencer::synth/track")
 assert(s["track"]==5 && s["arm"]==5 && synth.workspace_lane(s)==5 && session.active_clip(s)==3,"Instrument switches track, arm, and remembered clip")
-activate(s,"studioNav::studioView#tab4")
+activate(s,"studioNav::studioView#tab3")
 assert(s["tab"]==5,"Mixer primary tab")
 activate(s,"sequencer::mix2")
 assert(s["track"]==2 && s["arm"]==2 && session.active_clip(s)==1,"Mixer restores track-local selection")
 activate(s,"sequencer::mix4arm")
 assert(s["track"]==4 && s["arm"]==4 && session.active_clip(s)==0,"Mixer arm selects same track")
-activate(s,"studioNav::studioView#tab1")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 assert(s["tab"]==3 && s["track"]==4 && session.active_clip(s)==0,"return to Session")
 activate(s,"sequencer::launch1")
 assert(s["track"]==1 && s["arm"]==1 && session.active_clip(s)==2,"Session remembers track-local bank")
@@ -2255,6 +2276,7 @@ use core.os.sound.daw.keyboard as legacy
 use core.os.render.viewer.daw.session as session
 use core.os.render.viewer.daw.modular as graph
 use core.os.render.viewer.daw.synth as synth
+use core.os.render.viewer.daw.instrument_controls as controls
 use core.os.render.viewer.daw.runtime as launcher
 use core.os.render.viewer.daw.ui as daw
 use core.os.render.viewer.toolkit.gui as gui
@@ -2450,6 +2472,13 @@ s["engine"]=audio
 s["track"]=2
 s["arm"]=-1
 assert(engine.submit(audio,s["doc"])>0,"publish edited project")
+s["track"]=0
+assert(controls.hit(s,0) && s["held"]["synth:kit"][1]==36,"kit audition plays the mapped kick")
+assert(engine.process(audio,pcm,2048) && engine.track_peak(audio,0)>0,"pad reaches project engine")
+assert(controls.hit(s,1) && s["held"]["synth:kit"][1]==38,"second pad replaces the first")
+synth.release_workspace(s)
+assert(!is_list(s["held"].get("synth:kit")),"switching workspaces releases kit notes")
+s["track"]=2
 assert(synth.pointer_note(s,0) && s["held"]["synth:pointer"][0]==2,"pointer audition uses project track")
 assert(engine.process(audio,pcm,2048) && engine.track_peak(audio,2)>0,"embedded note produces actual PCM")
 assert(synth.pointer_note(s,4) && s["held"]["synth:pointer"][1]==64,"pointer glissando replaces note")
@@ -6527,6 +6556,147 @@ print("STUDIO-FX-OK")
 NY
 }
 
+shape daw_devices {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-DEVICES-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.devices as devices
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.timeline as tl
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for item in panel.get("children",[]) {
+         if item.get("id","")==id { return item }
+      }
+   }
+   {}
+}
+fn frame(dict s) {
+   def f64 w=float(s.get("test_width",1280.0)),h=float(s.get("test_height",960.0))
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   daw.draw(s,w,h)
+   gui.end_frame()
+}
+fn activate(dict s,str id) {
+   assert(node(id).len>0 && gui.accessibility_action(id,"activate"),"activate "+id)
+   frame(s) frame(s)
+}
+fn center(str id) list {
+   def r=node(id).get("bounds",[])
+   assert(r.len==4,"visible "+id)
+   [float(r[0])+float(r[2])*0.5,float(r[1])+float(r[3])*0.5]
+}
+fn drag(dict s,str id,str dest,bool cancel=false,int mods=0) {
+   def a=center(id),b=center(dest)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":a[0],"y":a[1]})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"mods":mods,"x":a[0],"y":a[1]})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":a[0]+12.0,"y":a[1]})
+   frame(s)
+   assert(gui.drag_active(),"capture "+id)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":b[0],"y":b[1]})
+   frame(s)
+   if cancel { assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE,"mods":0}),"cancel drag") }
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"mods":mods,"x":b[0],"y":b[1]})
+   frame(s) frame(s)
+   assert(!gui.drag_active(),"release "+dest)
+   session.flush(s)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Devices"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.reset_state()
+def s=session.create("Device fixture.nydaw",true)
+s["studio"]=true s["tab"]=1 s["track"]=2 s["inspector_open"]=false
+frame(s) frame(s)
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_J,"mods":key.MOD_CONTROL}),"device shortcut")
+frame(s) frame(s)
+drag(s,"deviceStrip::chain4","studioNav::trackFocus3")
+assert(s["doc"]["tracks"][3]["rack"].len==3 && s["track"]==2,"drop preset onto another track")
+activate(s,"deviceStrip::chain4")
+session.flush(s)
+def str start=tl.encode(s["doc"])
+drag(s,"deviceStrip::slot0","deviceStrip::slot2",true)
+assert(tl.encode(s["doc"])==start,"cancelled move leaves project intact")
+drag(s,"deviceStrip::slot0","deviceStrip::slot2")
+def list moved=s["doc"]["tracks"][2]["rack"]
+assert(moved[0]["kind"]==52 && moved[1]["kind"]==39 && moved[2]["kind"]==46,"move preserves order")
+assert(session.history(s,false) && s["last"]==start && s["doc"]["tracks"][2]["rack"][0]["kind"]==46,"one undo restores order")
+frame(s)
+drag(s,"deviceStrip::slot0","deviceStrip::slot2",false,key.MOD_CONTROL)
+def duplicated=s["doc"]["tracks"][2]["rack"]
+assert(duplicated.len==4 && duplicated[0]["kind"]==46 && duplicated[2]["kind"]==46,"Ctrl drag duplicates without moving the original")
+assert(session.history(s,false),"undo duplication")
+frame(s)
+drag(s,"deviceStrip::slot0","studioNav::trackFocus3")
+def tracks=s["doc"]["tracks"]
+assert(tracks[3]["rack"].len==4 && tracks[2]["rack"].len==3,"copy across tracks")
+tracks[3]["rack"][3]["amount"]=0.07
+assert(tracks[2]["rack"][0]["amount"]!=0.07,"independent controls")
+drag(s,"deviceStrip::slot2","studioNav::trackFocus3")
+assert(tracks[3]["rack"].len==4,"full chain protected")
+assert(devices.copy_chain(s,2,0) && !devices.paste_chain(s,2,5) && devices.paste_chain(s,2,6),"clocked chains only on mixer strips")
+activate(s,"deviceStrip::add")
+assert(gui.accessibility_action("deviceStrip::deviceQuery","set_value","ping pong"),"search")
+frame(s) frame(s)
+drag(s,"deviceStrip::insert39","deviceStrip::slot1")
+assert(tracks[2]["rack"].len==4 && tracks[2]["rack"][1]["kind"]==39,"insert from results")
+drag(s,"deviceStrip::slot1","deviceStrip::scope#tab1")
+assert(tracks[2]["voice_rack"].len==0,"reject clocked processor on Voice tab")
+drag(s,"deviceStrip::slot0","deviceStrip::scope#tab1")
+assert(tracks[2]["voice_rack"].len==1 && tracks[2]["voice_rack"][0]["kind"]==46,"copy to Voice tab")
+s["synth_lane"]=4 s["synth_workspace_lane"]=4
+activate(s,"deviceStrip::graph")
+assert(s["tab"]==7 && s["synth_graph"]==3 && s["synth_node"]=="slot1","graph follows selected insert")
+drag(s,"sequencer::synth/node_slot0","sequencer::synth/node_slot2")
+assert(tracks[2]["rack"][2]["kind"]==46 && s["synth_node"]=="slot2","graph moves selected insert")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live")
+def data=tl.clip_block(tracks[2],0)
+data[1][29]=tl.command(1,82)
+assert(session.set_clip_block(s,2,0,data),"command outside visible bar")
+assert(session.clip_action(s,2,0,"copy"),"clipboard")
+def saved=s["clip_board"]
+session.flush(s)
+def str before=tl.encode(s["doc"])
+drag(s,"sequencer::launch2.1","sequencer::launch3.3")
+assert(tl.clip_block(tracks[3],2)==data && s["clip_board"]==saved && s["track"]==2,"copy whole clip without changing focus")
+drag(s,"sequencer::launch2.2","sequencer::launch3.3")
+assert(tl.clip_block(tracks[3],2)==data,"occupied protected")
+assert(session.history(s,false) && s["last"]==before,"undo only the copy")
+activate(s,"studioNav::studioView#tab0")
+assert(session.clip_action(s,3,1,"clear"),"clear destination")
+def blank=tl.clip_block(s["doc"]["tracks"][3],1)
+blank[1][31]=tl.command(1,63)
+assert(session.set_clip_block(s,3,1,blank),"hidden command")
+frame(s) session.flush(s)
+drag(s,"sequencer::clip2.0","sequencer::clip3.1")
+assert(tl.clip_block(s["doc"]["tracks"][3],1)==blank,"command-only pattern protected across bars")
+assert(session.clip_action(s,3,1,"clear"),"empty bank")
+frame(s) session.flush(s)
+drag(s,"sequencer::clip2.0","sequencer::clip3.1")
+assert(tl.clip_block(s["doc"]["tracks"][3],1)==data,"arrangement copies commands after the visible bar")
+session.close(s)
+gfx.close_window()
+print("DAW-DEVICES-OK")
+NY
+}
+
 shape daw_studio_menus {
   ci windows-skip
   family "sound"
@@ -6542,6 +6712,7 @@ use core.os.render as gfx
 use core.os.render.window.consts as key
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.guide as guide
 use core.os.render.viewer.daw.session as session
 use core.os.sound.daw.timeline as tl
 
@@ -6683,7 +6854,7 @@ frame(s)
 assert(!gui.any_popup_open(),"guide closes")
 
 ;; The Session menu copies the whole bank including polyphonic events.
-activate(s,"studioNav::studioView#tab1")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 activate(s,"sequencer::launch2.2")
 assert(node("sequencer::clip_edit").len>0 && node("sequencer::clip_copy").len==0,"one Session command menu")
 assert(tl.set_notes(s["doc"]["tracks"][2],1,[[0,60,8,90],[0,64,5,50]]),"polyphonic source")
@@ -6701,12 +6872,12 @@ assert(tl.clip_block(s["doc"]["tracks"][4],2)[2].len==0,"clear removes polyphoni
 assert(node("sequencer::scene1").len>0 && node("sequencer::session_launch4.3").len>0,"scene and launch controls retained")
 clip(s,"clip_instrument")
 assert(s["tab"]==7 && s["track"]==4 && session.active_clip(s)==2,"clip instrument keeps selection")
-activate(s,"studioNav::studioView#tab1")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live") frame(s)
 clip(s,"clip_generate")
 assert(s["tab"]==8 && s["last_workspace"]==3 && s["track"]==4,"clip generator context")
 activate(s,"sequencer::generateBack")
 
-activate(s,"studioNav::studioView#tab4")
+activate(s,"studioNav::studioView#tab3")
 assert(node("sequencer::mixroute").len>0 && node("sequencer::mixInstrument").len==0,"mixer keeps output but consolidates commands")
 mixer(s,"mixRouting")
 assert(s["mix_routing_open"],"routing expanded")
@@ -6733,7 +6904,76 @@ project(s,"library")
 assert(s["browse"] && node("library::back").len>0,"project menu opens actual browser")
 activate(s,"library::back")
 assert(!s["browse"],"browser returns to workspace")
+def guide_doc=tl.encode(s["doc"])
+activate(s,"studioNav::find")
+frame(s)
+assert(node("studioFind::search").len>0 && node("studioFind::go").len>0,"inline task guide")
+assert(gui.accessibility_action("studioFind::search","set_value","How do I arp chords?"),"search by intent")
+frame(s)
+assert(s["guide"]["matches"][0][0]=="arp","multi-word match")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER}),"open selected result")
+frame(s) frame(s)
+assert(s["tab"]==8 && s["generate_state"]["tool"]==1 && !is_dict(s.get("guide")),"open Arpeggiate directly")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_K,"mods":key.MOD_CONTROL}),"find by shortcut")
+frame(s)
+activate(s,"studioFind::section#tab5")
+assert(s["guide"]["matches"].len>0 && s["guide"]["matches"][0][0]=="focus","discover current controls")
+def target=s["guide"]["matches"][0][6]
+activate(s,"studioFind::go")
+frame(s) frame(s)
+assert(gui.focused_id()==target && s["tab"]==8,"focus a real control without activating it")
+activate(s,"studioNav::find") frame(s)
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_ESCAPE}),"dismiss guide")
+frame(s)
+assert(!is_dict(s.get("guide")) && tl.encode(s["doc"])==guide_doc && s["track"]==4,"learn and navigate without editing")
+s["test_width"]=1120.0 s["test_height"]=700.0
+frame(s)
+activate(s,"studioNav::find") frame(s)
+activate(s,"studioFind::section#tab2")
+activate(s,"studioFind::related0") frame(s)
+assert(s["guide"]["matches"][s["guide"]["pick"]][0]=="envelope","related task stays in the guide")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_DOWN}),"select next task")
+frame(s)
+activate(s,"studioFind::go") frame(s)
+assert(s["tab"]==7 && s["synth_front_page"]==4 && s["track"]==4,"guide opens Filter on the selected track")
+activate(s,"studioNav::find") frame(s)
+assert(gui.accessibility_action("studioFind::search","set_value","no matching instructions here"),"empty result query")
+frame(s)
+assert(node("studioFind::clear").len>0 && node("studioFind::go").len==0,"empty results cannot run a stale task")
+activate(s,"studioFind::clear") frame(s)
+assert(s["guide"]["matches"].len>0,"clear restores results")
+activate(s,"studioFind::back") frame(s)
+assert(tl.encode(s["doc"])==guide_doc,"finding tasks never edits a song")
+def tempo_rect=node("transport::tempo")["bounds"]
+gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":float(tempo_rect[0])+4.0,"y":float(tempo_rect[1])+4.0})
+frame(s)
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_K,"mods":key.MOD_CONTROL}),"inspect hovered control")
+frame(s)
+assert(s["guide"]["matches"][0].get(6,"")=="transport::tempo","hovered control is first")
+assert(gui.accessibility_action("studioFind::search","set_value","Ctrl+E"),"find by shortcut")
+frame(s)
+assert(s["guide"]["matches"][0][0]=="export","exact shortcut ranks first")
+activate(s,"studioFind::go") frame(s)
+assert(s["inspector_page"]==3 && s["project_page"]==1 && tl.encode(s["doc"])==guide_doc,"inspect export settings without exporting")
 session.close(s)
+;; Every guide entry must be reachable by its own name. Exercise the
+;; destination in a new session so one task cannot mask another's edits.
+for topic in guide.topics() {
+   gui.reset_state()
+   def target_state=menu_fixture()
+   target_state["track"]=2
+   def before_task=tl.encode(target_state["doc"])
+   frame(target_state)
+   guide.open(target_state)
+   frame(target_state)
+   assert(gui.accessibility_action("studioFind::search","set_value",topic[2]),"search "+topic[2])
+   frame(target_state)
+   assert(target_state["guide"]["matches"][0][0]==topic[0],"found "+topic[2])
+   assert(daw.event(target_state,key.EVENT_KEY_PRESSED,{"key":key.KEY_ENTER}),"open "+topic[2])
+   frame(target_state) frame(target_state)
+   assert(!guide.active(target_state) && target_state["track"]==2 && tl.encode(target_state["doc"])==before_task,"safe navigation "+topic[0])
+   session.close(target_state)
+}
 gfx.shutdown()
 print("DAW-STUDIO-MENUS-OK")
 NY
@@ -7083,18 +7323,20 @@ assert(energy(wet,50000,53000)>1.0 && energy(wet,55000,59000)<0.0001 &&
 ;; Other native processors are routed by the same mixer rack and retain
 ;; their previous four-slot memory budget.
 doc["swing"]=0.0
-for kind in [26,27,28,29] {
+for kind in [26,27,28,29,39,40,41,42,43,44,45,46,47,48,49,50,51,52] {
    t["rack"]=[effect(kind,0.8,0.7)]
    render(doc,wet,16000,127)
    render(doc,other,16000,512)
-   assert(memcmp(wet,other,16000*8)==0 && memcmp(wet,dry,16000*8)!=0,"native color/dynamics/space processor")
+   assert(memcmp(wet,other,16000*8)==0 && memcmp(wet,dry,16000*8)!=0,"block-independent "+rack.kinds[kind])
+   def level=energy(wet,0,16000)
+   assert(level>0.001 && level<32000.0,"finite audible output "+rack.kinds[kind])
    t["rack"]=[effect(kind,0.8,0.7,1.0,true)]
    render(doc,other,16000,511)
    assert(memcmp(dry,other,16000*8)==0,"new DSP bypass")
 }
 
 ;; Per-voice time effects and nonserial time routes fail before publish.
-for kind in [24,25,30] {
+for kind in [24,25,30,39,40,41,42] {
    def bad=effect(kind)
    assert(rack.valid([bad]) && !rack.valid([bad],true),"time effect excluded from per-voice rack")
    bad["route"]=1
@@ -7167,6 +7409,315 @@ print("DAW-TIMEFX-OK")
 NY
 }
 
+shape daw_sculpt {
+  family "sound"
+  generator "regression"
+  features [audio]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "DAW-SCULPT-OK"
+  source ny <<'NY'
+use core
+use core.os.sound.daw.engine as engine
+use core.os.sound.daw.timeline as tl
+use core.os.sound.daw.rack as rack
+use core.os.sound.daw.sculpt as sculpt
+use core.os.render.viewer.daw.effects as fxui
+use core.tbuf (i64buf_load,i64buf_store)
+
+fn voice(dict t,int pitch) {
+   t["patch"]=1 t["gain"]=0.7 t["pan"]=0.0 t["send"]=0.0
+   t["tone"]=1.0 t["drive"]=0.0 t["unison"]=1 t["width"]=0.0
+   t["attack"]=0.0 t["decay"]=0.0 t["sustain"]=1.0 t["release"]=0.0
+   assert(tl.set_notes(t,0,pitch<0 ? [] : [[0,pitch,8,127]]) && tl.set_notes(t,1,pitch<0 ? [] : [[0,pitch,8,127]]),"sine fixture")
+}
+
+fn score() dict {
+   def doc=tl.project()
+   doc["bars"]=[[0,120,2,4],[1,60,2,4]]
+   doc["markers"]=["",""]
+   doc["master"]=1.0
+   voice(doc["tracks"][0],69)
+   doc
+}
+
+@noinline
+fn stamp(ptr p,int n) { i64buf_store(p,n,__runtime_alloc_count()) }
+
+fn render(dict doc,ptr out,int frames,int block) {
+   def ptr e=engine.create(48000),counts=malloc(16)
+   assert(e && counts && engine.submit(e,doc)>0 && engine.command(e,engine.PLAY),"compile processor")
+   mut int pos=0
+   while pos<frames {
+      def int n=frames-pos<block ? frames-pos : block
+      stamp(counts,0)
+      def bool ok=engine.process(e,ptr_add(out,pos*8),n,false,true)
+      stamp(counts,1)
+      assert(ok && i64buf_load(counts,1)==i64buf_load(counts,0),"allocation-free render")
+      pos+=n
+   }
+   engine.release(e) free(counts)
+}
+
+fn energy(ptr p,int start,int end) f64 {
+   mut f64 sum=0.0
+   for i in range(start,end) { sum+=abs(load32_f32(p,i*8))+abs(load32_f32(p,i*8+4)) }
+   sum
+}
+
+fn peak(ptr p,int frames) f64 {
+   mut f64 top=0.0
+   for i in range(frames*2) {
+      def f64 x=abs(load32_f32(p,i*4))
+      if !(x==x) { return 1000.0 }
+      if x>top { top=x }
+   }
+   top
+}
+
+fn crossings(ptr p,int start,int end) int {
+   mut int n=0
+   for i in range(start,end-1) {
+      def f64 x=load32_f32(p,i*8),y=load32_f32(p,(i+1)*8)
+      if x<=0.0 && y>0.0 { n+=1 }
+   }
+   n
+}
+
+fn difference(ptr a,ptr b,int frames) f64 {
+   mut f64 sum=0.0
+   for i in range(frames) { sum+=abs(load32_f32(a,i*8)-load32_f32(b,i*8)) }
+   sum
+}
+
+fn sound(dict doc,list chain,ptr wet,ptr other,int frames,str name) f64 {
+   doc["tracks"][0]["rack"]=chain
+   assert(rack.valid(chain),"valid "+name)
+   render(doc,wet,frames,127)
+   render(doc,other,frames,512)
+   assert(memcmp(wet,other,frames*8)==0,"block-independent "+name)
+   def f64 level=energy(wet,0,frames)
+   assert(level==level && level>1.0 && peak(wet,frames)<4.0,"finite, audible, bounded "+name)
+   level
+}
+
+def int frames=24000
+def ptr dry=malloc(96000*8),wet=malloc(96000*8),other=malloc(96000*8)
+def doc=score()
+def t=doc["tracks"][0]
+render(doc,dry,frames,512)
+assert(rack.kinds[53]=="Shaper" && rack.kinds[57]=="Clipper" && rack.kinds.len==58,"appended processor IDs")
+
+;; Every new processor, and every shaper target/band/trigger, makes sound.
+for k in [53,54,55,56,57] {
+   def fx=fxui.create(k)
+   _=sound(doc,[fx],wet,other,frames,rack.kinds[k])
+   assert(memcmp(wet,dry,frames*8)!=0,"processor changes the signal "+rack.kinds[k])
+   fx["bypass"]=true
+   t["rack"]=[fx]
+   render(doc,other,frames,333)
+   assert(memcmp(dry,other,frames*8)==0,"bypass is transparent "+rack.kinds[k])
+}
+for i in range(sculpt.shapes.len+sculpt.targets.len) {
+   ;; Each shape once and each target once, across bands and triggers.
+   def int shape=i<sculpt.shapes.len ? i : (i*7)%sculpt.shapes.len
+   def int target=i<sculpt.shapes.len ? i%sculpt.targets.len : i-sculpt.shapes.len
+   def fx=fxui.create(53)
+   fx["opts"]=sculpt.pack(shape,target,i%4,(i/4)%2)
+   fx["rate"]=float(i%5)*0.25
+   _=sound(doc,[fx],wet,other,4000,"shaper "+to_str(sculpt.shapes[shape])+" on "+to_str(sculpt.targets[target]))
+}
+assert(sculpt.unpack(sculpt.pack(5,6,3,1))==[5,6,3,1],"option round trip")
+def broken=fxui.create(53)
+broken["steps"]=[0.5]
+assert(!rack.valid([broken]),"drawn shape needs sixteen steps")
+broken["steps"]=fxui.create(53)["steps"]
+broken["opts"]=4096
+assert(!rack.valid([broken]) && !rack.valid([fxui.create(53)],true),"options bounded; shaper is not per voice")
+assert(rack.valid([fxui.create(54),fxui.create(55),fxui.create(56),fxui.create(57)],true),"other new inserts run per voice")
+
+;; Pump: quiet on the beat, full level before_count the next one (one beat = 24000).
+def pumper=fxui.create(53)
+pumper["amount"]=1.0 pumper["opts"]=sculpt.pack(0,0)
+_=sound(doc,[pumper],wet,other,frames,"pump")
+assert(energy(wet,200,2400)<0.2*energy(dry,200,2400) && energy(wet,18000,23000)>0.95*energy(dry,18000,23000),"pump ducks the downbeat")
+;; Audio trigger restarts the same_level shape on the note onset.
+pumper["opts"]=sculpt.pack(0,0,0,1)
+_=sound(doc,[pumper],wet,other,frames,"triggered pump")
+assert(energy(wet,200,2400)<0.3*energy(dry,200,2400),"audio trigger")
+
+;; Tape tape drags the playhead: pitch falls through the second half-beat.
+def tape=fxui.create(53)
+tape["amount"]=1.0 tape["rate"]=0.5 tape["opts"]=sculpt.pack(5,6)
+_=sound(doc,[tape],wet,other,frames,"tape stop")
+def int before_count=crossings(dry,12000,23000),after_count=crossings(wet,12000,23000)
+assert(before_count>80 && after_count*10<before_count*6,"tape stop slows the recorded waveform")
+assert(crossings(wet,1000,4000)*10>crossings(dry,1000,4000)*8,"tape stop starts at speed")
+
+;; Pitch shift by an octave doubles the zero crossings.
+def octave=fxui.create(55)
+octave["amount"]=1.0
+_=sound(doc,[octave],wet,other,frames,"octave up")
+def int base_count=crossings(dry,4000,20000),high_count=crossings(wet,4000,20000)
+assert(high_count*100>base_count*185 && high_count*100<base_count*215,"pitch shift octave")
+
+;; Retro sampler output is a held 8-bit staircase before_count its filter.
+def crunch=fxui.create(56)
+crunch["rate"]=0.0 crunch["amount"]=1.0
+_=sound(doc,[crunch],wet,other,frames,"retro")
+assert(difference(wet,dry,frames)>0.02*energy(dry,0,frames),"audible crunch degradation")
+
+;; Clipper never exceeds its ceiling.
+def hard=fxui.create(57)
+hard["amount"]=1.0
+_=sound(doc,[hard],wet,other,frames,"clipper")
+assert(peak(wet,frames)<0.62*0.9,"clipper ceiling")
+
+;; Spectral ducking: a 440 Hz track ducked by another track. Mixing is
+;; linear, so the ducked track alone is the duck_doc minus the key track alone.
+def duck_doc=score()
+fn ducked(dict duck_doc,int key_pitch,int opts,ptr wet,ptr other,int frames) f64 {
+   def a=duck_doc["tracks"][0],b=duck_doc["tracks"][1]
+   a["rack"]=[{"kind":54,"amount":1.0,"rate":0.3,"mix":1.0,"bypass":false,"route":0,"key":2,"opts":opts}]
+   voice(b,key_pitch)
+   voice(a,69)
+   render(duck_doc,wet,frames,256)
+   voice(a,-1)
+   render(duck_doc,other,frames,256)
+   difference(wet,other,frames)
+}
+def f64 open_level=ducked(duck_doc,-1,128,wet,other,frames)
+def f64 same_level=ducked(duck_doc,69,128,wet,other,frames)
+def f64 high_level=ducked(duck_doc,105,128,wet,other,frames)
+def f64 low_level=ducked(duck_doc,33,128,wet,other,frames)
+def f64 narrow_level=ducked(duck_doc,69,6+8*16,wet,other,frames)
+print("duck open",open_level,"same",same_level,"high",high_level,"low",low_level,"narrow",narrow_level)
+assert(open_level>100.0 && same_level<0.5*open_level,"matching key band carves the track")
+assert(high_level>0.7*open_level && low_level>0.7*open_level,"keys in other bands leave the track")
+assert(narrow_level>0.75*open_level && narrow_level>same_level*1.5,"band range limits the carve")
+
+;; Presets load, validate on mixer strips and render finite, bounded sound.
+mut int clocked_count=0
+for i in range(fxui.recipes.len) {
+   def list chain=fxui.recipe(i)
+   def str name=to_str(fxui.recipes[i][0])
+   assert(chain.len>0 && chain.len<=rack.slots && rack.valid(chain),"preset "+name)
+   def list voice_chain=fxui.recipe(i,true)
+   if voice_chain.len==0 { clocked_count+=1 } else { assert(rack.valid(voice_chain,true),"voice preset "+name) }
+   _=sound(doc,chain,wet,other,4800,name)
+}
+assert(fxui.recipes.len>=39 && fxui.banks.len==5 && clocked_count>5,"preset banks")
+free(dry) free(wet) free(other)
+print("DAW-SCULPT-OK")
+NY
+}
+
+shape daw_sculpt_ui {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-SCULPT-UI-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.effects as fxui
+use core.os.render.viewer.daw.session as session
+use core.os.sound.daw.rack as rack
+use core.os.sound.daw.sculpt as sculpt
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for item in panel.get("children",[]) {
+         if item.get("id","")==id { return item }
+      }
+   }
+   {}
+}
+fn frame(dict s) {
+   gui.prepare_input(0,1280.0,960.0)
+   gui.begin_frame(0,0,1280.0,960.0)
+   daw.draw(s,1280.0,960.0)
+   gui.end_frame()
+}
+fn activate(dict s,str id) {
+   assert(node(id).len>0 && gui.accessibility_action(id,"activate"),"activate "+id)
+   frame(s) frame(s)
+}
+fn visible(str id) list {
+   def r=node(id).get("bounds",[])
+   assert(r.len==4 && float(r[1])+float(r[3])<=921.0,"visible inside the device strip "+id)
+   r
+}
+fn find(str name) int {
+   for i in range(fxui.recipes.len) { if to_str(fxui.recipes[i][0])==name { return i } }
+   -1
+}
+fn drag(dict s,f64 ax,f64 ay,f64 bx,f64 by) {
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":ax,"y":ay})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":ax,"y":ay})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":bx,"y":by})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":bx,"y":by})
+   frame(s) frame(s)
+   session.flush(s)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Sculpt"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.reset_state()
+def s=session.create("Sculpt fixture.nydaw",true)
+s["studio"]=true s["tab"]=1 s["track"]=2 s["inspector_open"]=false
+frame(s) frame(s)
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_J,"mods":key.MOD_CONTROL}),"device shortcut")
+frame(s) frame(s)
+assert(node("deviceStrip::chain4").len>0 && node("deviceStrip::chain"+to_str(find("Tape stop"))).len==0,"starter bank first")
+activate(s,"deviceStrip::bank#tab2")
+assert(node("deviceStrip::chain4").len==0 && node("deviceStrip::chain"+to_str(find("Amen mangle"))).len>0,"breakcore bank")
+activate(s,"deviceStrip::bank#tab4")
+activate(s,"deviceStrip::chain"+to_str(find("Sidechain pump")))
+session.flush(s)
+def track=s["doc"]["tracks"][2]
+assert(track["rack"].len==1 && track["rack"][0]["kind"]==53 && rack.valid(track["rack"]),"preset loads a shaper")
+frame(s)
+for id in ["shape","target","band","rate","trigger","amount"] { _=visible("deviceStrip::slot0/"+id) }
+
+;; Drawn shapes are painted directly in the curve view beside the controls.
+track["rack"][0]["opts"]=sculpt.pack(11,0)
+frame(s) frame(s)
+def list box=visible("deviceStrip::slot0/shape")
+def f64 left=5.0,top=float(box[1])
+def f64 x=left+4.0+(float(box[0])-8.0-left-8.0)*3.5/16.0
+drag(s,x,top+10.0,x,top+46.0)
+def list steps=track["rack"][0]["steps"]
+assert(float(steps[3])==0.0 && float(steps[0])==1.0 && rack.valid(track["rack"]),"paint a step")
+assert(str_contains(s["last"],"0.2") && session.history(s,false) && float(s["doc"]["tracks"][2]["rack"][0]["steps"][3])==0.2,"one undo restores the drawing")
+def track2=s["doc"]["tracks"][2]
+
+;; The spectral ducker shows its source and band range in the same strip.
+track2["rack"]=fxui.recipe(find("Vocal pocket"))
+session.edit(s) session.flush(s)
+frame(s) frame(s)
+for id in ["key","low","high","amount","rate"] { _=visible("deviceStrip::slot0/"+id) }
+assert(int(track2["rack"][0]["key"])==1 && int(track2["rack"][0]["opts"])==99 && rack.valid(track2["rack"]),"ducker keyed by the first track")
+session.close(s)
+gfx.close_window()
+print("DAW-SCULPT-UI-OK")
+NY
+}
+
 shape daw_trim {
   family "sound"
   generator "regression"
@@ -7220,6 +7771,7 @@ use core.os.render as gfx
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.daw.ui as daw
 use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.instrument_controls as controls
 use core.os.sound.daw.timeline as tl
 use core.os.render.window.consts as key
 
@@ -7260,6 +7812,66 @@ fn has_note(dict track,int clip,int at,int pitch,int length,int vel) bool {
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Studio controls"),"offscreen")
 gui.set_headless_input(true)
 gui.set_dense(true)
+gui.reset_state()
+fn envelope(dict song) list {
+   def t=song["tracks"][0]
+   [t["attack"],t["decay"],t["sustain"],t["release"]]
+}
+def panel=session.create()
+panel["tab"]=7 panel["synth_front"]=true panel["inspector_open"]=false
+def original=tl.encode(panel["doc"])
+def initial_shape=envelope(panel["doc"])
+frame(panel)
+assert(node("synth/pad0").len>0 && node("synth/pad2").len>0,"kit pads reachable")
+activate(panel,"synth/curve2")
+session.flush(panel)
+def edited=tl.encode(panel["doc"])
+def pad_shape=[0.24,0.42,0.81,0.64]
+assert(edited!="" && edited!=original && panel["undo"].len==1 && envelope(panel["doc"])==pad_shape,"shape is one valid edit")
+assert(session.history(panel,false) && panel["last"]==original && !session.changed(panel),"undo restores saved project")
+assert(envelope(panel["doc"])==initial_shape,"undo restores complete envelope")
+assert(session.history(panel,true) && panel["last"]==edited && session.changed(panel),"redo restores edited project")
+assert(envelope(panel["doc"])==pad_shape,"redo decodes all four saved parameters")
+set_control(panel,"synth/trackOutput/gain",0.48)
+assert(abs(float(panel["doc"]["tracks"][0]["gain"])-0.48)<0.001,"front panel shares mixer gain")
+def channel=panel["doc"]["tracks"][0]
+controls.adjust(panel,channel,1,0.25,1.0,0.16)
+assert(abs(float(channel["attack"])-(0.42+0.16+0.64)/3.0)<0.00001,"drag peak in normalized graph")
+controls.adjust(panel,channel,2,0.5,0.65,0.16)
+assert(abs(float(channel["decay"])+float(channel["attack"])-0.8)<0.00001 && channel["sustain"]==0.65,"decay and level follow handle")
+controls.adjust(panel,channel,3,0.8,0.7,0.16)
+assert(abs(float(channel["release"])-0.24)<0.00001 && channel["sustain"]==0.7 && tl.valid(panel["doc"]),"release uses remaining width")
+gui.reset_state()
+def small=session.create()
+small["studio"]=true small["tab"]=7 small["track"]=2 small["inspector_open"]=false
+def clean=tl.encode(small["doc"])
+frame(small,740.0,420.0)
+assert(visible("synth/osc_wave",740.0,420.0) && visible("synth/octave",740.0,420.0),"compact paired controls and octave")
+activate(small,"synth/frontPage#tab1",740.0,420.0)
+assert(visible("synth/attack",740.0,420.0),"compact envelope")
+activate(small,"synth/frontPage#tab2",740.0,420.0)
+assert(visible("synth/tone",740.0,420.0),"compact filter")
+frame(small,1200.0,680.0)
+frame(small,740.0,420.0)
+assert(small["synth_front_page"]==4 && visible("synth/tone",740.0,420.0),"return to Filter after expanding the dock")
+activate(small,"synth/frontPage#tab3",740.0,420.0)
+assert(small["synth_front_page"]==2 && small["doc"]["tracks"][2]["routes"].len==0,"preview an unconnected LFO without patching")
+activate(small,"synth/graph",740.0,420.0)
+frame(small,740.0,420.0)
+assert(visible("synth/node_notes",740.0,420.0) && visible("synth/node_routing",740.0,420.0),"full short-window signal path")
+activate(small,"synth/node_cutoff",740.0,420.0)
+frame(small,740.0,420.0)
+assert(visible("synth/tone",740.0,420.0),"tap a stage to edit its controls")
+activate(small,"synth/front",740.0,420.0)
+frame(small,390.0,540.0)
+assert(visible("synth/frontPage#tab5",390.0,540.0) && tl.encode(small["doc"])==clean,"narrow panel preserves the project")
+frame(small,320.0,240.0)
+activate(small,"synth/keyboard",320.0,240.0)
+assert(small["synth_piano_visible"] && visible("synth/keyboard",320.0,240.0),"playable keyboard in the smallest dock")
+frame(small,320.0,300.0)
+assert(small["synth_piano_visible"] && visible("synth/octave",320.0,300.0),"octave control returns when space permits")
+activate(small,"synth/front",320.0,240.0)
+assert(!small["synth_piano_visible"] && visible("synth/frontPage#tab5",320.0,240.0) && tl.encode(small["doc"])==clean,"return to the same patch")
 gui.reset_state()
 def s=session.create()
 assert(session.enable_session(s) && session.select_clip(s,1,2) && session.select_clip(s,2,1),"independent edit banks")
@@ -7325,5 +7937,229 @@ assert(s["tab"]==7 && s["track"]==4 && session.active_clip(s)==0,"instrument act
 session.close(s)
 gfx.shutdown()
 print("DAW-WORKSPACE-CONTROLS-OK")
+NY
+}
+
+shape daw_clip_selection {
+  ci windows-skip
+  family "sound"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "DAW-CLIP-SELECTION-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.daw.selection as selection
+use core.os.sound.daw.timeline as tl
+
+fn node(str id) dict {
+   for panel in gui.accessibility_tree().get("children",[]) {
+      for item in panel.get("children",[]) {
+         if item.get("id","")==id { return item }
+      }
+   }
+   {}
+}
+fn frame(dict s) {
+   gui.prepare_input(0,1280.0,960.0)
+   gui.begin_frame(0,0,1280.0,960.0)
+   daw.draw(s,1280.0,960.0)
+   gui.end_frame()
+}
+fn activate(dict s,str id) {
+   assert(node(id).len>0 && gui.accessibility_action(id,"activate"),"activate "+id)
+   frame(s) frame(s)
+}
+fn center(str id) list {
+   def r=node(id).get("bounds",[])
+   assert(r.len==4,"visible "+id)
+   [float(r[0])+float(r[2])*0.5,float(r[1])+float(r[3])*0.5]
+}
+fn click(dict s,str id,int mods=0) {
+   def a=center(id)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":a[0],"y":a[1]})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":a[0],"y":a[1],"mods":mods})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":a[0],"y":a[1],"mods":mods})
+   frame(s) frame(s)
+}
+fn drag(dict s,str id,str dest,int mods=0) {
+   def a=center(id),b=center(dest)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":a[0],"y":a[1]})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_PRESSED,{"button":0,"x":a[0],"y":a[1],"mods":mods})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":a[0]+12.0,"y":a[1]})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_POS_CHANGED,{"x":b[0],"y":b[1]})
+   frame(s)
+   gui.feed_event(key.EVENT_MOUSE_BUTTON_RELEASED,{"button":0,"x":b[0],"y":b[1],"mods":mods})
+   frame(s) frame(s)
+   session.flush(s)
+}
+fn press(dict s,int k,int mods=0) bool {
+   def bool ok=daw.event(s,key.EVENT_KEY_PRESSED,{"key":k,"mods":mods})
+   _=daw.event(s,key.EVENT_KEY_RELEASED,{"key":k,"mods":0})
+   frame(s) session.flush(s)
+   ok
+}
+fn filled(dict s,int lane,int bank) bool { selection.occupied(s["doc"]["tracks"][lane],bank) }
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1280,960,"Selection"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+gui.set_scale(1.0)
+gui.reset_state()
+def s=session.create("Selection fixture.nydaw",true)
+s["studio"]=true s["tab"]=4 s["last_workspace"]=4 s["inspector_open"]=false
+def untouched=tl.encode(s["doc"])
+frame(s) frame(s) frame(s)
+assert(tl.encode(s["doc"])==untouched && !s["dirty"] && s["undo"].len==0,"rendering idle drop targets never changes a patch or adds history")
+activate(s,"studioNav::studioView#tab0") activate(s,"sequencer::arr_live")
+def tracks=s["doc"]["tracks"]
+for lane in range(tl.TRACKS) {
+   for bank in [1,2,3] { assert(session.clip_action(s,lane,bank,"clear"),"empty bank") }
+}
+assert(tl.set_notes(tracks[2],0,[[0,60,4,90]]) && tl.set_notes(tracks[3],0,[[2,64,2,80]]),"fixture notes")
+session.edit(s) session.flush(s)
+frame(s) frame(s)
+def list a=tl.clip_block(tracks[2],0),b=tl.clip_block(tracks[3],0)
+;; Click, Ctrl+click and the shared clipboard.
+click(s,"sequencer::launch2.1")
+click(s,"sequencer::launch3.1",key.MOD_CONTROL)
+assert(selection.total(s)==2,"ctrl click adds")
+assert(press(s,key.KEY_C,key.MOD_CONTROL) && s["clip_boards"].len==2,"copy two clips")
+click(s,"sequencer::launch2.3")
+session.flush(s)
+def str before=tl.encode(s["doc"])
+assert(press(s,key.KEY_V,key.MOD_CONTROL),"paste")
+assert(tl.clip_block(tracks[2],2)==a && tl.clip_block(tracks[3],2)==b && selection.total(s)==2,"paste keeps layout and selects result")
+assert(session.history(s,false) && s["last"]==before,"one undo step")
+frame(s)
+;; Duplicate into the next free slot, delete, select all, escape.
+click(s,"sequencer::launch2.1")
+assert(press(s,key.KEY_D,key.MOD_CONTROL) && tl.clip_block(s["doc"]["tracks"][2],1)==a && s["track"]==2 && session.active_clip(s)==1,"duplicate to next slot")
+assert(press(s,key.KEY_DELETE) && !filled(s,2,1) && filled(s,2,0),"delete clears selected only")
+assert(press(s,key.KEY_A,key.MOD_CONTROL) && selection.total(s)>=2 && selection.holds(s,3,0) && !selection.holds(s,2,1),"select all occupied")
+assert(press(s,key.KEY_ESCAPE) && selection.total(s)==1,"escape collapses")
+;; Arrow keys: move, extend and Alt nudge.
+click(s,"sequencer::launch2.1")
+assert(press(s,key.KEY_RIGHT,key.MOD_SHIFT) && selection.total(s)==2,"shift arrow extends")
+assert(press(s,key.KEY_DOWN,key.MOD_ALT) && filled(s,2,1) && filled(s,3,1) && !filled(s,2,0) && !filled(s,3,0),"alt arrow nudges both")
+assert(session.history(s,false) && filled(s,2,0),"nudge is one undo step")
+frame(s)
+;; Drag moves; Ctrl+drag copies.
+click(s,"sequencer::launch2.1")
+drag(s,"sequencer::launch2.1","sequencer::launch4.4")
+assert(filled(s,4,3) && !filled(s,2,0),"drag moves")
+drag(s,"sequencer::launch4.4","sequencer::launch5.4",key.MOD_CONTROL)
+assert(filled(s,4,3) && filled(s,5,3),"ctrl drag copies")
+;; Arrangement: Shift+click rectangle, Ctrl+D duplicates bars, Delete clears clips.
+activate(s,"studioNav::studioView#tab0")
+def int bars=s["doc"]["bars"].len
+click(s,"sequencer::clip2.0")
+click(s,"sequencer::clip3.1",key.MOD_SHIFT)
+assert(selection.total(s)==4 && s["bar"]==0 && s["track"]==2,"shift click selects a rectangle")
+def str arranged=tl.encode(s["doc"])
+session.flush(s)
+assert(press(s,key.KEY_D,key.MOD_CONTROL) && s["doc"]["bars"].len==bars+2 && selection.holds(s,3,3) && s["bar"]==2,"duplicate selected bars after themselves")
+assert(session.history(s,false) && s["doc"]["bars"].len==bars,"one undo")
+frame(s) frame(s)
+click(s,"sequencer::clip3.0")
+def int bank=int(s["doc"]["bars"][0][0])
+assert(session.set_notes(s,3,bank,[[0,60,1,100]]),"material")
+session.flush(s)
+assert(filled(s,3,bank) && press(s,key.KEY_DELETE) && !filled(s,3,bank) && s["doc"]["bars"].len==bars,"Delete clears the clip, keeps the bar")
+assert(press(s,key.KEY_DELETE,key.MOD_CONTROL) && s["doc"]["bars"].len==bars-1,"Ctrl Delete removes the bar")
+assert(session.history(s,false),"undo bar removal")
+frame(s) frame(s)
+;; Rubber band: press an empty cell and sweep across others.
+assert(session.clip_action(s,2,bank,"clear"),"empty start")
+frame(s)
+drag(s,"sequencer::clip2.0","sequencer::clip3.1")
+assert(selection.total(s)==4,"marquee from an empty cell")
+;; The clip launcher is docked beside the timeline: drag a pattern onto a bar.
+assert(node("sequencer::arrbank5.2").len>0 && node("sequencer::arrscene0").len>0 && node("sequencer::arrsong").len>0,"docked launcher")
+assert(session.set_notes(s,5,2,[[3,67,2,77]]) && session.clip_action(s,4,bank,"clear"),"launcher fixture")
+frame(s) session.flush(s)
+drag(s,"sequencer::arrbank5.2","sequencer::clip4.0")
+assert(tl.clip_block(s["doc"]["tracks"][4],bank)==tl.clip_block(s["doc"]["tracks"][5],2),"launcher pattern copied onto the timeline")
+activate(s,"sequencer::arr_launcher")
+assert(node("sequencer::arrbank5.2").len==0,"launcher hides")
+activate(s,"sequencer::arr_launcher")
+;; One page: the docked editor below the timeline shows notes, devices or the generator.
+frame(s) frame(s)
+assert(s["piano_rect"].len==8 && node("detail::detailMode#tab0").len>0,"docked note editor in the Arrangement")
+activate(s,"detail::detailMode#tab2")
+assert(int(s["detail_mode"])==2 && s["tab"]==4,"generator docked")
+activate(s,"detail::detailMode#tab0")
+activate(s,"detail::detailHide")
+assert(!s["detail_open"] && node("sequencer::detailOpen").len>0,"editor hides")
+activate(s,"sequencer::detailOpen")
+assert(s["detail_open"],"editor returns")
+;; Left browser: instruments and effects drag onto tracks.
+frame(s) frame(s)
+assert(node("browser::browsePatch2").len>0,"browser beside the timeline")
+def keep_patch=int(s["doc"]["tracks"][2]["patch"])
+drag(s,"browser::browsePatch2","studioNav::trackFocus4")
+assert(int(s["doc"]["tracks"][4]["patch"])==2 && s["doc"]["tracks"][2]["patch"]==keep_patch,"only the destination changes instrument")
+drag(s,"browser::browsePatch0","studioNav::trackFocus4")
+assert(s["doc"]["tracks"][4]["patch"]==0,"Kit remains an explicit drag choice")
+activate(s,"browser::browserPage#tab1")
+def int fx_before=s["doc"]["tracks"][4]["rack"].len
+drag(s,"browser::browseFx3","studioNav::trackFocus4")
+assert(s["doc"]["tracks"][4]["rack"].len==fx_before+1,"effect dropped on a track")
+;; Mixer and generator in the docked editor; a generated pattern drags into a slot.
+activate(s,"detail::detailMode#tab3")
+assert(int(s["detail_mode"])==3 && node("detail::mix2").len>0,"mixer docked on the page")
+activate(s,"detail::detailMode#tab2")
+frame(s)
+assert(session.clip_action(s,5,3,"clear"),"empty target")
+frame(s) session.flush(s)
+drag(s,"detail::generate/dragResult","sequencer::arrbank5.3")
+assert(tl.note_events(s["doc"]["tracks"][5],3).len>0 || filled(s,5,3),"generated pattern dropped into a slot")
+activate(s,"detail::detailMode#tab0")
+;; Piano roll: audible preview, Ctrl+click toggles, key selects its row, Ctrl+drag copies.
+for bnk in range(tl.PATTERNS) { assert(session.clip_action(s,2,bnk,"clear"),"clear lane") }
+assert(session.set_notes(s,2,int(s["doc"]["bars"][0][0]),[[0,60,2,100],[4,64,2,90],[8,60,2,80]]),"notes")
+click(s,"sequencer::clip2.0")
+s["tab"]=1
+frame(s) frame(s)
+fn pt(dict s,int step,int pitch,int mods=0) dict {
+   def r=s["piano_rect"]
+   {"button":0,"x":float(r[0])+(float(step-int(r[4]))+0.4)*float(r[5]),"y":float(r[1])+(float(int(r[6])-pitch)+0.5)*float(r[7]),"mods":mods}
+}
+def p0=pt(s,0,60)
+assert(daw.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,p0) && int(s["piano_audition"])==60,"pressing a note previews it")
+assert(daw.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,p0) && int(s["piano_audition"])==0 && int(s["piano_auditioned"])==60,"release ends preview")
+def p1=pt(s,4,64,key.MOD_CONTROL)
+assert(daw.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,p1) && daw.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,p1) && s["poly_selected"].len==2,"ctrl click adds a note")
+assert(daw.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,p1) && daw.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,p1) && s["poly_selected"].len==1,"ctrl click removes it")
+def list keys=s["piano_keys_rect"]
+def r=s["piano_rect"]
+def kp={"button":0,"x":float(keys[0])+4.0,"y":float(r[1])+(float(int(r[6])-60)+0.5)*float(r[7])}
+assert(daw.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,kp) && s["poly_selected"].len==2 && int(s["piano_auditioned"])==60,"key selects its row and plays it")
+_=daw.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,kp)
+session.flush(s)
+def int clip=session.active_clip(s)
+def int before_notes=tl.note_events(s["doc"]["tracks"][2],clip).len
+def c0=pt(s,0,60,key.MOD_CONTROL),c1=pt(s,1,60,key.MOD_CONTROL)
+assert(daw.event(s,key.EVENT_MOUSE_BUTTON_PRESSED,c0) && daw.event(s,key.EVENT_MOUSE_POS_CHANGED,c1) && daw.event(s,key.EVENT_MOUSE_BUTTON_RELEASED,c1),"ctrl drag")
+def list after=tl.note_events(s["doc"]["tracks"][2],clip)
+assert(after.len==before_notes+2,"ctrl drag copies the selected notes")
+assert(gui.accessibility_action("studioNotes::poly_listen","activate") || gui.accessibility_action("sequencer::poly_listen","activate"),"preview toggle")
+frame(s)
+assert(!s["piano_preview"],"preview muted")
+session.close(s)
+gfx.close_window()
+print("DAW-CLIP-SELECTION-OK")
 NY
 }

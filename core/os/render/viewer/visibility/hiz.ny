@@ -50,7 +50,10 @@ fn certify_group(list signature) int {
    ;; Keep scalar copies, not aliases to mutable scene/material/model lists.
    if !_same_signature(signature) {
       _group_revision+=1
-      _group_signature=signature
+      ;; The caller can reuse and mutate its list after certification. Keep
+      ;; an independent snapshot so altered occluders cannot validate against
+      ;; the same changed storage and consume stale depth.
+      _group_signature=clone(signature)
    }
    if profile.env_truthy_cached("NYTRIX_VK_HIZ_TRACE") {
       print("HZB-CERTIFY",signature.len,_group_signature.len,_group_revision)

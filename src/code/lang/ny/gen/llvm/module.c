@@ -4539,6 +4539,21 @@ static void ny_lint_use_stmt(codegen_t *cg, stmt_t *s,
   }
 
   /*
+   * Loading a file by path leaves a generated `use` of the module that same
+   * file declares. Nobody wrote it, so nobody can act on a warning about it.
+   */
+  for (size_t i = 0; g_lint_prog && s->tok.filename && i < g_lint_prog->body.len;
+       ++i) {
+    const stmt_t *m = g_lint_prog->body.data[i];
+    if (m && m->kind == NY_S_MODULE && m->as.module.name && m->tok.filename &&
+        strcmp(m->as.module.name, mod) == 0 &&
+        strcmp(m->tok.filename, s->tok.filename) == 0) {
+      free(mod);
+      return;
+    }
+  }
+
+  /*
    * `use M as m` is represented in the module-alias table.  Member lookup
    * marks that binding, while the old lint path only inspected the export
    * alias table, which made valid forms such as `m.fn()` look unused.

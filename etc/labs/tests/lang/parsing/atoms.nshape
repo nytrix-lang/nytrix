@@ -86,9 +86,9 @@ shape reader_atoms {
     }
     atom invalid_syntax {
       context    "spec.syntax"
-      purpose    "Invalid operator sequence errors"
-      source     "1+*2"
-      diagnostic "syntax error"
+      purpose    "Missing operand after a dereference operator"
+      source     "1+*"
+      diagnostic "expected expression after dereference"
       tier       "future"
       status     "baseline"
     }

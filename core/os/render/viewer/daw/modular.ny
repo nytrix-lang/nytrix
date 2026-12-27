@@ -2,6 +2,7 @@
 ;; project, not a second DSP graph. All changes go through the session.
 module core.os.render.viewer.daw.modular(layer_controls,playback_controls,mode_switch,graph,draw,draw_source,soundfont_active,chain,set_chain,add_slot,move_slot,remove_slot,set_route,connect_route,remove_route,set_send,select_patch)
 use core
+use core.os.render.viewer.daw.chains as chains
 use core.os.sound.daw.grid as grid
 use core.math (min,max)
 use core.str as str
@@ -12,6 +13,7 @@ use core.os.sound.daw.modulation as mod
 use core.os.render.viewer.daw.session as session
 use core.os.render.viewer.daw.soundfont as sfui
 use core.os.render.viewer.daw.graph as paint
+use core.os.render.viewer.daw.flow as flow
 use core.os.render.viewer.daw.effects as effects
 use core.os.render.viewer.daw.waveforms as waveforms
 use core.os.render.viewer.daw.design as design
@@ -22,24 +24,9 @@ fn _track(dict s,int lane) dict { s["doc"]["tracks"].get(lane,{}) }
 
 fn _valid_lane(int lane) bool { lane>=0 && lane<tl.TRACKS }
 
-fn _field(int strip) str { strip==5 ? "voice_rack" : (strip==6 ? "send_rack" : "rack") }
+fn chain(dict s,int lane,int strip) list { chains.chain(s,lane,strip) }
 
-fn chain(dict s,int lane,int strip) list {
-   if !_valid_lane(lane) || strip<0 || strip>=rack.labels.len { return [] }
-   strip==0 || strip>=5 ? _track(s,lane)[_field(strip)] : s["doc"]["buses"][strip-1]
-}
-
-fn set_chain(dict s,int lane,int strip,list slots) bool {
-   if !_valid_lane(lane) || strip<0 || strip>=rack.labels.len || !rack.valid(slots,strip==5) { return false }
-   if chain(s,lane,strip)==slots { return true }
-   if strip==0 || strip>=5 {
-      def track=_track(s,lane)
-      track[_field(strip)]=slots
-   }
-   else { s["doc"]["buses"][strip-1]=slots }
-   session.edit(s)
-   true
-}
+fn set_chain(dict s,int lane,int strip,list slots) bool { chains.set_chain(s,lane,strip,slots) }
 
 fn add_slot(dict s,int lane,int strip,int kind=0) bool {
    if !_valid_lane(lane) || strip<0 || strip>=rack.labels.len || !effects.allowed(kind,strip==5) { return false }
@@ -56,12 +43,7 @@ fn move_slot(dict s,int lane,int strip,int index,int delta) bool {
    def next=index+delta
    if index<0 || index>=slots.len || next<0 || next>=slots.len { return false }
    if next==index { return true }
-   ;; Same in-place swap used by the Sound inspector. Reordering valid
-   ;; processors cannot invalidate the per-slot schema.
-   def item=slots[index]
-   slots[index]=slots[next] slots[next]=item
-   session.edit(s)
-   true
+   set_chain(s,lane,strip,chains.place(slots,slots[index],index,next))
 }
 
 fn remove_slot(dict s,int lane,int strip,int index) bool {
@@ -254,7 +236,7 @@ fn _signal(dict s,int lane,dict g,int columns) {
    entries=entries.append(_node("trackRack","Track FX",_rack_count(t["rack"]),"rack0","audio",float(t["rack"].len)/float(rack.slots)))
    entries=entries.append(_node("fader","Fader / pan",_pct(t["gain"])+" level","fader","audio",float(t["gain"])))
    entries=entries.append(_node("routing","Routing",["Master","Group A","Group B"][int(t["group"])],"routing"))
-   _chain(g,entries,columns,kinds,font ? "SoundFont to track" : "Voice to track · actual processing order")
+   _chain(g,entries,columns,kinds,font ? "SoundFont to track" : "Voice to track")
    if native["instrument"].len>0 { g["note"]="Native instrument uses the staged track path; built-in oscillator, envelope and voice FX are bypassed." }
    elif font { g["note"]="SoundFont uses its own envelopes, filters and generators. Track FX and sends remain active." }
 }
@@ -321,6 +303,7 @@ fn _routing(dict s,int lane,dict g,int columns) {
 }
 
 fn _rack(dict s,int lane,dict g,int strip,int columns) {
+   g["strip"]=strip
    def list slots=chain(s,lane,strip)
    def bool inactive=strip==5 && soundfont_active(s,lane)
    mut list entries=[_node("rackIn","Input",rack.labels[strip],"rackInput",inactive ? "inactive" : "audio")]
@@ -443,7 +426,7 @@ fn _grid_controls(dict s,int lane,str picked) {
 }
 
 fn graph(dict s,int lane,int view=0,int strip=0,int columns=3) dict {
-   def int cols=view==1 ? 2 : min(4,max(2,columns))
+   def int cols=view==1 ? 2 : min(view==0 ? 5 : 4,max(2,columns))
    def g={"nodes":[],"edges":[],"rows":0,"columns":cols,"sections":{},"note":""}
    if !_valid_lane(lane) || view<0 || view>4 || strip<0 || strip>=rack.labels.len { return g }
    if view==0 { _signal(s,lane,g,cols) }
@@ -452,263 +435,6 @@ fn graph(dict s,int lane,int view=0,int strip=0,int columns=3) dict {
    elif view==4 { _grid_nodes(s,lane,g) }
    else { _rack(s,lane,g,strip,cols) }
    g
-}
-
-fn _wire_role(str role) str {
-   role=="control" ? "info" : (role=="modulation" ? "accent" : (role=="plugin" ? "warn" : (role=="inactive" ? "text_faint" : "ok")))
-}
-
-fn _rect(dict n,f64 x,f64 y,f64 width,f64 height,f64 gap,list tops) list {
-   [x+float(n["col"])*(width+gap),y+float(tops[n["row"]]),width,height]
-}
-
-;; Wires join the actual entry/exit edge of each card. Control and inactive
-;; links are also dashed so the graph does not depend on color alone.
-fn _segment(f64 x,f64 y,f64 length,bool horizontal,str kind,f64 z) {
-   if length<=0.0 { return }
-   def c=gui.theme_color(_wire_role(kind))
-   def f64 t=max(1.0,1.8*z)
-   if kind=="control" || kind=="inactive" {
-      mut f64 at=0.0
-      mut list dashes=[]
-      while at<length {
-         def f64 dash=min(3.5*z,length-at)
-         if horizontal { dashes=dashes.append([x+at,y,x+at+dash,y]) }
-         else { dashes=dashes.append([x,y+at,x,y+at+dash]) }
-         at+=7.0*z
-      }
-      _=paint.segments(dashes,c,t)
-   } elif horizontal { _=paint.line(x,y,x+length,y,c,t) }
-   else { _=paint.line(x,y,x,y+length,c,t) }
-}
-
-fn _terminal(f64 x,f64 y,str kind,f64 z) {
-   ;; A colored ring surrounds a recessed socket. The inner core is the
-   ;; actual cable color, distinct from the card and the focus outline.
-   def list ink=gui.theme_color(_wire_role(kind))
-   _=paint.handle(x,y,5.0*z,gui.theme_color("window"),ink)
-   _=paint.rounded([x-1.6*z,y-1.6*z,3.2*z,3.2*z],1.6*z,ink)
-}
-
-fn _arrow(f64 x,f64 y,int dx,int dy,str kind,f64 z) {
-   def c=gui.theme_color(_wire_role(kind))
-   def f64 back=4.5*z
-   def f64 side=3.0*z
-   if dx!=0 { _=paint.stroke([[x-float(dx)*back,y-side],[x,y],[x-float(dx)*back,y+side]],c,1.7*z) }
-   else { _=paint.stroke([[x-side,y-float(dy)*back],[x,y],[x+side,y-float(dy)*back]],c,1.7*z) }
-}
-
-;; Route long patch cords through the gutters so intermediate modules
-;; never cover the middle of a connection. The two inputs have separate jacks.
-fn _patch_wire(list a,list b,str kind,f64 z,f64 gap,bool pins) {
-   def bool second=kind=="modulation"
-   def f64 x=float(a[0])+float(a[2])*0.5
-   def f64 y=float(a[1])+float(a[3])
-   def f64 u=float(b[0])+float(b[2])*(second ? 0.65 : 0.35)
-   def f64 v=float(b[1])
-   def f64 lane=second ? 14.0*z : 7.0*z
-   def f64 gutter=float(a[0])+float(a[2])+gap*(second ? 0.72 : 0.30)
-   if pins {
-      _terminal(x,y,kind,z)
-      _terminal(u,v,kind,z)
-      return
-   }
-   def list ink=gui.theme_color(_wire_role(kind))
-   if v>y && v-y<25.0*z {
-      _=paint.curve(x,y,x,y+lane,u,v-lane,u,v,ink,1.9*z)
-   } else {
-      def f64 start=y+lane,finish=v-lane
-      _=paint.stroke([[x,y],[x,start],[gutter,start],[gutter,finish],[u,finish],[u,v]],ink,1.8*z)
-   }
-}
-
-fn _wire(list a,list b,str kind,f64 z) {
-   def f64 ax=float(a[0])+float(a[2])*0.5
-   def f64 ay=float(a[1])+float(a[3])*0.5
-   def f64 bx=float(b[0])+float(b[2])*0.5
-   def f64 by=float(b[1])+float(b[3])*0.5
-   if ay==by {
-      def f64 from=ax<bx ? float(a[0])+float(a[2]) : float(a[0])
-      def f64 to=ax<bx ? float(b[0]) : float(b[0])+float(b[2])
-      def int dx=ax<bx ? 1 : -1
-      if kind=="control" || kind=="inactive" {
-         _segment(min(from,to),ay,abs(to-from),true,kind,z)
-      } else {
-         def f64 d=abs(to-from)*0.42
-         def f64 bend=4.0*z
-         _=paint.curve(from,ay,from+float(dx)*d,ay+bend,to-float(dx)*d,ay+bend,to,ay,gui.theme_color("window"),4.5*z)
-         _=paint.curve(from,ay,from+float(dx)*d,ay+bend,to-float(dx)*d,ay+bend,to,ay,gui.theme_color(_wire_role(kind)),2.3*z)
-      }
-      _arrow((from+to)*0.5+float(dx)*2.0*z,ay+(kind=="control" || kind=="inactive" ? 0.0 : 3.0*z),dx,0,kind,z)
-   } else {
-      def f64 from=float(a[1])+float(a[3])
-      def f64 to=float(b[1])
-      def f64 mid=(from+to)*0.5
-      _segment(ax,from,mid-from,false,kind,z)
-      if ax!=bx { _segment(min(ax,bx),mid,abs(bx-ax),true,kind,z) }
-      _segment(bx,mid,to-mid,false,kind,z)
-      _arrow(bx,(mid+to)*0.5+2.0*z,0,1,kind,z)
-   }
-}
-
-fn _ports(list a,list b,str kind,f64 z) {
-   def f64 ax=float(a[0])+float(a[2])*0.5,ay=float(a[1])+float(a[3])*0.5
-   def f64 bx=float(b[0])+float(b[2])*0.5,by=float(b[1])+float(b[3])*0.5
-   if ay==by {
-      _terminal(ax<bx ? float(a[0])+float(a[2]) : float(a[0]),ay,kind,z)
-      _terminal(ax<bx ? float(b[0]) : float(b[0])+float(b[2]),by,kind,z)
-   } else {
-      _terminal(ax,float(a[1])+float(a[3]),kind,z)
-      _terminal(bx,float(b[1]),kind,z)
-   }
-}
-
-fn _selected(dict s,dict g) int {
-   def list nodes=g["nodes"]
-   if nodes.len==0 { return -1 }
-   def str previous=to_str(s.get("synth_node",""))
-   def str prior=previous=="" ? (int(s.get("synth_graph",0))==0 ? "osc" : (int(s.get("synth_graph",0))==3 ? "slot0" : "")) : previous
-   for i in range(nodes.len) { if nodes[i]["select"]==prior || nodes[i]["id"]==prior { return i } }
-   if g.get("patch",false) { return nodes.len-1 }
-   if int(s.get("synth_graph",0))==0 {
-      for i in range(nodes.len) { if nodes[i]["select"]=="native" || nodes[i]["select"]=="soundfont" { return i } }
-   }
-   0
-}
-
-fn _node_style() dict {
-   def hidden=[0.0,0.0,0.0,0.0]
-   def transparent={"background":hidden,"border":hidden,"text":hidden}
-   {"active":transparent,"hovered":transparent,"pressed":transparent}
-}
-
-fn _paint_card(list rect,bool active,bool hover,bool focus,str role,f64 z) {
-   def surface=gui.theme_color("surface")
-   def accent=gui.theme_color("accent")
-   def ink=gui.theme_color(role)
-   def border=focus ? gui.theme_color("text") : (active ? accent : (hover ? ink : gui.theme_color("border")))
-   def fill=design.blend(surface,active ? accent : ink,active ? (hover ? 0.23 : 0.15) : (hover ? 0.10 : 0.04))
-   def f64 inset=focus ? 2.0*z : max(1.0,z)
-   _=paint.panel(rect,border,6.0*z)
-   _=paint.panel([float(rect[0])+inset,float(rect[1])+inset,max(1.0,float(rect[2])-2.0*inset),max(1.0,float(rect[3])-2.0*inset)],fill,5.0*z)
-}
-
-;; Original small line glyphs identify stage types without requiring an
-;; asset lookup or a font with particular symbol coverage.
-fn _stage_icon(dict n,f64 x,f64 y,f64 z,list ink) {
-   def str id=n["id"]
-   def str role=n["role"]
-   if n.contains("processor") {
-      _=paint.stroke([[x,y+3.0*z],[x+10.0*z,y+3.0*z]],ink,z)
-      _=paint.stroke([[x,y+8.0*z],[x+10.0*z,y+8.0*z]],ink,z)
-      _=paint.handle(x+3.0*z,y+3.0*z,1.8*z,ink,ink)
-      _=paint.handle(x+7.0*z,y+8.0*z,1.8*z,ink,ink)
-   } elif id=="notes" {
-      _=paint.stroke([[x,y+10.0*z],[x,y+1.0*z],[x+10.0*z,y+1.0*z],[x+10.0*z,y+10.0*z],[x,y+10.0*z]],ink,z)
-      _=paint.line(x+3.0*z,y+1.0*z,x+3.0*z,y+6.0*z,ink,z)
-      _=paint.line(x+7.0*z,y+1.0*z,x+7.0*z,y+6.0*z,ink,z)
-   } elif id=="env" || n.contains("source") {
-      _=paint.stroke([[x,y+9.0*z],[x+3.0*z,y+1.0*z],[x+7.0*z,y+6.0*z],[x+10.0*z,y+6.0*z]],ink,1.4*z)
-   } elif id=="cutoff" {
-      _=paint.stroke([[x,y+2.0*z],[x+4.0*z,y+2.0*z],[x+7.0*z,y+5.0*z],[x+10.0*z,y+10.0*z]],ink,1.4*z)
-   } elif id=="osc" || id=="soundfont" {
-      _=paint.stroke([[x,y+5.0*z],[x+2.0*z,y+1.0*z],[x+5.0*z,y+9.0*z],[x+8.0*z,y+1.0*z],[x+10.0*z,y+5.0*z]],ink,1.4*z)
-   } elif n.contains("target") || role=="plugin" {
-      _=paint.handle(x+5.0*z,y+5.0*z,4.0*z,gui.theme_color("surface"),ink)
-      _=paint.handle(x+5.0*z,y+5.0*z,1.2*z,ink,ink)
-   } else {
-      _=paint.stroke([[x,y+5.0*z],[x+10.0*z,y+5.0*z]],ink,1.4*z)
-      _=paint.stroke([[x+6.0*z,y+1.0*z],[x+10.0*z,y+5.0*z],[x+6.0*z,y+9.0*z]],ink,1.4*z)
-   }
-}
-
-fn _canvas(dict s,dict g,f64 scale,bool compact=false) str {
-   def list nodes=g["nodes"]
-   if nodes.len==0 { s["synth_node"]="" return "" }
-   ;; Keep the same graph topology and hit targets, but spend less width on
-   ;; gutters when a dock leaves the flow pane particularly narrow.
-   def bool narrow=gui.remaining_w()<440.0*scale
-   def f64 gap=(narrow ? 16.0 : 24.0)*scale
-   def bool patch=g.get("patch",false)
-   def f64 margin=(patch ? 20.0 : (narrow ? 6.0 : 10.0))*scale
-   def f64 vertical=20.0*scale
-   def int cols=g["columns"]
-   def int rows=int(g["rows"])
-   def sections=g["sections"]
-   def f64 heading=24.0*scale
-   def f64 available=max(1.0,gui.remaining_h()-margin*2.0-heading*float(sections.len)-vertical*float(max(0,rows-1))-34.0*scale)
-   def f64 h=min(80.0*scale,max(58.0*scale,available/float(max(1,rows))))
-   def f64 w=max(1.0,(gui.remaining_w()-float(cols-1)*gap-2.0*margin)/float(cols))
-   def f64 row_h=h+vertical
-   mut list tops=[]
-   mut f64 total=margin
-   for row in range(rows) {
-      if sections.contains(to_str(row)) { total+=heading }
-      tops=tops.append(total)
-      total+=row_h
-   }
-   total+=margin-vertical
-   gui.spacer_px(total)
-   def bounds=gui.last_item_rect()
-   def f64 x=float(bounds[0])+margin
-   def f64 y=float(bounds[1])
-   def bg=design.blend(gui.theme_color("window"),gui.theme_color("surface"),0.34)
-   _=paint.panel(bounds,gui.theme_color("border"),8.0*scale)
-   _=paint.panel([float(bounds[0])+scale,y+scale,max(1.0,float(bounds[2])-2.0*scale),max(1.0,total-2.0*scale)],bg,7.0*scale)
-   def grid_rect=[x,y+margin,max(1.0,float(bounds[2])-2.0*margin),max(1.0,total-2.0*margin)]
-   _=paint.grid(grid_rect,max(1,int(float(grid_rect[2])/(32.0*scale))),max(1,int(float(grid_rect[3])/(32.0*scale))),gui.theme_color_u32("text_dim",0.035),4,gui.theme_color_u32("text_dim",0.06))
-   def rects={}
-   for row in range(tops.len) {
-      if sections.contains(to_str(row)) {
-         gui.paint_text(x,y+float(tops[row])-22.0*scale,sections[to_str(row)],gui.theme_color("text_dim"),true)
-      }
-   }
-   for n in nodes { rects[n["id"]]=_rect(n,x,y,w,h,gap,tops) }
-   for edge in g["edges"] {
-      if patch { _patch_wire(rects[edge["from"]],rects[edge["to"]],edge["kind"],scale,gap,false) }
-      else { _wire(rects[edge["from"]],rects[edge["to"]],edge["kind"],scale) }
-   }
-   mut int selected=_selected(s,g)
-   def hit_style=_node_style()
-   for i in range(nodes.len) {
-      def dict n=nodes[i]
-      def rect=rects[n["id"]]
-      def role=_wire_role(n["role"])
-      def bool active=n["select"]==nodes[selected]["select"]
-      if gui.button_at("node_"+n["id"],"",rect,hit_style,false,active,false,n["label"]+" · "+n["detail"]) {
-         selected=i
-         if compact { s["synth_edit"]=true s["synth_scroll_reset"]=true }
-      }
-      if n.contains("port") { _=gui.drag_source("gridAudio",{"port":n["port"],"lane":int(s.get("synth_lane",0))},n["label"]) }
-      if n.contains("source") && n["role"]!="inactive" {
-         def int source=int(n["source"])
-         if gui.drag_source("daw_mod_source",{"source":source},"Patch "+mod.sources[source]) { s["synth_patch_source"]=source }
-      }
-      _paint_card(rect,n["select"]==nodes[selected]["select"],gui.item_hovered(),gui.focused_id()==gui.last_item_id(),role,scale)
-      _=gui.tooltip(n["detail"])
-      def f64 tx=float(rect[0])+12.0*scale,ty=float(rect[1])+8.0*scale
-      def list ink=gui.theme_color(role)
-      _stage_icon(n,tx,ty+3.0*scale,scale,ink)
-      gui.push_clip_rect([tx,ty,max(1.0,w-22.0*scale),h-12.0*scale])
-      gui.paint_text(tx+16.0*scale,ty,n["label"],gui.theme_color(n["role"]=="inactive" ? "text_dim" : "text"))
-      gui.paint_text(tx,ty+20.0*scale,n["detail"],gui.theme_color("text_dim"),true)
-      def f64 metric=float(n.get("metric",-1.0))
-      if metric>=0.0 {
-         def f64 track_w=max(1.0,w-28.0*scale)
-         def f64 meter_y=float(rect[1])+h-11.0*scale
-         _=paint.rounded([tx,meter_y,track_w,3.0*scale],1.5*scale,gui.theme_color("border"))
-         if metric>0.0 { _=paint.rounded([tx,meter_y,track_w*min(1.0,metric),3.0*scale],1.5*scale,gui.theme_color(role)) }
-      }
-      gui.pop_clip_rect()
-   }
-   for edge in g["edges"] {
-      if patch { _patch_wire(rects[edge["from"]],rects[edge["to"]],edge["kind"],scale,gap,true) }
-      else { _ports(rects[edge["from"]],rects[edge["to"]],edge["kind"],scale) }
-   }
-   def dict picked_node=nodes[selected]
-   def str picked=to_str(picked_node["select"])
-   s["synth_node"]=picked
-   picked
 }
 
 fn _slider(dict s,dict t,str field,str label,f64 lo=0.0,f64 hi=1.0) {
@@ -1262,7 +988,7 @@ fn _rack_controls(dict s,int lane,int strip,str node) {
 }
 
 fn _inspector(dict s,int lane,int view,int strip,str picked,dict g) {
-   def int index=_selected(s,g)
+   def int index=flow.selected_index(s,g)
    mut str title=view==1 ? "Modulation" : (view==3 ? rack.labels[strip]+" inserts" : "Parameters")
    mut str detail=_track(s,lane)["name"]+" · Selected node"
    if index>=0 {
@@ -1295,34 +1021,6 @@ fn _inspector(dict s,int lane,int view,int strip,str picked,dict g) {
    elif view==2 { _routing_controls(s,lane,picked) }
    elif view==4 { if g["nodes"].len>0 { _grid_controls(s,lane,picked) } }
    else { _rack_controls(s,lane,strip,picked) }
-}
-
-fn _legend(int view) {
-   ;; Text rows consume the entire toolkit width. Paint one compact strip
-   ;; instead, using the exact same wire samples as the actual graph.
-   def f64 z=gui.scale()
-   def list labels=view==1 ? ["Modulation","Off"] : (view==0 ? ["Audio","Notes","Off"] : ["Audio",view==3 ? "Bypass" : "Off"])
-   def list kinds=view==1 ? ["modulation","inactive"] : (view==0 ? ["audio","control","inactive"] : ["audio","inactive"])
-   def f64 step=(view==1 ? 104.0 : 78.0)*z
-   def f64 title_w=(view==1 ? 124.0 : 100.0)*z
-   gui.spacer_px(23.0*z)
-   def rect=gui.last_item_rect()
-   def f64 left=float(rect[0])+3.0*z
-   def f64 y=float(rect[1])+3.0*z
-   def f64 available=max(1.0,float(rect[2])-6.0*z)
-   mut f64 x=left
-   if available>=title_w+step*float(labels.len) {
-      gui.paint_text(x,y,view==1 ? "Source → target" : "Signal flow",gui.theme_color("text_dim"),true)
-      x+=title_w
-   }
-   def f64 cell=min(step,max(1.0,(left+available-x)/float(labels.len)))
-   for i in range(labels.len) {
-      def f64 at=x+float(i)*cell
-      _segment(at,y+7.0*z,14.0*z,true,kinds[i],z)
-      gui.push_clip_rect([at+19.0*z,y,max(1.0,cell-22.0*z),17.0*z])
-      gui.paint_text(at+19.0*z,y,labels[i],gui.theme_color("text_dim"),true)
-      gui.pop_clip_rect()
-   }
 }
 
 fn mode_switch(dict s,f64 width=0.0) int {
@@ -1377,19 +1075,21 @@ fn draw(dict s,int lane,f64 footer=0.0,bool source=true,bool inline_mode=false) 
    ;; Re-enter the Synth namespace so node and inspector IDs stay scoped.
    gui.push_id("synth")
    if split { gui.begin_columns([1.65,1.0],20.0*scale) }
-   def int cols=view==1 ? 2 : (gui.remaining_w()>=510.0*scale ? 3 : 2)
+   def short_signal=view==0 && height<300.0*scale
+   def int cols=view==1 ? 2 : (short_signal && gui.remaining_w()>=745.0*scale ? 5 :
+      (short_signal && gui.remaining_w()>=582.0*scale ? 4 : (gui.remaining_w()>=510.0*scale ? 3 : 2)))
    def g=graph(s,lane,view,strip,cols)
    mut str picked=""
    if edit {
-      def int selected=_selected(s,g)
+      def int selected=flow.selected_index(s,g)
       if selected>=0 {
          picked=g["nodes"][selected]["select"]
       }
       s["synth_node"]=picked
    } else {
       if view==4 { gui.text_colored("Select a module to connect its inputs.","text_dim") }
-      elif !compact || inline_pane { _legend(view) }
-      picked=_canvas(s,g,scale,compact)
+      elif height>=320.0*scale && (!compact || inline_pane) { flow.legend(view) }
+      picked=flow.draw(s,g,scale,compact)
       if g["note"]!="" { gui.text_colored(g["note"],"text_dim") }
       if view==1 { picked=_patch_bay(s,lane,compact,picked) }
    }
@@ -1400,8 +1100,8 @@ fn draw(dict s,int lane,f64 footer=0.0,bool source=true,bool inline_mode=false) 
    if !compact || edit || g["nodes"].len==0 {
       if !split { gui.separator() }
       _inspector(s,lane,view,strip,picked,g)
-   } else {
-      def int selected=_selected(s,g)
+   } elif !inline_pane || view==3 {
+      def int selected=flow.selected_index(s,g)
       def str selected_label=selected>=0 ? g["nodes"][selected]["label"] : "Parameters"
       if gui.button("editSelection",view==3 && chain(s,lane,strip).len==0 ? "Add processor" : "Edit "+selected_label,gui.remaining_w()) {
          s["synth_edit"]=true s["synth_scroll_reset"]=true

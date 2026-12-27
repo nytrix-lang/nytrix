@@ -1,6 +1,6 @@
 ;; Flatten meshopt hierarchy records once. A cut emits a child exactly when
 ;; its parent error exceeds the pixel budget and its own error fits.
-module core.os.render.viewer.geometry.clusters(create,release,put,pack,select_cut,reset_cut,indirect,visible,plane,frustum,intersects,intersects_lohi,world_box,intersects_box,cull_boxes,local_planes,tier,Near,Mid,Voxel,Proxy)
+module core.os.render.viewer.geometry.clusters(create,release,put,pack,select_cut,reset_cut,indirect,visible,plane,frustum,frustum_vk,intersects,intersects_lohi,world_box,intersects_box,intersects_extents,cull_boxes,local_planes,tier,Near,Mid,Voxel,Proxy)
 use core
 use core.math (sqrt)
 use core.os.render.viewer.visibility.hiz as hiz
@@ -124,16 +124,23 @@ fn visible(ptr p,int k) int {
    i64buf_load(p,32+10*i64buf_load(p,0)+k)
 }
 
-;; Plane equations use the column-major VP of this pass. A symmetric near
-;; plane is conservative for both GL and Vulkan clip depth conventions.
-fn frustum(ptr p,list m) bool {
+;; Use the rasterizer's depth interval. The symmetric default also
+;; covers callers that share the same bounds across both backends.
+fn frustum(ptr p,list m) bool { _extract(p,m,false) }
+fn frustum_vk(ptr p,list m) bool { _extract(p,m,true) }
+
+fn _extract(ptr p,list m,bool zero_to_one) bool {
    if !p || m.len<16 { return false }
    def a=m.len>=18 ? 2 : 0
    mut i=0
    while i<6 {
       def row=a+(i>>1)
       def sign=(i&1)==0 ? 1.0 : -1.0
-      if !plane(p,i,float(m[a+3])+sign*float(m[row]),float(m[a+7])+sign*float(m[row+4]),
+      if i==4 && zero_to_one {
+         ;; Vulkan clips against z >= 0. Keep normalization for sphere
+         ;; radii, and fail open on a singular projection.
+         if !plane(p,i,float(m[row]),float(m[row+4]),float(m[row+8]),float(m[row+12])) { return false }
+      } elif !plane(p,i,float(m[a+3])+sign*float(m[row]),float(m[a+7])+sign*float(m[row+4]),
          float(m[a+11])+sign*float(m[row+8]),float(m[a+15])+sign*float(m[row+12])) { return false }
       i+=1
    }
@@ -172,6 +179,12 @@ fn intersects_box(ptr p,ptr box) bool {
    def f64 ex=load64_f64(box,24)
    def f64 ey=load64_f64(box,32)
    def f64 ez=load64_f64(box,40)
+   intersects_extents(p,cx,cy,cz,ex,ey,ez)
+}
+
+fn intersects_extents(ptr p,f64 cx,f64 cy,f64 cz,f64 ex,f64 ey,f64 ez) bool {
+   "Test a world-space box without allocating a temporary bounds buffer."
+   if !p { return true }
    mut j=8
    while j<32 {
       def nx,ny,nz=f64buf_load(p,j),f64buf_load(p,j+1),f64buf_load(p,j+2)

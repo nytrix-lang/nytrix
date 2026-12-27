@@ -4,16 +4,21 @@
 ;; Each takedown scores (a headshot counts double) and the target comes
 ;; back up after a short random wait. When time runs out the lane resets
 ;; and the best score per lane is kept for the session.
-module core.os.render.viewer.engine.world.drill(update,on_down,LANES,PAD_X)
+module core.os.render.viewer.engine.world.drill(update,on_down,pad_x,lane_z,LANES,PAD_X)
 use core
 use core.math (sqrt,abs)
 use core.common as cmn
 use core.os.render.viewer.engine.world.progress as progress
+use core.os.render.viewer.engine.world.island as island
 
 def f64 PAD_X=76.4
 def f64 RUN=30.0
 def f64 COUNT=3.0
 mut list LANES=[["Precision",19.5],["Steel row",23.5],["Movers",27.5],["Close quarters",31.5]]
+
+fn pad_x() f64 { PAD_X }
+
+fn lane_z(int lane) f64 { float(LANES[lane][1]) }
 
 fn _roll(dict d) f64 {
    mut int s=int(d.get("drill_seed",12345))
@@ -62,12 +67,14 @@ fn _finish(dict d) {
 
 fn update(dict d,dict b,f64 dt) {
    "Start, run and finish lane drills. Call once a frame with the player body."
+   ;; The range is in the training wing: lab only.
+   if !island.halls() { return }
    def f64 bx=float(b["x"]),bz=float(b["z"])
    mut int on= -1
-   if b.get("ground",false) && abs(bx-PAD_X)<0.6 {
+   if b.get("ground",false) && abs(bx-pad_x())<0.6 {
       mut int i=0
       while i<LANES.len {
-         if abs(bz-float(LANES[i][1]))<0.6 { on=i }
+         if abs(bz-lane_z(i))<0.6 { on=i }
          i+=1
       }
    }

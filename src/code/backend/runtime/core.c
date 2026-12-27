@@ -50,38 +50,30 @@ static int64_t rt_cstr_scalar_at(int64_t str_v, int64_t idx_v, bool checked);
  * Raw typed buffers have no managed-heap header, so probing arbitrary dynamic
  * pointers for the 32-byte tbuf header is unsafe. Keep provenance for the
  * handles created by the raw allocator and only decode headers for registered
- * data pointers. A tbuf released through free_raw is removed from this bounded
- * registry; tombstones preserve open-addressing probe chains.
- * The registry covers transient compiler-generated buffers as well as
- * long-lived containers.
- *
- * It is a chain of fixed-size open-addressing segments.  A single 2^22-slot
- * table used to be the whole registry: a program that keeps its lists alive
- * (the default heap policy never reclaims them) filled it after about four
- * million allocations, registration then failed silently, and every list
- * created afterwards was read as a plain integer.  A segment stops taking
- * fresh slots at three quarters full, so probes stay short, and the next
- * segment is allocated on demand.
+ * data pointers. A sparse radix index uses the upper 48 address bits in
+ * four 12-bit steps. One 2 KiB leaf describes 64 KiB of address space,
+ * two bits per aligned payload: absent, freeable or static. A miss never
+ * walks older segments. Published nodes stay valid for lock-free readers
+ * and address reuse. No leaf holds a pointer to a managed object.
  */
-#define RT_TBUF_HANDLE_LIMIT (1u << 22)
-#define RT_TBUF_HANDLE_SEGMENTS 256u
-#define RT_TBUF_HANDLE_SEGMENT_FILL ((RT_TBUF_HANDLE_LIMIT / 4u) * 3u)
-static _Atomic(uintptr_t) rt_tbuf_handles_first[RT_TBUF_HANDLE_LIMIT];
-static _Atomic(_Atomic(uintptr_t) *) rt_tbuf_segments[RT_TBUF_HANDLE_SEGMENTS];
-static _Atomic(uint32_t) rt_tbuf_segment_used[RT_TBUF_HANDLE_SEGMENTS];
-static _Atomic(uint32_t) rt_tbuf_segment_count = 1;
 #define RT_TBUF_HANDLE_FLAG_MASK ((uintptr_t)0x07u)
-#define RT_TBUF_HANDLE_FREEABLE ((uintptr_t)0x01u)
-#define RT_TBUF_HANDLE_STATIC ((uintptr_t)0x02u)
-#define RT_TBUF_HANDLE_TOMBSTONE ((uintptr_t)0x03u)
+#define RT_TBUF_HANDLE_FREEABLE 1u
+#define RT_TBUF_HANDLE_STATIC 2u
+typedef struct {
+  _Atomic(void *) children[4096];
+} rt_tbuf_branch_t;
+
+typedef struct {
+  _Atomic(uint32_t) words[512];
+} rt_tbuf_leaf_t;
+
+static rt_tbuf_branch_t rt_tbuf_root;
 
 /*
  * Direct-mapped read cache for the registry; rt_tbuf_check remains the sole
- * magic-header authority. This keeps the O(N) atomic probe (up to 2^22
- * slots) out of typed element access. Each cache slot has a generation
- * shared by all threads: releasing a tbuf advances the generation of the
- * slot its address maps to, so every thread drops that entry (and only that
- * one) before using it. A single global epoch used to wipe all 4096 entries
+ * magic-header authority. Each slot has a generation shared by all threads.
+ * Registering or releasing a tbuf advances the generation of its cache slot.
+ * A single global epoch used to wipe all 4096 entries
  * of every thread on each release; a UI frame frees lists all the time, so
  * the cache was nearly always empty.
  */
@@ -600,58 +592,50 @@ void rt_map_oracle_forget(uintptr_t start, size_t size) {
   atomic_fetch_add_explicit(&g_rt_oracle_forget_gen, 1, memory_order_release);
 }
 
-static _Atomic(uintptr_t) *rt_tbuf_segment(uint32_t index) {
-  if (index == 0)
-    return rt_tbuf_handles_first;
-  if (index >= RT_TBUF_HANDLE_SEGMENTS)
-    return NULL;
-  return atomic_load_explicit(&rt_tbuf_segments[index], memory_order_acquire);
+static void *rt_tbuf_publish_node(_Atomic(void *) *entry, size_t bytes) {
+  void *fresh = calloc(1, bytes);
+  if (!fresh) {
+    fputs("ny: typed buffer registry allocation failed\n", stderr);
+    abort();
+  }
+  void *expected = NULL;
+  if (atomic_compare_exchange_strong_explicit(entry, &expected, fresh,
+                                               memory_order_acq_rel,
+                                               memory_order_acquire))
+    return fresh;
+  free(fresh);
+  return expected;
 }
 
-/*
- * Returns segment `index`, allocating it when it is the next one in the chain.
- * Zeroed pages are committed lazily, so an untouched segment costs no memory.
- */
-static _Atomic(uintptr_t) *rt_tbuf_segment_ensure(uint32_t index) {
-  _Atomic(uintptr_t) *seg = rt_tbuf_segment(index);
-  if (seg || index == 0 || index >= RT_TBUF_HANDLE_SEGMENTS)
-    return seg;
-  _Atomic(uintptr_t) *fresh =
-      (_Atomic(uintptr_t) *)calloc(RT_TBUF_HANDLE_LIMIT, sizeof(uintptr_t));
-  if (!fresh)
-    return NULL;
-  _Atomic(uintptr_t) *expected = NULL;
-  if (!atomic_compare_exchange_strong_explicit(
-          &rt_tbuf_segments[index], &expected, fresh, memory_order_acq_rel,
-          memory_order_acquire)) {
-    free(fresh);
-    fresh = expected;
+static inline _Atomic(uint32_t) *rt_tbuf_word(uintptr_t data, bool create) {
+  rt_tbuf_branch_t *node = &rt_tbuf_root;
+  for (int shift = 52; shift >= 16; shift -= 12) {
+    size_t index = ((uint64_t)data >> shift) & 4095u;
+    _Atomic(void *) *entry = &node->children[index];
+    void *child = atomic_load_explicit(entry, memory_order_acquire);
+    if (!child) {
+      if (!create)
+        return NULL;
+      child = rt_tbuf_publish_node(entry, shift == 16 ? sizeof(rt_tbuf_leaf_t)
+                                                      : sizeof(rt_tbuf_branch_t));
+    }
+    if (shift == 16)
+      return &((rt_tbuf_leaf_t *)child)->words[(data >> 7) & 511u];
+    node = child;
   }
-  uint32_t count =
-      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  while (count < index + 1u &&
-         !atomic_compare_exchange_weak_explicit(
-             &rt_tbuf_segment_count, &count, index + 1u, memory_order_acq_rel,
-             memory_order_acquire)) {
-  }
-  return fresh;
+  return NULL;
 }
 
-static size_t rt_tbuf_handle_slot(uintptr_t data) {
-  /*
-   * Lists allocated together sit together in memory; keep them near each
-   * other in the table, but not in one run. The 64-byte granules of a 4 KiB
-   * page map to one 64-slot run (a list block is at least 96 bytes, so
-   * neighbours get distinct slots and share the run's cache lines), and
-   * pages map to runs through a multiplicative hash. Mapping every granule
-   * to the next slot made densely packed lists one probe chain as long as
-   * all of them, and each insert or miss walked it to the end. A scattering
-   * hash instead put every list on its own page of the 32 MiB table.
-   */
-  uint64_t page = (uint64_t)data >> 12;
-  uint64_t run = (page * UINT64_C(0x9E3779B97F4A7C15)) >> (64u - 16u);
-  return (size_t)((run << 6) | (((uint64_t)data >> 6) & 63u)) &
-         (RT_TBUF_HANDLE_LIMIT - 1u);
+static inline unsigned rt_tbuf_shift(uintptr_t data) {
+  return (unsigned)((data >> 3) & 15u) * 2u;
+}
+
+static inline unsigned rt_tbuf_kind(uintptr_t data) {
+  _Atomic(uint32_t) *word = rt_tbuf_word(data, false);
+  if (!word)
+    return 0;
+  return (atomic_load_explicit(word, memory_order_acquire) >>
+          rt_tbuf_shift(data)) & 3u;
 }
 
 static size_t rt_tbuf_handle_cache_slot(uintptr_t data) {
@@ -659,12 +643,8 @@ static size_t rt_tbuf_handle_cache_slot(uintptr_t data) {
          RT_TBUF_HANDLE_CACHE_MASK;
 }
 
-static void rt_tbuf_cache_handle(uintptr_t data) {
+static inline void rt_tbuf_cache_handle(uintptr_t data, uint32_t gen) {
   size_t slot = rt_tbuf_handle_cache_slot(data);
-  uint32_t gen =
-      atomic_fetch_add_explicit(&rt_tbuf_handle_slot_gen[slot], 1u,
-                                memory_order_acq_rel) +
-      1u;
   rt_tbuf_handle_cache_gen[slot] = gen;
   rt_tbuf_handle_cache[slot] = data;
   rt_tbuf_neg_cache[slot] = 0;
@@ -696,13 +676,6 @@ static inline int rt_tbuf_probe_cache(uintptr_t data) {
   return -1;
 }
 
-static inline void rt_tbuf_neg_cache_store(uintptr_t data) {
-  size_t slot = rt_tbuf_handle_cache_slot(data);
-  rt_tbuf_neg_cache_gen[slot] = atomic_load_explicit(
-      &rt_tbuf_handle_slot_gen[slot], memory_order_acquire);
-  rt_tbuf_neg_cache[slot] = data;
-}
-
 /*
  * Whether `data` is in this thread's cache and has not been released since
  * it was put there.
@@ -723,142 +696,6 @@ static inline bool rt_tbuf_cache_hit(uintptr_t data) {
 
 static bool rt_tbuf_header_valid(const int64_t *header);
 
-/*
- * Finds `data` in one segment. Returns its slot, or SIZE_MAX when the probe
- * chain ends at an empty slot first.
- */
-static size_t rt_tbuf_segment_find(_Atomic(uintptr_t) *seg, uintptr_t data) {
-  size_t start = rt_tbuf_handle_slot(data);
-  for (size_t probe = 0; probe < RT_TBUF_HANDLE_LIMIT; ++probe) {
-    size_t i = (start + probe) & (RT_TBUF_HANDLE_LIMIT - 1u);
-    uintptr_t seen = atomic_load_explicit(&seg[i], memory_order_acquire);
-    if (!seen)
-      return SIZE_MAX;
-    if ((seen & ~RT_TBUF_HANDLE_FLAG_MASK) == data &&
-        (seen & RT_TBUF_HANDLE_FLAG_MASK) != 0)
-      return i;
-  }
-  return SIZE_MAX;
-}
-
-/*
- * Tries to store `value` in one segment: a tombstone on the probe chain is
- * reused, a fresh slot is taken only while the segment is under its fill
- * limit (`force` lifts that limit for the last resort).
- */
-static bool rt_tbuf_segment_insert(uint32_t index, _Atomic(uintptr_t) *seg,
-                                   uintptr_t data, uintptr_t value,
-                                   bool force) {
-  size_t start = rt_tbuf_handle_slot(data);
-  size_t first_tombstone = SIZE_MAX;
-  for (size_t probe = 0; probe < RT_TBUF_HANDLE_LIMIT; ++probe) {
-    size_t i = (start + probe) & (RT_TBUF_HANDLE_LIMIT - 1u);
-    uintptr_t seen = atomic_load_explicit(&seg[i], memory_order_acquire);
-    if (seen == RT_TBUF_HANDLE_TOMBSTONE && first_tombstone == SIZE_MAX)
-      first_tombstone = i;
-    if (seen != 0)
-      continue;
-    if (first_tombstone == SIZE_MAX && !force &&
-        atomic_load_explicit(&rt_tbuf_segment_used[index],
-                             memory_order_relaxed) >=
-            RT_TBUF_HANDLE_SEGMENT_FILL)
-      return false;
-    size_t insert_at = first_tombstone == SIZE_MAX ? i : first_tombstone;
-    uintptr_t expected =
-        first_tombstone == SIZE_MAX ? 0 : RT_TBUF_HANDLE_TOMBSTONE;
-    if (atomic_compare_exchange_strong_explicit(&seg[insert_at], &expected,
-                                                value, memory_order_acq_rel,
-                                                memory_order_acquire)) {
-      if (first_tombstone == SIZE_MAX)
-        atomic_fetch_add_explicit(&rt_tbuf_segment_used[index], 1,
-                                  memory_order_relaxed);
-      return true;
-    }
-    /*
-     * A concurrent insertion/removal changed the probe chain; restart.
-     */
-    probe = (size_t)-1;
-    first_tombstone = SIZE_MAX;
-  }
-  if (first_tombstone != SIZE_MAX) {
-    uintptr_t expected = RT_TBUF_HANDLE_TOMBSTONE;
-    return atomic_compare_exchange_strong_explicit(
-        &seg[first_tombstone], &expected, value, memory_order_acq_rel,
-        memory_order_acquire);
-  }
-  return false;
-}
-
-/*
- * Pages that ever held a registered typed-buffer payload, as a two-level
- * bitmap (one 32 KiB leaf per GiB touched). Lookups of other words (strings,
- * floats, dictionaries) are by far the common case in a UI frame, and each
- * used to probe every registry segment before answering no. A clear bit is a
- * definite no; bits are never cleared, so a set bit only means "search".
- */
-#define RT_TBUF_PAGE_ROOT_BITS 17u
-#define RT_TBUF_PAGE_LEAF_BITS 18u
-static _Atomic(_Atomic(uint64_t) *) rt_tbuf_pages[1u << RT_TBUF_PAGE_ROOT_BITS];
-
-static void rt_tbuf_mark_page(uintptr_t data) {
-  uintptr_t page = data >> 12;
-  uintptr_t root = page >> RT_TBUF_PAGE_LEAF_BITS;
-  if (root >> RT_TBUF_PAGE_ROOT_BITS)
-    return;
-  _Atomic(uint64_t) *leaf =
-      atomic_load_explicit(&rt_tbuf_pages[root], memory_order_acquire);
-  if (!leaf) {
-    _Atomic(uint64_t) *fresh =
-        calloc((1u << RT_TBUF_PAGE_LEAF_BITS) / 64u, sizeof(*fresh));
-    if (!fresh)
-      return;
-    _Atomic(uint64_t) *expected = NULL;
-    if (atomic_compare_exchange_strong_explicit(&rt_tbuf_pages[root], &expected,
-                                                fresh, memory_order_acq_rel,
-                                                memory_order_acquire)) {
-      leaf = fresh;
-    } else {
-      free(fresh);
-      leaf = expected;
-    }
-  }
-  uintptr_t bit = page & ((1u << RT_TBUF_PAGE_LEAF_BITS) - 1u);
-  _Atomic(uint64_t) *word = &leaf[bit >> 6];
-  uint64_t mask = UINT64_C(1) << (bit & 63u);
-  if (!(atomic_load_explicit(word, memory_order_relaxed) & mask))
-    atomic_fetch_or_explicit(word, mask, memory_order_release);
-}
-
-/*
- * False when no typed buffer was ever registered on `data`'s page. Addresses
- * outside the bitmap's range answer true so the registry decides.
- */
-static inline bool rt_tbuf_page_possible(uintptr_t data) {
-  uintptr_t page = data >> 12;
-  uintptr_t root = page >> RT_TBUF_PAGE_LEAF_BITS;
-  if (root >> RT_TBUF_PAGE_ROOT_BITS)
-    return true;
-  _Atomic(uint64_t) *leaf =
-      atomic_load_explicit(&rt_tbuf_pages[root], memory_order_acquire);
-  if (!leaf)
-    return false;
-  uintptr_t bit = page & ((1u << RT_TBUF_PAGE_LEAF_BITS) - 1u);
-  return (atomic_load_explicit(&leaf[bit >> 6], memory_order_acquire) >>
-          (bit & 63u)) &
-         1u;
-}
-
-/*
- * Registry writers (register, release) serialize on this lock; lookups stay
- * lock-free. One writer at a time lets a released slot go back to "empty"
- * when the slot after it is empty, so a program that creates and frees lists
- * every frame does not fill a 32 MiB segment with tombstones and move on to
- * the next one.
- */
-static atomic_flag rt_tbuf_registry_lock = ATOMIC_FLAG_INIT;
-
-static void rt_tbuf_register_handle_locked(uintptr_t data, bool freeable);
-
 static void rt_tbuf_register_handle(uintptr_t data, bool freeable) {
   if (!data || (data & RT_TBUF_HANDLE_FLAG_MASK) != 0)
     return;
@@ -866,81 +703,50 @@ static void rt_tbuf_register_handle(uintptr_t data, bool freeable) {
     rt_fc_track(data, RT_FC_KIND_LIST, 0);
   if (rt_tbuf_cache_hit(data))
     return;
-  rt_tbuf_mark_page(data);
-  while (atomic_flag_test_and_set_explicit(&rt_tbuf_registry_lock,
-                                           memory_order_acquire)) {
-  }
-  rt_tbuf_register_handle_locked(data, freeable);
-  atomic_flag_clear_explicit(&rt_tbuf_registry_lock, memory_order_release);
-}
 
-static void rt_tbuf_register_handle_locked(uintptr_t data, bool freeable) {
-  uintptr_t value =
-      data | (freeable ? RT_TBUF_HANDLE_FREEABLE : RT_TBUF_HANDLE_STATIC);
-  uint32_t count =
-      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  for (uint32_t s = 0; s < count; ++s) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(s);
-    if (seg && rt_tbuf_segment_find(seg, data) != SIZE_MAX) {
-      rt_tbuf_cache_handle(data);
-      return;
-    }
-  }
-  if (count > 0) {
-    uint32_t last = count - 1;
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(last);
-    if (seg && rt_tbuf_segment_insert(last, seg, data, value, false)) {
-      rt_tbuf_cache_handle(data);
-      return;
-    }
-    for (uint32_t s = 0; s < last; ++s) {
-      seg = rt_tbuf_segment_ensure(s);
-      if (!seg)
-        break;
-      if (rt_tbuf_segment_insert(s, seg, data, value, false)) {
-        rt_tbuf_cache_handle(data);
-        return;
-      }
-    }
-  }
-  for (uint32_t s = count; s < RT_TBUF_HANDLE_SEGMENTS; ++s) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment_ensure(s);
-    if (!seg)
-      break;
-    if (rt_tbuf_segment_insert(s, seg, data, value, false)) {
-      rt_tbuf_cache_handle(data);
-      return;
-    }
-  }
+  _Atomic(uint32_t) *word = rt_tbuf_word(data, true);
+  unsigned shift = rt_tbuf_shift(data);
+  uint32_t kind = freeable ? RT_TBUF_HANDLE_FREEABLE : RT_TBUF_HANDLE_STATIC;
+  size_t slot = rt_tbuf_handle_cache_slot(data);
+  uint32_t gen = atomic_load_explicit(&rt_tbuf_handle_slot_gen[slot],
+                                      memory_order_acquire);
+  uint32_t old = atomic_load_explicit(word, memory_order_acquire);
   /*
-   * Every segment is at its fill limit or a new one could not be allocated.
-   * Overfill the last one rather than drop the handle.
+   * Re-registering a literal must not change its ownership. Adjacent
+   * buffers may be registered or released by different workers.
    */
-  count = atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  for (uint32_t s = count; s-- > 0;) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(s);
-    if (seg && rt_tbuf_segment_insert(s, seg, data, value, true)) {
-      rt_tbuf_cache_handle(data);
-      return;
+  while (!(old & (3u << shift))) {
+    if (atomic_compare_exchange_weak_explicit(word, &old, old | (kind << shift),
+                                              memory_order_acq_rel,
+                                              memory_order_acquire)) {
+      /*
+       * A release between publication and this increment must not turn
+       * into a positive cache entry for the newer generation.
+       */
+      if (atomic_fetch_add_explicit(&rt_tbuf_handle_slot_gen[slot], 1u,
+                                    memory_order_acq_rel) != gen)
+        return;
+      ++gen;
+      break;
     }
   }
+  rt_tbuf_cache_handle(data, gen);
 }
 
 static bool rt_tbuf_registered_handle_slow(uintptr_t data) {
-  if (!rt_tbuf_page_possible(data)) {
-    rt_tbuf_neg_cache_store(data);
-    return false;
+  /*
+   * Snapshot before reading the registry. A concurrent change invalidates
+   * this observation even if it races publication into the local cache.
+   */
+  size_t slot = rt_tbuf_handle_cache_slot(data);
+  uint32_t gen = atomic_load_explicit(&rt_tbuf_handle_slot_gen[slot],
+                                      memory_order_acquire);
+  if (data && !(data & RT_TBUF_HANDLE_FLAG_MASK) && rt_tbuf_kind(data)) {
+    rt_tbuf_cache_handle(data, gen);
+    return true;
   }
-  uint32_t count =
-      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  for (uint32_t s = 0; s < count; ++s) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(s);
-    if (seg && rt_tbuf_segment_find(seg, data) != SIZE_MAX) {
-      rt_tbuf_cache_handle(data);
-      return true;
-    }
-  }
-  rt_tbuf_neg_cache_store(data);
+  rt_tbuf_neg_cache_gen[slot] = gen;
+  rt_tbuf_neg_cache[slot] = data;
   return false;
 }
 
@@ -984,55 +790,19 @@ int rt_tbuf_release_handle(int64_t value) {
     return 0;
   if (rt_tbuf_probe_cache(data) == 0)
     return 0;
-  uint32_t count =
-      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  for (uint32_t s = count; s-- > 0;) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(s);
-    if (!seg)
-      continue;
-    size_t i = rt_tbuf_segment_find(seg, data);
-    if (i == SIZE_MAX)
-      continue;
-    uintptr_t seen = atomic_load_explicit(&seg[i], memory_order_acquire);
-    if ((seen & ~RT_TBUF_HANDLE_FLAG_MASK) != data)
-      return 0;
-    bool freeable =
-        (seen & RT_TBUF_HANDLE_FLAG_MASK) == RT_TBUF_HANDLE_FREEABLE;
-    while (atomic_flag_test_and_set_explicit(&rt_tbuf_registry_lock,
-                                             memory_order_acquire)) {
-    }
-    if (atomic_load_explicit(&seg[i], memory_order_relaxed) != seen) {
-      atomic_flag_clear_explicit(&rt_tbuf_registry_lock, memory_order_release);
-      return 0;
-    }
-    size_t mask = RT_TBUF_HANDLE_LIMIT - 1u;
-    if (atomic_load_explicit(&seg[(i + 1) & mask], memory_order_relaxed) != 0) {
-      atomic_store_explicit(&seg[i], RT_TBUF_HANDLE_TOMBSTONE,
-                            memory_order_release);
-    } else {
-      /*
-       * Nothing probes past an empty slot: this one, and any run of
-       * tombstones before it, can be empty again.
-       */
-      uint32_t cleared = 1;
-      atomic_store_explicit(&seg[i], 0, memory_order_release);
-      size_t prev = (i - 1) & mask;
-      while (atomic_load_explicit(&seg[prev], memory_order_relaxed) ==
-             RT_TBUF_HANDLE_TOMBSTONE) {
-        atomic_store_explicit(&seg[prev], 0, memory_order_release);
-        prev = (prev - 1) & mask;
-        ++cleared;
-      }
-      atomic_fetch_sub_explicit(&rt_tbuf_segment_used[s], cleared,
-                                memory_order_relaxed);
-    }
-    atomic_flag_clear_explicit(&rt_tbuf_registry_lock, memory_order_release);
-    atomic_fetch_add_explicit(
-        &rt_tbuf_handle_slot_gen[rt_tbuf_handle_cache_slot(data)], 1,
-        memory_order_acq_rel);
-    return freeable ? 1 : -1;
-  }
-  return 0;
+  _Atomic(uint32_t) *word = rt_tbuf_word(data, false);
+  if (!word)
+    return 0;
+  unsigned shift = rt_tbuf_shift(data);
+  uint32_t mask = 3u << shift;
+  if (!(atomic_load_explicit(word, memory_order_acquire) & mask))
+    return 0;
+  uint32_t old = atomic_fetch_and_explicit(word, ~mask, memory_order_acq_rel);
+  if (!(old & mask))
+    return 0;
+  atomic_fetch_add_explicit(&rt_tbuf_handle_slot_gen[rt_tbuf_handle_cache_slot(data)],
+                            1u, memory_order_acq_rel);
+  return ((old & mask) >> shift) == RT_TBUF_HANDLE_FREEABLE ? 1 : -1;
 }
 
 /*
@@ -2378,38 +2148,36 @@ int64_t rt_bigint_neg_raw(int64_t value) {
 }
 
 int64_t rt_tbuf_slice(int64_t buffer, int64_t start, int64_t stop) {
-  buffer = rt_tbuf_resolve_handle(buffer);
-  const int64_t step = 1;
-  int64_t count = rt_tbuf_len_raw(buffer);
-  if (step == 0)
-    return rt_tbuf_new_raw(0, 24);
+  const int64_t *hdr = NULL;
+  bool native = rt_tbuf_check_fast_lookup(buffer, &hdr) == RT_TBUF_OK;
+  int64_t count = native ? hdr[1] : rt_tbuf_len_raw(buffer);
   if (start < 0)
     start += count;
   if (stop < 0)
     stop += count;
-  if (step > 0) {
-    if (start < 0)
-      start = 0;
-    if (start > count)
-      start = count;
-    if (stop < 0)
-      stop = 0;
-    if (stop > count)
-      stop = count;
-  } else {
-    if (start >= count)
-      start = count - 1;
-    if (start < -1)
-      start = -1;
-    if (stop >= count)
-      stop = count - 1;
-    if (stop < -1)
-      stop = -1;
+  start = start < 0 ? 0 : start > count ? count : start;
+  stop = stop < start ? start : stop > count ? count : stop;
+  if (native) {
+    /*
+     * Keep descriptor tags and raw numeric words intact. The checked
+     * header may refer to a replacement buffer after a growing append.
+     */
+    int64_t stride = hdr[2], n = stop - start;
+    if (!rt_tbuf_capacity_fits(count, stride))
+      return 0;
+    int64_t out = rt_tbuf_new_raw(n, stride);
+    if (out && n) {
+      const unsigned char *data =
+          (const unsigned char *)hdr + RT_NATIVE_TBUF_HEADER;
+      memcpy((void *)(uintptr_t)out, data + (size_t)start * (size_t)stride,
+             (size_t)n * (size_t)stride);
+    }
+    return out;
   }
   int64_t out = rt_tbuf_new_raw(0, 24);
   if (!out)
     return 0;
-  for (int64_t i = start; step > 0 ? i < stop : i > stop; i += step) {
+  for (int64_t i = start; i < stop; ++i) {
     int64_t value = rt_tbuf_get(buffer, i, 0);
     out = rt_tbuf_append_raw(out, value, rt_native_is_str(value));
     if (!out)
@@ -6485,6 +6253,14 @@ static bool rt_tbuf_try_read_f64(int64_t buffer, int64_t index, double *out) {
   int64_t value = 0, tag = 0;
   memcpy(&value, slot, sizeof(value));
   memcpy(&tag, slot + 16, sizeof(tag));
+  if (tag == 1 || tag == 3) {
+    /*
+     * Raw integer slot (rt_tbuf_index_any_impl tags it the same way):
+     * `float(v[i])` over [1, 0, 0] took the boxed path for every int.
+     */
+    *out = (double)rt_untag_v(rt_tag_v(value));
+    return true;
+  }
   if (tag != TAG_FLOAT)
     return false;
   if (is_v_flt(value)) {
@@ -6535,13 +6311,13 @@ rt_value_get_tagged_at(int64_t value, int64_t key, int64_t fallback,
             dict->capacity == ic->capacity &&
             (size_t)ic->slot_idx < (size_t)dict->capacity) {
           ny_native_dict_slot_t *slot = &dict->slots[ic->slot_idx];
+          /*
+           * Only identity is safe before classifying this call's key. A
+           * cached string slot says nothing about the next key at the same
+           * site. The normalized lookup below handles equal string copies.
+           */
           if ((dict->ctrl[ic->slot_idx] & 0x80) &&
-              ((slot->key_is_string == 2 && key == 0 &&
-                ic->key_is_string == 2) ||
-               (slot->key_is_string == ic->key_is_string && slot->key == key) ||
-               (ic->key_is_string == 1 && slot->key_is_string == 1 &&
-                slot->hash == ic->cached_hash &&
-                ny_native_dict_key_equal(slot->key, 1, key, 1)))) {
+              slot->key_is_string == ic->key_is_string && slot->key == key) {
             if (slot->value_raw_int)
               return rt_tag_v(slot->value);
             return ny_native_dict_dynamic_result(slot->value, fallback);
@@ -6565,10 +6341,7 @@ rt_value_get_tagged_at(int64_t value, int64_t key, int64_t fallback,
   if (value && (uint64_t)value >= 4096 && (((uintptr_t)value & 7) == 0)) {
     ny_native_dict_t *nd = ny_native_dict_ptr(value);
     if (nd) {
-      uint8_t is_s =
-          key == NY_IMM_NIL
-              ? 2
-              : (is_v_str(key) ? 1 : 0);
+      uint8_t is_s = 0;
       /*
        * Dynamic indexing carries integer keys in tagged-value form, while
        * the native SwissTable stores canonical raw i64 keys. Normalize the
@@ -7024,9 +6797,11 @@ int64_t rt_dict_merge_raw(int64_t value, int64_t other_value) {
       ny_native_dict_slot_t *slot = &other->slots[i];
       if (other->ctrl[i] < 0x80u)
         continue;
-      /* Native slots already hold the stored key form (raw integer or
+      /*
+       * Native slots already hold the stored key form (raw integer or
        * string payload): copy it as is. copy_entry decodes tagged keys, and
-       * a raw odd integer would read as tagged and be halved (7 -> 3). */
+       * a raw odd integer would read as tagged and be halved (7 -> 3).
+       */
       if (native_dst)
         ny_native_dict_set_impl(value, slot->key, slot->value,
                                 slot->key_is_string);
@@ -7269,6 +7044,34 @@ int64_t rt_any_le(int64_t left, int64_t right) {
                              rt_bigint_operand(right)) <= 0;
   default:
     return rt_any_to_i64(left) <= rt_any_to_i64(right);
+  }
+}
+
+/* min/max/abs of dynamic values keep the operand's own type: decoding both
+ * sides to integers first turned max(xs[0], 1) with xs = [78.5] into 78. */
+int64_t rt_any_min(int64_t left, int64_t right) {
+  switch (rt_any_order_kind(left, right)) {
+  case 0:
+  case 2:
+    return rt_any_lt(right, left) ? right : left;
+  case 1:
+    return rt_flt_box_double(
+        rt_f64_min(rt_any_to_f64(left), rt_any_to_f64(right)));
+  default:
+    return rt_tag_v(rt_i64_min(rt_any_to_i64(left), rt_any_to_i64(right)));
+  }
+}
+
+int64_t rt_any_max(int64_t left, int64_t right) {
+  switch (rt_any_order_kind(left, right)) {
+  case 0:
+  case 2:
+    return rt_any_lt(left, right) ? right : left;
+  case 1:
+    return rt_flt_box_double(
+        rt_f64_max(rt_any_to_f64(left), rt_any_to_f64(right)));
+  default:
+    return rt_tag_v(rt_i64_max(rt_any_to_i64(left), rt_any_to_i64(right)));
   }
 }
 
@@ -13502,22 +13305,7 @@ void rt_fc_list_free(uintptr_t data) {
 static bool rt_tbuf_handle_freeable(uintptr_t data) {
   if (!data || (data & RT_TBUF_HANDLE_FLAG_MASK) != 0)
     return false;
-  if (!rt_tbuf_registered_handle(data))
-    return false;
-  uint32_t count =
-      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  for (uint32_t s = count; s-- > 0;) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(s);
-    if (!seg)
-      continue;
-    size_t i = rt_tbuf_segment_find(seg, data);
-    if (i == SIZE_MAX)
-      continue;
-    uintptr_t seen = atomic_load_explicit(&seg[i], memory_order_acquire);
-    return (seen & ~RT_TBUF_HANDLE_FLAG_MASK) == data &&
-           (seen & RT_TBUF_HANDLE_FLAG_MASK) == RT_TBUF_HANDLE_FREEABLE;
-  }
-  return false;
+  return rt_tbuf_kind(data) == RT_TBUF_HANDLE_FREEABLE;
 }
 
 /*
@@ -13614,6 +13402,15 @@ int64_t rt_free_local(int64_t value) {
 int64_t rt_free_local_if_ne(int64_t value, int64_t keep) {
   if (!value || value == keep)
     return 0;
+  /*
+   * A passthrough call may append enough elements to grow its argument.
+   * The returned handle and the caller's forwarder still own one list.
+   * Dropping either releases the entire chain, including the live result.
+   */
+  if (rt_tbuf_known_handle((uintptr_t)value) &&
+      rt_tbuf_known_handle((uintptr_t)keep) &&
+      rt_tbuf_resolve_handle(value) == rt_tbuf_resolve_handle(keep))
+    return 0;
   return rt_free_local(value);
 }
 
@@ -13662,16 +13459,6 @@ size_t rt_fc_core_excludes(uintptr_t (*out)[2], size_t cap) {
   if (n < cap && dict_table != &ny_native_dict_registry_initial_table) {
     out[n][0] = (uintptr_t)dict_table->slots;
     out[n][1] = out[n][0] + (dict_table->mask + 1u) * sizeof(uintptr_t);
-    ++n;
-  }
-  uint32_t count =
-      atomic_load_explicit(&rt_tbuf_segment_count, memory_order_acquire);
-  for (uint32_t i = 0; i < count && n < cap; ++i) {
-    _Atomic(uintptr_t) *seg = rt_tbuf_segment(i);
-    if (!seg)
-      continue;
-    out[n][0] = (uintptr_t)seg;
-    out[n][1] = out[n][0] + (size_t)RT_TBUF_HANDLE_LIMIT * sizeof(uintptr_t);
     ++n;
   }
   if (n < cap) {

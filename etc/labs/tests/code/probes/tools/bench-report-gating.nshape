@@ -11,6 +11,19 @@ shape bench-report-gating {
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
+use core.comp.tools.records (benchmark_keys, comparison)
+use core.comp.tools.reports (order)
+
+def saved = """[{"name":"a","path":"z/a.nshape"},{"name":"b","path":"a/b.nshape"}]"""
+def keys = benchmark_keys(saved)
+assert(keys.len == 2 && keys[0][0] == "z/a" && order(keys)[0] == 1, "qualify saved report keys before sorting")
+def row = ["example","pair","ok","ok","1","1","","","1","1","","","","","1","2","+100.00%","1"]
+assert(comparison(row).contains("REGRESSION"), "saved metric regression")
+row[9] = "2"
+assert(comparison(row).contains("checksum/status failure"), "checksum mismatch precedes metric")
+row[2] = "floor"
+row[3] = "timer-floor"
+assert(comparison(row).contains("timer floor"), "timer floor precedes checksum")
 
 ;; Report gating (100 us floor, 1 ms / 0.1 ms action threshold with a top-10
 ;; carve-out, single-route outliers, artifact paths) and --bench-isolate

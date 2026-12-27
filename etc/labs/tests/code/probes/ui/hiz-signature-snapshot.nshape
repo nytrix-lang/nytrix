@@ -1,0 +1,36 @@
+shape hiz_signature_snapshot {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "HIZ-SIGNATURE-SNAPSHOT-OK"
+  source ny <<'NY'
+;; A certified occluder signature must remain a snapshot when callers reuse
+;; their input list. The depth pyramid must fail open after a source mutation.
+use core
+use core.os.render.viewer.visibility.hiz as hiz
+
+mut list signature=[11,22,33]
+def int initial=hiz.certify_group(signature)
+assert(initial>0 && hiz.group_revision()==initial,"initial certificate")
+hiz.set_active_revision(initial)
+assert(hiz.validate_group([11,22,33]),"independent equal signature validates")
+
+signature[1]=99
+assert(!hiz.validate_group(signature),"mutated source invalidates prior certificate")
+assert(hiz.active_revision()==0,"changed geometry clears stale active depth")
+assert(hiz.group_revision()==initial,"source mutation cannot modify stored snapshot")
+assert(hiz.validate_group(signature)==false,"invalid revision cannot be reused")
+
+def int updated=hiz.certify_group(signature)
+assert(updated>initial,"changed geometry gets new revision")
+hiz.set_active_revision(updated)
+assert(hiz.begin_group([11,99,33]),"new independent equal signature draws")
+assert(hiz.previous_draw_revision()==0 && hiz.draw_revision()==updated,
+   "current group uses prior depth only during its own draw")
+hiz.end_group()
+assert(hiz.validate_group([11,99,33]),"unchanged certificate remains valid")
+print("HIZ-SIGNATURE-SNAPSHOT-OK")
+NY
+}

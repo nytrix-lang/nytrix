@@ -7,6 +7,7 @@
 #include "code/backend/passes/loops/polyhedral/domain.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -354,8 +355,14 @@ static bool nested_header(const nyr_func_t *f,size_t p,size_t *at,
 
 static bool match(const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
                   const nyr_use_def_t *uses, nyr_value_fact_t **facts, size_t at, nyr_poly_region_t *r) {
-  const char *version=getenv("NYTRIX_POLY_EXPERIMENTAL_ALIAS_VERSIONING");
-  bool allow_external=f->untagged_values&&version&&!strcmp(version,"1");
+  static _Atomic int version_cached = -1;
+  int version_on = atomic_load_explicit(&version_cached, memory_order_relaxed);
+  if (version_on < 0) {
+    const char *version = getenv("NYTRIX_POLY_EXPERIMENTAL_ALIAS_VERSIONING");
+    version_on = (version && !strcmp(version, "1")) ? 1 : 0;
+    atomic_store_explicit(&version_cached, version_on, memory_order_relaxed);
+  }
+  bool allow_external = f->untagged_values && version_on;
   *r = (nyr_poly_region_t){.begin=at,.external=allow_external};
   size_t p=at;
   int64_t h[NYR_POLY_MAX_DIMS], b[NYR_POLY_MAX_DIMS], e[NYR_POLY_MAX_DIMS],

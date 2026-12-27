@@ -6,6 +6,7 @@ use core.os (msleep, file_exists, getcwd)
 use core.os.path as path
 use core.str as str
 use core.os.render.viewer.daw.ui as daw
+use core.os.render.viewer.daw.workspace as workspace
 use core.os.render.viewer.daw.session as session
 use core.os.render.viewer.daw.synth as synth
 use core.os.sound.daw.device as device
@@ -53,46 +54,6 @@ fn _backend_switch(str token) bool {
    false
 }
 
-fn _initial_workspace(dict s) {
-   ;; Start a real project in an existing workspace. The same options are
-   ;; useful for deterministic framebuffer captures; no synthetic UI state.
-   def str view=common.env_lower("NY_DAW_VIEW")
-   ;; Use explicit IDs rather than relying on a dynamic list-to-int
-   ;; conversion (optimized native builds must preserve the workspace ID).
-   if view=="steps" { s["tab"]=0 }
-   elif view=="piano" || view=="notes" { s["tab"]=1 }
-   elif view=="tracker" { s["tab"]=2 }
-   elif view=="session" {
-      if session.enable_session(s) { s["tab"]=3 }
-   }
-   elif view=="arrange" || view=="arrangement" { s["tab"]=4 }
-   elif view=="generate" { s["tab"]=8 }
-   elif view=="mixer" { s["tab"]=5 }
-   elif view=="sound" || view=="panel" { s["tab"]=6 }
-   elif view=="synth" || view=="instrument" { s["tab"]=7 }
-   elif view=="fx" || view=="motion" || view=="envelope" {
-      s["tab"]=7 s["synth_front"]=true
-      s["synth_front_page"]=view=="fx" ? 3 : (view=="motion" ? 2 : 1)
-   }
-   if common.env_present("NY_DAW_TRACK") {
-      _=session.select_track(s,common.env_int_clamped("NY_DAW_TRACK",1,1,6)-1)
-   }
-   if int(s["tab"])<=2 { s["note_workspace"]=int(s["tab"]) }
-   def str panel=common.env_lower("NY_DAW_PANEL")
-   def list panels=["sound","rack","plugins","project"]
-   for i in range(panels.len) { if panel==panels[i] { s["inspector_page"]=i } }
-   def str graph=common.env_lower("NY_DAW_GRAPH")
-   def list graphs=["signal","modulation","routing","rack","grid"]
-   for i in range(graphs.len) { if graph==graphs[i] { s["synth_graph"]=i } }
-   def str node=common.env_trim("NY_DAW_NODE")
-   if node!="" { s["synth_node"]=node }
-   if common.env_toggle("NY_DAW_PRESETS",false) { s["tab"]=7 s["synth_presets"]=true }
-   if common.env_present("NY_DAW_STRIP") {
-      def int strip=common.env_int_clamped("NY_DAW_STRIP",0,0,6)
-      s["strip"]=strip s["synth_strip"]=strip
-   }
-}
-
 fn _configure_insert(dict state,list options,int first,int plugin_arg,str file,bool live_instrument) bool {
    def str plugin=to_str(options.get(plugin_arg,""))
    def str plugin_id=to_str(options.get(plugin_arg+1,""))
@@ -134,24 +95,6 @@ fn _options(list args) list {
    options
 }
 
-fn _workspace(dict state,str command) {
-   def rack=command=="--rack"
-   def instrument=command=="--instrument"
-   def insert=command=="--plugin" || instrument
-   state["studio"]=true
-   state["tab"]=(command=="--synth" || rack || insert) ? 7 : 4
-   if !state.get("loaded",false) && !rack && !insert {
-      state["message"]=command=="--demo" ? "Example project · Space to play, select a clip to edit." : "Select a clip to edit, or Generate to start a pattern."
-   }
-   state["note_workspace"]=1
-   state["last_workspace"]=4
-   _initial_workspace(state)
-   if int(state["tab"])!=6 && int(state["tab"])!=8 { state["last_workspace"]=int(state["tab"]) }
-   if instrument { _=session.select_track(state,int(state.get("insert_track",0))) }
-   state["inspector_open"]=int(state["tab"])==6 || rack || insert
-   if rack || insert { state["inspector_page"]=2 }
-}
-
 fn _project(list options) dict {
    def str command=to_str(options.get(1,""))
    def rack=command=="--rack"
@@ -182,7 +125,7 @@ fn _project(list options) dict {
       session.close(state)
       return {"status":2}
    }
-   if !export { _workspace(state,command) }
+   if !export { workspace.configure(state,command) }
    {"status":0,"state":state}
 }
 
@@ -240,7 +183,7 @@ fn run(list args) int {
       print("daw --no-startup-sound    Start silently (also NY_DAW_STARTUP_SOUND=0).")
       print("  --gl / --vk / --mock select the renderer; -v / -vv enable diagnostics.")
       print("  Ctrl +/- and Ctrl 0 change or reset the shared Studio UI zoom (NY_UI_SCALE).")
-      print("NY_DAW_VIEW=arrange|session|notes|steps|tracker|instrument|envelope|motion|fx|mixer|generate|panel; NY_DAW_TRACK=1..6")
+      print("NY_DAW_VIEW=guide|arrange|session|notes|steps|tracker|instrument|envelope|motion|fx|mixer|generate|panel; NY_DAW_TRACK=1..6")
       print("NY_DAW_PANEL=sound|rack|plugins|project; NY_DAW_GRAPH=signal|modulation|routing|rack|grid")
       print("NY_DAW_NODE and NY_DAW_STRIP select the initial graph node and insert strip.")
       print("daw --scan-plugins [--retry] [--metadata] [CLAP files, VST3 bundles or directories]")

@@ -2980,6 +2980,12 @@ static int repl_eval_snippet(const char *full_input, int is_stmt, char *an,
       repl_debug_stage("jit-apply-maps-pre");
       repl_apply_existing_jit_function_mappings(g_repl_ee, existing_maps,
                                                 existing_map_len);
+      /*
+       * Bind every resolvable declaration to its address before MCJIT owns
+       * the module: mappings added afterwards left `use core.math`'s
+       * initializer calling rt_tag through a null pointer.
+       */
+      ny_jit_register_module_symbols(eval_mod, &cg);
       repl_debug_stage("jit-add-module");
       LLVMAddModule(g_repl_ee, eval_mod);
       repl_debug_stage("jit-apply-maps");

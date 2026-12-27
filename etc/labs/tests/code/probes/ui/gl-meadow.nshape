@@ -1,0 +1,55 @@
+shape gl-meadow-source {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  expect compile_and_run
+  expect_message "GL-MEADOW-SOURCE-OK"
+  source ny <<'NY'
+;; The island shader rewritten for OpenGL (backend/gl/meadow.ny) keeps every
+;; pass group and leaves no Vulkan-only construct behind. CPU only.
+use core
+use core.str as text
+use core.os (file_read)
+use core.os.path as path
+use core.os.render.backend.gl.meadow as gm
+
+mut str source=""
+match file_read(path.resolve_repo_asset("etc/assets/shaders/meadow.glsl")) {
+   ok(s) -> { source=s }
+   err(code) -> { assert(false,"meadow.glsl readable") }
+}
+assert(source.len>10000,"meadow source")
+;; The kind is interpolated: truncated without a margin, 1. read as 0 and
+;; left black specks on the grass of both backends.
+assert(!text.str_contains(source,"int(vTint.w)"),"the fragment kind keeps a rounding margin")
+;; A probe column can be negative, where % is undefined in GLSL: a driver that
+;; takes it as unsigned stacked the columns around the origin on each other,
+;; and the ground near the player lost its probe light.
+assert(text.str_contains(source,"ivec2 giWrap(ivec2 c){ return c-ivec2(floor("),"probe columns wrap by floor")
+for bad in ["column.x%","o.x%GI_N","o.y%GI_N"] { assert(!text.str_contains(source,bad),"no % of a negative column: "+bad) }
+mut int stages=0
+for stage in [[false,[1,2,3,4,5,6,7,9,10]],[true,[1,2,3,4,5,6,8,9,10]]] {
+   for g in stage[1] {
+      def str gl=gm.gl_source(source,bool(stage[0]),int(g),int(g)==3)
+      assert(gl.len>source.len,"expanded includes "+to_str(g))
+      assert(text.startswith(gl,"#version 460 compatibility\n#define NY_GL 1"),"GL header")
+      assert(text.str_contains(gl,"#define NY_PASS "+to_str(g)+"\n"),"pass group define")
+      assert(text.str_contains(gl,"layout(std140, binding=0) uniform PC {"),"push constants as a std140 block")
+      for bad in ["layout(push_constant","layout(buffer_reference","texSamplers[","nonuniformEXT(","#extension","#include \"","set=0, binding","set=1, binding",
+            "ProbeGrid(","cullDraws()","BladeRecords(","treeDraws()","voxFarDraw()","voxMergedDraw()"] {
+         assert(!text.str_contains(gl,bad),"no Vulkan-only "+bad+" in group "+to_str(g))
+      }
+      if bool(stage[0]) { assert(text.str_contains(gl,"uniform sampler2D nySamplers[4];"),"four texture units") }
+      stages+=1
+   }
+}
+assert(stages==18,"all pass groups")
+;; Local handles in one function never leak into the next (most recent wins).
+def str probe="#version 450\nvoid a(){\n   TreeDraws D=voxFarDraw(); D.d[0]=1u;\n}\nvoid b(){\n   TreeDraws D=treeDraws();\n   D.d[1]=2u; G.v[0]=x;\n}\n"
+def str out=gm.gl_source(probe,false,4)
+assert(text.str_contains(out,"nyTreeDraws1.d[0]=1u;"),"first handle")
+assert(text.str_contains(out,"nyTreeDraws0.d[1]=2u;"),"second handle in its own function")
+assert(text.str_contains(out,"G.v[0]=x;"),"undeclared names untouched")
+print("GL-MEADOW-SOURCE-OK",stages)
+NY
+}

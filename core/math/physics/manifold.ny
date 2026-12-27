@@ -196,7 +196,11 @@ fn _polytope(ptr w,int j,int a,int b,ptr q) {
    ;; not at its own deepest point: a sunk, slightly tilted box crosses
    ;; that in a sliver, and the one-sided patch rocked it forever while
    ;; the push-out went into spin. Offsets run along -n, toward B.
-   def ca,cb=low(gap,-0.002),high(0.0,gap+0.002)
+   ;; Voxel SAT already identified the support feature. A deeper slice
+   ;; would widen a supporting edge into a rectangle with spurious torque.
+   def feature=int(read_f(w,j+12)) & 65535
+   def exact=feature>=100 && feature<106
+   def ca,cb=exact ? 0.0 : low(gap,-0.002),exact ? gap : high(0.0,gap+0.002)
    mut n=_clip_shape(w,a,q,4,ox-ca*x,oy-ca*y,oz-ca*z)
    n=_clip_shape(w,b,q,n,ox-cb*x,oy-cb*y,oz-cb*z)
    reduce_patch(w,j,q,n,ox,oy,oz)
@@ -223,11 +227,19 @@ fn mesh_samples(ptr w,int a,ptr tree,int face,f64 nx,f64 ny,f64 nz) int {
    n
 }
 
-fn _mesh_resultant(ptr w,int j,int owner,ptr q) {
+;; Centre of pressure of a patch carrying the load body: its centre
+;; projected onto the support, clamped into the clipped patch. Inside the
+;; patch the normal passes through the centre (no torque; the patch moment
+;; rows hold the face square); clamped to an edge it pivots the body over
+;; that edge.
+fn _pressure(ptr w,int j,int load,ptr q) {
+   _mesh_resultant(w,j,q,read_f(w,load),read_f(w,load+1),read_f(w,load+2))
+}
+
+fn _mesh_resultant(ptr w,int j,ptr q,f64 x,f64 y,f64 z) {
    ;; Distributed support may move under the load within the clipped patch.
    ;; A triangle seam must not turn a centred box into an off-centre load.
    def n=point_count(w,j)
-   def x=read_f(w,owner),y=read_f(w,owner+1),z=read_f(w,owner+2)
    mut px=contact_point(w,j,0,0),py=contact_point(w,j,0,1),pz=contact_point(w,j,0,2)
    if n==2 {
       def dx=contact_point(w,j,1,0)-px,dy=contact_point(w,j,1,1)-py,dz=contact_point(w,j,1,2)-pz
@@ -266,6 +278,90 @@ fn _lever(ptr w,int a,int j,int dst,f64 x,f64 y,f64 z) f64 {
    _dot_plane(w,dst+3,rx,ry,rz)
 }
 
+;; I^-1 (r x d) for an arbitrary direction d at the arm r = (u,v,t):
+;; writes r x d at dst and I^-1 (r x d) at dst+3, returns their dot.
+fn _arm(ptr w,int a,int dst,f64 u,f64 v,f64 t,f64 dx,f64 dy,f64 dz) f64 {
+   def rx,ry,rz=v*dz-t*dy,t*dx-u*dz,u*dy-v*dx
+   write_f(w,dst,rx) write_f(w,dst+1,ry) write_f(w,dst+2,rz)
+   def q=arena.scratch(w)
+   gjk.rotate(w,a,q,8,rx,ry,rz,true)
+   gjk.rotate(w,a,w,dst+3,read_f(q,8)*read_f(w,a+27),read_f(q,9)*read_f(w,a+28),read_f(q,10)*read_f(w,a+29))
+   _dot_plane(w,dst+3,rx,ry,rz)
+}
+
+;; I^-1 d in world space for a unit direction d, written at dst; returns d . I^-1 d.
+fn _inverse(ptr w,int a,int dst,f64 dx,f64 dy,f64 dz) f64 {
+   def q=arena.scratch(w)
+   gjk.rotate(w,a,q,8,dx,dy,dz,true)
+   gjk.rotate(w,a,w,dst,read_f(q,8)*read_f(w,a+27),read_f(q,9)*read_f(w,a+28),read_f(q,10)*read_f(w,a+29))
+   _dot_plane(w,dst,dx,dy,dz)
+}
+
+;; How far the patch reaches from the pressure point c along d, on its
+;; shorter side: the arm the support has to resist a moment about n x d.
+fn _reach(ptr w,int j,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz) f64 {
+   def n=point_count(w,j)
+   if n<2 { return 0.0 }
+   mut lo,hi=1e30,-1e30
+   mut i=0
+   while i<n {
+      def s=(contact_point(w,j,i,0)-x)*dx+(contact_point(w,j,i,1)-y)*dy+(contact_point(w,j,i,2)-z)*dz
+      lo=low(lo,s) hi=high(hi,s)
+      i+=1
+   }
+   high(0.0,low(hi,-lo))
+}
+
+;; Friction acts where the normal does. Slots 46..48 hold the first
+;; tangent t1 (t2 = n x t1); 49..72 the arm rows r x t and I^-1 (r x t)
+;; for (A,t1), (B,t1), (A,t2), (B,t2); 73 and 74 each tangent's full
+;; inverse effective mass. Slot 73 > 0 turns on friction torque.
+;;
+;; A patch also resists tilting, as a real face does through its spread
+;; load, up to N times its reach from the pressure point: slots 75..86 are
+;; I^-1 t1 and I^-1 t2 for A and B, 87/88 the inverse angular masses about
+;; t1/t2, 89/90 the reaches across those axes, 91..93 the stored moment;
+;; 94..102 the same for torsion about n (I^-1 n for A and B, inverse
+;; mass, arm, stored impulse).
+;; A box on an edge has no reach across the edge, so it tips freely; a
+;; resting face holds its box square without a torque from tiny drift.
+fn _tangent_rows(ptr w,int j,int a,int b,f64 x,f64 y,f64 z) {
+   def nx,ny,nz=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def q=arena.scratch(w)
+   contact_basis(q,nx,ny,nz)
+   def t1x,t1y,t1z=read_f(q,32),read_f(q,33),read_f(q,34)
+   def t2x,t2y,t2z=ny*t1z-nz*t1y,nz*t1x-nx*t1z,nx*t1y-ny*t1x
+   write_f(w,j+46,t1x) write_f(w,j+47,t1y) write_f(w,j+48,t1z)
+   mut k1,k2=read_f(w,a+6)+read_f(w,b+6),read_f(w,a+6)+read_f(w,b+6)
+   mut m1,m2=0.0,0.0
+   if read_f(w,a+6)==0.0 { memset(w+8*(j+49),0,48) memset(w+8*(j+61),0,48) memset(w+8*(j+75),0,24) memset(w+8*(j+81),0,24) } else {
+      def u,v,t=x-read_f(w,a),y-read_f(w,a+1),z-read_f(w,a+2)
+      k1+=_arm(w,a,j+49,u,v,t,t1x,t1y,t1z)
+      k2+=_arm(w,a,j+61,u,v,t,t2x,t2y,t2z)
+      m1+=_inverse(w,a,j+75,t1x,t1y,t1z)
+      m2+=_inverse(w,a,j+81,t2x,t2y,t2z)
+   }
+   if read_f(w,b+6)==0.0 { memset(w+8*(j+55),0,48) memset(w+8*(j+67),0,48) memset(w+8*(j+78),0,24) memset(w+8*(j+84),0,24) } else {
+      def u,v,t=x-read_f(w,b),y-read_f(w,b+1),z-read_f(w,b+2)
+      k1+=_arm(w,b,j+55,u,v,t,t1x,t1y,t1z)
+      k2+=_arm(w,b,j+67,u,v,t,t2x,t2y,t2z)
+      m1+=_inverse(w,b,j+78,t1x,t1y,t1z)
+      m2+=_inverse(w,b,j+84,t2x,t2y,t2z)
+   }
+   write_f(w,j+73,k1) write_f(w,j+74,k2)
+   ;; A moment about t1 tilts the patch along t2, so its arm is the reach along t2.
+   def r1,r2=_reach(w,j,x,y,z,t2x,t2y,t2z),_reach(w,j,x,y,z,t1x,t1y,t1z)
+   write_f(w,j+87,m1>1e-12 && r1>0.0 ? m1 : 0.0) write_f(w,j+88,m2>1e-12 && r2>0.0 ? m2 : 0.0)
+   write_f(w,j+89,r1) write_f(w,j+90,r2)
+   ;; Spin about n meets the patch's torsional friction: mu N times the
+   ;; mean lever of a spread load, about 0.38 of the two reaches summed.
+   mut m3=0.0
+   if read_f(w,a+6)==0.0 { memset(w+8*(j+94),0,24) } else { m3+=_inverse(w,a,j+94,nx,ny,nz) }
+   if read_f(w,b+6)==0.0 { memset(w+8*(j+97),0,24) } else { m3+=_inverse(w,b,j+97,nx,ny,nz) }
+   def arm=0.38*(r1+r2)
+   write_f(w,j+100,m3>1e-12 && arm>0.0 ? m3 : 0.0) write_f(w,j+101,arm)
+}
+
 fn _balanced(ptr w,int top,int j,f64 x,f64 z) bool {
    ;; Adjacent supports can carry a bridge even when neither patch alone
    ;; spans its centre. Intersect the segment between closest points with
@@ -281,7 +377,7 @@ fn _balanced(ptr w,int top,int j,f64 x,f64 z) bool {
          def b=low(contact_point(w,k,2,2),high(contact_point(w,k,0,2),z))-z
          def cross=u*b-v*a
          if u*a+v*b<=0.0 && cross*cross<1e-12 {
-            write_f(w,k+44,0.0)
+            write_f(w,k+44,0.0) write_f(w,k+73,0.0) write_f(w,k+87,0.0) write_f(w,k+88,0.0) write_f(w,k+100,0.0)
             return true
          }
       }
@@ -293,7 +389,8 @@ fn _balanced(ptr w,int top,int j,f64 x,f64 z) bool {
 fn prepare_patch(ptr w,int j,int ca,int cb) {
    ;; Slots 32..43 are r cross n and I^-1 (r cross n) for A and B.
    ;; Slot 44 is the angular contribution to the inverse effective mass.
-   write_f(w,j+44,0.0) write_f(w,j+45,0.0)
+   ;; Slots 46..93 carry the same arm for friction and the patch moment (_tangent_rows).
+   write_f(w,j+44,0.0) write_f(w,j+45,0.0) write_f(w,j+73,0.0) write_f(w,j+87,0.0) write_f(w,j+88,0.0) write_f(w,j+100,0.0)
    if cb==arena.body(0) && point_count(w,j)==0 { return }
    def ta,tb=int(read_f(w,ca+10)),int(read_f(w,cb+10))
    if (ta==arena.FIELD || tb==arena.FIELD) && point_count(w,j)==0 { return }
@@ -313,7 +410,7 @@ fn prepare_patch(ptr w,int j,int ca,int cb) {
    mut x,y,z=0.0,0.0,0.0
    if cb==arena.body(0) {
       def q=arena.scratch(w)
-      _mesh_resultant(w,j,a,q)
+      _pressure(w,j,a,q)
       x=read_f(q,0) y=read_f(q,1) z=read_f(q,2)
    } elif ta==arena.SPHERE || tb==arena.SPHERE {
       def c=ta==arena.SPHERE ? ca : cb
@@ -322,18 +419,20 @@ fn prepare_patch(ptr w,int j,int ca,int cb) {
       if point_count(w,j)==0 && ta!=arena.CAPSULE && tb!=arena.CAPSULE {
          _polytope(w,j,ca,cb,arena.scratch(w))
       }
-      def n=point_count(w,j)
-      if n==0 { return }
-      mut i=0
-      while i<n {
-         x+=contact_point(w,j,i,0) y+=contact_point(w,j,i,1) z+=contact_point(w,j,i,2)
-         i+=1
-      }
-      x/=float(n) y/=float(n) z/=float(n)
+      if point_count(w,j)==0 { return }
+      ;; The load is the body resting on the other: the one the normal
+      ;; points up toward, unless that one cannot move.
+      mut load=read_f(w,j+3)>=0.0 ? a : b
+      if read_f(w,load+6)==0.0 { load=load==a ? b : a }
+      def q=arena.scratch(w)
+      _pressure(w,j,load,q)
+      x=read_f(q,0) y=read_f(q,1) z=read_f(q,2)
    }
    def ka=_lever(w,a,j,j+32,x,y,z)
    def kb=_lever(w,b,j,j+38,x,y,z)
    if ka+kb>1e-10 || (read_f(w,a+11)==2.0 && read_f(w,a+47)>0.0) || (read_f(w,b+11)==2.0 && read_f(w,b+47)>0.0) {
       write_f(w,j+44,high(1e-15,ka+kb))
    }
+   ;; Spheres roll through their own radius arm in the solver.
+   if ta!=arena.SPHERE && tb!=arena.SPHERE && (read_f(w,a+6)>0.0 || read_f(w,b+6)>0.0) { _tangent_rows(w,j,a,b,x,y,z) }
 }

@@ -8,11 +8,14 @@ shape museum_controls {
   expect_message "GUIDE-OK"
   source ny <<'NY'
 use core
+use core.os.render as gfx
+use core.os.render.viewer.engine.ui.bindings as bindings
 use core.os.render.viewer.engine.ui.keyguide as guide
 use core.os.render.window.consts as key
 assert(!guide.is_open(),"starts closed")
 guide.toggle()
-assert(guide.is_open() && guide.count()==81,"catalog")
+def int total=guide.count()
+assert(guide.is_open() && total==guide.entries.len && total>0,"entire catalog")
 for k in [key.KEY_R,key.KEY_E,key.KEY_L,key.KEY_O,key.KEY_A,key.KEY_D] { guide.press(k) }
 assert(guide.count()==1,"reload filter")
 guide.press(key.KEY_Y)
@@ -20,15 +23,33 @@ assert(guide.count()==0,"empty")
 guide.press(key.KEY_BACKSPACE)
 assert(guide.count()==1,"erase")
 guide.press(key.KEY_DELETE)
-assert(guide.count()==81,"clear")
+assert(guide.count()==total,"clear")
+for k in [key.KEY_W,key.KEY_I,key.KEY_N,key.KEY_G,key.KEY_S] { guide.press(k) }
+assert(guide.count()>=2,"wings equip and fold appear in search")
+guide.press(key.KEY_DELETE)
 for k in [key.KEY_W,key.KEY_H,key.KEY_E,key.KEY_E,key.KEY_L] { guide.press(k) }
 assert(guide.count()==2,"wheel control is discoverable")
 guide.press(key.KEY_DELETE)
 guide.press(key.KEY_ESCAPE)
 assert(!guide.is_open(),"escape")
 guide.toggle()
-guide.press(key.KEY_F1)
-assert(!guide.is_open(),"F1 again")
+guide.press(key.KEY_ESCAPE)
+assert(!guide.is_open(),"Escape closes the guide")
+assert(bindings.assign(9,key.KEY_BACKSPACE),"change reload")
+guide.toggle()
+for k in [key.KEY_B,key.KEY_A,key.KEY_C,key.KEY_K,key.KEY_S,key.KEY_P,key.KEY_A,key.KEY_C,key.KEY_E,key.KEY_SPACE,key.KEY_R] { guide.press(k) }
+assert(guide.count()==1,"search uses the remapped reload key")
+guide.press(key.KEY_DELETE)
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(960,540,"Guide"),"mock")
+def font=gfx.font_load("etc/assets/fonts/jetbrains.ttf",16)
+for wh in [[320.0,200.0],[960.0,540.0],[1440.0,920.0]] {
+   assert(gfx.begin_frame_clear(0xff181818),"begin")
+   guide.draw(font,font,wh[0],wh[1])
+   guide.press(key.KEY_RIGHT)
+   guide.draw(font,font,wh[0],wh[1])
+   assert(gfx.end_frame(),"present")
+}
+gfx.shutdown()
 print("GUIDE-OK")
 NY
 }

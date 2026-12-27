@@ -64,7 +64,8 @@ static bool nyr_verify_each_pass = false;
 static bool nyr_rollback_on_verify_fail = false;
 static _Thread_local int nyr_pass_burst_count = 0;
 static _Thread_local const char *nyr_pass_prev = "";
-static _Thread_local const char *nyr_pass_prev2 = "";
+static _Thread_local bool (*nyr_pass_prev_fn)(nyr_func_t *) = NULL;
+static _Thread_local bool (*nyr_pass_prev2_fn)(nyr_func_t *) = NULL;
 static _Thread_local const char *nyr_pass_burst_first = NULL;
 
 static void nyr_pass_burst_flush(void) {
@@ -76,7 +77,8 @@ static void nyr_pass_burst_flush(void) {
   nyr_pass_burst_count = 0;
   nyr_pass_burst_first = NULL;
   nyr_pass_prev = "";
-  nyr_pass_prev2 = "";
+  nyr_pass_prev_fn = NULL;
+  nyr_pass_prev2_fn = NULL;
 }
 
 /*
@@ -459,8 +461,20 @@ bool nyr_gvn_pre(nyr_func_t *f);
 bool nyr_loop_vectorize(nyr_func_t *f);
 bool nyr_loop_vectorize_avx2(nyr_func_t *f);
 bool nyr_slp_vectorize(nyr_func_t *f);
+bool nyr_slp_vectorize_with_changes(nyr_func_t *f, bool *any_change);
 bool nyr_tbuf_inline(nyr_func_t *f);
 bool nyr_memcombine(nyr_func_t *f);
+bool nyr_memcombine_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_memcombine_last_ran_slp(void);
+bool nyr_devirtualize_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_irce_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_mem2reg_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_memory_ssa_forward_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_bounds_check_elim_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_block_layout_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_scev_lite_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_join_load_fold_with_changes(nyr_func_t *f, bool *any_change);
+bool nyr_loop_global_promote_with_changes(nyr_func_t *f, bool *any_change);
 bool nyr_alias_store_sink(nyr_func_t *f);
 bool nyr_narrow(nyr_func_t *f);
 bool nyr_phi_elim(nyr_func_t *f);
@@ -471,6 +485,7 @@ void nyr_set_pass_controls(const char *disable_pass, const char *stop_after) {
 }
 
 void nyr_set_verify_each_pass(bool enable) { nyr_verify_each_pass = enable; }
+bool nyr_get_verify_each_pass(void) { return nyr_verify_each_pass; }
 
 void nyr_set_rollback_on_verify_fail(bool enable) {
   nyr_rollback_on_verify_fail = enable;
@@ -662,6 +677,7 @@ static void nyr_debug_pattern_candidates(const nyr_func_t *f,
 typedef struct {
   nyr_func_t *owner;
   bool clean, enabled, validate;
+  uint64_t clean_pass_mask;
 } nyr_maintenance_scope_t;
 
 static _Thread_local nyr_maintenance_scope_t *nyr_maintenance_scope;
@@ -679,7 +695,95 @@ static nyr_change_pass_t nyr_change_pass(bool (*pass)(nyr_func_t *)) {
     return nyr_compact_with_changes;
   if (pass == nyr_copy_prop)
     return nyr_copy_prop_with_changes;
+  if (pass == nyr_const_fold)
+    return nyr_const_fold_with_changes;
+  if (pass == nyr_peephole)
+    return nyr_peephole_with_changes;
+  if (pass == nyr_sccp)
+    return nyr_sccp_with_changes;
+  if (pass == nyr_licm)
+    return nyr_licm_with_changes;
+  if (pass == nyr_cse)
+    return nyr_cse_with_changes;
+  if (pass == nyr_dead_store_elim)
+    return nyr_dead_store_elim_with_changes;
+  if (pass == nyr_static_array_fold)
+    return nyr_static_array_fold_with_changes;
+  if (pass == nyr_tbuf_promote_alloca)
+    return nyr_tbuf_promote_alloca_with_changes;
+  if (pass == nyr_tbuf_private_object)
+    return nyr_tbuf_private_object_with_changes;
+  if (pass == nyr_iv_elim)
+    return nyr_iv_elim_with_changes;
+  if (pass == nyr_compact_if_sparse)
+    return nyr_compact_if_sparse_with_changes;
+  if (pass == nyr_redundant_load_elim)
+    return nyr_redundant_load_elim_with_changes;
+  if (pass == nyr_devirtualize)
+    return nyr_devirtualize_with_changes;
+  if (pass == nyr_irce)
+    return nyr_irce_with_changes;
+  if (pass == nyr_memcombine)
+    return nyr_memcombine_with_changes;
+  if (pass == nyr_slp_vectorize)
+    return nyr_slp_vectorize_with_changes;
+  if (pass == nyr_mem2reg)
+    return nyr_mem2reg_with_changes;
+  if (pass == nyr_memory_ssa_forward)
+    return nyr_memory_ssa_forward_with_changes;
+  if (pass == nyr_bounds_check_elim)
+    return nyr_bounds_check_elim_with_changes;
+  if (pass == nyr_block_layout)
+    return nyr_block_layout_with_changes;
+  if (pass == nyr_scev_lite)
+    return nyr_scev_lite_with_changes;
+  if (pass == nyr_join_load_fold)
+    return nyr_join_load_fold_with_changes;
+  if (pass == nyr_loop_global_promote)
+    return nyr_loop_global_promote_with_changes;
   return NULL;
+}
+
+static uint64_t nyr_clean_pass_bit(bool (*pass)(nyr_func_t *)) {
+  if (pass == nyr_dce) return 1ULL << 0;
+  if (pass == nyr_cfg_simplify) return 1ULL << 1;
+  if (pass == nyr_if_convert) return 1ULL << 2;
+  if (pass == nyr_compact) return 1ULL << 3;
+  if (pass == nyr_copy_prop) return 1ULL << 4;
+  if (pass == nyr_const_fold) return 1ULL << 5;
+  if (pass == nyr_peephole) return 1ULL << 6;
+  if (pass == nyr_sccp) return 1ULL << 7;
+  if (pass == nyr_licm) return 1ULL << 8;
+  if (pass == nyr_cse) return 1ULL << 9;
+  if (pass == nyr_dead_store_elim) return 1ULL << 10;
+  if (pass == nyr_static_array_fold) return 1ULL << 11;
+  if (pass == nyr_tbuf_promote_alloca) return 1ULL << 12;
+  if (pass == nyr_tbuf_private_object) return 1ULL << 13;
+  if (pass == nyr_iv_elim) return 1ULL << 14;
+  if (pass == nyr_compact_if_sparse) return 1ULL << 15;
+  if (pass == nyr_redundant_load_elim) return 1ULL << 16;
+  if (pass == nyr_devirtualize) return 1ULL << 17;
+  if (pass == nyr_irce) return 1ULL << 18;
+  if (pass == nyr_memcombine) return 1ULL << 19;
+  if (pass == nyr_slp_vectorize) return 1ULL << 20;
+  if (pass == nyr_mem2reg) return 1ULL << 21;
+  if (pass == nyr_memory_ssa_forward) return 1ULL << 22;
+  if (pass == nyr_bounds_check_elim) return 1ULL << 23;
+  if (pass == nyr_block_layout) return 1ULL << 24;
+  if (pass == nyr_scev_lite) return 1ULL << 25;
+  if (pass == nyr_join_load_fold) return 1ULL << 26;
+  if (pass == nyr_loop_global_promote) return 1ULL << 27;
+  return 0ULL;
+}
+
+static bool nyr_clean_pass_skip_enabled(void) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    v = ny_env_enabled("NYTRIX_NO_CLEAN_PASS_SKIP") ? 0 : 1;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v != 0;
 }
 
 static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
@@ -695,43 +799,28 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   /*
    * Detect and suppress repetitive compact/phi_elim ping-pong pattern
    */
-  bool is_compact = (strcmp(name, "compact") == 0);
-  bool is_phi_elim = (strcmp(name, "phi_elim") == 0);
+  bool is_compact = (pass == nyr_compact);
+  bool is_phi_elim = (pass == nyr_phi_elim);
 
   /*
    * Detect compact <-> phi_elim ping-pong pattern
    */
   bool was_burst = nyr_pass_burst_count >= 3;
-  if (is_phi_elim && strcmp(nyr_pass_prev, "compact") == 0) {
-    /*
-     * phi_elim after compact - potential ping-pong
-     */
-    if (strcmp(nyr_pass_prev2, "phi_elim") == 0) {
-      /*
-       * Pattern: phi_elim -> compact -> phi_elim
-       */
+  if (is_phi_elim && nyr_pass_prev_fn == nyr_compact) {
+    if (nyr_pass_prev2_fn == nyr_phi_elim) {
       nyr_pass_burst_count++;
     } else {
       nyr_pass_burst_count = 1;
       nyr_pass_burst_first = name;
     }
-  } else if (is_compact && strcmp(nyr_pass_prev, "phi_elim") == 0) {
-    /*
-     * compact after phi_elim - potential ping-pong
-     */
-    if (strcmp(nyr_pass_prev2, "compact") == 0) {
-      /*
-       * Pattern: compact -> phi_elim -> compact
-       */
+  } else if (is_compact && nyr_pass_prev_fn == nyr_phi_elim) {
+    if (nyr_pass_prev2_fn == nyr_compact) {
       nyr_pass_burst_count++;
     } else {
       nyr_pass_burst_count = 1;
       nyr_pass_burst_first = name;
     }
   } else {
-    /*
-     * Other passes reset the counter
-     */
     if (was_burst)
       nyr_pass_burst_flush();
     else {
@@ -740,10 +829,8 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
     }
   }
 
-  /*
-   * Update history
-   */
-  nyr_pass_prev2 = nyr_pass_prev;
+  nyr_pass_prev2_fn = nyr_pass_prev_fn;
+  nyr_pass_prev_fn = pass;
   nyr_pass_prev = name;
 
   bool suppress_repeated_log = nyr_pass_burst_count >= 3;
@@ -2108,6 +2195,18 @@ static void nyr_compile_profile_record(bool (*pass)(nyr_func_t *), double ms,
 static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                          nyr_opt_stats_t *stats, FILE *dump, bool *ok) {
   bool skipped = nyr_pass_is_skipped(pass);
+  nyr_maintenance_scope_t *scope = nyr_maintenance_scope;
+  uint64_t clean_bit = (!skipped && !dump && !nyr_per_pass_oracle && scope &&
+                        scope->owner == f && scope->enabled &&
+                        !nyr_disabled_pass && !nyr_stop_after_pass &&
+                        nyr_clean_pass_skip_enabled())
+                           ? nyr_clean_pass_bit(pass)
+                           : 0ULL;
+  if (clean_bit && (scope->clean_pass_mask & clean_bit) != 0ULL) {
+    nyr_last_known_noop = true;
+    nyr_last_maintenance_reused = true;
+    return true;
+  }
   bool collect = stats && !skipped && stats->pass_count < NYIR_MAX_PASS_STATS;
   bool full = dump && getenv("NYTRIX_FULL_NYIR_DUMP");
   size_t before = f ? f->len : 0;
@@ -2115,12 +2214,28 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   size_t before_blocks = (collect || full) ? nyr_block_count(f) : 0;
   if (skipped && ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     ny_dbg_heuristic_event("NYIR_PASS", "%s: skip", nyr_debug_pass_name(pass));
+  bool check_fp = (!clean_bit && !skipped && !dump && !nyr_per_pass_oracle &&
+                   scope && scope->owner == f && scope->enabled &&
+                   scope->clean_pass_mask != 0ULL && !nyr_disabled_pass &&
+                   !nyr_stop_after_pass && nyr_clean_pass_skip_enabled() &&
+                   !nyr_change_pass(pass));
+  uint64_t pre_fp = check_fp ? nyr_debug_fingerprint(f) : 0;
   double ms = 0;
   nyr_last_known_noop = nyr_last_maintenance_reused = false;
   bool r = dump ? timed_pass_verified(f, pass, &ms, dump, ok)
                 : timed_pass(f, pass, &ms);
   if (!r)
     *ok = false;
+  if (scope && scope->owner == f && !skipped) {
+    if (nyr_last_known_noop) {
+      if (clean_bit)
+        scope->clean_pass_mask |= clean_bit;
+    } else if (check_fp && r && nyr_debug_fingerprint(f) == pre_fp) {
+      /* Preserve clean_pass_mask when a non-tracked pass left IR unchanged. */
+    } else {
+      scope->clean_pass_mask = 0ULL;
+    }
+  }
   if (nyr_compile_profile_active && !skipped)
     nyr_compile_profile_record(pass, ms, before);
   /*
@@ -2138,12 +2253,24 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   return r;
 }
 
-static bool nyr_run_seq(nyr_func_t *f, bool (*const *passes)(nyr_func_t *),
-                        int n, nyr_opt_stats_t *stats, FILE *dump, bool *ok) {
-  for (int i = 0; i < n && *ok; ++i)
+static bool nyr_run_seq_changed(nyr_func_t *f, bool (*const *passes)(nyr_func_t *),
+                                int n, nyr_opt_stats_t *stats, FILE *dump,
+                                bool *ok, bool *any_changed) {
+  bool changed = false;
+  for (int i = 0; i < n && *ok; ++i) {
     if (!nyr_run_pass(f, passes[i], stats, dump, ok))
       return false;
+    if (!nyr_last_known_noop)
+      changed = true;
+  }
+  if (any_changed)
+    *any_changed = changed;
   return *ok;
+}
+
+static bool nyr_run_seq(nyr_func_t *f, bool (*const *passes)(nyr_func_t *),
+                        int n, nyr_opt_stats_t *stats, FILE *dump, bool *ok) {
+  return nyr_run_seq_changed(f, passes, n, stats, dump, ok, NULL);
 }
 
 static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
@@ -2200,15 +2327,9 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                  nyr_redundant_load_elim,
                                                  nyr_bounds_check_elim,
                                                  nyr_cse,
-                                                 nyr_tbuf_scalar_len,
-                                                 nyr_tbuf_private_object,
-                                                 nyr_tbuf_promote_alloca};
-    nyr_run_seq(f, base, 13, stats, dump, ok);
+                                                 nyr_tbuf_scalar_len};
+    nyr_run_seq(f, base, 11, stats, dump, ok);
     if (*ok && !has_locals) {
-      /*
-       * Late unrolling can turn the last dynamic accesses of a stack
-       * object into fixed fields, after the source locals disappeared.
-       */
       bool stack_object = false;
       for (size_t i = 0; i < f->len; ++i)
         if (f->data[i].op == NYIR_ALLOCA && f->data[i].imm > 0 &&
@@ -2225,18 +2346,32 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_pass(f, nyr_sroa_scalar, stats, dump, ok);
     }
     if (*ok && has_locals) {
-      static bool (*const memory[])(nyr_func_t *) = {
-          nyr_memory_ssa_forward,  nyr_points_to_sroa,
-          nyr_store_sink,          nyr_aggregate_sroa,
-          nyr_escape_sroa,         nyr_tbuf_private_object,
-          nyr_tbuf_promote_alloca, nyr_sroa_scalar,
-          nyr_dead_store_elim,     nyr_dce};
-      nyr_run_seq(f, memory, 10, stats, dump, ok);
+      if (!dump && !nyr_disabled_pass && !nyr_stop_after_pass) {
+        /*
+         * points_to_sroa, store_sink, aggregate_sroa, escape_sroa, and
+         * sroa_scalar all delegate directly to nyr_sroa_unified(f).
+         */
+        static bool (*const memory_fast[])(nyr_func_t *) = {
+            nyr_memory_ssa_forward, nyr_sroa_scalar,
+            nyr_tbuf_private_object, nyr_tbuf_promote_alloca,
+            nyr_dead_store_elim,     nyr_dce};
+        nyr_run_seq(f, memory_fast, 6, stats, dump, ok);
+      } else {
+        static bool (*const memory[])(nyr_func_t *) = {
+            nyr_memory_ssa_forward,  nyr_points_to_sroa,
+            nyr_store_sink,          nyr_aggregate_sroa,
+            nyr_escape_sroa,         nyr_tbuf_private_object,
+            nyr_tbuf_promote_alloca, nyr_sroa_scalar,
+            nyr_dead_store_elim,     nyr_dce};
+        nyr_run_seq(f, memory, 10, stats, dump, ok);
+      }
     }
     if (*ok && has_cf) {
-      static bool (*const control[])(nyr_func_t *) = {nyr_polyhedral_nest,
-                                                      nyr_block_layout};
-      nyr_run_seq(f, control, 2, stats, dump, ok);
+      if (dump || nyr_disabled_pass || nyr_stop_after_pass || nyr_has_loop(f))
+        nyr_run_pass(f, nyr_polyhedral_nest, stats, dump, ok);
+      if (*ok && (dump || nyr_disabled_pass || nyr_stop_after_pass ||
+                  ny_native_profile_steps() != 0))
+        nyr_run_pass(f, nyr_block_layout, stats, dump, ok);
     }
     if (*ok) {
       static bool (*const tail[])(nyr_func_t *) = {
@@ -2274,6 +2409,33 @@ static size_t nyr_count_vec_ops(const nyr_func_t *f) {
 /*
  * Re-run global slot promotion after inlining exposes inner-loop globals.
  */
+static bool nyr_has_devirt_candidate(const nyr_func_t *f) {
+  if (!f)
+    return false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_CALL && !in->symbol &&
+        !(in->flags & NYIR_INST_F_INDIRECT))
+      return true;
+  }
+  return false;
+}
+
+static bool nyr_has_mem_ops(const nyr_func_t *f) {
+  if (!f)
+    return false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->effects & (NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                       NYIR_EFFECT_READ_LOCAL | NYIR_EFFECT_WRITE_LOCAL))
+      return true;
+    if (in->op == NYIR_ALLOCA || in->op == NYIR_CALL ||
+        in->op == NYIR_INLINE_ASM)
+      return true;
+  }
+  return false;
+}
+
 static void nyr_run_post_inline_global_promote(nyr_func_t *f,
                                                nyr_opt_stats_t *stats,
                                                FILE *dump, bool *ok) {
@@ -2300,7 +2462,13 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
    * Read fast-math mode from env config each pipeline invocation.
    */
   nyr_set_fast_math(ny_env_enabled("NYTRIX_FAST_MATH"));
-  nyr_compile_profile_active = ny_env_enabled("NYTRIX_PROFILE_COMPILER_PASSES");
+  static _Atomic int prof_active_cached = -1;
+  int prof_active = atomic_load_explicit(&prof_active_cached, memory_order_relaxed);
+  if (prof_active < 0) {
+    prof_active = ny_env_enabled("NYTRIX_PROFILE_COMPILER_PASSES") ? 1 : 0;
+    atomic_store_explicit(&prof_active_cached, prof_active, memory_order_relaxed);
+  }
+  nyr_compile_profile_active = prof_active != 0;
   if (nyr_compile_profile_active &&
       !atomic_flag_test_and_set_explicit(&nyr_compile_profile_registered,
                                           memory_order_relaxed))
@@ -2315,10 +2483,22 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
     fprintf(stderr, "native NYIR: unknown optimizer pass '%s'\n", bad);
     return false;
   }
+  static _Atomic int no_reuse_cached = -1;
+  int no_reuse = atomic_load_explicit(&no_reuse_cached, memory_order_relaxed);
+  if (no_reuse < 0) {
+    no_reuse = ny_env_enabled("NYTRIX_NO_PASS_NOOP_REUSE") ? 1 : 0;
+    atomic_store_explicit(&no_reuse_cached, no_reuse, memory_order_relaxed);
+  }
+  static _Atomic int validate_noop_cached = -1;
+  int validate_noop = atomic_load_explicit(&validate_noop_cached, memory_order_relaxed);
+  if (validate_noop < 0) {
+    validate_noop = ny_env_enabled("NYTRIX_VALIDATE_PASS_NOOP") ? 1 : 0;
+    atomic_store_explicit(&validate_noop_cached, validate_noop, memory_order_relaxed);
+  }
   nyr_maintenance_scope_t maintenance = {
       .owner = f,
-      .enabled = !ny_env_enabled("NYTRIX_NO_PASS_NOOP_REUSE"),
-      .validate = ny_env_enabled("NYTRIX_VALIDATE_PASS_NOOP"),
+      .enabled = no_reuse == 0,
+      .validate = validate_noop != 0,
   };
   nyr_maintenance_scope_t *outer_maintenance = nyr_maintenance_scope;
   nyr_maintenance_scope = &maintenance;
@@ -2388,8 +2568,36 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
     if (ok)
       nyr_run_finish_scalar(f, stats, dump, &ok);
   } else if (opt_level == 2) {
-    static bool (*const p2[])(nyr_func_t *) = {nyr_devirtualize,
-                                               nyr_const_fold,
+    bool fast_tier = !dump && !nyr_disabled_pass && !nyr_stop_after_pass &&
+                     f->len <= 48 && !nyr_has_loop(f);
+    if (fast_tier) {
+      if (nyr_has_devirt_candidate(f))
+        nyr_run_pass(f, nyr_devirtualize, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        static bool (*const small_head[])(nyr_func_t *) = {
+            nyr_const_fold, nyr_peephole,   nyr_copy_prop, nyr_cse,
+            nyr_cfg_simplify, nyr_if_convert, nyr_dce};
+        nyr_run_seq(f, small_head, 7, stats, dump, &ok);
+      }
+      if (ok && !nyr_pass_stopped && nyr_has_local_mem(f) &&
+          (!nyr_has_control_flow(f) || nyr_cf_mem2reg_enabled))
+        nyr_run_pass(f, nyr_mem2reg, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_inline_small, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        static bool (*const small_tail[])(nyr_func_t *) = {
+            nyr_const_fold, nyr_sccp,         nyr_copy_prop,
+            nyr_cfg_simplify, nyr_dce,        nyr_compact};
+        nyr_run_seq(f, small_tail, 6, stats, dump, &ok);
+      }
+      if (ok && !nyr_pass_stopped)
+        nyr_run_finish_scalar(f, stats, dump, &ok);
+      goto done_pipeline;
+    }
+    if (dump || nyr_disabled_pass || nyr_stop_after_pass ||
+        nyr_has_devirt_candidate(f))
+      nyr_run_pass(f, nyr_devirtualize, stats, dump, &ok);
+    static bool (*const p2[])(nyr_func_t *) = {nyr_const_fold,
                                                nyr_peephole,
                                                nyr_copy_prop,
                                                nyr_cse,
@@ -2399,7 +2607,8 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                nyr_dead_store_elim,
                                                nyr_cfg_simplify,
                                                nyr_compact_if_sparse};
-    nyr_run_seq(f, p2, 11, stats, dump, &ok);
+    if (ok && !nyr_pass_stopped)
+      nyr_run_seq(f, p2, 10, stats, dump, &ok);
     if (ok && !nyr_pass_stopped &&
         (dump || nyr_stop_after_pass || nyr_has_control_flow(f)))
       nyr_run_pass(f, nyr_loop_global_promote, stats, dump, &ok);
@@ -2446,9 +2655,10 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
       /*
        * Inlining exposes constants and dead branch structure recursively.
        */
-      uint64_t fp1 = nyr_debug_fingerprint(f);
-      nyr_run_seq(f, post_inline1, 4, stats, dump, &ok);
-      if (ok && nyr_debug_fingerprint(f) != fp1) {
+      bool post_inline1_changed = false;
+      nyr_run_seq_changed(f, post_inline1, 4, stats, dump, &ok,
+                          &post_inline1_changed);
+      if (ok && post_inline1_changed) {
         nyr_run_seq(f, post_inline1, 4, stats, dump, &ok);
       }
       if (ok)
@@ -2459,7 +2669,8 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
      * loops: skip the loop-only passes entirely. Each still pays O(n)
      * CFG/SCEV rebuilds and bails with no change.
      */
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+    bool has_loop = (ok && !nyr_pass_stopped) ? nyr_has_loop(f) : false;
+    if (ok && !nyr_pass_stopped && has_loop) {
       nyr_run_post_inline_global_promote(f, stats, dump, &ok);
       static bool (*const loop_opts[])(nyr_func_t *) = {nyr_loop_rotate,
                                                         nyr_scev_lite,
@@ -2484,8 +2695,10 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
        * newly exposed affine/bounds facts before vectorization.
        */
       nyr_run_seq(f, loop_opts, 16, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped)
+        has_loop = nyr_has_loop(f);
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+    if (ok && !nyr_pass_stopped && has_loop) {
       size_t pre_per_len = f->len;
       nyr_run_pass(f, nyr_loop_periodic_unroll, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && f->len != pre_per_len) {
@@ -2494,9 +2707,11 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
             nyr_copy_prop,         nyr_dce,        nyr_licm,
             nyr_ilp_reassociate,   nyr_licm,       nyr_cse};
         nyr_run_seq(f, post_per, 9, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped)
+          has_loop = nyr_has_loop(f);
       }
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+    if (ok && !nyr_pass_stopped && has_loop) {
       uint64_t pre_eq_fp = nyr_debug_fingerprint(f);
       nyr_run_pass(f, nyr_loop_exit_eq_prop, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_eq_fp) {
@@ -2505,13 +2720,16 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_seq(f, post_eq_o2, 3, stats, dump, &ok);
       }
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && has_loop) {
       nyr_run_pass(f, nyr_loop_unroll_ssa, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped)
+        has_loop = nyr_has_loop(f);
+    }
     /*
      * A dynamic counted loop cannot be fully unrolled, but one guarded copy
      * still removes every second induction update and loop branch.
      */
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && has_loop)
       nyr_run_pass(f, nyr_loop_unroll_partial, stats, dump, &ok);
     /*
      * O2 is the default benchmark tier, so it must not skip the existing
@@ -2519,7 +2737,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
      * through vectorization, then let IV elimination and SLP clean up the
      * remaining scalar regions/tails.
      */
-    if (ok && !nyr_pass_stopped && f->untagged_values && nyr_has_loop(f)) {
+    if (ok && !nyr_pass_stopped && f->untagged_values && has_loop) {
       /*
        * C counters are canonical only after redundant widening is removed.
        */
@@ -2527,7 +2745,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                       nyr_dce};
       nyr_run_seq(f, c_canon, 3, stats, dump, &ok);
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+    if (ok && !nyr_pass_stopped && has_loop) {
       uint64_t pre_abs_fp = nyr_debug_fingerprint(f);
       nyr_run_pass(f, nyr_abs_range_fold, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_abs_fp) {
@@ -2537,18 +2755,22 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
       }
     }
     if (ok && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
-        !nyr_pass_stopped && nyr_has_loop(f)) {
+        !nyr_pass_stopped && has_loop) {
       nyr_run_pass(f,
                    (options & NYR_IR_OPT_AVX2_VECTORIZE)
                        ? nyr_loop_vectorize_avx2
                        : nyr_loop_vectorize,
                    stats, dump, &ok);
-      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped &&
+          nyr_count_vec_ops(f) > 0)
         nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && has_loop) {
       nyr_run_pass(f, nyr_iv_elim, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      if (ok && !nyr_pass_stopped)
+        has_loop = nyr_has_loop(f);
+    }
+    if (ok && !nyr_pass_stopped && has_loop) {
       uint64_t pre_peel_fp = nyr_debug_fingerprint(f);
       nyr_run_pass(f, nyr_loop_peel, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_peel_fp) {
@@ -2558,15 +2780,21 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
             nyr_loop_unroll_tiny, nyr_const_fold, nyr_copy_prop,
             nyr_dce};
         nyr_run_seq(f, post_peel_o2, 9, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped)
+          has_loop = nyr_has_loop(f);
       }
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && has_loop)
       nyr_run_pass(f, nyr_unroll_jam, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && has_loop)
       nyr_run_pass(f, nyr_softpipe_rewrite, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && has_loop) {
       nyr_run_pass(f, nyr_loop_unroll, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped) {
+      if (ok && !nyr_pass_stopped)
+        has_loop = nyr_has_loop(f);
+    }
+    bool ran_slp_via_memcombine = false;
+    if (ok && !nyr_pass_stopped && nyr_has_mem_ops(f)) {
       static bool (*const pre_slp[])(nyr_func_t *) = {nyr_redundant_load_elim,
                                                       nyr_memory_ssa_forward,
                                                       nyr_tbuf_private_object,
@@ -2596,14 +2824,19 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
        * memcombine is the SLP vectorizer, so it honors the same switch.
        */
       if (ok && !nyr_pass_stopped &&
-          !(options & NYR_IR_OPT_DISABLE_VECTORIZATION))
+          !(options & NYR_IR_OPT_DISABLE_VECTORIZATION)) {
         nyr_run_pass(f, nyr_memcombine, stats, dump, &ok);
+        ran_slp_via_memcombine = nyr_memcombine_last_ran_slp();
+      }
     }
     if (ok && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
         !nyr_pass_stopped) {
       size_t pre_slp_vec = nyr_count_vec_ops(f);
-      nyr_run_pass(f, nyr_slp_vectorize, stats, dump, &ok);
-      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped)
+      if (!ran_slp_via_memcombine || dump || nyr_disabled_pass ||
+          nyr_stop_after_pass)
+        nyr_run_pass(f, nyr_slp_vectorize, stats, dump, &ok);
+      if (ok && (options & NYR_IR_OPT_FMA_FUSE) && !nyr_pass_stopped &&
+          nyr_count_vec_ops(f) > 0)
         nyr_run_pass(f, nyr_vec_fma_fuse, stats, dump, &ok);
       if (ok && !nyr_pass_stopped && nyr_count_vec_ops(f) > pre_slp_vec &&
           nyr_has_loop(f))
@@ -3015,7 +3248,8 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
      * may lengthen loop-carried chains; this restores latency-optimal
      * association once nothing else will refactor it.
      */
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+    bool late_has_loop = (ok && !nyr_pass_stopped) ? nyr_has_loop(f) : false;
+    if (ok && !nyr_pass_stopped && late_has_loop) {
       /*
        * If-conversion can expose the select after the early idiom pass.
        */
@@ -3041,7 +3275,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
       }
     }
     if (ok && !nyr_pass_stopped && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
-        nyr_has_loop(f)) {
+        late_has_loop) {
       nyr_run_pass(f, nyr_alias_analysis, stats, dump, &ok);
       size_t pre_vrt_len = f->len;
       nyr_run_pass(f, nyr_vec_reg_tile, stats, dump, &ok);
@@ -3051,12 +3285,12 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_seq(f, vrt_cleanup, 3, stats, dump, &ok);
       }
     }
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && late_has_loop)
       nyr_run_pass(f, nyr_ilp_reassociate, stats, dump, &ok);
     /*
      * Loop tests `c1 && c2` back to two branches, once nothing else moves.
      */
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && late_has_loop)
       nyr_run_pass(f, nyr_and_branch_split, stats, dump, &ok);
     /*
      * Diagnostic: NYTRIX_DUMP_FINAL_NYIR=1 prints each function as it
@@ -3064,7 +3298,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
      */
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_range_pair_fold, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+    if (ok && !nyr_pass_stopped && late_has_loop) {
       size_t before = f->len;
       nyr_run_pass(f, nyr_loop_forward_window, stats, dump, &ok);
       if (ok && f->len != before) {
@@ -3078,7 +3312,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
      * After every CSE: give each access of a shared `B + C` its own copy so
      * the encoder folds C into each one.
      */
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && late_has_loop)
       nyr_run_pass(f, nyr_addr_disp_split, stats, dump, &ok);
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_cmp_sink_to_select, stats, dump, &ok);
@@ -3087,7 +3321,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
      * ones containing uniform inner loops) to four AVX2 lanes. It runs
      * last so the body it clones is already fully simplified.
      */
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f) &&
+    if (ok && !nyr_pass_stopped && late_has_loop &&
         (options & NYR_IR_OPT_AVX2_VECTORIZE) &&
         !(options & NYR_IR_OPT_DISABLE_VECTORIZATION)) {
       size_t len_before = f->len;
@@ -3384,6 +3618,7 @@ static bool nyr_optimize_pipeline_impl(nyr_func_t *f, nyr_opt_stats_t *stats,
 #endif
   if (profile_this)
     nyr_ir_func_free(&profile_before);
+done_pipeline:
   nyr_heu_noop_flush();
   nyr_pass_burst_flush();
   nyr_maintenance_scope = outer_maintenance;

@@ -3545,6 +3545,7 @@ int cny_convert(const char *src, size_t n, cny_sb_t *out) {
   return p.errors == 0 ? 0 : 1;
 }
 
+#ifndef NY_FMT_SYNTAX_ONLY
 /*
  * One assembler directive per quoted NYR asm line; double-quote/backslash
  * escaping is deliberately centralized so data names never leak C syntax.
@@ -4575,6 +4576,8 @@ int cny_convert_nyc_ny(const char *src, size_t n,
   free(intermediate.data);
   return 0;
 }
+
+#endif
 
 /*
  * focused round-trip regression: catches literal leaks, brace doubling,

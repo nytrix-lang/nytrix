@@ -78,6 +78,9 @@ fn _load_logo() bool {
 }
 
 fn advance(f64 timeline,f64 elapsed_ms,bool destination_ready=true) f64 {
+   ;; Capture tours compare scenes: end the logo with the first real frame,
+   ;; however few frames a software renderer has drawn by then.
+   if destination_ready && common.env_trim("NY_TOUR").len>0 { return CYCLE }
    def f64 dt=math.min(MAX_FRAME_MS,math.max(0.0,elapsed_ms))
    ;; Bound both transitions. A cold draw cannot skip the readable hold
    ;; or jump straight from the ASCII phase into the editor.

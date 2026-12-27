@@ -144,6 +144,7 @@ fn mix(ptr acc,ptr src,int channels,int total,f64 cursor,int period,bool looping
 def int _rv_span=3392
 def int _ap_span=640
 def int _rv_tail=2628 ;; 24 gains + 16 states + 4*_ap_span allpass + 8 v + 6 memo + 2 pad + 12 cursors
+
 ;; Line lengths 0..7 (prime-ish, under _rv_span) then the four allpass
 ;; lengths, as raw ints. The mixer thread must not touch Ny lists: a list
 ;; literal read there is copied on every access, and the collector does
@@ -207,7 +208,7 @@ fn reverb_process(ptr acc,int period,int rate) {
    ;; 2 pad, 12 wrapping cursors (eliminates 12 hardware idivs per sample).
    def ptr st=ptr_add(_rv,(8*_rv_span+24)*8)
    def ptr ap=ptr_add(_rv,(8*_rv_span+40)*8)
-   def ptr v=ptr_add(_rv,(8*_rv_span+40+4*_ap_span)*8)          ;; 8 line values
+   def ptr v=ptr_add(_rv,(8*_rv_span+40+4*_ap_span)*8) ;; 8 line values
    def ptr cur=ptr_add(_rv,(8*_rv_span+2616)*8)
    def f64 out_gain=wet*0.5
    mut int pos=_rv_pos

@@ -1107,6 +1107,7 @@ fn process(ptr e,ptr out,int frames,bool loop=true,bool floating=false,ptr instr
             def abs_r=r<0.0 ? -r : r
             def f64 detector=abs_l>abs_r ? abs_l : abs_r
             put_f(e,86+t,detector)
+            put_f(e,rack.keys+t,0.5*(l+r))
          }
          def int bus=get_i(p,a+17)
          mut direct_l,direct_r=l,r
@@ -1187,7 +1188,10 @@ fn process(ptr e,ptr out,int frames,bool loop=true,bool floating=false,ptr instr
       } else { left+=get_f(e,96) right+=get_f(e,97) }
       cursor=(cursor+1)&127
       rack.run(e,p,9,left,right,float(rate),beat_frames,beat)
-      if keyed { memcpy(ptr_add(e,944),ptr_add(e,688),48) }
+      if keyed {
+         memcpy(ptr_add(e,944),ptr_add(e,688),48)
+         memcpy(ptr_add(e,8*(rack.keys+6)),ptr_add(e,8*rack.keys),48)
+      }
       left=get_f(e,96)*master right=get_f(e,97)*master
       if left>high { high=left } elif left< -high { high= -left }
       if right>high { high=right } elif right< -high { high= -right }

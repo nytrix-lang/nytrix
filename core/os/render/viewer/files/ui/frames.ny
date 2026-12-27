@@ -30,8 +30,10 @@ fn create() dict {
 fn poll(dict s, any win, bool active) {
    def now = ticks()
    ;; A hidden window still needs restoration when rendering is suspended.
-   for i in [6, 7] {
-      def name = desktop.FLAG_CELLS[i][1]
+   ;; Polled every frame: reading a module list builds it again, so the two
+   ;; timed cells (desktop.FLAG_CELLS 6 and 7) are named here.
+   for i in range(6, 8) {
+      def name = i == 6 ? "hidden" : "minimized"
       def deadline = int(s.get(name, 0))
       if deadline > 0 && now >= deadline {
          window.set_window_flag(win, controls[i][1], false)

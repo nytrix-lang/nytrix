@@ -12,6 +12,7 @@ def int SIZE=14800
 def int CELLS=6608
 mut ptr _ctx=0
 mut int _dispatches=0
+
 fn dispatches() int { _dispatches }
 
 fn _shader() str {

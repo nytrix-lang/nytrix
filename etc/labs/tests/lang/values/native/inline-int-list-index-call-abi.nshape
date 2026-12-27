@@ -1,0 +1,38 @@
+shape inline_int_list_index_preserves_scalar_call_abi {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native nyir list index literal call abi]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "INLINE-INDEX-ABI-OK"
+  source ny <<'NY'
+use core
+
+module scope_probe(dispatch) {
+   fn _device(dict state,dict payload,int lane,int strip,int at) int {
+      assert(strip==5, "indexed literal argument must be raw int 5")
+      strip
+   }
+   fn dispatch(dict state,int lane) int {
+      for i in range(3) {
+         ;; A dynamic receiver mimics the drop payload check: only the
+         ;; second scope forwards the temporary integer list's element.
+         def payload=i==1 ? {"lane":lane} : nil
+         if is_dict(payload) {
+            assert([0,5,6][i]==5, "inline literal equality in raw domain")
+            assert([0,5,6][i]!=2, "raw five never equals tagged two")
+            def int received=_device(state,payload,lane,[0,5,6][i],-1)
+            assert(received==5, "inline literal reaches typed formal")
+            return received
+         }
+      }
+      -1
+   }
+}
+
+assert(scope_probe.dispatch({},2)==5, "scope one maps to strip five")
+print("INLINE-INDEX-ABI-OK")
+NY
+}

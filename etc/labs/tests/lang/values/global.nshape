@@ -110,3 +110,56 @@ assert(calls[1](41) == 42, "function elements stay callable")
 print("shadow-ok")
 NY
 }
+
+shape global_reassign_keeps_float_cell {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "global", "f64", "f32", "abi"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native --run -O0; --native --run -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-only -O0; --native-only -O3"
+  timeout 25
+  source ny <<'NY'
+use core
+;; An integer assigned to a float global is converted to the cell's float
+;; type; storing its integer bits read back as 9.9e-324.
+mut float y = 1.0
+y = 2
+assert(y == 2.0, "typed float global takes an integer")
+mut z = 1.5
+z = 3
+assert(z + 0.5 == 3.5, "float-initialized global takes an integer")
+mut f32 w = 1.0f32
+w = 4
+assert(w == 4.0f32, "f32 global takes an integer")
+mut float q = 0.0
+fn set_q() { q = 7 }
+set_q()
+assert(q == 7.0, "a function store converts too")
+print("global_reassign_keeps_float_cell ok")
+NY
+}
+
+shape global_inline_raw_intrinsic_initializer {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "global", "abi", "time"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native --run -O0; --native --run -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-only -O0; --native-only -O3"
+  timeout 25
+  source ny <<'NY'
+use core
+use core.os.time (ticks)
+;; `ticks()` inlines to a raw intrinsic while the checker types the call
+;; dynamic. The global was stored raw and read tagged once a function also
+;; read it, so `start` printed as a pointer or half its value.
+mut start = ticks()
+fn read_start() int { start }
+assert(type(start) == "int", "the cell holds an integer")
+assert(read_start() == start, "function and top-level reads agree")
+assert(ticks() - start >= 0, "elapsed time is not negative")
+assert(ticks() - start < 60000000000, "elapsed time is plausible")
+print("global_inline_raw_intrinsic_initializer ok")
+NY
+}

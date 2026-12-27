@@ -166,7 +166,18 @@ while k + 1 < full.len {
    k += 1
 }
 assert(last_sos > 0, "found the last SOS")
-assert(!jpeg.decode(str_slice(full, 0, last_sos)), "missing scans are rejected")
+;; Copy the bytes: `str_slice` counts UTF-8 code points, and this binary
+;; prefix holds valid multi-byte sequences (1435 "chars" were 1472 bytes,
+;; so the cut kept the third scan).
+def cut_buf = malloc(last_sos + 1)
+mut cb = 0
+while cb < last_sos {
+   store8(cut_buf, load8(full, cb), cb)
+   cb += 1
+}
+def cut = init_str(cut_buf, last_sos)
+assert(cut.len == last_sos, "the cut keeps exactly the bytes before the last SOS")
+assert(!jpeg.decode(cut), "missing scans are rejected")
 
 ;; A nonzero coefficient whose run passes index 63 is malformed. Four
 ;; (run 15, size 1) symbols reach index 64; three plus EOB are valid.

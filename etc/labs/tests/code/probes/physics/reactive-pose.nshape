@@ -56,7 +56,7 @@ fn check(dict data) {
 }
 use core.os.render.viewer.engine.assets.museum as museum
 use core.os.render.viewer.museum.session as session
-def path = museum.chamber
+def path = museum.lab
 mut compact = session.load(path)
 compact["scene_index"] = museum.embedded_scene
 check(compact)

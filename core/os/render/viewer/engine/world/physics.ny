@@ -8,6 +8,9 @@ use core.os.render.viewer.player.rig.geometry as geo
 use core.os.render.viewer.geometry.vector as vec
 use core.os.render.viewer.geometry.quaternion (qmul,qrotate,qinverse,qbetween,qslerp,qnorm,qaxis)
 use core.math.physics.storage as st
+use core.os.render.viewer.engine.world.plan as plan
+use core.os.render.viewer.engine.world.suite as suite
+use core.os.render.viewer.engine.world.tour as tour
 use core.math.physics.trace as cast
 use core.math.physics.ragdoll as rag
 use core.os.render.viewer.engine.world.practice as tuning
@@ -50,7 +53,6 @@ fn _stats(dict state,int start) {
       a+=st.BODY
    }
    state["active"]=awake state["sleeping"]=asleep
-
    state["contacts"]=st.contact_count(w)
    if state.get("react",false) { state["brace"]=reaction.effort(w) }
    state["frame"]=int(read_f(w,3))
@@ -79,29 +81,25 @@ fn advance(dict scene,f64 dt) bool {
    if !state.contains("max_steps") { state["max_steps"]=float(cmn.env_int_clamped("NY_PHYS_MAX_STEPS",2,1,6)) }
    clock=low(clock,step*(float(state["max_steps"])+0.5))
    mut changed=false
-   ;; A body sleeps after 0.5 s of quiet, and every body starts with none,
-   ;; so on entry the whole buried museum ran awake for 30 ticks even where
-   ;; it already stood at rest (~20 frames at 33 ms). Bodies below ground
-   ;; (y < -3) start with the quiet time already served: those at rest
-   ;; sleep on the first tick, anything moving resets it and runs as before.
-   def ptr pw=state.get("world",0)
-   if pw && __ffi_untag_ptr(state.get("primed",0))!=__ffi_untag_ptr(pw) {
-      state["primed"]=pw
-      for i in range(st.body_count(pw)) {
-         def a=st.body(i+1)
-         if read_f(pw,a+6)>0.0 && read_f(pw,a+1)< -3.0 { write_f(pw,a+15,0.5) }
-      }
-   }
+   ;; The lab timeline can hold the world at a checkpoint (suite.scrub).
+   def bool lab_scene=state.get("lab_scene",false)
+   if suite.held(state) { clock=0.0 }
    while clock>=step {
       if !_tick(state) {
          state["playing"]=false state["recording"]=false state["error"]="Contact or tape capacity exceeded"
          break
       }
+      ;; Catch the boundary even when this display frame spans several ticks.
+      if lab_scene { suite.remember(state) }
       changed=true
       clock-=step
    }
    state["clock"]=clock
    if changed { _stats(state,start) }
+   if lab_scene {
+      def d=state.get("drill",{})
+      if is_dict(d) && d.contains("eye") && d.contains("forward") { state["probe"]=suite.probe(state,scene,d["eye"],d["forward"]) }
+   }
    if changed && state.get("museum_live",false) { _replay(state,dt) }
    changed
 }
@@ -136,12 +134,9 @@ fn _replay(dict state,f64 dt) {
       return
    }
    if int(state.get("active",0))>0 { checkpoint["still"]=0.0 return }
-   ;; The exhibits stand in the buried halls. From the surface none of them
-   ;; can be seen, and each replay woke every body at once: twenty frames
-   ;; of settling at 30+ ms. Hold it until the player is below ground
-   ;; (the meadow's own rule: under y -3), then wait the usual four seconds.
-   def pl=state.get("player",0)
-   if is_dict(pl) && pl.contains("y") && float(pl["y"])> -3.0 { checkpoint["still"]=0.0 return }
+   ;; Wait the usual four seconds of stillness.
+   ;; The timeline owns the world while it holds a checkpoint.
+   if suite.held(state) { checkpoint["still"]=0.0 return }
    def f64 still=float(checkpoint["still"])+low(0.1,high(0.0,dt))
    checkpoint["still"]=still
    if still<4.0 { return }
@@ -280,8 +275,11 @@ fn _recover(dict state,dict data,dict body) {
       rec["T"]=vec.vmad(from[1],vec.vsub(goal,from[1]),travel)
    }
    ;; Whatever is lowest carries the weight: chest and knees, then the shoes.
+   ;; The shoes stay out of the floor to the end: the eased stand bent a
+   ;; foot toe-down 5 cm into it after the cradle let go (pose matrix
+   ;; 20-getup SINK).
    def f64 weight=low(1.0,3.6*(0.92-t))*_glide(t*7.0)
-   limbs.cradle(binding,pose,nodes,body,high(0.0,weight))
+   limbs.cradle(binding,pose,nodes,body,high(0.0,weight),_glide(t*7.0))
 }
 
 fn _fall_copy(dict fall) dict {
@@ -752,6 +750,24 @@ fn drift(dict scene,list eye,f64 dt) bool {
 ;; The camera already follows the lower cap. Do not subtract the prone swim pose twice.
 fn eye_height(dict body) f64 { float(controller.head_eye(body)[1]) }
 
+fn _spawn_view(dict state,dict sim) {
+   ;; Hold the requested view during startup, but never undo an accepted
+   ;; mouse or stick movement, even on the first frame after a reload.
+   def hold=state["spawn_yaw"]
+   if int(hold[1])<=0 { return }
+   def f64 yaw=float(hold[0])
+   if sim.get("look_applied",false) {
+      state["spawn_yaw"]=[yaw,0]
+      return
+   }
+   sim["yaw"]=yaw sim["target_yaw"]=yaw
+   if state.contains("spawn_pitch") {
+      sim["pitch"]=float(state["spawn_pitch"])
+      sim["target_pitch"]=float(state["spawn_pitch"])
+   }
+   state["spawn_yaw"]=[yaw,int(hold[1])-1]
+}
+
 fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
    def state=scene.get("physics",0)
    if !is_dict(state) { return }
@@ -763,12 +779,31 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
    def q=st.scratch(state.get("world"))
    def s=high(1e-8,float(scene.get("fit_scale",1.0)))
    def x,y,z=float(scene.get("fit_tx",0.0)),float(scene.get("fit_ty",0.0)),float(scene.get("fit_tz",0.0))
+   ;; Bind the scene before station selection and the first water query.
+   ;; Scene generation runs on a worker and never changes active play.
+   def bool open_air=scene.get("practice",false)
+   def dict reach=open_air ? game.traversal(to_str(scene.get("procedural_spec",""))) : {}
    if !state.get("player",{}).contains("x") {
       state["player"]=controller.spawn((px-x)/s,(py-y)/s-1.42,(pz-z)/s,float(sim.get("yaw",0.0)))
       ;; Debug: NY_SPAWN="x,y,z[,yaw[,pitch]]" starts the player there (scene metres,
       ;; yaw in degrees, 90 faces +X), for filming moves at a chosen wall or
       ;; ledge. Default off.
-      def str at=cmn.env_trim("NY_SPAWN")
+      mut str at=cmn.env_trim("NY_SPAWN")
+      ;; A world gate's arrival ("x,y,z,yaw", runtime _poll_travel) wins.
+      if to_str(state.get("arrive","")).len>0 { at=to_str(state["arrive"]) state["arrive"]="" }
+      ;; NY_LAB_STATION=<name> starts at a lab station (plan.stations).
+      def str named=cmn.env_trim("NY_LAB_STATION")
+      if at.len==0 && named.len>0 && reach.get("lab",false) {
+         def list p=plan.station(named)
+         if p.len==5 {
+            at=to_str(p[0])+","+to_str(p[1])+","+to_str(p[2])+","+to_str(p[3])+","+to_str(p[4])
+            print("[station]",named,"at",at)
+         } else {
+            mut list known=[]
+            for e in plan.stations() { known=known.append(to_str(e[0])) }
+            print("[station] unknown",named,"· known:",known)
+         }
+      }
       if at.len>0 {
          def parts=at.split(",")
          if parts.len>=3 { state["player"]["x"]=to_str(parts[0]).atof() state["player"]["y"]=to_str(parts[1]).atof() state["player"]["z"]=to_str(parts[2]).atof() }
@@ -784,13 +819,8 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
          state["return_player"]={}
       }
    }
-   ;; The play camera starts after the spawn: hold the NY_SPAWN yaw a while.
-   if state.contains("spawn_yaw") && int(state["spawn_yaw"][1])>0 {
-      def f64 yaw=float(state["spawn_yaw"][0])
-      sim["yaw"]=yaw sim["target_yaw"]=yaw
-      if state.contains("spawn_pitch") { sim["pitch"]=float(state["spawn_pitch"]) sim["target_pitch"]=float(state["spawn_pitch"]) }
-      state["spawn_yaw"]=[yaw,int(state["spawn_yaw"][1])-1]
-   }
+   tour.step(state,sim)
+   if state.contains("spawn_yaw") { _spawn_view(state,sim) }
    if state.get("action","")=="fall" {
       state["action"]=""
       if state.get("fall",{}).get("arena",0) { if !vitals.of(state).get("out",false) { _stand(state,true) } }
@@ -825,7 +855,6 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
       _=game.recall(d,body,sim)
    }
    _wet_hands(state,body)
-   def bool open_air=scene.get("practice",false)
    if open_air {
       state["lab"]=true
       if state.contains("drill") && game.cross(state["drill"],body,sim,q,tree,dt) {
@@ -833,11 +862,12 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
       }
       game.platforms(state,body,scene["gltf_data"]["gltf"]["nodes"],q,dt)
       sim["water_level"]=game.water(float(body["x"]),float(body["y"]),float(body["z"]))
-      def dict reach=game.traversal()
       sim["ropes"]=reach.get("ropes",[])
       sim["ladders"]=reach.get("ladders",[])
       sim["zips"]=reach.get("zips",[])
       sim["poles"]=reach.get("poles",[])
+      ;; state["lab"] marks any play scene; this one only the debug lab.
+      state["lab_scene"]=reach.get("lab",false)
       sim["swim_speed"]=tuning.swim_speed
       sim["wall_limit"]=tuning.wall_time
       sim["hook_range"]=tuning.hook_range
@@ -867,7 +897,7 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
       ;; the collision grid, or squeezed through a seam while swimming) is
       ;; put back on top. The 0.6 m slack leaves normal contact to the mesh,
       ;; whose 2 m facets can sit a little off the smooth height.
-      if open_air && game.outside(float(body["x"]),float(body["z"]))>1.0 {
+      if open_air && !reach.get("lab",false) && game.outside(float(body["x"]),float(body["z"]))>1.0 {
          def f64 g=game.ground(float(body["x"]),float(body["z"]))
          if float(body["y"])<g-0.6 {
             body["y"]=g+0.18
@@ -949,13 +979,14 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
       state["defer_shot"]=false
       if state.contains("drill") {
          def push=game.punch(state["drill"],dt)
-         sim["pitch"]=low(88.0,float(sim.get("pitch",0.0))+float(push[0]))
-         sim["yaw"]=float(sim.get("yaw",0.0))+float(push[1])
+         ;; The menu's camera shake scales the kick (0 holds the view still).
+         sim["pitch"]=low(body.get("gliding",false) ? 270.0 : 88.0,float(sim.get("pitch",0.0))+float(push[0])*tuning.camera_shake)
+         sim["yaw"]=float(sim.get("yaw",0.0))+float(push[1])*tuning.camera_shake
       }
    }
    ;; The lens opens with speed, and closes again when aiming.
    def f64 run=sqrt(float(body["vx"])*float(body["vx"])+float(body["vz"])*float(body["vz"]))
-   def f64 wide=(high(0.0,low(1.0,(run-3.0)/4.4))*9.0+4.0*float(body.get("flow",0.0)))*(1.0-float(body["aim"]))
+   def f64 wide=(high(0.0,low(1.0,(run-3.0)/4.4))*9.0+4.0*float(body.get("flow",0.0)))*(1.0-float(body["aim"]))*tuning.speed_fov
    body["lens"]=float(body.get("lens",0.0))+(wide-float(body.get("lens",0.0)))*low(1.0,dt*5.0)
    sim["fov_add"]=body["lens"]
    def int slot=int(body.get("slot",body.get("tool",-1)))
@@ -978,11 +1009,10 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 frame_dt) {
    body["optic_slot"]=slot
    def f64 focus=requested+(previous-requested)*exp(-(requested<previous ? 34.0 : 20.0)*high(dt,0.0))
    body["optic"]=focus
-   ;; With the lens view the whole picture takes three quarters of the
-   ;; power (in log terms); rangeview magnifies the lens by the rest, a copy
-   ;; of the frame. At the square root the 5x lens stretched it 2.24 times
-   ;; and edges stepped; now 1.5 (2.8x: 1.29).
-   def f64 view_power=tuning.lens_view() ? pow(power,0.75) : power
+   ;; With the real scope (rangeview draws the world again through the
+   ;; ocular at the scope's power) the view itself keeps its field, as a
+   ;; picture in picture; NY_SCOPE_LENS=0 zooms the whole view instead.
+   def f64 view_power=tuning.lens_view() ? 1.0 : power
    body["zoom"]=1.0+(view_power-1.0)*focus
    ;; Aim sensitivity follows what the eye sees through the glass.
    body["aim_power"]=1.0+(power-1.0)*focus

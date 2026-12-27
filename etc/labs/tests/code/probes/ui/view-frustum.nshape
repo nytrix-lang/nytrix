@@ -1,0 +1,28 @@
+shape view_frustum_depth {
+  family "runtime-ui"
+  generator "regression"
+  features [render culling]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "FRUSTUM-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.geometry.clusters as bounds
+use core.os.render.viewer.geometry.matrix as mat
+def p=bounds.create(1)
+def m=mat.mat4_identity()
+assert(bounds.frustum(p,m))
+assert(bounds.intersects_extents(p,0.0,0.0,-0.5,0.2,0.2,0.1))
+assert(bounds.frustum_vk(p,m))
+assert(!bounds.intersects_extents(p,0.0,0.0,-0.5,0.2,0.2,0.1))
+assert(bounds.intersects_extents(p,0.0,0.0,-0.1,0.2,0.2,0.1))
+assert(!bounds.intersects_extents(p,0.0,0.0,1.2,0.2,0.2,0.1))
+assert(bounds.frustum_vk(p,mat.mat4_perspective(1.0,1.0,0.1,50.0)))
+assert(!bounds.intersects_extents(p,0.0,0.0,-0.08,0.01,0.01,0.01))
+assert(bounds.intersects_extents(p,0.0,0.0,-0.10,0.01,0.01,0.01))
+assert(!bounds.frustum_vk(p,[]))
+bounds.release(p)
+print("FRUSTUM-OK")
+NY
+}

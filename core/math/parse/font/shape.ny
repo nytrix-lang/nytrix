@@ -486,17 +486,20 @@ fn _script_tag(int cp) str {
 fn supports(str text) bool {
    "Returns false for scripts that need shaping/reordering features not implemented by the native engine."
    if text.len == 0 { return true }
+   ;; Runs for every label on every frame: plain ASCII needs no decoding.
+   mut int at = 0
+   while at < text.len && _u8(text, at) < 128 { at += 1 }
+   if at == text.len { return true }
    mut has_arabic = false
+   mut joined = false
    for item in _utf8_decode(text) {
       def cp = int(item.get(0))
       if _is_arabic_cp(cp) { has_arabic = true }
+      if cp == 0x200D { joined = true }
       if _unsupported_complex_cp(cp) || _script_tag(cp) == "unsupported" { return false }
    }
    ;; Emoji ZWJ ligatures are not covered by the Arabic joining implementation.
-   if !has_arabic {
-      for item in _utf8_decode(text) { if int(item.get(0)) == 0x200D { return false } }
-   }
-   true
+   has_arabic || !joined
 }
 
 ;; Arabic joining types: 0 none, 1 right (R), 2 dual (D), 3 join-causing (C),
@@ -818,10 +821,9 @@ mut _lig_counter = 0
 ;; element 0 of a failed result, so one shared record serves every failure
 ;; (it was a new three-element list per rule tried, most of the shaper's
 ;; garbage). Never mutate it.
-mut any _no_match_v = nil
+mut list _no_match_v = [false, 0, 0]
 
 fn _no_match() list {
-   if is_nil(_no_match_v) { _no_match_v = [false, 0, 0] }
    _no_match_v
 }
 

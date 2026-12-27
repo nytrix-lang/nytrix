@@ -1,16 +1,29 @@
 ;; Whole-body poses for moving where the clips never go: strokes in the water
 ;; and steps straight up a wall. Both place the hands and shoes in world space,
 ;; so they stay on the surface at any speed or frame rate.
-module core.os.render.viewer.player.traversal(swim,scramble,fly,grapple,ladder,zipline)
+module core.os.render.viewer.player.traversal(swim,scramble,fly,grapple,swing,ladder,zipline)
 use core
-use core.math (sin,cos,sqrt)
+use core.math (sin,cos,sqrt,abs)
 use core.common as cmn
 use core.math.physics.controller as controller
 use core.os.render.viewer.geometry.vector as geo
-use core.os.render.viewer.geometry.quaternion (qmul,qnorm,qslerp,qaxis,qrotate,qbetween,bound)
+use core.os.render.viewer.geometry.quaternion (qmul,qnorm,qslerp,qaxis,qrotate,qinverse,qbetween,bound)
 use core.os.render.viewer.player.locomotion as body
 
 fn _ease(f64 t) f64 { t*t*(3.0-2.0*t) }
+
+;; Hand-over weights between whole-body poses, per frame: a pose that takes
+;; or lets go of the limbs at once pops every bone it moves.
+def f64 FADE_IN=1.0/8.0
+def f64 FADE_OUT=1.0/12.0
+
+fn _fade(dict binding,str key,bool on,f64 rise,f64 fall) f64 {
+   "Step binding[key] toward 1 while `on`, toward 0 otherwise; returns it."
+   def f64 was=float(binding.get(key,0.0))
+   def f64 now=on ? low(1.0,was+rise) : high(0.0,was-fall)
+   binding[key]=now
+   now
+}
 
 fn _turns(f64 x) f64 { sin(6.28318530718*x) }
 
@@ -218,7 +231,9 @@ fn grapple(dict binding,dict pose,list nodes,dict b) {
             target=geo.vmad(start,geo.vsub(full,start),e)
             pole=[side*cos(a)*0.45,-1.0,side*sin(a)*0.45]
          }
-         _=body.bone_limb(pose,nodes,ids,chain,j,target,pole,e)
+                  ;; The striking arm leaves from the guard it already holds.
+         def f64 ready=0.85*_ease(guard)
+         _=body.bone_limb(pose,nodes,ids,chain,j,target,pole,e>ready ? e : ready)
       }
       ;; The other fist guards the chin.
       def int g=j==5 ? 9 : 5
@@ -242,8 +257,12 @@ fn grapple(dict binding,dict pose,list nodes,dict b) {
    ;; An equipped receiver already owns both hands. With hands free the
    ;; left wrist leads the line, easing out when the spring releases.
    def f64 weight=float(b.get("hook_weight",0.0))
+   ;; A rope also sets the hook; its weight still fading after the body
+   ;; lets go of the rope swung the left arm out at the rope top, across
+   ;; the chest (pose matrix 18-rope TORSO at the release).
+   if b.get("on_rope",false) { binding["line_rope"]=true } elif b.get("hook",false) { binding["line_rope"]=false }
    if weight<0.01 || b.get("armed",false) || !b.contains("anchor") || b.get("gliding",false) ||
-   float(b["mantle"])>0.0 || b.get("swimming",false) || b.get("on_rope",false) { return }
+   float(b["mantle"])>0.0 || b.get("swimming",false) || b.get("on_rope",false) || binding.get("line_rope",false) { return }
    def ids=binding["ids"]
    def chain=body.bone_chain(pose,nodes,ids,binding["arm"],[1,2,3,4,5,6,7])
    def shoulder=chain[0][4]
@@ -258,6 +277,41 @@ fn grapple(dict binding,dict pose,list nodes,dict b) {
    }
 }
 
+def f64 SWING_START=1.5
+def f64 SWING_FULL=5.0
+
+;; Hanging from the grapple line the legs hang down the line and stream
+;; behind the swing as it speeds up, knees nearly straight. The air pose
+;; drew the knees up for the whole swing (pose matrix 17-grapple).
+fn swing(dict binding,dict pose,list nodes,dict b) {
+   def bool hung=b.get("hook",false) && !b.get("on_rope",false) && !b["ground"] && b.contains("anchor") &&
+   !b.get("gliding",false) && !b.get("swimming",false) && float(b["mantle"])<=0.0
+   def f64 vx=float(b["vx"]),vy=float(b["vy"]),vz=float(b["vz"])
+   def f64 speed=sqrt(vx*vx+vy*vy+vz*vz)
+   def f64 fast=_ease(bound((speed-SWING_START)/(SWING_FULL-SWING_START),0.0,1.0))
+   def f64 fade=_fade(binding,"swing_fade",hung,FADE_IN,FADE_OUT)
+   def f64 w=fade*fast
+   if w<0.01 || !b.contains("anchor") { return }
+   def ids=binding["ids"],arm=binding["arm"]
+   def at=b["anchor"]
+   ;; Down the line: from the anchor through the hips.
+   def hips=body.bone_chain(pose,nodes,ids,arm,[1])[0][0]
+   def down=geo.vunit(geo.vsub(hips,at))
+   def trail=geo.vscale([vx,vy,vz],-1.0/bound(speed,0.001,1000.0))
+   def f64 a=float(b["feet"])*0.01745329252
+   def f64 fx=sin(a),fz= -cos(a),rx=cos(a),rz=sin(a)
+   def leg=geo.vunit(geo.vmad(down,trail,0.45*fast))
+   for k in [0,1] {
+      def f64 side=k==0 ? -1.0 : 1.0
+      def int j=k==0 ? 14 : 18
+      def chain=body.bone_chain(pose,nodes,ids,arm,[1,j,j+1,j+2])
+      def hip=chain[0][1]
+      ;; One leg a little more bent and behind, so they do not move as one.
+      def foot=geo.vmad(geo.vadd(hip,[rx*side*0.05,0.0,rz*side*0.05]),geo.vmad(leg,trail,k==0 ? 0.0 : 0.08),k==0 ? 0.80 : 0.74)
+      _=body.bone_limb(pose,nodes,ids,chain,j,foot,[fx,0.2,fz],w)
+   }
+}
+
 ;; Where a hanging rope meets height h: 0.2 m in front of the body (the
 ;; body hangs behind it), on the line from the top down past the hands.
 ;; ropes.draw uses the same point.
@@ -265,6 +319,11 @@ fn rope_point(dict b,f64 h) list {
    def f64 a=float(b["yaw"])*0.01745329252
    def at=b["anchor"]
    def f64 gx=float(b["x"])+0.2*sin(a),gz=float(b["z"])-0.2*cos(a),gy=float(b["y"])+1.95
+   ;; Below the hands the rope hangs with the body, straight under the
+   ;; grip. Extending the anchor-to-hands line put it far out to the side
+   ;; mid-swing (the body stays upright) and the legs stretched level to
+   ;; reach it, an L-sit on every swing (pose matrix 2026-12-25).
+   if h<=gy { return [gx,h,gz] }
    def f64 span=bound(float(at[1])-gy,0.05,1000.0)
    def f64 t=(float(at[1])-h)/span
    [float(at[0])+(gx-float(at[0]))*t,h,float(at[2])+(gz-float(at[2]))*t]
@@ -306,32 +365,87 @@ fn rope(dict binding,dict pose,list nodes,dict b) {
    }
 }
 
-;; On a zipline: both hands up on the handle under the cable, one ahead of
-;; the other along it, knees drawn up a little and together, toes forward.
+;; On a zipline: both hands on the trolley's bar (ropes.bar: 0.13 m under
+;; the cable, across it), the body hanging under them as a pendulum
+;; (controller `zip_swing`): the whole body tips with it in the shoulder
+;; view, and the legs swing with it, drawn up and forward as the ride speeds
+;; up, with a little flutter. The grab reaches the hands up over 0.12 s while
+;; the controller pulls the body in under the bar; letting go the hands come
+;; down over about 0.1 s from where they held, beside the body.
+def f64 ZIP_BAR=0.13
+def f64 ZIP_HALF=0.15
+
 fn zipline(dict binding,dict pose,list nodes,dict b) {
-   if !b.get("on_zip",false) || b.get("armed",false) { return }
+   def bool on=b.get("on_zip",false) && !b.get("armed",false)
    def list all=b.get("zip_list",[])
    def int i=int(b.get("zip_index",-1))
-   if i<0 || i>=all.len { return }
-   def c=all[i]
-   def along=geo.vunit([float(c[3])-float(c[0]),float(c[4])-float(c[1]),float(c[5])-float(c[2])])
    def ids=binding["ids"],arm=binding["arm"]
    def f64 a=float(b["feet"])*0.01745329252
    def f64 fx=sin(a),fz=-cos(a),rx=cos(a),rz=sin(a)
-   def grip=[float(b["x"]),float(b["y"])+1.85,float(b["z"])]
+   def f64 x=float(b["x"]),y=float(b["y"]),z=float(b["z"])
+   if !on || i<0 || i>=all.len {
+      ;; Let go: the hands come down from where they held, kept with the body.
+      def f64 w=_fade(binding,"zip_fade",false,FADE_IN,1.0/6.0)
+      def list held=binding.get("zip_hands",[])
+      if w<=0.0 || held.len!=2 || b.get("armed",false) { return }
+      for k in [0,1] {
+         def int j=k==0 ? 9 : 5
+         def f64 side=k==0 ? 1.0 : -1.0
+         def limb=body.bone_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
+         _=body.bone_limb(pose,nodes,ids,limb,j,geo.vadd([x,y,z],held[k]),[rx*side*0.9,-0.4,rz*side*0.9],_ease(w))
+      }
+      return
+   }
+   def c=all[i]
+   def f64 dx=float(c[3])-float(c[0]),dy=float(c[4])-float(c[1]),dz=float(c[5])-float(c[2])
+   def f64 h=bound(sqrt(dx*dx+dz*dz),0.0001,1000000.0)
+   def f64 t=float(b.get("zip_t",0.0))
+   ;; Across the cable, to the rider's right.
+   def f64 ax= -dz/h,az=dx/h
+   def bar=[float(c[0])+dx*t,float(c[1])+dy*t-ZIP_BAR,float(c[2])+dz*t]
+   def f64 ride=float(b.get("zip_time",1.0))
+   binding["zip_fade"]=1.0
+   def f64 reach=_ease(bound(ride/0.12,0.0,1.0))
+   def f64 hang=_ease(bound(ride/0.25,0.0,1.0))
+   def f64 v=float(b.get("zip_v",0.0))
+   def f64 fast=_ease(bound((v-2.0)/10.0,0.0,1.0))
+   def f64 swing=float(b.get("zip_swing",0.0))*hang
+   ;; Shoulder view: tip the whole body about the hands with the swing, a
+   ;; bit less than the legs. First person keeps the body upright under the
+   ;; lens (the eye does not swing).
+   if !b.get("first_person",false) && abs(swing)>0.001 {
+      def root=pose.get(arm)
+      def R=root["R"]
+      def turned=qnorm(qmul(R,qaxis(0,-0.6*swing*57.29577951)))
+      def rel=geo.vsub(root["T"],bar)
+      def local=qrotate(qinverse(R),rel)
+      root["T"]=geo.vadd(bar,qrotate(turned,local))
+      root["R"]=turned
+   }
+   mut list held=[]
    for k in [0,1] {
       def f64 side=k==0 ? 1.0 : -1.0
       def int j=k==0 ? 9 : 5
-      def hand=geo.vadd(geo.vmad(grip,along,0.06*side),[rx*side*0.03,0.0,rz*side*0.03])
+      ;; The wrist sits just under the bar, the fingers round it.
+      def hand=[float(bar[0])+ax*side*ZIP_HALF,float(bar[1])-0.045,float(bar[2])+az*side*ZIP_HALF]
+      held=held.append(geo.vsub(hand,[x,y,z]))
       def limb=body.bone_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
-      _=body.bone_limb(pose,nodes,ids,limb,j,hand,[rx*side*0.9,-0.4,rz*side*0.9],1.0)
+      _=body.bone_limb(pose,nodes,ids,limb,j,hand,[rx*side*0.9-fx*0.3,-0.4,rz*side*0.9-fz*0.3],reach)
    }
+   binding["zip_hands"]=held
+   ;; Legs: down the swing, drawn up and forward with speed, a slow flutter.
+   def f64 phase=float(b.get("clock",0.0))*(3.0+3.0*fast)
    for k in [0,1] {
       def f64 side=k==0 ? -1.0 : 1.0
       def int j=k==0 ? 14 : 18
-      def foot=[float(b["x"])+fx*0.28+rx*side*0.09,float(b["y"])+0.22,float(b["z"])+fz*0.28+rz*side*0.09]
       def chain=body.bone_chain(pose,nodes,ids,arm,[1,j,j+1,j+2])
-      _=body.bone_limb(pose,nodes,ids,chain,j,foot,[fx,0.2,fz],1.0)
+      def hip=chain[0][1]
+      def f64 kick=0.05*(0.3+fast)*sin(phase+3.14159265359*float(k))
+      def f64 lift=0.10+0.32*fast+kick
+      def f64 sw=swing+lift
+      def f64 reach_leg=0.80-0.16*fast
+      def foot=[float(hip[0])+fx*sin(sw)*reach_leg+rx*side*0.06,float(hip[1])-cos(sw)*reach_leg+0.04*fast,float(hip[2])+fz*sin(sw)*reach_leg+rz*side*0.06]
+      _=body.bone_limb(pose,nodes,ids,chain,j,foot,[fx,0.25,fz],hang)
    }
 }
 
@@ -339,8 +453,34 @@ fn zipline(dict binding,dict pose,list nodes,dict b) {
 ;; Like the rope, each hand grips while the body rises 0.3 m past it and
 ;; then reaches up again; the feet step from rung to rung half a cycle
 ;; behind the opposite hand. Ladder faces come from the controller's list.
+;; A grip starts at LADDER_REACH over the body and is let go 0.3 m lower.
+;; The shoulder sits about 1.24 m up, so the old 1.92 m start was past the
+;; arm's reach: the arm locked straight for most of the cycle.
+def f64 LADDER_REACH=1.68
+def f64 LADDER_SPAN=0.30
+
+;; The rails run on past the top rung (Lab / Ladder: 1.0 m over the deck);
+;; the hands take hold no higher than this, so they never grip the air
+;; over the rail ends on the last metre of the climb.
+def f64 LADDER_RAIL_ABOVE=0.92
+
 fn ladder(dict binding,dict pose,list nodes,dict b) {
-   if !b.get("on_ladder",false) || b.get("armed",false) { return }
+   ;; Leaving the ladder onto the floor the rung pose fades over about
+   ;; 0.2 s: dropped at once, the body stood plain for a frame (pose matrix
+   ;; 19-ladder: every bone POP).
+   def bool armed=b.get("armed",false)
+   def bool on=b.get("on_ladder",false) && !armed
+   ;; Stepping off the top the hands stay on the rail ends while the legs
+   ;; step onto the deck (locomotion `_climb_foot`), and let go once the
+   ;; body is over it.
+   def bool leaving=b.get("ladder_exit",false) && float(b["mantle"])>0.0 && !armed
+   ;; The grab blends in over about 0.13 s the same way (it popped too).
+   mut f64 fade=armed ? _fade(binding,"ladder_fade",false,1.0,1.0) : _fade(binding,"ladder_fade",on,FADE_IN,FADE_OUT)
+   if leaving {
+      fade=1.0-_ease(bound((float(b["mantle"])-0.30)/0.40,0.0,1.0))
+      binding["ladder_fade"]=fade
+   }
+   if fade<=0.0 { return }
    def list all=b.get("ladder_list",[])
    def int i=int(b.get("ladder_index",-1))
    if i<0 || i>=all.len { return }
@@ -359,16 +499,18 @@ fn ladder(dict binding,dict pose,list nodes,dict b) {
       def f64 v=phase+0.5*float(k)-float(int(phase+0.5*float(k)))
       def bool grip=v<0.5
       def f64 t=grip ? v/0.5 : (v-0.5)/0.5
-      def f64 h=grip ? 1.92-0.30*t : 1.62+0.30*_ease(t)
+      def f64 h=grip ? LADDER_REACH-LADDER_SPAN*t : LADDER_REACH-LADDER_SPAN+LADDER_SPAN*_ease(t)
       def f64 out=grip ? 0.0 : 0.08*sin(3.14159265359*t)
-      def hand=[cx+nx*(0.07+out)+rx*side*grip_w,y+h,cz+nz*(0.07+out)+rz*side*grip_w]
+      def f64 hy=pole ? y+h : low(y+h,float(l[3])+LADDER_RAIL_ABOVE)
+      def hand=[cx+nx*(0.07+out)+rx*side*grip_w,hy,cz+nz*(0.07+out)+rz*side*grip_w]
       ;; (rx,rz) is the climber's left (they face -n), as for the feet:
       ;; the left arm takes the +side rail. It used to be the right arm,
       ;; which crossed the hands over each other.
       def int j=k==0 ? 5 : 9
       def limb=body.bone_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
-      _=body.bone_limb(pose,nodes,ids,limb,j,hand,[rx*side*0.9,-0.6,rz*side*0.9],1.0)
+      _=body.bone_limb(pose,nodes,ids,limb,j,hand,[rx*side*0.9,-0.6,rz*side*0.9],fade)
    }
+   if leaving { return }
    for k in [0,1] {
       def f64 side=k==0 ? 1.0 : -1.0
       ;; Opposite hand and foot move together.
@@ -384,14 +526,22 @@ fn ladder(dict binding,dict pose,list nodes,dict b) {
       def int j=k==0 ? 14 : 18
       def foot=[cx+nx*(0.10+out)+rx*side*foot_w,y+h,cz+nz*(0.10+out)+rz*side*foot_w]
       def chain=body.bone_chain(pose,nodes,ids,arm,[1,j,j+1,j+2])
-      _=body.bone_limb(pose,nodes,ids,chain,j,foot,[-nx+rx*side*0.2,0.4,-nz+rz*side*0.2],1.0)
+      _=body.bone_limb(pose,nodes,ids,chain,j,foot,[-nx+rx*side*0.2,0.4,-nz+rz*side*0.2],fade)
    }
 }
 
 fn scramble(dict binding,dict pose,list nodes,dict b) {
    "Run up the wall ahead: shoes push in turn, hands climb over each other."
-   def f64 w=float(b.get("scramble",0.0))
-   if w<0.02 || float(b["mantle"])>0.0 || b["ground"] || !b.contains("wall_x") { return }
+   ;; Into a mantle the wall pose hands over to the ledge pose over a few
+   ;; frames: cut at once, the hands fell from over the head to the hips for
+   ;; a frame and rose again to the lip (pose matrix 16-climb: both
+   ;; forearms POP at the top of the climb).
+   def f64 live=float(b.get("scramble",0.0))
+   def bool on=live>=0.02 && float(b["mantle"])<=0.0
+   if b["ground"] || !b.contains("wall_x") { binding["scramble_fade"]=0.0 return }
+   if on { binding["scramble_fade"]=live }
+   def f64 w=on ? live : _fade(binding,"scramble_fade",false,FADE_IN,FADE_OUT)
+   if w<0.02 { return }
    def ids=binding["ids"],arm=binding["arm"]
    def f64 nx=float(b["wall_x"]),nz=float(b["wall_z"]),x=float(b["x"]),z=float(b["z"])
    def f64 beat=float(b.get("scramble_time",0.0))*2.7
@@ -412,7 +562,7 @@ fn scramble(dict binding,dict pose,list nodes,dict b) {
          _=body.bone_turn(pose,ids[j+2],qmul(pose.get(arm)["R"],qmul(qaxis(0,push ? -58.0+34.0*_ease(t) : -24.0-34.0*_ease(t)),binding["flat"][k])),r,w)
       }
       ;; The hand opposite the pushing shoe reaches.
-      if b.get("armed",false) { continue }
+      if b.get("armed",false) && float(b.get("sling",0.0))<=0.0 { continue }
       def int a=k==0 ? 9 : 5
       def f64 across=side
       def limb=body.bone_chain(pose,nodes,ids,arm,[1,2,3,a-1,a,a+1,a+2])

@@ -207,6 +207,60 @@ analyzers in the quality gate. This opt-in phase runs the three analyzers
 sequentially with one cppcheck worker, writes a separate report, and propagates
 any failure. Install clang-tidy, cppcheck, and GCC before enabling it.
 
+## Try the native Ny workers
+
+Native Unix builds with LLVM can run selected operations through the
+adjacent `ny-tool-read` executable. Set `NYTRIX_TOOL_ENGINE` to one tool name
+for a single invocation. Leave it unset to use C. The build compiles the
+worker once with `ny-full`. Commands can run with an empty `PATH`.
+
+```bash
+NYTRIX_TOOL_ENGINE=fmt ny fmt --check core/comp/tools
+NYTRIX_TOOL_ENGINE=fmt ny fmt --dupes --dupes-match all --json core/verify
+NYTRIX_TOOL_ENGINE=doc ny doc search --symbols --input core/verify.ny pick
+NYTRIX_TOOL_ENGINE=test ny test --list --pattern scene.test.ny etc/labs/tests/code/probes/ui
+NYTRIX_TOOL_ENGINE=perf ny perf bench-compare before.json after.json
+NYTRIX_TOOL_ENGINE=fuzz ny-fuzz gen --profile va --seed 3
+```
+
+| Selector | What runs in Ny |
+| --- | --- |
+| `fmt` | Line counts, Texinfo conversion, brace checks, basic source layout previews, constant analysis and JSON finding records |
+| `fmt` with `--dupes` | Candidate groups, token extension, bounded alignment, baseline counts and JSON occurrence records |
+| `doc` | Metadata, search and Markdown bodies for static pages |
+| `test` | Path matching, fixture routing, signature prefixes, timing order and profile JSON |
+| `test` or `perf` with `bench-compare` | Reading benchmark keys from saved JSON arrays, sorting, checking row status and rendering comparisons |
+| `fuzz` where `ny-fuzz` is built | Varargs fixture generation and campaign summaries |
+
+The formatter keeps diagnostics, C/H handling and source edits in C. For
+`--optimize --diff` it accepts only a byte-identical preview. Near and
+structural matches use at most eight worker alignments per scan, each with
+at most 262,144 cells. C handles larger alignments and remaining candidates.
+
+The host checks rendered Markdown, Texinfo and timing profiles against C
+before writing. It also checks fixture routes and signature prefixes.
+Both saved-report commands work without running benchmark targets. C
+validates report structure, checks sort order and decides regression gates.
+The Ny reader decodes escaped sorting fields with the same byte limits as
+the C reader. Both use the first duplicate field and map each four-digit
+Unicode escape to `?` for compatibility with saved comparisons. Profiling, child processes and file publication
+stay in C.
+
+The host clears the selector before starting children. Missing workers,
+requests over 16 MiB and worker timeouts after five seconds fall back to C.
+Use `-DNYTRIX_READ_WORKER=OFF` to omit the shared helper. Cross builds and
+builds without LLVM skip it automatically. The formatter's structure worker
+has its own `NYTRIX_FMT_NATIVE_WORKER` build option.
+
+Run the parity suite from the repository root with the build directory
+that contains the tools. Add `--site` to compare routes, file bytes and
+permissions in two fresh output trees. Add `--bench` to measure median and
+p95 time. Process startup can outweigh the work for small inputs.
+
+```bash
+python3 etc/labs/tests/code/probes/tools/worker_parity.py build/release --site --bench
+```
+
 ## Find API documentation
 
 Search before guessing a module or function name. `ny doc` indexes generated

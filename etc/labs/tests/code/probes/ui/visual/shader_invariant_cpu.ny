@@ -132,6 +132,9 @@ fn _source(str root, str filename, list flags, str shaders_dir) str {
    mut text = _read_text(file_path)
    if filename == "lit.frag.glsl" {
       text = str.str_replace(text, "#include \"display.glsl\"", _read_text(path.join(shaders_dir, "display.glsl")))
+      for name in ["sunfilter.glsl", "portal.glsl"] {
+         text = str.str_replace(text, "#include \"" + name + "\"", _read_text(path.join(shaders_dir, name)))
+      }
       if _has(flags, "NY_SMALL_RASTER_SHADE") {
          for name in ["rasterhead.glsl", "rastertail.glsl"] {
             text = str.str_replace(text, "#include \"" + name + "\"", _read_text(path.join(shaders_dir, name)))

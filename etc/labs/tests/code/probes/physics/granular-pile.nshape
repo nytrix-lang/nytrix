@@ -1,0 +1,35 @@
+shape granular_pile {
+  family "physics"
+  generator "regression"
+  features [physics granular]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "GRANULAR-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.granular as gr
+;; CPU reference of the lab's granular station (vk/compute/grains): a
+;; column of grains on the floor collapses into a resting heap.
+def int n=600
+def f64 r=0.015
+def f64 floor_y=0.1
+def ptr s=zalloc(n*gr.STATE_STRIDE)
+def ptr pr=zalloc(gr.PARAM_BYTES)
+;; Colliders parked well outside the tray.
+gr.params(pr,n,[-1.0,1.0,-1.0,1.0],[5.0,0.0,5.0,0.1],[5.0,0.0,5.0],[0.1,0.1,0.1],floor_y,r,1.0/360.0)
+def f64 rad=gr.seed_column(s,n,0.0,0.0,floor_y,r)
+def a=gr.stats(s,n,0.0,0.0)
+assert(int(a[0])==n,"every grain seeded")
+def f64 h0=float(a[3])-floor_y
+for f in range(200) { assert(gr.step_cpu(s,pr,f,6),"step") }
+def b=gr.stats(s,n,0.0,0.0)
+def f64 h1=float(b[3])-floor_y
+assert(float(b[1])<0.08,"heap at rest: max speed "+to_str(b[1]))
+assert(float(b[2])>=floor_y+r*0.98,"no grain below the floor: "+to_str(b[2]))
+assert(h1<0.6*h0,"heap lower than the column: "+to_str(h1)+" vs "+to_str(h0))
+assert(float(b[4])>1.6*rad,"heap wider than the column: "+to_str(b[4])+" vs "+to_str(rad))
+print("GRANULAR-OK")
+NY
+}

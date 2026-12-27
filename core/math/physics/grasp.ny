@@ -3,7 +3,7 @@
 ;; has finger chains; a tool is any collision tree. Fingers close until they
 ;; touch, so no pose has to be authored per tool. Tool space is metres with
 ;; x right, y up and the working end towards -z.
-module core.math.physics.grasp(hand,release,hold,keyed,trigger_hold,anchors,relaxed,matrices,turn,clips,JOINTS)
+module core.math.physics.grasp(hand,release,hold,keyed,spec_hold,silhouette_spec,anchors,relaxed,matrices,turn,clips,JOINTS)
 use core
 use core.math (sqrt,sin,cos,acos,abs)
 use core.tbuf (f64buf_new,f64buf_load,f64buf_store)
@@ -199,8 +199,9 @@ fn _hand_close(dict h,int i,list wrist,ptr tree,list others,f64 spread) list {
          }
       }
       if !open { return [start,mid,spread,-1.0] }
-      ;; Opened away from the surface: count it as a lighter contact.
-      if base<start { return [base,mid,spread,0.6] }
+      ;; Clearing a knuckle need not straighten the outer two joints.
+      ;; Keep that clearance while folding the pads back onto the rail.
+      if base<start && thumb { return [base,mid,spread,0.6] }
    }
    def f64 stop=thumb ? 48.0 : 88.0,curl=thumb ? 62.0 : 100.0,step=3.0
    while base+step<=stop {
@@ -312,6 +313,12 @@ fn _hand_reach(dict h,list wrist,list goal,ptr tree=0,list others=[]) list {
    best.append(1.0)
 }
 
+fn _index_joints(dict h,list bend) list {
+   def ptr rig=h["rig"]
+   return [_hand_joint(rig,48,float(bend[0]),float(bend[2])),
+      _hand_joint(rig,64,float(bend[1]),0.0),_hand_joint(rig,80,0.62*float(bend[1]),0.0)]
+}
+
 fn _hand_pack(dict h,list wrist,list bends,f64 score) dict {
    def ptr rig=h["rig"]
    mut list joints=[],spheres=[]
@@ -334,12 +341,16 @@ fn _hand_pack(dict h,list wrist,list bends,f64 score) dict {
    {"position":wrist[0],"rotation":wrist[1],"joints":joints,"spheres":spheres,"score":score,"bends":bends}
 }
 
-;; How many finger bones of a solved hand sit inside the tool.
-fn clips(dict h,ptr tree,dict grip) int {
+;; How many finger bones of a solved hand sit inside the tool. A bone is a
+;; round capsule a little fatter than the skin over it; `slack` (metres) is
+;; how far that capsule may sink in before it counts.
+fn clips(dict h,ptr tree,dict grip,f64 slack=0.0) int {
    def ptr q=h["query"]
    mut int n=0
    for i in range(int(h["digits"])) {
-      for bone in _hand_digit(h,i,[grip["position"],grip["rotation"]],grip["bends"][i]) { if _hand_bone_hits(q,tree,[],bone) { n+=1 } }
+      for bone in _hand_digit(h,i,[grip["position"],grip["rotation"]],grip["bends"][i]) {
+         if _hand_bone_hits(q,tree,[],[bone[0],bone[1],bone[2],high(0.001,float(bone[3])-slack)]) { n+=1 }
+      }
    }
    n
 }
@@ -348,83 +359,197 @@ fn clips(dict h,ptr tree,dict grip) int {
 ;; `fingers` along the open fingers. `goal` optionally places the index pad.
 mut bool _thumb_trace=false
 
+;; The muzzle direction while `spec_hold` solves a hand on a pistol-style
+;; grip, else empty.
+mut list _thumb_ahead=[]
+mut f64 _thumb_weight=1.6
+
 ;; `wrap` (+1 or -1) asks the thumb to cross to that side of the tool (x),
 ;; around the back of a handle, instead of lying open along it.
-fn hold(dict h,ptr tree,list at,list edge,list fingers,list others=[],list goal=[],f64 wrap=0.0) dict {
-   def list n=_hand_unit(_hand_cross(edge,fingers))
-   mut list best=[],bends=[]
-   mut f64 top= -1.0e9
+;; `aheads` slides the whole hand along its fingers (metres) to search
+;; where the knuckle line meets the handle's front edge; `wrap_gain` scores
+;; how far the gripping fingers (middle, ring, little, and the index when
+;; it has no trigger) curl round it, so a
+;; hand whose fingers merely touch the handle's side loses to one whose
+;; fingers close round its front.
+fn hold(dict h,ptr tree,list at,list edge,list fingers,list others=[],list goal=[],f64 wrap=0.0,list aheads=[],f64 wrap_gain=0.0,f64 side=0.0,dict fit={}) dict {
+   ;; Coarse to fine: turn the hand over twist, roll and swing at its
+   ;; keyed spot, then slide the best turn along the handle and the
+   ;; fingers. Searching every slide with every turn cost a game load
+   ;; minutes of grip solving.
    ;; A thumb asked across the handle needs the web of the hand on the back
    ;; strap: search a wider roll for it.
    ;; That is a turn about the knuckle line (the handle's own axis).
    mut list twists=[0.0]
    if wrap!=0.0 { twists=[0.0,-15.0,15.0,-30.0,30.0] }
-   for twist in twists { for roll in [0.0,-14.0,14.0] { for swing in [0.0,-14.0,14.0] { for shift in [0.0,-0.009,0.009,-0.018] {
-               def list tilt=_hand_mul(_hand_spin(_hand_unit(edge),twist),_hand_mul(_hand_spin(_hand_unit(fingers),roll),_hand_spin(n,swing)))
-               def list e=_hand_turn(tilt,edge),f=_hand_turn(tilt,fingers)
-               def wrist=_hand_frame(h,e,f,_hand_add(at,_hand_unit(e),shift),tree,others)
-               mut f64 score= -(abs(roll)+abs(swing)+abs(twist))*0.012-abs(shift)*20.0
-               mut list set=[]
-               mut bool clear=true
-               for i in range(int(h["digits"])) {
-                  mut list b=[]
-                  if i==0 {
-                     mut f64 rank= -1.0e9
-                     for spread in [0.0,-22.0,22.0,-40.0,40.0] {
-                        def c=_hand_close(h,0,wrist,tree,others,spread)
-                        mut f64 value=float(c[3])-abs(spread)*0.004
-                        if wrap!=0.0 && float(c[3])>=0.0 {
-                           def tip=_hand_digit(h,0,wrist,c)[2]
-                           def end=_hand_add(tip[0],tip[1],float(tip[2]))
-                           if float(end[0])*wrap>0.004 { value+=2.0 }
-                           ;; A thumb high on the grip, not run down its side.
-                           if float(end[1])> -0.006 { value+=1.5 }
-                        }
-                        if wrap!=0.0 && roll==0.0 && swing==0.0 && shift==0.0 && _thumb_trace {
-                           def tip=_hand_digit(h,0,wrist,c)[2]
-                           print("[thumb] spread",spread,"bend",c,"end",_hand_add(tip[0],tip[1],float(tip[2])))
-                        }
-                        if value>rank { rank=value b=c }
-                     }
-                     if wrap!=0.0 {
-                        ;; Across the handle: try the thumb flexed over its back
-                        ;; directly. The nearest clear angle from rest only ever
-                        ;; opens the thumb away along the near side.
-                        def ptr tq=h["query"]
-                        for fb in [48.0,36.0,24.0,12.0] { for fs in [-50.0,-30.0,-10.0,10.0,30.0] { for fm in [8.0,24.0,40.0] {
-                                 def bones=_hand_digit(h,0,wrist,[fb,fm,fs])
-                                 if _hand_bone_hits(tq,tree,others,bones[0]) || _hand_bone_hits(tq,tree,others,bones[1]) || _hand_bone_hits(tq,tree,others,bones[2]) { continue }
-                                 def tip=bones[2]
-                                 def end=_hand_add(tip[0],tip[1],float(tip[2]))
-                                 if float(end[0])*wrap<=0.004 { continue }
-                                 mut f64 value=1.0+2.0-abs(fs)*0.004
-                                 if float(end[1])> -0.006 { value+=1.5 }
-                                 if value>rank { rank=value b=[fb,fm,fs,1.0] }
-                              } } }
-                     }
-                  } elif i==1 && goal.len==3 { b=_hand_reach(h,wrist,goal,tree,others) }
-                  else {
-                     b=_hand_close(h,i,wrist,tree,others,0.0)
-                     if goal.len==3 {
-                        ;; Only the index finger belongs inside the guard.
-                        for bone in _hand_digit(h,i,wrist,b) { for t in [0.5,1.0] {
-                              def p=_hand_add(bone[0],bone[1],float(bone[2])*t)
-                              def f64 dy=float(p[1])-float(goal[1]),dz=float(p[2])-float(goal[2])
-                              if dy> -0.0235 && dy<0.03 && dz> -0.034 && dz<0.012 { b[3]=float(b[3])-1.6 }
-                           } }
-                     }
-                  }
-                  if float(b[3])<0.0 { clear=false score-=2.4 } else { score+=float(b[3]) }
-                  set=set.append(b)
-               }
-               if goal.len==3 {
-                  def tip=_hand_digit(h,1,wrist,set[1])[2]
-                  def d=_hand_add(_hand_add(_hand_add(tip[0],tip[1],float(tip[2])*0.62),tip[4],float(tip[3])*0.85),goal,-1.0)
-                  score-=sqrt(_hand_dot(d,d))*160.0
-               }
-               if score>top { top=score best=wrist bends=set }
+   mut list best=[],bends=[]
+   mut f64 top= -1.0e9
+   ;; The three best turns, as [score, twist, roll, swing], for the slide.
+   mut list lead=[]
+   def list shifts=aheads.len>0 ? [0.0] : [0.0,-0.009,0.009,-0.018]
+   for twist in twists { for roll in [0.0,-14.0,14.0] { for swing in [0.0,-14.0,14.0] { for shift in shifts {
+               def r=_hold_try(h,tree,at,edge,fingers,others,goal,wrap,wrap_gain,side,fit,float(twist),float(roll),float(swing),float(shift),0.0)
+               if float(r[0])>top { top=float(r[0]) best=r[1] bends=r[2] }
+               lead=_keep_best(lead,[float(r[0]),float(twist),float(roll),float(swing)],3)
             } } } }
+   if aheads.len>0 {
+      for t in lead { for shift in [0.0,0.012,0.024] { for ahead in aheads {
+               if float(shift)==0.0 && float(ahead)==0.0 { continue }
+               def r=_hold_try(h,tree,at,edge,fingers,others,goal,wrap,wrap_gain,side,fit,float(t[1]),float(t[2]),float(t[3]),float(shift),float(ahead))
+               if float(r[0])>top { top=float(r[0]) best=r[1] bends=r[2] }
+            } } }
+   }
+   ;; With the wrist fixed, settle the thumb pad against the surface.
+   ;; The coarse spread search alone can leave it jutting out sideways.
+   if wrap!=0.0 && _thumb_ahead.len==3 && bends.len>0 {
+      def ptr query=h["query"]
+      mut f64 rank= -1.0e9
+      for base in [-60.0,-48.0,-36.0,-24.0,-12.0,0.0,12.0,24.0,36.0,48.0] {
+         for spread in [-50.0,-40.0,-30.0,-20.0,-10.0,0.0,10.0,20.0,30.0,40.0] {
+            for flex in [0.0,10.0,20.0,30.0,40.0,50.0,60.0] {
+               def bend=[base,flex,spread,1.0]
+               def bones=_hand_digit(h,0,best,bend)
+               def tip=bones[2],pad=_hand_add(tip[0],tip[1],float(tip[2])*0.88)
+               if wrap*float(pad[0])<0.008 || wrap*float(tip[0][0])<0.008 { continue }
+               if fit.contains("guard") && float(pad[1])<float(fit["guard"][1]) { continue }
+               def f64 value=2.0*_hand_dot(tip[1],_thumb_ahead)-abs(spread)*0.004-abs(flex-20.0)*0.003
+               if value<=rank || !_hand_touch(query,tree,others,pad,float(tip[3])+0.003) { continue }
+               if _hand_bone_hits(query,tree,others,bones[0]) || _hand_bone_hits(query,tree,others,bones[1]) || _hand_bone_hits(query,tree,others,tip) { continue }
+               rank=value bends[0]=bend
+            }
+         }
+      }
+   }
    _hand_pack(h,best,bends,top)
+}
+
+;; `items` sorted by their first value, highest first, at most `count`.
+fn _keep_best(list items,list item,int count) list {
+   mut list out=[]
+   mut bool put=false
+   for it in items {
+      if !put && float(item[0])>float(it[0]) { out=out.append(item) put=true }
+      if out.len<count { out=out.append(it) }
+   }
+   if !put && out.len<count { out=out.append(item) }
+   out.len>count ? out[0:count] : out
+}
+
+;; One candidate hand pose for `hold`: [score, wrist, bends].
+fn _hold_try(dict h,ptr tree,list at,list edge,list fingers,list others,list goal,f64 wrap,f64 wrap_gain,f64 side,dict fit,f64 twist,f64 roll,f64 swing,f64 shift,f64 ahead) list {
+   def list n=_hand_unit(_hand_cross(edge,fingers))
+   def list tilt=_hand_mul(_hand_spin(_hand_unit(edge),twist),_hand_mul(_hand_spin(_hand_unit(fingers),roll),_hand_spin(n,swing)))
+   def list e=_hand_turn(tilt,edge),f=_hand_turn(tilt,fingers)
+   def wrist=_hand_frame(h,e,f,_hand_add(_hand_add(at,_hand_unit(e),shift),_hand_unit(f),float(ahead)),tree,others)
+   ;; A wrapped finger may cross the centreline. The wrist must still
+   ;; approach from its own side, even if a reversed hold closes more digits.
+   def f64 lateral=side*float(wrist[0][0])
+   def f64 margin=goal.len==3 ? 0.010 : 0.020
+   mut f64 score=side!=0.0 && lateral<margin ? (lateral-margin)*500.0 : 0.0
+   score-= (abs(roll)+abs(swing)+abs(twist))*0.012+abs(shift)*20.0+abs(float(ahead))*8.0
+   mut list set=[]
+   mut bool clear=true
+   for i in range(int(h["digits"])) {
+      mut list b=[]
+      if i==0 {
+         mut f64 rank= -1.0e9
+         for spread in [0.0,-22.0,22.0,-40.0,40.0] {
+            def c=_hand_close(h,0,wrist,tree,others,spread)
+            mut f64 value=float(c[3])-abs(spread)*0.004
+            if wrap!=0.0 && float(c[3])>=0.0 {
+               def tip=_hand_digit(h,0,wrist,c)[2]
+               def end=_hand_add(tip[0],tip[1],float(tip[2]))
+               if float(end[0])*wrap>0.004 { value+=2.0 }
+               ;; A thumb high on the grip, not run down its side.
+               if float(end[1])> -0.006 { value+=1.5 }
+            }
+            ;; Pistol thumbs point at the target along the frame: the best
+            ;; clear angle alone left the firing thumb sticking out sideways
+            ;; and the support thumb pointing back (hold sheet 2026-12-25).
+            if _thumb_ahead.len==3 && float(c[3])>=0.0 {
+               value+=_thumb_weight*_hand_dot(_hand_digit(h,0,wrist,c)[2][1],_thumb_ahead)
+            }
+            if wrap!=0.0 && roll==0.0 && swing==0.0 && shift==0.0 && _thumb_trace {
+               def tip=_hand_digit(h,0,wrist,c)[2]
+               print("[thumb] spread",spread,"bend",c,"end",_hand_add(tip[0],tip[1],float(tip[2])))
+            }
+            if value>rank { rank=value b=c }
+         }
+         if wrap!=0.0 {
+            ;; Across the handle: try the thumb flexed over its back
+            ;; directly. The nearest clear angle from rest only ever
+            ;; opens the thumb away along the near side.
+            def ptr tq=h["query"]
+            for fb in [48.0,36.0,24.0,12.0] { for fs in [-50.0,-30.0,-10.0,10.0,30.0] { for fm in [8.0,24.0,40.0] {
+                     def bones=_hand_digit(h,0,wrist,[fb,fm,fs])
+                     if _hand_bone_hits(tq,tree,others,bones[0]) || _hand_bone_hits(tq,tree,others,bones[1]) || _hand_bone_hits(tq,tree,others,bones[2]) { continue }
+                     def tip=bones[2]
+                     def end=_hand_add(tip[0],tip[1],float(tip[2]))
+                     if float(end[0])*wrap<=0.004 { continue }
+                     mut f64 value=1.0+2.0-abs(fs)*0.004
+                     if float(end[1])> -0.006 { value+=1.5 }
+                     if _thumb_ahead.len==3 { value+=_thumb_weight*_hand_dot(tip[1],_thumb_ahead) }
+                     if value>rank { rank=value b=[fb,fm,fs,1.0] }
+                  } } }
+         }
+         ;; A support thumb belongs on the wrist side of the guard.
+         ;; Rank the whole hold too: the best spread of a reversed palm
+         ;; can still leave every thumb joint across the barrel.
+         if side*wrap>0.0 {
+            def pad=_hand_digit(h,0,wrist,b)[2][0]
+            def f64 near=side*float(pad[0])
+            if near<0.008 { score-=(0.008-near)*300.0 }
+         }
+      } elif i==1 && goal.len==3 { b=_hand_reach(h,wrist,goal,tree,others) }
+      else {
+         b=_hand_close(h,i,wrist,tree,others,0.0)
+         if goal.len==3 {
+            ;; Only the index finger belongs inside the guard.
+            for bone in _hand_digit(h,i,wrist,b) { for t in [0.5,1.0] {
+                  def p=_hand_add(bone[0],bone[1],float(bone[2])*t)
+                  def f64 dy=float(p[1])-float(goal[1]),dz=float(p[2])-float(goal[2])
+                  if dy> -0.0235 && dy<0.03 && dz> -0.034 && dz<0.012 { b[3]=float(b[3])-1.6 }
+               } }
+         }
+      }
+      if float(b[3])<0.0 { clear=false score-=2.4 } else { score+=float(b[3]) }
+      if wrap_gain>0.0 && (i>=2 || (i==1 && goal.len!=3)) && float(b[3])>0.0 {
+         def f64 depth=float(b[0])+float(b[1])
+         score+=wrap_gain*(depth>150.0 ? 1.0 : depth/150.0)
+      }
+      set=set.append(b)
+   }
+   if goal.len==3 {
+      def tip=_hand_digit(h,1,wrist,set[1])[2]
+      def d=_hand_add(_hand_add(_hand_add(tip[0],tip[1],float(tip[2])*0.62),tip[4],float(tip[3])*0.85),goal,-1.0)
+      score-=sqrt(_hand_dot(d,d))*160.0
+   }
+   if fit.contains("forearm") {
+      ;; Bias the wrist toward the forearm of a shouldered weapon.
+      ;; A level hand with the knuckles pointing out can close on the
+      ;; grip, but forces the index away from the trigger during arm IK.
+      def axis=_hand_unit(_hand_turn(wrist[1],h["middle"]))
+      score-=24.0*(1.0-_hand_dot(axis,_hand_unit(fit["forearm"])))
+      if !clear { score-=12.0 }
+      def thumb=_hand_digit(h,0,wrist,set[0])[2]
+      score+=3.0*_hand_dot(thumb[1],_thumb_ahead)
+   }
+   if fit.contains("guard") {
+      ;; Keep the heel and knuckles below the thumb. Just checking the
+      ;; wrist permits a reversed scoop with fingers over the sight rail.
+      def centre=_hand_add(wrist[0],_hand_turn(wrist[1],h["centre"]))
+      def f64 y=float(fit["guard"][1])
+      def f64 dx=float(centre[0])+0.020,dy=float(centre[1])-y+0.010
+      score-=220.0*sqrt(dx*dx+dy*dy)
+      score-=70.0*abs(float(wrist[0][1])-y+0.010)
+      for i in range(1,int(h["digits"])) {
+         def tip=_hand_digit(h,i,wrist,set[i])[2]
+         def f64 high=float(tip[0][1])-y-0.010
+         if high>0.0 { score-=high*110.0 }
+      }
+      if !clear { score-=20.0 }
+   }
+   [score,wrist,set]
 }
 
 ;; A hold from animator keypoints: the wrist, the wrist-to-middle-knuckle
@@ -438,7 +563,7 @@ fn _hand_basis(list a,list b) list {
    [x,y,_hand_cross(x,y)]
 }
 
-fn keyed(dict h,ptr tree,list wrist,list knuckle,list edge,list others=[],list goal=[],f64 wrap=0.0) dict {
+fn keyed(dict h,ptr tree,list wrist,list knuckle,list edge,list others=[],list goal=[],f64 wrap=0.0,list aheads=[],f64 wrap_gain=0.0,f64 side=0.0,dict fit={}) dict {
    def list kn=h["knuckles"]
    def src=_hand_basis(h["middle"],_hand_add(kn[0],kn[1],-1.0))
    def dst=_hand_basis(knuckle,edge)
@@ -447,7 +572,7 @@ fn keyed(dict h,ptr tree,list wrist,list knuckle,list edge,list others=[],list g
    for r in range(3) { for k in range(3) { m=m.append(float(dst[0][r])*float(src[0][k])+float(dst[1][r])*float(src[1][k])+float(dst[2][r])*float(src[2][k])) } }
    def list q=_hand_quat(m)
    def list at=_hand_add(wrist,_hand_turn(q,h["centre"]))
-   hold(h,tree,at,_hand_turn(q,h["edge"]),_hand_turn(q,h["along"]),others,goal,wrap)
+   hold(h,tree,at,_hand_turn(q,h["edge"]),_hand_turn(q,h["along"]),others,goal,wrap,aheads,wrap_gain,side,fit)
 }
 
 ;; Open hand with an even, resting curl.
@@ -567,7 +692,6 @@ fn anchors(ptr tree,list box) dict {
    {"trigger":[0.0,float(trigger[0]),float(trigger[3])],"slant":slant,"support":support,"barrel":barrel}
 }
 
-;; Both hands on a tool. `right` and `left` come from `hand`.
 ;; Hand templates measured from hand-placed holds on three guns (a
 ;; compact pistol and two rifles), so any gun the silhouette reads gets
 ;; the same hold. Each is a wrist, a wrist-to-middle-knuckle vector and a
@@ -581,7 +705,14 @@ fn _trigger_key() list { [0.0098,0.0904,-0.0913,0.0234,-0.0520,0.0602,-0.0094,-0
 
 fn _guard_key() list { [-0.0540,-0.0093,0.0804,0.0178,-0.0044,-0.0850,-0.0235,0.0452,-0.0291] }
 
-fn _cup_key() list { [-0.0230,0.0067,0.0116,-0.0133,-0.0217,0.0833,-0.0303,-0.0506,0.0044] }
+;; The pistol support hand, thumbs forward: the palm upright against the
+;; grip's left side under the frame (not cupped beneath it, which the
+;; measured key gave: its edge ran up and left, so the palm faced down),
+;; little-to-index running up the grip, the fingers reaching forward to
+;; close over the firing fingers round the front strap. The hand comes in
+;; from its own shoulder, 32 degrees across the bore. Pointed straight ahead
+;; it pulled the left elbow over to the right of the body.
+fn _cup_key() list { [-0.0620,-0.0120,-0.0040,0.0450,-0.0100,0.0710,0.0,-0.0550,0.0080] }
 
 fn _grip_frame(f64 slant) list {
    def list down=_hand_unit([0.0,-1.0,-slant])
@@ -592,35 +723,110 @@ fn _in(list frame,list k,int at) list {
    _hand_add(_hand_add(_hand_add([0.0,0.0,0.0],frame[0],float(k[at])),frame[1],float(k[at+1])),frame[2],float(k[at+2]))
 }
 
-fn trigger_hold(dict right,dict left,ptr tree,list box,bool trace=false,list support=[],list support_key=[]) dict {
+;; Hold specs. Every tool is held from one spec format, the same for a
+;; pistol, a rifle or a sword:
+;;   {"grip": {"trigger": [x,y,z], "slant": dz/dy down the handle}  (guns)
+;;    "right": HAND, "left": HAND}
+;; with HAND = {"key": KIND, ...} and KIND one of
+;;   "trigger" the firing hand from the trigger template, index pad on the
+;;             trigger, thumb along the muzzle (needs "grip")
+;;   "cup"     the pistol support hand over the solved firing hand, thumb
+;;             along the muzzle (needs "grip")
+;;   "guard"   the support palm under a handguard at "at"
+;;   "palm"    an explicit hold: palm point "at", little-to-index "edge" and
+;;             open-finger direction "fingers"
+;; Each kind brings its search defaults (KIND_DEFAULTS below); a HAND may
+;; override "wrap" (thumb across the handle to that x side), "aheads"
+;; (slides along the fingers, metres) and "gain" (how much finger wrap
+;; counts). A trigger may specify the usual "forearm" direction in tool
+;; space for a shouldered hold. The right hand is solved first; the left avoids it.
+;; Tool space is metres, x right, y up, working end -Z.
+;; A HAND may instead carry a finished "pose": the wrist "at" and "turn" in
+;; tool space and one [base, middle, spread] bend in degrees per digit, thumb
+;; first. It is used as given. A two-hand pistol grip is one interlocked
+;; shape, and a search that seats one hand at a time does not find it.
+;; [wrap, aheads, gain] by kind. The firing hand searches 1.6 cm either
+;; way for the knuckles to meet the front strap and weighs its wrap most:
+;; the measured key alone left the fingers along the handle's side, curled
+;; 30 degrees (hold sheet, 2026-12-25). The handguard hand wraps the far
+;; side with its thumb on the near one.
+fn _kind_defaults(str kind) list {
+   if kind=="trigger" { return [-1.0,[-0.016,0.0,0.016],1.6] }
+   if kind=="guard" { return [-1.0,[-0.020,0.0,0.020],1.2] }
+   if kind=="cup" { return [-1.0,[-0.016,0.0,0.016],1.2] }
+   [0.0,[-0.012,0.0,0.012],1.2]
+}
+
+fn spec_hold(dict right,dict left,ptr tree,dict spec,bool trace=false) dict {
    _thumb_trace=trace
+   def one=_spec_hand(right,tree,spec,spec["right"],[],{})
+   def two=_spec_hand(left,tree,spec,spec["left"],one["spheres"],one)
+   ;; Solve once in the same wrist frame as the normal trigger contact.
+   ;; The index rests outside the guard, then pulls 5 mm towards the grip.
+   if spec["right"].get("key","")=="trigger" && spec.contains("grip") {
+      def t=spec["grip"]["trigger"]
+      def wrist=[one["position"],one["rotation"]]
+      def safe=_hand_reach(right,wrist,[0.024,float(t[1])+0.014,float(t[2])-0.042],tree,two["spheres"])
+      def pull=_hand_reach(right,wrist,[-0.004,float(t[1]),float(t[2])-0.017],tree,two["spheres"])
+      one["trigger"]=[_index_joints(right,safe),_index_joints(right,pull)]
+   }
+   _thumb_ahead=[]
+   {"right":one,"left":two}
+}
+
+fn _spec_hand(dict h,ptr tree,dict spec,dict s,list others,dict first) dict {
+   if s.contains("pose") {
+      def set=s["pose"]
+      if set["bends"].len==int(h["digits"]) { return _hand_pack(h,[set["at"],set["turn"]],set["bends"],0.0) }
+   }
+   def f64 side=first.len==0 ? 1.0 : -1.0
+   def str kind=to_str(s.get("key","palm"))
+   def base=_kind_defaults(kind)
+   def f64 wrap=float(s.get("wrap",base[0])),gain=float(s.get("gain",base[2]))
+   def list aheads=s.get("aheads",base[1])
+   def grip=spec.get("grip",{})
+   def list g=grip.len>0 ? _grip_frame(float(grip["slant"])) : []
+   ;; Hands on a pistol-style grip point their thumbs along the muzzle.
+   _thumb_ahead=kind=="guard" ? [0.0,0.0,-1.0] : ((kind=="trigger" || kind=="cup") && g.len==3 ? g[2] : [])
+   ;; A spec may aim the thumb itself ("thumb", tool space), e.g. in
+   ;; against the near side of a handguard instead of out along it.
+   _thumb_weight=1.6
+   if s.contains("thumb") { _thumb_ahead=_hand_unit(s["thumb"]) _thumb_weight=4.0 }
+   if kind=="trigger" && g.len==3 {
+      def list t=grip["trigger"]
+      def tk=_trigger_key()
+      def list goal=[-0.004,float(t[1]),float(t[2])-0.022]
+      ;; Preserve the best reachable trigger pose if it is already on
+      ;; the correct side. Penalising preliminary poses can prune the
+      ;; winning slide before the index has reached the trigger.
+      def start=_hand_add(t,_in(g,tk,0)),axis=_in(g,tk,3),edge=_in(g,tk,6)
+      def free_hold=keyed(h,tree,start,axis,edge,others,goal,wrap,aheads,gain,0.0,s)
+      if side*float(free_hold["position"][0])>=0.010 { return free_hold }
+      return keyed(h,tree,start,axis,edge,others,goal,wrap,aheads,gain,side,s)
+   }
+   if kind=="cup" && g.len==3 && first.contains("position") {
+      ;; From the solved firing wrist, so the two hands stay one grip
+      ;; wherever the search seated the first.
+      def ck=_cup_key()
+      return keyed(h,tree,_hand_add(first["position"],_in(g,s.get("offset",ck),0)),_in(g,ck,3),_in(g,ck,6),others,[],wrap,aheads,gain,side,s)
+   }
+   if kind=="guard" {
+      def axes=[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]
+      ;; A spec may carry its own "frame" (wrist, knuckle and edge, the
+      ;; layout of the keys above) for a handguard the default does not fit.
+      def list gk=s.get("frame",_guard_key())
+      return keyed(h,tree,_hand_add(s["at"],_in(axes,gk,0)),_in(axes,gk,3),_in(axes,gk,6),others,[],wrap,aheads,gain,side,{"guard":s["at"]})
+   }
+   hold(h,tree,s["at"],s["edge"],s["fingers"],others,[],wrap,aheads,gain,side)
+}
+
+;; The spec of a gun read from its side silhouette (`anchors`), for a model
+;; no one has written a spec for. Empty when no trigger guard is found.
+fn silhouette_spec(ptr tree,list box) dict {
    def a=anchors(tree,box)
    if a.len==0 { return {} }
-   ;; A tube launcher reads as a pistol (little barrel ahead of the guard):
-   ;; the caller names where the support hand goes.
-   if support.len==3 { a["support"]=support }
-   def list t=a["trigger"]
-   def f64 slant=float(a["slant"])
-   def list goal=[-0.004,float(t[1]),float(t[2])-0.022]
-   def g=_grip_frame(slant)
-   def tk=_trigger_key()
-   def list wrist=_hand_add(t,_in(g,tk,0))
-   def one=keyed(right,tree,wrist,_in(g,tk,3),_in(g,tk,6),[],goal,-1.0)
-   if trace { print("[grip] trigger",t,"slant",slant,"support",a["support"],"barrel",a["barrel"]) }
-   mut dict two={}
-   if a["support"].len==3 {
-      ;; Rifle: palm under the handguard, fingers over its far side.
-      def axes=[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]
-      def gk=support_key.len==9 ? support_key : _guard_key()
-      ;; The thumb lies along the near (left) side, the fingers wrap the far one.
-      two=keyed(left,tree,_hand_add(a["support"],_in(axes,gk,0)),_in(axes,gk,3),_in(axes,gk,6),one["spheres"],[],-1.0)
-   } else {
-      ;; Pistol: the support hand cups the firing hand, its fingers over
-      ;; the firing fingers so the two close into one grip.
-      def ck=_cup_key()
-      two=keyed(left,tree,_hand_add(wrist,_in(g,ck,0)),_in(g,ck,3),_in(g,ck,6),one["spheres"])
-   }
-   {"anchors":a,"right":one,"left":two}
+   def left=a["support"].len==3 ? {"key":"guard","at":a["support"]} : {"key":"cup"}
+   {"grip":{"trigger":a["trigger"],"slant":a["slant"]},"right":{"key":"trigger"},"left":left}
 }
 
 ;; Column-major node matrices of a solved hand, for skinning a preview.

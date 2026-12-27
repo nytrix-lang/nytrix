@@ -1,0 +1,36 @@
+shape platform_dynamic_globals_provider {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+;; `any` module variables that change type at run time.
+module platform.dynamic (check)
+use core
+
+mut any count = 5
+mut any items = 0
+mut any table = 0
+mut any scale = 1.5
+mut loose = 0
+
+fn check() {
+   assert(count+1==6 && count*2==10 && count>4,"an any integer is decoded once")
+   count=count+1
+   assert(count==6,"stored back")
+   count="text"
+   assert(count=="text","becomes a string")
+   items=[1,2,3] items[1]=9 items[2]="x"
+   assert(items[1]+1==10 && items[2]=="x" && items.len==3,"list stores")
+   table=dict(8)
+   table["a"]=1 table["b"]=true
+   for i in range(4) { table[i]=i*i }
+   assert(table["a"]==1 && table["b"]==true && table.len==6 && table.get(3,0)==9,"dict stores are kept")
+   scale=scale+1.0
+   assert(scale==2.5,"float")
+   loose={"k":1} loose["z"]=4
+   assert(loose.len==2 && loose["z"]==4,"an untyped variable too")
+}
+NY
+}

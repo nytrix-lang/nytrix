@@ -9,7 +9,6 @@ use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.sdf as sdf
 use core.math.physics.collider as collider
 use core.math.physics.ragdoll as rig
-use core.math.physics.contacts as contacts
 use core.math.physics.replay as tape
 
 fn own(dict state,str key,any resource,any copy,any drop,any activate=0) bool {
@@ -135,7 +134,10 @@ fn attach(dict state,list parts,int idx,int mode,dict settings) int {
 fn build(dict data,list parts,bool ragdoll,dict edits) dict {
    "Partition once, using optional node motion metadata. Static meshes remain exact."
    def nodes=data.get("gltf",{}).get("nodes",[])
-   mut fixed=[]
+   ;; Most primitives are static. Avoid allocating default dictionaries and
+   ;; mode records for each primitive on every resident-world rebuild.
+   def empty={}
+   mut fixed=list(parts.len)
    mut active_skin=rig.preferred_skin(data)
    mut groups=dict(64)
    mut order=[]
@@ -143,27 +145,31 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
    for part in parts {
       def idx=int(part.get("node_idx",-1))
       ;; Spawned copies have synthetic IDs past the source node table.
-      def node=idx>=0 && idx<nodes.len ? nodes[idx] : dict(0)
+      def node=idx>=0 && idx<nodes.len ? nodes[idx] : empty
       def bool skinned=is_dict(node) && node.contains("skin")
       if ragdoll && skinned {
          ;; A multi-scene GLB can have a different rig in each scene.
          if active_skin<0 { active_skin=int(node.get("skin")) }
          if active_skin==int(node.get("skin")) { continue }
       }
-      def extras=node.get("extras",{})
-      def meta=is_dict(extras) ? extras : {}
+      def extras=node.get("extras",empty)
+      def meta=is_dict(extras) ? extras : empty
       ;; The controlled skin follows a swept capsule or the ragdoll.
       ;; Baking its T-pose here leaves an invisible obstacle at the origin.
       if skinned && meta.get("playerSkin",false) && !edits.contains(idx) { continue }
       ;; Decoration that the body passes through (sign lettering).
       if meta.get("collide",true)==false && !edits.contains(idx) { continue }
-      def mode=instances.base_mode(node)
-      def config=edits.get(idx,meta.get("physics",{"mode":mode}))
+      mut config=edits.get(idx,meta.get("physics",0))
+      if !config && !edits.contains(idx) && !meta.contains("physics") && meta.contains("test") {
+         def mode=instances.base_mode(node)
+         if mode!=arena.STATIC { config={"mode":mode} }
+      }
       if !is_dict(config) || int(config.get("mode",0))==arena.STATIC {
          fixed=fixed.append(part)
       } else {
-         if !is_list(groups.get(idx,0)) { order=order.append(idx) settings[idx]=config }
-         groups[idx]=groups.get(idx,[]).append(part)
+         if !is_list(groups.get(idx,0)) {
+            order=order.append(idx) settings[idx]=config groups[idx]=[part]
+         } else { groups[idx]=groups[idx].append(part) }
       }
    }
    def ptr tree=collider.from_parts(fixed,64,false)
@@ -178,7 +184,6 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
       ids[idx]=id
    }
    if ragdoll && (active_skin<0 || rig.bind(w,data,active_skin)==0) { release(state) return {"error":"Missing skin"} }
-   contacts.warm()
    state
 }
 

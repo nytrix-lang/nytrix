@@ -20,6 +20,10 @@
 #include <unistd.h>
 
 extern char **environ;
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+int ny_use_read_worker;
+#endif
 
 /*
  * Small utilities
@@ -1233,15 +1237,32 @@ static int command_run(config_t *cfg) {
   for (int i = 0; i < jobs; ++i)
     pthread_join(threads[i], NULL);
   free(threads);
-  printf("%ld cases: %ld ok, %ld invalid, %ld unsupported by NYC, %ld "
-         "oracle disputes, %ld miscompiled, %ld link failures\n",
-         pool.total, pool.counts[ST_OK], pool.counts[ST_INVALID],
-         pool.counts[ST_UNSUPPORTED], pool.counts[ST_DISPUTE],
-         pool.counts[ST_MISCOMPILE], pool.counts[ST_LINKFAIL]);
   long compiles = g_nyc_compiles ? g_nyc_compiles : 1;
   long per_compile_ms = g_nyc_cpu_ms / compiles;
-  printf("nyc compile cost: %ld compiles, %ld ms CPU each, peak RSS %ld MB\n",
-         g_nyc_compiles, per_compile_ms, g_nyc_rss_kb / 1024);
+  char summary[512];
+  snprintf(summary, sizeof(summary),
+           "%ld cases: %ld ok, %ld invalid, %ld unsupported by NYC, %ld "
+           "oracle disputes, %ld miscompiled, %ld link failures\n"
+           "nyc compile cost: %ld compiles, %ld ms CPU each, peak RSS %ld MB",
+           pool.total, pool.counts[ST_OK], pool.counts[ST_INVALID],
+           pool.counts[ST_UNSUPPORTED], pool.counts[ST_DISPUTE],
+           pool.counts[ST_MISCOMPILE], pool.counts[ST_LINKFAIL],
+           g_nyc_compiles, per_compile_ms, g_nyc_rss_kb / 1024);
+  char *report = NULL;
+#ifdef NY_TOOL_READ_WORKER
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    int ok = ny_read_decimal(batch, pool.total);
+    for (int i = 0; ok && i < ST_COUNT; ++i)
+      ok = ny_read_decimal(batch, pool.counts[i]);
+    if (ok && ny_read_decimal(batch, g_nyc_compiles) &&
+        ny_read_decimal(batch, per_compile_ms) && ny_read_decimal(batch, g_nyc_rss_kb / 1024))
+      report = ny_read_run(batch, "fuzz-summary", sizeof(summary));
+    fclose(batch);
+  }
+#endif
+  puts(report && !strcmp(report, summary) ? report : summary);
+  free(report);
   bool failed = pool.counts[ST_MISCOMPILE] || pool.counts[ST_LINKFAIL] ||
                 (cfg->strict && pool.counts[ST_UNSUPPORTED]);
   if (cfg->baseline) {
@@ -1607,6 +1628,11 @@ static bool limit_address_space(const char *arg) {
 }
 
 int main(int argc, char **argv) {
+#ifdef NY_TOOL_READ_WORKER
+  const char *engine = getenv("NYTRIX_TOOL_ENGINE");
+  ny_use_read_worker = engine && !strcmp(engine, "fuzz");
+#endif
+  unsetenv("NYTRIX_TOOL_ENGINE");
   if (argc < 2) {
     usage();
     return 2;
@@ -1712,7 +1738,23 @@ int main(int argc, char **argv) {
   if (!strcmp(command, "gen")) {
     sb_t src = {0};
     gen_builtin((uint64_t)gen_seed, cfg.small, cfg.profile, &src);
-    fwrite(src.data, 1, src.len, stdout);
+    char *generated = NULL;
+#ifdef NY_TOOL_READ_WORKER
+    if (cfg.profile == 3 || (cfg.profile < 0 && (uint64_t)gen_seed % 8 == 3)) {
+      FILE *batch = ny_read_begin();
+      if (batch) {
+        char hex[17];
+        snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)gen_seed);
+        if (ny_read_field(batch, hex))
+          generated = ny_read_run(batch, "fuzz-va", src.len + 1);
+        fclose(batch);
+      }
+    }
+#endif
+    const char *text = generated && strlen(generated) == src.len &&
+                       !memcmp(generated, src.data, src.len) ? generated : src.data;
+    fwrite(text, 1, src.len, stdout);
+    free(generated);
     sb_free(&src);
     return 0;
   }

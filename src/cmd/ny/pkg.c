@@ -67,6 +67,10 @@ typedef struct {
   char *author;
   char *license;
   char *repository;
+  bool has_capabilities;
+  bool cap_ffi;
+  bool cap_callback;
+  bool cap_invalid;
   char path[4096];
   char root[4096];
 } ny_pkg_manifest_t;
@@ -116,6 +120,7 @@ typedef struct {
   bool vendor;
   bool force;
   bool offline;
+  bool strict_caps;
   bool verbose;
   bool interactive;
   int limit;
@@ -157,6 +162,7 @@ static void ny_pkg_usage(void) {
       {"list                   ", "list manifest dependencies"},
       {"path [name]            ", "print install root or package path"},
       {"info                   ", "print package metadata and deps"},
+      {"audit [dir]            ", "verify declared package capabilities"},
       {"venv                   ", "create/print .nytrix/venv/lib"},
   };
   static const ny_pkg_usage_entry_t discovery_commands[] = {
@@ -186,6 +192,8 @@ static void ny_pkg_usage(void) {
       {"--force                ", "replace local copies when possible"},
       {"--offline              ",
        "install strictly from lockfile/local package cache"},
+      {"--strict-caps          ",
+       "require declared ffi/callback capabilities on audit/install"},
       {"--color MODE           ", "auto | always | never"},
   };
   nyt_heading("Nytrix Packages");
@@ -706,6 +714,57 @@ static void ny_pkg_split_source_ref(const char *source,
   }
 }
 
+static bool ny_pkg_apply_capability(ny_pkg_manifest_t *m, const char *tok) {
+  if (!m || !tok || !*tok)
+    return false;
+  if (strcmp(tok, "ffi") == 0) {
+    m->cap_ffi = true;
+    return true;
+  }
+  if (strcmp(tok, "callback") == 0) {
+    m->cap_callback = true;
+    return true;
+  }
+  m->cap_invalid = true;
+  nyt_err("ny pkg", "unknown capability '%s' (supported: ffi, callback)", tok);
+  return false;
+}
+
+static void ny_pkg_parse_json_capabilities(ny_pkg_manifest_t *m,
+                                           const char *txt, const char *end) {
+  const char *key = strstr(txt, "\"capabilities\"");
+  if (!key || key >= end)
+    return;
+  const char *p = key + strlen("\"capabilities\"");
+  p = ny_pkg_skip_ws(p, end);
+  if (p >= end || *p != ':')
+    return;
+  p++;
+  p = ny_pkg_skip_ws(p, end);
+  if (p >= end || *p != '[')
+    return;
+  m->has_capabilities = true;
+  p++;
+  while (p < end) {
+    p = ny_pkg_skip_ws(p, end);
+    if (p >= end)
+      break;
+    if (*p == ']')
+      break;
+    if (*p == ',') {
+      p++;
+      continue;
+    }
+    char *tok = ny_pkg_parse_json_string(&p, end);
+    if (!tok) {
+      m->cap_invalid = true;
+      break;
+    }
+    (void)ny_pkg_apply_capability(m, tok);
+    free(tok);
+  }
+}
+
 static void ny_pkg_parse_json_manifest(ny_pkg_manifest_t *m, const char *txt,
                                        const char *end) {
   char *project = ny_pkg_json_object_string(txt, end, "name");
@@ -725,6 +784,7 @@ static void ny_pkg_parse_json_manifest(ny_pkg_manifest_t *m, const char *txt,
                             ny_pkg_json_object_string(txt, end, "license"));
   ny_pkg_manifest_set_owned(&m->repository,
                             ny_pkg_json_object_string(txt, end, "repository"));
+  ny_pkg_parse_json_capabilities(m, txt, end);
 
   const char *deps = strstr(txt, "\"dependencies\"");
   if (!deps || deps >= end)
@@ -820,6 +880,31 @@ static bool ny_pkg_parse_line_meta(ny_pkg_manifest_t *m, const char *s) {
     return true;
   if (ny_pkg_line_field(s, "repository", &m->repository))
     return true;
+  if (strncmp(s, "capabilities", 12) == 0 &&
+      (s[12] == '=' || isspace((unsigned char)s[12]))) {
+    const char *v = s + 12;
+    if (*v == '=')
+      v++;
+    while (isspace((unsigned char)*v))
+      v++;
+    if (*v == '[')
+      v++;
+    m->has_capabilities = true;
+    while (*v && *v != ']') {
+      while (*v && (isspace((unsigned char)*v) || *v == ','))
+        v++;
+      if (!*v || *v == ']')
+        break;
+      const char *start = v;
+      while (*v && !isspace((unsigned char)*v) && *v != ',' && *v != ']')
+        v++;
+      char *tok = ny_pkg_trim_dup(start, (size_t)(v - start));
+      if (tok && *tok)
+        (void)ny_pkg_apply_capability(m, tok);
+      free(tok);
+    }
+    return true;
+  }
   return false;
 }
 
@@ -985,6 +1070,20 @@ static int ny_pkg_prepare_manifest(const ny_pkg_manifest_t *m, char *temporary, 
   ny_pkg_write_json_field(f, "author", m->author);
   ny_pkg_write_json_field(f, "license", m->license);
   ny_pkg_write_json_field(f, "repository", m->repository);
+  if (m->has_capabilities) {
+    fputs("  \"capabilities\": [", f);
+    bool wrote = false;
+    if (m->cap_ffi) {
+      fputs("\"ffi\"", f);
+      wrote = true;
+    }
+    if (m->cap_callback) {
+      if (wrote)
+        fputs(", ", f);
+      fputs("\"callback\"", f);
+    }
+    fputs("],\n", f);
+  }
   fputs("  \"dependencies\": {\n", f);
   for (size_t i = 0; i < m->len; ++i) {
     const ny_pkg_dep_t *d = &m->items[i];
@@ -2310,6 +2409,225 @@ static char *ny_pkg_resolve_declared_source(const char *source,
   return out;
 }
 
+static bool ny_pkg_is_ident_char(unsigned char c) {
+  return isalnum(c) || c == '_';
+}
+
+static void ny_pkg_scan_file_caps(const char *path, bool *found_ffi,
+                                  bool *found_cb) {
+  char *txt = ny_read_file(path);
+  if (!txt)
+    return;
+  bool in_str = false;
+  bool in_line_comment = false;
+  int block_comment = 0; /* 1 for C-style block, 2 for Ny ;{ }; block */
+  for (const char *p = txt; *p; ++p) {
+    if (in_line_comment) {
+      if (*p == '\n')
+        in_line_comment = false;
+      continue;
+    }
+    if (block_comment == 1) {
+      if (p[0] == '*' && p[1] == '/') {
+        block_comment = 0;
+        ++p;
+      }
+      continue;
+    }
+    if (block_comment == 2) {
+      if (p[0] == '}' && p[1] == ';') {
+        block_comment = 0;
+        ++p;
+      }
+      continue;
+    }
+    if (in_str) {
+      if (*p == '\\' && p[1])
+        ++p;
+      else if (*p == '"')
+        in_str = false;
+      continue;
+    }
+    if (p[0] == ';' && p[1] == '{') {
+      block_comment = 2;
+      ++p;
+      continue;
+    }
+    if (p[0] == ';') {
+      in_line_comment = true;
+      continue;
+    }
+    if (p[0] == '/' && p[1] == '/') {
+      in_line_comment = true;
+      ++p;
+      continue;
+    }
+    if (p[0] == '/' && p[1] == '*') {
+      block_comment = 1;
+      ++p;
+      continue;
+    }
+    if (*p == '"') {
+      in_str = true;
+      continue;
+    }
+    if (p[0] == '@' && strncmp(p, "@callback", 9) == 0 &&
+        !ny_pkg_is_ident_char((unsigned char)p[9])) {
+      *found_cb = true;
+      continue;
+    }
+    bool at_word_start =
+        (p == txt || !ny_pkg_is_ident_char((unsigned char)p[-1]));
+    if (!at_word_start)
+      continue;
+    if (strncmp(p, "extern", 6) == 0 &&
+        isspace((unsigned char)p[6])) {
+      const char *q = p + 6;
+      while (*q && isspace((unsigned char)*q))
+        ++q;
+      if (strncmp(q, "fn", 2) == 0 &&
+          !ny_pkg_is_ident_char((unsigned char)q[2])) {
+        *found_ffi = true;
+      }
+    } else if (strncmp(p, "link", 4) == 0 &&
+               isspace((unsigned char)p[4])) {
+      const char *q = p + 4;
+      while (*q && isspace((unsigned char)*q))
+        ++q;
+      if (*q == '"')
+        *found_ffi = true;
+    } else if (strncmp(p, "ffi_", 4) == 0) {
+      *found_ffi = true;
+    }
+  }
+  free(txt);
+}
+
+static void ny_pkg_audit_dir_caps(const char *dir, int depth,
+                                  size_t *files_seen, bool *found_ffi,
+                                  bool *found_cb, char *ffi_path,
+                                  size_t ffi_path_cap, char *cb_path,
+                                  size_t cb_path_cap) {
+  if (!dir || depth > 16 || *files_seen >= 2048 || (*found_ffi && *found_cb))
+    return;
+  DIR *d = opendir(dir);
+  if (!d)
+    return;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (*files_seen >= 2048 || (*found_ffi && *found_cb))
+      break;
+    const char *name = ent->d_name;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+        strcmp(name, ".git") == 0 || strcmp(name, "ny_modules") == 0 ||
+        strcmp(name, ".nytrix") == 0)
+      continue;
+    char child[4096];
+    ny_pkg_join(child, sizeof(child), dir, name);
+#ifndef _WIN32
+    struct stat st;
+    if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode))
+      continue;
+    if (S_ISDIR(st.st_mode)) {
+      ny_pkg_audit_dir_caps(child, depth + 1, files_seen, found_ffi, found_cb,
+                            ffi_path, ffi_path_cap, cb_path, cb_path_cap);
+      continue;
+    }
+    if (!S_ISREG(st.st_mode))
+      continue;
+#else
+    struct stat st;
+    if (stat(child, &st) != 0)
+      continue;
+    if (S_ISDIR(st.st_mode)) {
+      ny_pkg_audit_dir_caps(child, depth + 1, files_seen, found_ffi, found_cb,
+                            ffi_path, ffi_path_cap, cb_path, cb_path_cap);
+      continue;
+    }
+#endif
+    size_t nlen = strlen(name);
+    if (nlen < 3 || strcmp(name + nlen - 3, ".ny") != 0)
+      continue;
+    (*files_seen)++;
+    bool f_ffi = false, f_cb = false;
+    ny_pkg_scan_file_caps(child, &f_ffi, &f_cb);
+    if (f_ffi && !*found_ffi) {
+      *found_ffi = true;
+      snprintf(ffi_path, ffi_path_cap, "%s", child);
+    }
+    if (f_cb && !*found_cb) {
+      *found_cb = true;
+      snprintf(cb_path, cb_path_cap, "%s", child);
+    }
+  }
+  closedir(d);
+}
+
+static bool ny_pkg_read_dir_manifest(const char *dir, ny_pkg_manifest_t *out) {
+  const char *names[] = {"ny.pkg.json", "nytrix.pkg.json", "ny.pkg"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    char path[4096];
+    ny_pkg_join(path, sizeof(path), dir, names[i]);
+    if (ny_pkg_read_manifest(path, out))
+      return true;
+  }
+  return false;
+}
+
+static int ny_pkg_audit_capabilities(const char *pkg_dir,
+                                     const ny_pkg_manifest_t *m,
+                                     const char *pkg_name, bool strict) {
+  if (m && m->cap_invalid) {
+    nyt_err("ny pkg", "package '%s' declares invalid capabilities",
+            pkg_name && *pkg_name ? pkg_name : pkg_dir);
+    return 1;
+  }
+  if (!strict && !(m && m->has_capabilities))
+    return 0;
+  bool found_ffi = false, found_cb = false;
+  char ffi_path[4096] = {0}, cb_path[4096] = {0};
+  size_t files_seen = 0;
+  ny_pkg_audit_dir_caps(pkg_dir, 0, &files_seen, &found_ffi, &found_cb,
+                        ffi_path, sizeof(ffi_path), cb_path, sizeof(cb_path));
+  int rc = 0;
+  if (found_ffi && !(m && m->cap_ffi)) {
+    nyt_err("ny pkg",
+            "package '%s' uses host FFI (%s) without declaring capability \"ffi\"",
+            pkg_name && *pkg_name ? pkg_name : pkg_dir, ffi_path);
+    rc = 1;
+  }
+  if (found_cb && !(m && m->cap_callback)) {
+    nyt_err("ny pkg",
+            "package '%s' uses callbacks (%s) without declaring capability \"callback\"",
+            pkg_name && *pkg_name ? pkg_name : pkg_dir, cb_path);
+    rc = 1;
+  }
+  return rc;
+}
+
+static bool ny_pkg_strict_caps_active(const ny_pkg_opts_t *opts) {
+  if (opts && opts->strict_caps)
+    return true;
+  const char *env = getenv("NYTRIX_PKG_STRICT_CAPS");
+  return env && *env && strcmp(env, "0") != 0;
+}
+
+static int ny_pkg_cmd_audit(int argc, char **argv, const ny_pkg_opts_t *opts) {
+  const char *dir = argc > 0 && argv[0] && *argv[0] ? argv[0] : ".";
+  ny_pkg_manifest_t m;
+  bool has_manifest = ny_pkg_read_dir_manifest(dir, &m);
+  bool strict = ny_pkg_strict_caps_active(opts) || !has_manifest ||
+                !m.has_capabilities;
+  int rc = ny_pkg_audit_capabilities(
+      dir, has_manifest ? &m : NULL,
+      (has_manifest && m.name && *m.name) ? m.name : dir, strict);
+  if (rc == 0)
+    nyt_msg("PKG", NYT_GREEN, "capability audit ok: %s", dir);
+  if (has_manifest)
+    ny_pkg_manifest_free(&m);
+  return rc;
+}
+
 static int ny_pkg_install_nested(const char *dest, const ny_pkg_opts_t *opts,
                                  const ny_pkg_manifest_t *root_manifest,
                                  const char *parent_name, ny_pkg_lock_t *lock,
@@ -2412,6 +2730,14 @@ static int ny_pkg_install_dep(const ny_pkg_dep_t *dep,
    */
   if (rc == 0 && !checksum[0])
     rc = ny_pkg_cache_snapshot(reserved, dest, opts->verbose);
+  if (rc == 0) {
+    ny_pkg_manifest_t dep_manifest;
+    bool has_dm = ny_pkg_read_dir_manifest(dest, &dep_manifest);
+    rc = ny_pkg_audit_capabilities(dest, has_dm ? &dep_manifest : NULL,
+                                   dep->name, ny_pkg_strict_caps_active(opts));
+    if (has_dm)
+      ny_pkg_manifest_free(&dep_manifest);
+  }
   if (rc == 0)
     rc = ny_pkg_install_nested(dest, opts, root_manifest, dep->name, lock,
                                depth);
@@ -2675,6 +3001,14 @@ static void ny_pkg_print_meta(const ny_pkg_manifest_t *m) {
     nyt_kv("license", "%s", m->license);
   if (m->repository && *m->repository)
     nyt_kv("repository", "%s", m->repository);
+  if (m->has_capabilities) {
+    char caps[64];
+    snprintf(caps, sizeof(caps), "%s%s%s",
+             m->cap_ffi ? "ffi" : "",
+             (m->cap_ffi && m->cap_callback) ? ", " : "",
+             m->cap_callback ? "callback" : "");
+    nyt_kv("capabilities", "%s", caps[0] ? caps : "(none)");
+  }
 }
 
 static int ny_pkg_cmd_info(int argc, char **argv, ny_pkg_opts_t *opts) {
@@ -3464,6 +3798,8 @@ static void ny_pkg_parse_opts(int *argc, char **argv, ny_pkg_opts_t *opts,
       opts->force = true;
     } else if (strcmp(a, "--offline") == 0) {
       opts->offline = true;
+    } else if (strcmp(a, "--strict-caps") == 0) {
+      opts->strict_caps = true;
     } else if (strcmp(a, "--verbose") == 0 || strcmp(a, "-v") == 0) {
       opts->verbose = true;
     } else if (strcmp(a, "--interactive") == 0 || strcmp(a, "-i") == 0) {
@@ -3767,6 +4103,8 @@ int ny_pkg_main(int argc, char **argv) {
     return ny_pkg_cmd_list(&opts);
   if (strcmp(cmd, "info") == 0 || strcmp(cmd, "show") == 0)
     return ny_pkg_cmd_info(nargs, args, &opts);
+  if (strcmp(cmd, "audit") == 0 || strcmp(cmd, "check") == 0)
+    return ny_pkg_cmd_audit(nargs, args, &opts);
   if (strcmp(cmd, "path") == 0)
     return ny_pkg_cmd_path(nargs, args, &opts);
   if (strcmp(cmd, "venv") == 0)

@@ -2157,6 +2157,9 @@ static char *tp_expr_type(ny_tp_ctx_t *ctx, ny_tp_env_t *env, expr_t *e,
     return ny_strdup("any");
   case NY_E_INDEX: {
     char *target = tp_expr_type(ctx, env, e->as.index.target, depth + 1);
+    if ((e->as.index.stop || e->as.index.step) &&
+        ny_generic_type_base_is(target, "list"))
+      return target;
     char *lt = strchr(target, '<');
     if (lt) {
       char *gt = strrchr(lt + 1, '>');
@@ -3458,6 +3461,12 @@ typedef struct ny_hm_env_entry_t {
    */
   const char *alias_target;
   stmt_t *alias_target_stmt;
+  /*
+   * The binding's own type annotation (`mut int n = 0`), arena-owned by the
+   * AST. Reassignments are checked against it; inference otherwise rebinds
+   * the name to whatever the new value is.
+   */
+  const char *declared_type;
   uint32_t name_hash;
 } ny_hm_env_entry_t;
 typedef struct ny_hm_env_lookup_cache_entry_t {

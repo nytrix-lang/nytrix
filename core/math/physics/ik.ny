@@ -294,6 +294,57 @@ fn spine(ptr w,f64 gain) bool {
       read_f(w,head+2)+gain*(read_f(w,pelvis+2)-read_f(w,head+2)),weight>0.0 ? weight : 1.0)
 }
 
+;; The last outward pass can displace an ankle several centimetres on
+;; a bent leg. Intersect the knee's X-axis hinge circle with the sphere
+;; about the hip. Leave the iterative solution for unreachable targets.
+fn _plant(ptr w,ptr pose,int slot,f64 floor_y) {
+   def int foot=body(w,slot)
+   def int idx=30+slot*4
+   if !foot || read_f(w,idx+3)<1.0 || read_f(w,55)<1.0 { return }
+   mut int j=0,k=0
+   mut int i=st.joint_count(w)
+   while i>0 {
+      i-=1
+      def int row=st.joint(w,i)
+      if !j && read_f(w,row+21)==5.0 && st.resolve(w,int(read_f(w,row+1)))==foot { j=row }
+      elif j && read_f(w,row+1)==read_f(w,j) { k=row break }
+   }
+   if !j || !k || read_f(w,j+30)>0.0 || read_f(w,k+30)>0.0 { return }
+   def int hip=st.resolve(w,int(read_f(w,k))),knee=st.resolve(w,int(read_f(w,j)))
+   if !hip || !knee { return }
+   def int a=3*st.dense_body_index(hip),b=3*st.dense_body_index(knee),c=3*st.dense_body_index(foot)
+   def f64 tx=_reach(read_f(w,foot),read_f(w,idx),1.0),tz=_reach(read_f(w,foot+2),read_f(w,idx+2),1.0)
+   def f64 rx=read_f(w,j+5),ry=read_f(w,j+6),rz=read_f(w,j+7)
+   def f64 x=tx-read_f(pose,a)-rx,y=floor_y-read_f(pose,a+1),z=tz-read_f(pose,a+2)
+   def f64 len=read_f(w,k+4),d=y*y+z*z
+   if d<1e-12 { return }
+   def f64 proj=0.5*(x*x+d+ry*ry+rz*rz-len*len)/d
+   def f64 height=(ry*ry+rz*rz)/d-proj*proj
+   if height<0.0 { return }
+   def f64 bend=sqrt(height)
+   ;; The imported shin bends towards negative Z, the ankle behind it.
+   def f64 dy=proj*y+bend*z,dz=proj*z-bend*y
+   def f64 angle=constraints._hinge_angle(ry*dz-rz*dy,ry*dy+rz*dz)
+   if angle<read_f(w,j+11) || angle>read_f(w,j+12) { return }
+   def f64 dot=x*read_f(w,k+5)+(y-dy)*read_f(w,k+6)+(z-dz)*read_f(w,k+7)
+   if dot<len*len*angle_cos(read_f(w,k+12)) { return }
+   write_f(pose,b,tx-rx) write_f(pose,b+1,floor_y-dy) write_f(pose,b+2,tz-dz)
+   write_f(pose,c,tx) write_f(pose,c+1,floor_y) write_f(pose,c+2,tz)
+   ;; Keep the motor targets and the toe links consistent on release.
+   i=0
+   while i<3 {
+      write_f(w,k+24+i,read_f(pose,b+i)-read_f(pose,a+i))
+      write_f(w,j+24+i,read_f(pose,c+i)-read_f(pose,b+i))
+      i+=1
+   }
+   i=0
+   while i<st.joint_count(w) {
+      def int child=st.joint(w,i)
+      if read_f(w,child)==read_f(w,j+1) { _link(w,pose,child,false,true) }
+      i+=1
+   }
+}
+
 fn solve(ptr w,bool kinematic=false) bool {
    if read_f(w,54)<=0.0 { return false }
    def pelvis=body(w,0)
@@ -325,6 +376,7 @@ fn solve(ptr w,bool kinematic=false) bool {
       while i<st.joint_count(w) { _link(w,pose,st.joint(w,i),false,pass==5) i+=1 }
       pass+=1
    }
+   if kinematic { _plant(w,pose,3,left) _plant(w,pose,4,right) }
    i=1
    while i<=count {
       def a=st.body(i)

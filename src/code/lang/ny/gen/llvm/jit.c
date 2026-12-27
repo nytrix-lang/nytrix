@@ -1055,6 +1055,8 @@ void ny_jit_add_runtime_symbols(void) {
   LLVMAddSymbol("rt_any_div", (void *)(uintptr_t)rt_any_div);
   LLVMAddSymbol("rt_any_mod", (void *)(uintptr_t)rt_any_mod);
   LLVMAddSymbol("rt_any_lt", (void *)(uintptr_t)rt_any_lt);
+  LLVMAddSymbol("rt_any_max", (void *)(uintptr_t)rt_any_max);
+  LLVMAddSymbol("rt_any_min", (void *)(uintptr_t)rt_any_min);
   LLVMAddSymbol("rt_any_le", (void *)(uintptr_t)rt_any_le);
   LLVMAddSymbol("rt_tbuf_tag", (void *)(uintptr_t)rt_tbuf_tag);
   LLVMAddSymbol("rt_zalloc_raw", (void *)(uintptr_t)rt_zalloc_raw);
@@ -1518,6 +1520,10 @@ void ny_jit_define_runtime_trampolines(LLVMModuleRef mod) {
                                    (void *)(uintptr_t)rt_any_mod);
   ny_jit_define_runtime_trampoline(mod, "rt_any_lt",
                                    (void *)(uintptr_t)rt_any_lt);
+  ny_jit_define_runtime_trampoline(mod, "rt_any_max",
+                                   (void *)(uintptr_t)rt_any_max);
+  ny_jit_define_runtime_trampoline(mod, "rt_any_min",
+                                   (void *)(uintptr_t)rt_any_min);
   ny_jit_define_runtime_trampoline(mod, "rt_any_le",
                                    (void *)(uintptr_t)rt_any_le);
   ny_jit_define_runtime_trampoline(mod, "rt_tbuf_tag",
@@ -2491,6 +2497,8 @@ bool ny_orc_jit_execute(codegen_t *cg, LLVMModuleRef module,
   LLVMOrcLLJITRef jit = (LLVMOrcLLJITRef)orc_jit;
   size_t perf_name_count = 0;
   char **perf_names = ny_orc_collect_perf_names(module, &perf_name_count);
+  LLVMValueRef module_main = LLVMGetNamedFunction(module, "main");
+  bool has_defined_main = module_main && !LLVMIsDeclaration(module_main);
   ny_orc_register_extern_symbols(module, cg);
 
   LLVMOrcJITDylibRef dylib = LLVMOrcLLJITGetMainJITDylib(jit);
@@ -2582,12 +2590,17 @@ bool ny_orc_jit_execute(codegen_t *cg, LLVMModuleRef module,
   if (script_addr)
     *script_addr = (uint64_t)addr;
 
-  addr = 0;
-  err = LLVMOrcLLJITLookup(jit, &addr, "main");
-  if (!err && main_addr)
-    *main_addr = (uint64_t)addr;
-  else if (err)
-    LLVMConsumeError(err);
+  /* Do not resolve a declaration through the process-symbol generator: the
+   * host compiler also exports C main(int,char **), which is not the Ny main
+   * entry ABI and must never be invoked as a zero-argument JIT function. */
+  if (has_defined_main) {
+    addr = 0;
+    err = LLVMOrcLLJITLookup(jit, &addr, "main");
+    if (!err && main_addr)
+      *main_addr = (uint64_t)addr;
+    else if (err)
+      LLVMConsumeError(err);
+  }
 
   if (out_rt)
     *out_rt = rt;

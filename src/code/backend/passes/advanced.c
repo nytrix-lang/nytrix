@@ -2017,9 +2017,14 @@ static bool nyr_bce_static_scaled_guard(const nyr_func_t *f, const int *defs,
   return lo >= 0 && hi >= lo && hi <= (check->imm - 1) / k;
 }
 
-bool nyr_bounds_check_elim(nyr_func_t *f) {
-  if (!f || f->next_value <= 0)
+bool nyr_bounds_check_elim_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = true;
+  if (!f || f->next_value <= 0) {
+    if (any_change)
+      *any_change = false;
     return true;
+  }
   bool needs_guards = false, has_mask_compare = false;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
@@ -2035,8 +2040,11 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
    * Mask comparison folding is independent of CFG, ranges and SCEV.
    * Functions without either kind of candidate need no BCE analysis.
    */
-  if (!needs_guards && !has_mask_compare)
+  if (!needs_guards && !has_mask_compare) {
+    if (any_change)
+      *any_change = false;
     return true;
+  }
   bool *known = calloc((size_t)f->next_value, sizeof(bool));
   int64_t *value = calloc((size_t)f->next_value, sizeof(int64_t));
   int *defs = nyr_build_defs(f);
@@ -2298,6 +2306,11 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
   return true;
 }
 
+bool nyr_bounds_check_elim(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_bounds_check_elim_with_changes(f, &changed);
+}
+
 /*
  * Local e-graph seed: reassociate pure (a+b)+c chains and commute consts to
  * the right on ADD/MUL for CSE friendliness. Bounded single forward pass.
@@ -2408,14 +2421,137 @@ static uint64_t nyr_inline_name_hash(const char *name) {
 static const nyr_func_t *nyr_reference_funcs;
 static size_t nyr_reference_func_count;
 
+/* Lazily built O(1) lookup set for nyr_inline_callees_reference_symbol.
+ * `owner` records the single referencing function when `multi == false` so an
+ * `exclude` query stays exact without rescanning every body. */
+typedef struct {
+  const char *symbol;
+  uint64_t hash;
+  const nyr_func_t *owner;
+  bool multi;
+} nyr_ref_sym_slot_t;
+
+static nyr_ref_sym_slot_t *nyr_ref_sym_slots;
+static size_t nyr_ref_sym_cap;
+static size_t nyr_ref_sym_count;
+static bool nyr_ref_sym_ready;
+static bool nyr_ref_sym_failed;
+
+static uint64_t nyr_ref_sym_hash(const char *s) {
+  uint64_t h = 1469598103934665603ULL;
+  for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+    h ^= (uint64_t)*p;
+    h *= 1099511628211ULL;
+  }
+  return h ? h : 1ULL;
+}
+
+static void nyr_ref_sym_reset(void) {
+  free(nyr_ref_sym_slots);
+  nyr_ref_sym_slots = NULL;
+  nyr_ref_sym_cap = 0;
+  nyr_ref_sym_count = 0;
+  nyr_ref_sym_ready = false;
+  nyr_ref_sym_failed = false;
+}
+
+static bool nyr_ref_sym_grow(void) {
+  size_t new_cap = nyr_ref_sym_cap ? nyr_ref_sym_cap * 2u : 1024u;
+  if (new_cap < nyr_ref_sym_cap)
+    return false;
+  nyr_ref_sym_slot_t *ns = calloc(new_cap, sizeof(*ns));
+  if (!ns)
+    return false;
+  size_t mask = new_cap - 1u;
+  for (size_t i = 0; i < nyr_ref_sym_cap; ++i) {
+    if (!nyr_ref_sym_slots[i].symbol)
+      continue;
+    size_t pos = (size_t)nyr_ref_sym_slots[i].hash & mask;
+    while (ns[pos].symbol)
+      pos = (pos + 1u) & mask;
+    ns[pos] = nyr_ref_sym_slots[i];
+  }
+  free(nyr_ref_sym_slots);
+  nyr_ref_sym_slots = ns;
+  nyr_ref_sym_cap = new_cap;
+  return true;
+}
+
+static bool nyr_ref_sym_insert(const char *symbol, const nyr_func_t *owner) {
+  if (!symbol || !*symbol)
+    return true;
+  if ((nyr_ref_sym_count + 1u) * 2u > nyr_ref_sym_cap) {
+    if (!nyr_ref_sym_grow())
+      return false;
+  }
+  size_t mask = nyr_ref_sym_cap - 1u;
+  uint64_t h = nyr_ref_sym_hash(symbol);
+  size_t pos = (size_t)h & mask;
+  while (nyr_ref_sym_slots[pos].symbol) {
+    if (nyr_ref_sym_slots[pos].hash == h &&
+        strcmp(nyr_ref_sym_slots[pos].symbol, symbol) == 0) {
+      if (nyr_ref_sym_slots[pos].owner != owner)
+        nyr_ref_sym_slots[pos].multi = true;
+      return true;
+    }
+    pos = (pos + 1u) & mask;
+  }
+  nyr_ref_sym_slots[pos].symbol = symbol;
+  nyr_ref_sym_slots[pos].hash = h;
+  nyr_ref_sym_slots[pos].owner = owner;
+  nyr_ref_sym_slots[pos].multi = false;
+  nyr_ref_sym_count++;
+  return true;
+}
+
+static void nyr_ref_sym_ensure(void) {
+  if (nyr_ref_sym_ready || nyr_ref_sym_failed)
+    return;
+  if (!nyr_reference_func_count && !nyr_inline_callee_count) {
+    nyr_ref_sym_ready = true;
+    return;
+  }
+  for (size_t i = 0; i < nyr_reference_func_count; ++i) {
+    const nyr_func_t *callee = &nyr_reference_funcs[i];
+    for (size_t k = 0; k < callee->len; ++k) {
+      const nyr_inst_t *in = &callee->data[k];
+      if (in->op == NYIR_ADDR_SYMBOL && in->symbol) {
+        if (!nyr_ref_sym_insert(in->symbol, callee)) {
+          nyr_ref_sym_reset();
+          nyr_ref_sym_failed = true;
+          return;
+        }
+      }
+    }
+  }
+  for (size_t i = 0; i < nyr_inline_callee_count; ++i) {
+    const nyr_func_t *callee = nyr_inline_entry_func(&nyr_inline_callees[i]);
+    if (!callee)
+      continue;
+    for (size_t k = 0; k < callee->len; ++k) {
+      const nyr_inst_t *in = &callee->data[k];
+      if (in->op == NYIR_ADDR_SYMBOL && in->symbol) {
+        if (!nyr_ref_sym_insert(in->symbol, callee)) {
+          nyr_ref_sym_reset();
+          nyr_ref_sym_failed = true;
+          return;
+        }
+      }
+    }
+  }
+  nyr_ref_sym_ready = true;
+}
+
 void nyr_set_symbol_reference_funcs(const nyr_func_t *funcs, size_t count) {
   nyr_reference_funcs = funcs;
   nyr_reference_func_count = funcs ? count : 0;
+  nyr_ref_sym_reset();
 }
 
 void nyr_set_inline_callees(const nyr_inline_callee_t *callees, size_t count) {
   if (!callees && count == 0)
     nyr_set_symbol_reference_funcs(NULL, 0);
+  nyr_ref_sym_reset();
   free(nyr_inline_callee_index);
   free(nyr_inline_callee_summaries);
   nyr_inline_callee_index = NULL;
@@ -2523,6 +2659,25 @@ void nyr_inline_set_c_unit_abi(bool enabled) {
 
 bool nyr_inline_callees_reference_symbol(const char *symbol,
                                          const nyr_func_t *exclude) {
+  if (!symbol || !*symbol)
+    return false;
+  nyr_ref_sym_ensure();
+  if (nyr_ref_sym_ready) {
+    if (!nyr_ref_sym_count)
+      return false;
+    size_t mask = nyr_ref_sym_cap - 1u;
+    uint64_t h = nyr_ref_sym_hash(symbol);
+    size_t pos = (size_t)h & mask;
+    while (nyr_ref_sym_slots[pos].symbol) {
+      if (nyr_ref_sym_slots[pos].hash == h &&
+          strcmp(nyr_ref_sym_slots[pos].symbol, symbol) == 0) {
+        return nyr_ref_sym_slots[pos].multi ||
+               nyr_ref_sym_slots[pos].owner != exclude;
+      }
+      pos = (pos + 1u) & mask;
+    }
+    return false;
+  }
   for (size_t i = 0; i < nyr_reference_func_count; ++i) {
     const nyr_func_t *callee = &nyr_reference_funcs[i];
     if (callee == exclude)
@@ -2808,15 +2963,53 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
   nyr_private_entry_global_t *globals =
       cap ? calloc(cap, sizeof(*globals)) : NULL;
   const char **considered = cap ? calloc(cap, sizeof(*considered)) : NULL;
+  size_t *sym_next = cap ? malloc(f->len * sizeof(*sym_next)) : NULL;
+  size_t *sym_head = cap ? malloc(cap * sizeof(*sym_head)) : NULL;
+  size_t hcap = 16;
+  while (hcap < cap * 2u)
+    hcap <<= 1u;
+  size_t *ht = cap ? malloc(hcap * sizeof(*ht)) : NULL;
   int *defs = cap ? nyr_build_defs(f) : NULL;
-  if (cap && (!globals || !considered || !defs)) {
+  if (cap && (!globals || !considered || !sym_next || !sym_head || !ht || !defs)) {
     free(defs);
+    free(ht);
+    free(sym_head);
+    free(sym_next);
     free(globals);
     free(considered);
     nyr_use_def_free(&uses);
     return false;
   }
   size_t count = 0, considered_count = 0;
+  size_t hmask = hcap - 1u;
+  if (cap) {
+    memset(ht, 0xFF, hcap * sizeof(*ht));
+    memset(sym_next, 0xFF, f->len * sizeof(*sym_next));
+    for (size_t i = f->len; i-- > 0;) {
+      const nyr_inst_t *addr = &f->data[i];
+      if (addr->op != NYIR_ADDR_SYMBOL || !addr->symbol || addr->dst < 0 ||
+          (size_t)addr->dst >= uses.value_count)
+        continue;
+      uint64_t h = nyr_ref_sym_hash(addr->symbol);
+      size_t pos = (size_t)h & hmask;
+      while (ht[pos] != SIZE_MAX &&
+             strcmp(considered[ht[pos]], addr->symbol) != 0)
+        pos = (pos + 1u) & hmask;
+      size_t gid;
+      if (ht[pos] == SIZE_MAX) {
+        gid = considered_count++;
+        ht[pos] = gid;
+        considered[gid] = addr->symbol;
+        sym_head[gid] = SIZE_MAX;
+      } else {
+        gid = ht[pos];
+      }
+      sym_next[i] = sym_head[gid];
+      sym_head[gid] = i;
+    }
+    free(ht);
+    ht = NULL;
+  }
   int64_t next_slot = 0;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
@@ -2825,36 +3018,21 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
         in->imm >= next_slot)
       next_slot = in->imm + 1;
   }
-  for (size_t i = 0; i < f->len; ++i) {
-    const nyr_inst_t *addr = &f->data[i];
-    if (addr->op != NYIR_ADDR_SYMBOL || !addr->symbol || addr->dst < 0 ||
-        (size_t)addr->dst >= uses.value_count)
-      continue;
-    bool already_considered = false;
-    for (size_t ci = 0; ci < considered_count; ++ci)
-      if (strcmp(considered[ci], addr->symbol) == 0) {
-        already_considered = true;
-        break;
-      }
-    if (already_considered)
-      continue;
-    considered[considered_count++] = addr->symbol;
+  for (size_t gid_rev = considered_count; gid_rev-- > 0;) {
+    const char *sym_name = considered[gid_rev];
     bool safe = true, saw_load = false, saw_store = false;
     nyr_scalar_class_t binding_class = NYIR_SCALAR_UNKNOWN;
     const char *tbuf_stack[13] = {0};
     bool tbuf_seed = false;
-    if (nyr_private_entry_symbol_is_tbuf(f, defs, &uses, addr->symbol, tbuf_stack, 0,
+    if (nyr_private_entry_symbol_is_tbuf(f, defs, &uses, sym_name, tbuf_stack, 0,
                                          &tbuf_seed) &&
         tbuf_seed &&
-        nyr_private_entry_tbuf_initialized_before_loads(f, defs, &uses, addr->symbol))
+        nyr_private_entry_tbuf_initialized_before_loads(f, defs, &uses, sym_name))
       binding_class = NYIR_SCALAR_TYPED_BUFFER;
     const char *reject_reason = "none";
-    for (size_t ai = 0; ai < f->len && safe; ++ai) {
+    for (size_t ai = sym_head[gid_rev]; ai != SIZE_MAX && safe;
+         ai = sym_next[ai]) {
       const nyr_inst_t *symbol_addr = &f->data[ai];
-      if (symbol_addr->op != NYIR_ADDR_SYMBOL || !symbol_addr->symbol ||
-          strcmp(symbol_addr->symbol, addr->symbol) != 0 ||
-          symbol_addr->dst < 0 || (size_t)symbol_addr->dst >= uses.value_count)
-        continue;
       size_t begin = uses.offsets[symbol_addr->dst];
       size_t end = uses.offsets[symbol_addr->dst + 1];
       for (size_t ui = begin; ui < end && safe; ++ui) {
@@ -2940,7 +3118,7 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event("ENTRY_LOCALIZE",
                                "keep global=%s reason=%s load=%d store=%d",
-                               addr->symbol,
+                               sym_name,
                                !safe        ? reject_reason
                                : !saw_load  ? "no-raw-int-load"
                                : !saw_store ? "no-raw-int-store"
@@ -2951,7 +3129,7 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
     /*
      * A module/user function that names this global keeps its storage.
      */
-    if (nyr_inline_callees_reference_symbol(addr->symbol, f)) {
+    if (nyr_inline_callees_reference_symbol(sym_name, f)) {
       safe = false;
       reject_reason = "referenced-by-user-function";
     }
@@ -2959,12 +3137,14 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event(
             "ENTRY_LOCALIZE", "keep global=%s reason=%s load=%d store=%d",
-            addr->symbol, reject_reason, (int)saw_load, (int)saw_store);
+            sym_name, reject_reason, (int)saw_load, (int)saw_store);
       continue;
     }
     globals[count++] =
-        (nyr_private_entry_global_t){addr->symbol, next_slot++, binding_class};
+        (nyr_private_entry_global_t){sym_name, next_slot++, binding_class};
   }
+  free(sym_head);
+  free(sym_next);
   free(considered);
   considered = NULL;
   if (count) {
@@ -4650,12 +4830,28 @@ bool nyr_ipa_constprop(nyr_func_t *f) {
 static _Thread_local size_t nyr_inline_ool_count;
 static _Thread_local const char *nyr_inline_ool_last_reason;
 
+static _Thread_local const char *nyr_hot_dep_current; /* TMPWHY */
 static void nyr_inline_ool_flush(const char *fn_name);
 static void nyr_inline_small_trace(size_t pc, const char *symbol,
                                    const char *action, const char *reason) {
-  /* Every acceptance copies or folds the callee's body here. */
+  /*
+   * Every acceptance copies or folds the callee's body here.
+   */
   if (action && action[0] == 'a' && strcmp(action, "accept") == 0)
     nyr_hot_dep_note(symbol);
+  { /* TMPWHY */
+    static _Atomic int why_checked = 0;
+    static const char *why_cached = NULL;
+    if (!atomic_load_explicit(&why_checked, memory_order_relaxed)) {
+      why_cached = getenv("NYTRIX_INLINE_WHY");
+      atomic_store_explicit(&why_checked, 1, memory_order_relaxed);
+    }
+    const char *why = why_cached;
+    if (why && symbol && strstr(symbol, why))
+      fprintf(stderr, "WHY %s in %s pc=%zu: %s (%s)\n", symbol,
+              nyr_hot_dep_current ? nyr_hot_dep_current : "?", pc,
+              action ? action : "", reason ? reason : "");
+  }
   if (!ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     return;
   if (action && strcmp(action, "keep-out-of-line") == 0) {
@@ -5543,8 +5739,7 @@ bool nyr_inline_small(nyr_func_t *f) {
      * General pure body splice (≤22 insts): map load.local p → arg, remap
      * temps, replace CALL with inlined stream ending in COPY to call dst.
      */
-    if (callee_ret_count == 1 && callee->len <= 24 && callee->len >= 2 &&
-        in->dst >= 0) {
+    if (callee_ret_count == 1 && callee->len <= 24 && callee->len >= 2) {
       int args[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
       int arity = (int)in->imm;
       if (arity < 0)
@@ -5567,7 +5762,11 @@ bool nyr_inline_small(nyr_func_t *f) {
           break;
         }
         if (c->op == NYIR_CONST_I64 || c->op == NYIR_CONST_F64 ||
-            c->op == NYIR_COPY || nyr_is_i64_binop(c->op) ||
+            c->op == NYIR_CONST_F32 || c->op == NYIR_COPY ||
+            c->op == NYIR_LOAD_I64 || c->op == NYIR_STORE_I64 ||
+            c->op == NYIR_I64_TO_F64 || c->op == NYIR_F64_TO_I64 ||
+            c->op == NYIR_F32_TO_F64 || c->op == NYIR_F64_TO_F32 ||
+            nyr_is_i64_binop(c->op) ||
             c->op == NYIR_ADD_F64 || c->op == NYIR_SUB_F64 ||
             c->op == NYIR_MUL_F64 || c->op == NYIR_DIV_F64 ||
             c->op == NYIR_CMP_I64 || c->op == NYIR_CMP_F64)
@@ -5610,6 +5809,7 @@ bool nyr_inline_small(nyr_func_t *f) {
            * left in [i, i + body_n) alias the shifted instructions and must
            * NOT be freed here.
            */
+          nyr_hot_dep_note(f->data[i + body_n].symbol);
           nyr_inst_discard(&f->data[i + body_n]);
           size_t w = i;
           for (size_t k = 0; k < callee->len; ++k) {
@@ -5623,7 +5823,7 @@ bool nyr_inline_small(nyr_func_t *f) {
                 src = vmap[c->a];
               else if (c->a >= 0 && c->a < arity)
                 src = args[c->a];
-              if (src >= 0)
+              if (call_dst >= 0 && src >= 0)
                 f->data[w++] = (nyr_inst_t){
                     .op = NYIR_COPY, .dst = call_dst, .a = src, .b = -1};
               continue;
@@ -5650,6 +5850,9 @@ bool nyr_inline_small(nyr_func_t *f) {
             if (ni.b >= 0 && vmap && ni.b < callee->next_value &&
                 vmap[ni.b] >= 0)
               ni.b = vmap[ni.b];
+            if (ni.c >= 0 && vmap && ni.c < callee->next_value &&
+                vmap[ni.c] >= 0)
+              ni.c = vmap[ni.c];
             f->data[w++] = ni;
           }
           for (size_t z = w; z <= i + body_n && z < f->len; ++z)
@@ -7477,7 +7680,8 @@ bool nyr_inline_general(nyr_func_t *f) {
         bool is_tiny_leaf =
             (callee->len <= 24 && !nyr_func_has_control_flow(callee));
         const bool mandatory_callee =
-            nyr_inline_c_unit_abi && entry && entry->force;
+            (nyr_inline_c_unit_abi && entry && entry->force) ||
+            (is_tiny_leaf && entry && entry->force);
         if (!is_tiny_leaf && !mandatory_callee)
           spliced_total = inserted > SIZE_MAX - spliced_total
                               ? SIZE_MAX
@@ -9014,6 +9218,114 @@ bool nyr_range_pair_fold(nyr_func_t *f) {
   return true;
 }
 
+static bool nyr_rc_fold_range_and(nyr_func_t *f, bool *any) {
+  int *defs = nyr_build_defs(f);
+  if (!defs)
+    return false;
+  unsigned count = 0;
+  for (size_t i = 0; i < f->len && count < 64; ++i) {
+    nyr_inst_t old = f->data[i];
+    if (!nyr_rc_plain_and(&old))
+      continue;
+    int xa = -1, xb = -1, ra = -1, rb = -1;
+    int64_t lo = 0, hi = 0;
+    bool ok = false;
+    for (int swap = 0; swap < 2 && !ok; ++swap) {
+      int raw_a = nyr_rc_strip(f, defs, swap ? old.b : old.a);
+      int raw_b = nyr_rc_strip(f, defs, swap ? old.a : old.b);
+      const nyr_inst_t *ca = nyr_rc_def(f, defs, raw_a);
+      const nyr_inst_t *cb = nyr_rc_def(f, defs, raw_b);
+      if (!ca || !cb || ca->op != NYIR_CMP_I64 || cb->op != NYIR_CMP_I64 ||
+          ca->flags || cb->flags || ca->a < 0 || ca->b < 0 || cb->a < 0 ||
+          cb->b < 0)
+        continue;
+      int64_t ka = 0, kb = 0;
+      nyr_cmp_t cmpa = ca->cmp, cmpb = cb->cmp;
+      int va = -1, vb = -1;
+      if (nyr_rc_const(f, defs, ca->b, &ka))
+        va = ca->a;
+      else if (nyr_rc_const(f, defs, ca->a, &ka)) {
+        va = ca->b;
+        cmpa = nyr_cmp_swap_operands(cmpa);
+      } else
+        continue;
+      if (nyr_rc_const(f, defs, cb->b, &kb))
+        vb = cb->a;
+      else if (nyr_rc_const(f, defs, cb->a, &kb)) {
+        vb = cb->b;
+        cmpb = nyr_cmp_swap_operands(cmpb);
+      } else
+        continue;
+      if (nyr_rc_strip(f, defs, va) != nyr_rc_strip(f, defs, vb))
+        continue;
+      if (cmpa == NYIR_CMP_GE)
+        lo = ka;
+      else if (cmpa == NYIR_CMP_GT && ka < INT64_MAX)
+        lo = ka + 1;
+      else
+        continue;
+      if (cmpb == NYIR_CMP_LE)
+        hi = kb;
+      else if (cmpb == NYIR_CMP_LT && kb > INT64_MIN)
+        hi = kb - 1;
+      else
+        continue;
+      if (hi < lo)
+        continue;
+      xa = va;
+      xb = vb;
+      ra = raw_a;
+      rb = raw_b;
+      ok = true;
+    }
+    if (!ok || xa < 0 || xb < 0 ||
+        !nyr_rc_single_use(f, old.a) || !nyr_rc_single_use(f, old.b) ||
+        (ra != old.a && ra != old.b && !nyr_rc_single_use(f, ra)) ||
+        (rb != old.a && rb != old.b && !nyr_rc_single_use(f, rb)))
+      continue;
+    if (f->next_value > INT_MAX - 5 || !nir_ensure_inst_space(f, 5)) {
+      free(defs);
+      return false;
+    }
+    int lov = f->next_value++, dv = f->next_value++, mv = f->next_value++,
+        fv = f->next_value++, kv = f->next_value++;
+    nyr_inst_t base = {.dst = -1, .a = -1, .b = -1, .c = -1,
+                       .d = -1, .e = -1, .f = -1, .debug = old.debug,
+                       .scalar_class = NYIR_SCALAR_I64_RAW};
+    nyr_inst_t seq[5] = {base, base, base, base, base};
+    seq[0].op = NYIR_CONST_I64, seq[0].dst = lov, seq[0].imm = lo;
+    seq[1].op = NYIR_SUB_I64, seq[1].dst = dv, seq[1].a = xa, seq[1].b = lov;
+    seq[2].op = NYIR_CONST_I64, seq[2].dst = mv, seq[2].imm = INT64_MIN;
+    seq[3].op = NYIR_XOR_I64, seq[3].dst = fv, seq[3].a = dv, seq[3].b = mv;
+    seq[4].op = NYIR_CONST_I64, seq[4].dst = kv,
+    seq[4].imm = (int64_t)((uint64_t)hi - (uint64_t)lo) ^ INT64_MIN;
+    nyr_clear_derived_facts(&old);
+    old.op = NYIR_CMP_I64;
+    old.a = fv;
+    old.b = kv;
+    old.cmp = NYIR_CMP_LE;
+    memmove(&f->data[i + 5], &f->data[i], (f->len - i) * sizeof(*f->data));
+    memcpy(&f->data[i], seq, sizeof(seq));
+    f->data[i + 5] = old;
+    f->len += 5;
+    i += 5;
+    ++count;
+    free(defs);
+    defs = nyr_build_defs(f);
+    if (!defs)
+      return false;
+  }
+  free(defs);
+  if (count) {
+    if (any)
+      *any = true;
+    nyr_refresh_metadata(f);
+    if (!nyr_dce(f) || !nyr_compact_if_sparse(f))
+      return false;
+  }
+  return true;
+}
+
 bool nyr_range_check_fold(nyr_func_t *f) {
   static int disabled = -1;
   if (disabled < 0) {
@@ -9023,7 +9335,7 @@ bool nyr_range_check_fold(nyr_func_t *f) {
   if (disabled || !f || f->next_value <= 0)
     return true;
   bool any = false;
-  if (!nyr_rc_fold_inside(f, &any))
+  if (!nyr_rc_fold_inside(f, &any) || !nyr_rc_fold_range_and(f, &any))
     return false;
   /*
    * Single-branch form (Ny's `if c < L || c > H { break }` evaluates both
@@ -10014,9 +10326,12 @@ static bool nyr_tbuf_alloca_safe_uses(const nyr_func_t *f, size_t alloc_idx,
   return safe;
 }
 
-bool nyr_tbuf_promote_alloca(nyr_func_t *f) {
+bool nyr_tbuf_promote_alloca_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len == 0 || f->next_value < 0)
     return true;
+  bool rewrote = false;
 
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
@@ -10066,6 +10381,7 @@ bool nyr_tbuf_promote_alloca(nyr_func_t *f) {
      * Preserve the original source/semantic location on the stack allocation.
      */
     nyr_inst_discard(in);
+    rewrote = true;
     f->data[i] = (nyr_inst_t){.op = NYIR_ALLOCA,
                               .dst = root,
                               .a = -1,
@@ -10187,7 +10503,14 @@ bool nyr_tbuf_promote_alloca(nyr_func_t *f) {
       i += 3u;
     }
   }
+  if (any_change)
+    *any_change = rewrote;
   return true;
+}
+
+bool nyr_tbuf_promote_alloca(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_tbuf_promote_alloca_with_changes(f, &changed);
 }
 
 static int nyr_tbuf_private_store_value(const nyr_func_t *f,
@@ -10236,12 +10559,16 @@ static int nyr_tbuf_private_store_value(const nyr_func_t *f,
  * `p[0]` may already have been forwarded, leaving only the allocation and its
  * dead initialization stores behind.
  */
-bool nyr_tbuf_private_object(nyr_func_t *f) {
+bool nyr_tbuf_private_object_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len == 0 || f->next_value <= 0)
     return true;
+  bool rewrote = false;
   bool has_allocation = false;
   for (size_t i = 0; i < f->len; ++i)
     if (f->data[i].op == NYIR_CALL && f->data[i].symbol &&
+        f->data[i].dst >= 0 && f->data[i].b >= 0 &&
         strcmp(f->data[i].symbol, "rt_tbuf_new_raw") == 0) {
       has_allocation = true;
       break;
@@ -10252,6 +10579,13 @@ bool nyr_tbuf_private_object(nyr_func_t *f) {
   if (!nyr_build_use_def(f, &uses))
     return false;
   size_t value_count = (size_t)f->next_value;
+  bool *derived = NULL;
+  bool *seen = NULL;
+  int *queue = NULL;
+  int *rewrite_to = NULL;
+  nyr_cfg_t cfg = {0};
+  bool cfg_valid = false;
+  bool ok = true;
   for (size_t alloc_idx = 0; alloc_idx < f->len; ++alloc_idx) {
     nyr_inst_t *alloc = &f->data[alloc_idx];
     if (alloc->op != NYIR_CALL || !alloc->symbol ||
@@ -10263,30 +10597,28 @@ bool nyr_tbuf_private_object(nyr_func_t *f) {
         !nyr_tbuf_const_before(f, alloc->b, alloc_idx, &elem_size) ||
         elem_size < (int64_t)sizeof(int64_t))
       continue;
-    bool *derived = calloc(value_count, sizeof(*derived));
-    bool *seen = calloc(f->len, sizeof(*seen));
-    int *queue = malloc(value_count * sizeof(*queue));
-    /*
-     * Stage forwarding rewrites until the complete use graph is proven safe.
-     * A rejected candidate must leave the input IR byte-for-byte unchanged.
-     */
-    int *rewrite_to = malloc(f->len * sizeof(*rewrite_to));
-    if (!derived || !seen || !queue || !rewrite_to) {
-      free(derived);
-      free(seen);
-      free(queue);
-      free(rewrite_to);
-      nyr_use_def_free(&uses);
-      return false;
+    if (!derived) {
+      derived = malloc(value_count * sizeof(*derived));
+      seen = malloc(f->len * sizeof(*seen));
+      queue = malloc(value_count * sizeof(*queue));
+      /*
+       * Stage forwarding rewrites until the complete use graph is proven safe.
+       * A rejected candidate must leave the input IR byte-for-byte unchanged.
+       */
+      rewrite_to = malloc(f->len * sizeof(*rewrite_to));
+      if (!derived || !seen || !queue || !rewrite_to) {
+        ok = false;
+        break;
+      }
     }
-    nyr_cfg_t cfg = {0};
-    if (!nyr_cfg_build(f, &cfg)) {
-      free(derived);
-      free(seen);
-      free(queue);
-      free(rewrite_to);
-      nyr_use_def_free(&uses);
-      return false;
+    memset(derived, 0, value_count * sizeof(*derived));
+    memset(seen, 0, f->len * sizeof(*seen));
+    if (!cfg_valid) {
+      if (!nyr_cfg_build(f, &cfg)) {
+        ok = false;
+        break;
+      }
+      cfg_valid = true;
     }
     for (size_t i = 0; i < f->len; ++i)
       rewrite_to[i] = -1;
@@ -10502,6 +10834,7 @@ bool nyr_tbuf_private_object(nyr_func_t *f) {
       }
     }
     if (safe && has_store) {
+      rewrote = true;
       for (size_t i = 0; i < f->len; ++i)
         if (rewrite_to[i] >= 0)
           nir_make_copy(&f->data[i], rewrite_to[i]);
@@ -10510,12 +10843,8 @@ bool nyr_tbuf_private_object(nyr_func_t *f) {
             (f->data[i].dst >= 0 && (size_t)f->data[i].dst < value_count &&
              derived[f->data[i].dst]))
           nyr_inst_discard(&f->data[i]);
+      cfg_valid = false;
     }
-    free(derived);
-    free(seen);
-    free(queue);
-    free(rewrite_to);
-    nyr_cfg_free(&cfg);
     if (!safe || !has_store) {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event(
@@ -10528,8 +10857,22 @@ bool nyr_tbuf_private_object(nyr_func_t *f) {
       continue;
     }
   }
+  free(derived);
+  free(seen);
+  free(queue);
+  free(rewrite_to);
+  nyr_cfg_free(&cfg);
   nyr_use_def_free(&uses);
+  if (!ok)
+    return false;
+  if (any_change)
+    *any_change = rewrote;
   return true;
+}
+
+bool nyr_tbuf_private_object(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_tbuf_private_object_with_changes(f, &changed);
 }
 
 /*
@@ -11185,9 +11528,13 @@ static int64_t nyr_layout_block_label(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return -1;
 }
 
-bool nyr_block_layout(nyr_func_t *f) {
+bool nyr_block_layout_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len == 0 || ny_native_profile_steps() == 0)
     return true;
+  if (any_change)
+    *any_change = true;
 
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg)) {
@@ -11433,4 +11780,9 @@ bool nyr_block_layout(nyr_func_t *f) {
   free(order);
   nyr_cfg_free(&cfg);
   return true;
+}
+
+bool nyr_block_layout(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_block_layout_with_changes(f, &changed);
 }

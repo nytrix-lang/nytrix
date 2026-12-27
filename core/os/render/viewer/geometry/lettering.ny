@@ -208,13 +208,14 @@ fn _solid(any face,str word) dict {
       top=0.0
       for c in capc { for j in range(c.len/2) { if float(c[2*j+1])>top { top=float(c[2*j+1]) } } }
    }
+   if top<=0.0001 { top=70.0 }
    def f64 k=6.0/top,depth=0.6
    mut list advance=[]
    mut f64 total=0.0
    for i in range(word.len) {
       def int gi=ttf.get_glyph_index(face,ord(str.str_slice(word,i,i+1)))
       def hm=ttf.get_hmetrics(face,gi,100)
-      def f64 a=float(hm[0])*k+0.35
+      def f64 a=(is_list(hm) && hm.len>0 ? float(hm[0]) : 50.0)*k+0.35
       advance=advance.append(a)
       total+=a
    }
@@ -227,11 +228,12 @@ fn _solid(any face,str word) dict {
       for c in raw {
          mut list q=[]
          for j in range(c.len/2) { q=q.append(pen+float(c[2*j])*k).append(float(c[2*j+1])*k) }
-         rings=rings.append(q)
+         if q.len>=6 { rings=rings.append(q) }
       }
       mut list outers=[],holes=[]
       for a in range(rings.len) {
          def ra=rings[a]
+         if ra.len<6 { continue }
          mut int depthn=0
          for b in range(rings.len) { if b!=a && _inside(float(ra[0]),float(ra[1]),rings[b]) { depthn+=1 } }
          if depthn%2==0 { outers=outers.append(_area(ra)>0.0 ? ra : _reverse(ra)) }

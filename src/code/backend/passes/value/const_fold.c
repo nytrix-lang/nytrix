@@ -9,6 +9,7 @@
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@ typedef struct {
   const int64_t *value;
   const bool *fknown;
   const double *fvalue;
+  _Atomic int *changed;
 } nir_constfold_parallel_ctx_t;
 
 typedef struct {
@@ -122,6 +124,8 @@ static bool nir_constfold_parallel_task(size_t i, void *opaque) {
                       nyr_op_name(in->op), ctx->value[in->a], ctx->value[in->b],
                       folded);
       nir_make_const(in, folded);
+      if (ctx->changed)
+        atomic_store_explicit(ctx->changed, 1, memory_order_relaxed);
       return true;
     }
   }
@@ -157,13 +161,15 @@ static bool nir_constfold_parallel_task(size_t i, void *opaque) {
           nir_make_f32_const(in, out);
         else
           nir_make_f64_const(in, out);
+        if (ctx->changed)
+          atomic_store_explicit(ctx->changed, 1, memory_order_relaxed);
       }
     }
   }
   return true;
 }
 
-static bool nir_constfold_parallel_pure(nyr_func_t *f) {
+static bool nir_constfold_parallel_pure(nyr_func_t *f, bool *any_change) {
   if (!f || f->next_value <= 0)
     return true;
   size_t n = (size_t)f->next_value;
@@ -207,7 +213,8 @@ static bool nir_constfold_parallel_pure(nyr_func_t *f) {
       fvalue[in->dst] = (double)v;
     }
   }
-  nir_constfold_parallel_ctx_t ctx = {f, known, value, fknown, fvalue};
+  _Atomic int par_changed = 0;
+  nir_constfold_parallel_ctx_t ctx = {f, known, value, fknown, fvalue, &par_changed};
   /*
    * Emit candidate explanations serially before the parallel rewrite pass.
    * The shared debug sink performs deduplication and is not a worker-thread
@@ -256,6 +263,8 @@ static bool nir_constfold_parallel_pure(nyr_func_t *f) {
     }
   }
   bool ok = ny_parallel_for(f->len, f->len, nir_constfold_parallel_task, &ctx);
+  if (any_change && atomic_load_explicit(&par_changed, memory_order_relaxed))
+    *any_change = true;
   if (n > 256) {
     free(known);
     free(value);
@@ -265,10 +274,13 @@ static bool nir_constfold_parallel_pure(nyr_func_t *f) {
   return ok;
 }
 
-bool nyr_const_fold(nyr_func_t *f) {
+bool nyr_const_fold_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || !f->next_value)
     return true;
-  if (!nir_constfold_parallel_pure(f))
+  bool rewrote = false;
+  if (!nir_constfold_parallel_pure(f, &rewrote))
     return false;
   size_t nv = (size_t)f->next_value;
   bool *local_bridges =
@@ -365,6 +377,7 @@ bool nyr_const_fold(nyr_func_t *f) {
       int64_t bits;
       memcpy(&bits, &dv, sizeof(bits));
       nir_make_f64_const(in, bits);
+      rewrote = true;
       fknown[in->dst] = true;
       fvalue[in->dst] = dv;
       vkind[in->dst] = 2;
@@ -377,6 +390,7 @@ bool nyr_const_fold(nyr_func_t *f) {
       uint32_t u;
       memcpy(&u, &fv, sizeof(u));
       nir_make_f32_const(in, (int64_t)u);
+      rewrote = true;
       fknown[in->dst] = true;
       fvalue[in->dst] = (double)fv;
       vkind[in->dst] = 3;
@@ -389,6 +403,7 @@ bool nyr_const_fold(nyr_func_t *f) {
       uint32_t u;
       memcpy(&u, &fv, sizeof(u));
       nir_make_f32_const(in, (int64_t)u);
+      rewrote = true;
       fknown[in->dst] = true;
       fvalue[in->dst] = (double)fv;
       vkind[in->dst] = 3;
@@ -401,6 +416,7 @@ bool nyr_const_fold(nyr_func_t *f) {
       int64_t bits;
       memcpy(&bits, &dv, sizeof(bits));
       nir_make_f64_const(in, bits);
+      rewrote = true;
       fknown[in->dst] = true;
       fvalue[in->dst] = dv;
       vkind[in->dst] = 2;
@@ -434,6 +450,7 @@ bool nyr_const_fold(nyr_func_t *f) {
                                 &out_kind)) {
         if (out_kind == 3) {
           nir_make_f32_const(in, out_imm);
+          rewrote = true;
           uint32_t u = (uint32_t)(unsigned)out_imm;
           float rf;
           memcpy(&rf, &u, sizeof(rf));
@@ -442,6 +459,7 @@ bool nyr_const_fold(nyr_func_t *f) {
           vkind[in->dst] = 3;
         } else {
           nir_make_f64_const(in, out_imm);
+          rewrote = true;
           double rd;
           memcpy(&rd, &out_imm, sizeof(rd));
           fknown[in->dst] = true;
@@ -482,6 +500,7 @@ bool nyr_const_fold(nyr_func_t *f) {
         break;
       }
       nir_make_const(in, result);
+      rewrote = true;
       known[in->dst] = true;
       value[in->dst] = result;
       fknown[in->dst] = false;
@@ -490,6 +509,7 @@ bool nyr_const_fold(nyr_func_t *f) {
     if (in->op == NYIR_COPY && in->dst >= 0) {
       if (in->a >= 0 && known[in->a]) {
         nir_make_const(in, value[in->a]);
+        rewrote = true;
         known[in->dst] = true;
         value[in->dst] = in->imm;
       } else {
@@ -535,6 +555,7 @@ bool nyr_const_fold(nyr_func_t *f) {
         (size_t)in->imm < max_local && local_known[in->imm]) {
       if (local_kind[in->imm] == 2) {
         nir_make_f64_const(in, local_value[in->imm]);
+        rewrote = true;
         fknown[in->dst] = true;
         double dv;
         memcpy(&dv, &in->imm, sizeof(dv));
@@ -543,6 +564,7 @@ bool nyr_const_fold(nyr_func_t *f) {
         known[in->dst] = false;
       } else if (local_kind[in->imm] == 3) {
         nir_make_f32_const(in, local_value[in->imm]);
+        rewrote = true;
         fknown[in->dst] = true;
         float fv;
         uint32_t u = (uint32_t)(unsigned)in->imm;
@@ -552,6 +574,7 @@ bool nyr_const_fold(nyr_func_t *f) {
         known[in->dst] = false;
       } else {
         nir_make_const(in, local_value[in->imm]);
+        rewrote = true;
         known[in->dst] = true;
         value[in->dst] = in->imm;
         vkind[in->dst] = 1;
@@ -590,6 +613,7 @@ bool nyr_const_fold(nyr_func_t *f) {
                       "const_fold: %s %" PRId64 " %" PRId64 " -> %" PRId64,
                       nyr_op_name(in->op), value[in->a], value[in->b], folded);
       nir_make_const(in, folded);
+      rewrote = true;
       known[in->dst] = true;
       value[in->dst] = folded;
       continue;
@@ -611,7 +635,14 @@ bool nyr_const_fold(nyr_func_t *f) {
     free(local_kind);
   }
   free(local_bridges);
+  if (any_change)
+    *any_change = rewrote;
   return true;
+}
+
+bool nyr_const_fold(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_const_fold_with_changes(f, &changed);
 }
 
 static bool nyr_sccp_fold_float(nyr_op_t op, int64_t a_imm, int64_t b_imm,
@@ -666,7 +697,9 @@ static bool nyr_sccp_fold_float_cmp(nyr_op_t op, nyr_cmp_t cmp, int64_t a_imm,
   return true;
 }
 
-bool nyr_sccp(nyr_func_t *f) {
+bool nyr_sccp_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0)
     return true;
   nyr_cfg_t cfg = {0};
@@ -812,6 +845,7 @@ bool nyr_sccp(nyr_func_t *f) {
       }
     }
   } while (changed);
+  bool rewrote = false;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
     if (in->dst >= 0 && (size_t)in->dst < values &&
@@ -833,6 +867,7 @@ bool nyr_sccp(nyr_func_t *f) {
         nir_make_f32_const(in, constant[in->dst]);
       else
         nir_make_const(in, constant[in->dst]);
+      rewrote = true;
     }
   }
   free(constant);
@@ -840,5 +875,12 @@ bool nyr_sccp(nyr_func_t *f) {
   free(executable);
   free(executable_edge);
   nyr_cfg_free(&cfg);
+  if (any_change)
+    *any_change = rewrote;
   return true;
+}
+
+bool nyr_sccp(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_sccp_with_changes(f, &changed);
 }

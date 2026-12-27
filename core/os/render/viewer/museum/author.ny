@@ -103,7 +103,7 @@ fn _architecture(dict ctx,dict recipe) str {
       } else { _root(doc,id) }
    }
    if !prototype.bind(ctx,material_ids) { return "Could not read the prototype grids" }
-   if recipe.get("chamber",false) { return "" }
+   if recipe.get("bare",false) || recipe.get("terrain",false) { return "" }
    if !labs.finish(ctx,material_ids,recipe,named) { return "Failed to encode gallery studies" }
    studies.finish(ctx,material_ids)
    if !labs.bury(ctx,material_ids) { return "Failed to finish the buried halls" }
@@ -159,10 +159,10 @@ fn _exhibit(str root,dict exhibit) dict {
 }
 
 fn create(str root="",dict options={}) dict {
-   "Generate an editable {doc,bin,ok} model, without writing any files. options.recipe takes a game's own recipe (design.ny's shape, with chamber set) in place of the Museum's."
+   "Generate an editable {doc,bin,ok} model, without writing any files. options.recipe takes a game's own recipe (design.ny's shape, with bare set: no gallery finishes) in place of the Museum's."
    def str dir=root.len>0 ? root : model_root()
    def bool own=is_dict(options.get("recipe",0))
-   if !own && !options.get("chamber",false) && !options.get("lab",false) && !available(dir) { return _error("Missing one or more of the Museum GLBs: "+dir) }
+   if !own && options.get("lab",false) && !available(dir) { return _error("Missing one or more of the Museum GLBs: "+dir) }
    def dict recipe=own ? options["recipe"] : design.create(options)
    def dict ctx=gb.document("Nytrix native Museum")
    def dict doc=gb.json_doc(ctx)
@@ -190,11 +190,26 @@ fn create(str root="",dict options={}) dict {
       def doc=body["doc"]
       def armature=doc["scenes"][0]["nodes"][0]
       doc["nodes"][armature]["translation"]=station["position"]
-      ;; The physics binder uses exact joint names. Namespace only the clips.
-      for clip in doc["animations"] { clip["name"]=variant+" / "+clip["name"] }
+      ;; The motion study and the walker share a skeleton. Only the
+      ;; walker owns the controls and the playable motion clips.
+      def bool exhibit=station.get("exhibit",false)
+      if exhibit {
+         doc["nodes"][armature]["extras"]["playerRig"]=false
+         ;; The exhibit stays selectable in the editor. Do not upload
+         ;; its unchanged skin or bake a bind pose collider on each walk.
+         for node in doc["nodes"] {
+            if node.get("extras",{}).get("playerSkin",false) {
+               node["extras"]["playerSkin"]=false
+               node["extras"]["collide"]=false
+            }
+         }
+      }
+      def str prefix=exhibit ? "Study" : variant
+      for clip in doc["animations"] { clip["name"]=prefix+" / "+clip["name"] }
       imports=imports.append({"model":body,"options":{"scene":0,"exclude_cameras":true}})
    }
-   if !recipe.get("chamber",false) {
+   def bool gallery=!recipe.get("bare",false) && !recipe.get("terrain",false)
+   if gallery {
       doc["scenes"][0]["extras"]["motionSkin"]=0
       for item in recipe["objects"] {
          if item["name"]=="Elastic / Socket" {
@@ -230,7 +245,7 @@ fn create(str root="",dict options={}) dict {
    for i in range(exhibits.len) {
       if batch["results"][i].get("roots",[]).len!=1 { return _error("Missing exhibit root") }
    }
-   if !recipe.get("chamber",false) {
+   if gallery {
       ;; Resolve by name so camera reordering never breaks clip navigation.
       def views={"Kinetics / Eight second tide":"Skin and morph study",
          "Kinetics / Pendulum wave":"Pendulum Wave / Length & Period",
@@ -243,7 +258,8 @@ fn create(str root="",dict options={}) dict {
       for clip in model["doc"]["animations"] {
          def name=clip["name"]
          if views.contains(name) { clip["extras"]={"camera":views[name]} }
-         elif str.startswith(name,"motion / ") { clip["extras"]["camera"]="Motion Lab" }
+         elif str.startswith(name,"Study / ") { clip["extras"]["camera"]="Motion Lab" }
+         elif str.startswith(name,"motion / ") { clip["extras"]["camera"]="Lab Entry" }
       }
    }
    def list cameras=recipe.get("cameras",[])

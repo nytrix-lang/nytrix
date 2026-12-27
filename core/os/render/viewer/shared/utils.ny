@@ -9,7 +9,7 @@ module core.os.render.viewer.shared.utils(
    gltf_anim_apply_material_pointer_overrides,
    gltf_anim_pointer_override_map,
    gltf_expand_indexed_vertices, gltf_rewind_triangle_vertices,
-   gltf_sync_drawable_part_from_raw, gltf_sync_drawable_parts_from_raw,
+   gltf_sync_drawable_part_from_raw, gltf_sync_drawable_parts_from_raw, gltf_sync_morph_parts_from_raw,
    pack_bsdf0_u32, pack_bsdf1_u32, pack_bsdf2_u32, pack_bsdf3_u32,
    pack_bsdf4_u32, pack_bsdf5_u32, pack_bsdf_ext_slab, pack_material_slab
 )
@@ -729,6 +729,25 @@ fn gltf_sync_drawable_part_from_raw(any part, any raw_part, bool update_part_tex
       part["mesh"] = mesh
    }
    part
+}
+
+;; Alpha sorting and skin batching reorder the drawn parts, so equal counts
+;; do not mean equal order: pairing by index put a box's buffers on the
+;; player's skin, and the next pose wrote past their end. Loaded scenes record
+;; each morphing part's source index; the other parts did not change.
+fn gltf_sync_morph_parts_from_raw(any parts,any raw_parts) int {
+   "Gives each part with a morph_source its own rebuilt vertices. Returns how many matched."
+   if !is_list(parts) || !is_list(raw_parts) { return 0 }
+   mut int matched=0
+   for part in parts {
+      def int source=is_dict(part) ? int(part.get("morph_source",-1)) : -1
+      if source<0 || source>=raw_parts.len { continue }
+      def raw=raw_parts.get(source)
+      if int(part.get("node_idx",-1))!=int(raw.get("node_idx",-2)) { continue }
+      _=gltf_sync_drawable_part_from_raw(part,raw,false,false)
+      matched+=1
+   }
+   matched
 }
 
 fn gltf_sync_drawable_parts_from_raw(any existing_parts, any raw_parts, bool update_part_tex=true, bool update_part_material=true) any {

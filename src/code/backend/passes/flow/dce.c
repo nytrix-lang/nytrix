@@ -331,22 +331,28 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
   bool has_control_flow = false;
   bool non_nop_after = false;
   bool return_with_live_tail = false;
+  bool has_cstr_len = false;
   for (size_t i = f->len; i > 0; --i) {
-    nyr_op_t op = f->data[i - 1].op;
+    const nyr_inst_t *in = &f->data[i - 1];
+    nyr_op_t op = in->op;
     has_phi |= op == NYIR_PHI;
     has_control_flow |= op == NYIR_LABEL || op == NYIR_BR ||
                         op == NYIR_BR_IF || op == NYIR_BR_INDIRECT;
+    if (op == NYIR_CALL && in->symbol && strcmp(in->symbol, "rt_cstr_len") == 0)
+      has_cstr_len = true;
     if (op == NYIR_RET && non_nop_after)
       return_with_live_tail = true;
     non_nop_after |= op != NYIR_NOP;
   }
   bool stk_used[256] = {0};
+  int stk_work[256];
   bool *used = nv <= 256 ? stk_used : (bool *)calloc(nv, sizeof(bool));
-  int *work = has_phi ? (int *)malloc(nv * sizeof(*work)) : NULL;
+  int *work = has_phi ? (nv <= 256 ? stk_work : (int *)malloc(nv * sizeof(*work))) : NULL;
   if (!used || (has_phi && !work)) {
     if (nv > 256)
       free(used);
-    free(work);
+    if (nv > 256)
+      free(work);
     return false;
   }
 
@@ -358,24 +364,22 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
   bool needs_reachability =
       has_phi || has_control_flow || return_with_live_tail;
   bool pruned_phis = false;
-  /*
-   * PHI repair is not yet a change-reporting API. Conservatively invalidate
-   * whenever it could modify a PHI or convert it to a COPY.
-   */
-  *changed = has_phi;
+  bool phi_changed = false;
   if (needs_reachability) {
     nyr_cfg_t cfg = {0};
     if (!nyr_cfg_build_topology(f, &cfg)) {
-      if (nv > 256)
+      if (nv > 256) {
         free(used);
-      free(work);
+        free(work);
+      }
       return false;
     }
     if (!dce_mark_address_taken_blocks(f, &cfg)) {
       nyr_cfg_free(&cfg);
-      if (nv > 256)
+      if (nv > 256) {
         free(used);
-      free(work);
+        free(work);
+      }
       return false;
     }
     bool has_dead_blocks = false;
@@ -423,13 +427,15 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
      * With no block removal the CFG is still current, including all PHI
      * predecessor edges. Prune using it rather than rebuilding topology.
      */
-    if (!has_dead_blocks) {
-      bool ok = nyr_prune_phis_with_cfg(f, &cfg);
+    if (has_phi && !has_dead_blocks) {
+      bool ok = nyr_prune_phis_with_cfg_changes(f, &cfg, &phi_changed);
+      *changed |= phi_changed;
       if (!ok) {
         nyr_cfg_free(&cfg);
-        if (nv > 256)
+        if (nv > 256) {
           free(used);
-        free(work);
+          free(work);
+        }
         return false;
       }
       pruned_phis = true;
@@ -440,85 +446,93 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
      * copying the entire instruction array when no block was removed.
      */
     if (has_dead_blocks && !nyr_compact(f)) {
-      if (nv > 256)
+      if (nv > 256) {
         free(used);
-      free(work);
+        free(work);
+      }
       return false;
     }
   }
-  if (!pruned_phis && !nyr_prune_phis(f)) {
-    if (nv > 256)
-      free(used);
-    free(work);
-    return false;
+  if (has_phi && !pruned_phis) {
+    bool ok = nyr_prune_phis_with_cfg_changes(f, NULL, &phi_changed);
+    *changed |= phi_changed;
+    if (!ok) {
+      if (nv > 256) {
+        free(used);
+        free(work);
+      }
+      return false;
+    }
   }
 
   size_t label_ref_count = 0;
-  for (size_t i = 0; i < f->len; ++i) {
-    const nyr_inst_t *in = &f->data[i];
-    bool reference =
-        ((in->op == NYIR_BR || in->op == NYIR_BR_IF) && in->imm >= 0) ||
-        (in->op == NYIR_LABEL &&
-         (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) && in->imm >= 0) ||
-        (in->op == NYIR_INLINE_ASM &&
-         (in->imm == -14 || in->imm == -82 || in->imm == -83) && in->c >= 0);
-    int64_t addressed_label = -1;
-    reference |= in->op == NYIR_ADDR_SYMBOL &&
-                 nyr_local_label_symbol_id(in->symbol, &addressed_label);
-    if (label_ref_count > SIZE_MAX - (size_t)reference ||
-        label_ref_count + (size_t)reference >
-            SIZE_MAX - in->phi_incoming_len) {
-      if (nv > 256)
-        free(used);
-      free(work);
-      return false;
+  bool track_labels = has_control_flow || has_phi;
+  if (track_labels) {
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      bool reference =
+          ((in->op == NYIR_BR || in->op == NYIR_BR_IF) && in->imm >= 0) ||
+          (in->op == NYIR_LABEL &&
+           (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) && in->imm >= 0) ||
+          (in->op == NYIR_INLINE_ASM &&
+           (in->imm == -14 || in->imm == -82 || in->imm == -83) && in->c >= 0);
+      int64_t addressed_label = -1;
+      reference |= in->op == NYIR_ADDR_SYMBOL &&
+                   nyr_local_label_symbol_id(in->symbol, &addressed_label);
+      if (label_ref_count > SIZE_MAX - (size_t)reference ||
+          label_ref_count + (size_t)reference >
+              SIZE_MAX - in->phi_incoming_len) {
+        if (nv > 256) {
+          free(used);
+          free(work);
+        }
+        return false;
+      }
+      label_ref_count += (size_t)reference + in->phi_incoming_len;
     }
-    label_ref_count += (size_t)reference + in->phi_incoming_len;
   }
   dce_label_index_t labels = {0};
-  if (!dce_label_index_init(&labels, label_ref_count, false)) {
-    if (nv > 256)
-      free(used);
-    free(work);
-    return false;
+  if (track_labels) {
+    if (!dce_label_index_init(&labels, label_ref_count, false)) {
+      if (nv > 256) {
+        free(used);
+        free(work);
+      }
+      return false;
+    }
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if ((in->op == NYIR_BR || in->op == NYIR_BR_IF ||
+           (in->op == NYIR_LABEL &&
+            (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))) &&
+          in->imm >= 0)
+        dce_label_index_add(&labels, in->imm, 0);
+      if (in->op == NYIR_INLINE_ASM &&
+          (in->imm == -14 || in->imm == -82 || in->imm == -83))
+        dce_label_index_add(&labels, in->c, 0);
+      int64_t addressed_label = -1;
+      if (in->op == NYIR_ADDR_SYMBOL &&
+          nyr_local_label_symbol_id(in->symbol, &addressed_label))
+        dce_label_index_add(&labels, addressed_label, 0);
+      for (size_t k = 0; k < in->phi_incoming_len; ++k)
+        dce_label_index_add(&labels,
+                            in->phi_incoming[k].predecessor_label, 0);
+    }
   }
-  for (size_t i = 0; i < f->len; ++i) {
-    const nyr_inst_t *in = &f->data[i];
-    if ((in->op == NYIR_BR || in->op == NYIR_BR_IF ||
-         (in->op == NYIR_LABEL &&
-          (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))) &&
-        in->imm >= 0)
-      dce_label_index_add(&labels, in->imm, 0);
-    if (in->op == NYIR_INLINE_ASM &&
-        (in->imm == -14 || in->imm == -82 || in->imm == -83))
-      dce_label_index_add(&labels, in->c, 0);
-    int64_t addressed_label = -1;
-    if (in->op == NYIR_ADDR_SYMBOL &&
-        nyr_local_label_symbol_id(in->symbol, &addressed_label))
-      dce_label_index_add(&labels, addressed_label, 0);
-    for (size_t k = 0; k < in->phi_incoming_len; ++k)
-      dce_label_index_add(&labels,
-                          in->phi_incoming[k].predecessor_label, 0);
-  }
-#define DCE_LABEL_REFERENCED(label)                   \
-  (dce_label_index_get(&labels, (label)) != SIZE_MAX)
+#define DCE_LABEL_REFERENCED(label)                                   \
+  (track_labels && dce_label_index_get(&labels, (label)) != SIZE_MAX)
 
   /*
    * Build definitions only when the optional cstring proof has a candidate;
    * it must refer to the post-pruning indices used by the sweeps below. An
    * allocation failure merely declines the optional proof.
    */
-  int *defs = NULL;
-  for (size_t i = 0; i < f->len; ++i)
-    if (f->data[i].op == NYIR_CALL && f->data[i].symbol &&
-        strcmp(f->data[i].symbol, "rt_cstr_len") == 0) {
-      defs = nyr_build_defs(f);
-      break;
-    }
+  int *defs = has_cstr_len ? nyr_build_defs(f) : NULL;
 
   if (!has_phi) {
     /*
-     * Acyclic SSA is already definition ordered; one reverse sweep suffices.
+     * Acyclic SSA is already definition ordered; fuse mark and erase into
+     * one reverse sweep so observable effects are computed only once.
      */
     for (size_t i = f->len; i > 0; --i) {
       nyr_inst_t *in = &f->data[i - 1];
@@ -532,6 +546,10 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
                   (in->dst >= 0 && used[in->dst]);
       if (keep)
         dce_mark_operands_linear(in, nv, used);
+      else {
+        *changed = true;
+        (void)nyr_erase_instruction(f, i - 1);
+      }
     }
   } else {
     /*
@@ -556,9 +574,10 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
     if (nv > SIZE_MAX / sizeof(size_t) || f->len > SIZE_MAX / sizeof(size_t)) {
       dce_label_index_free(&labels);
       free(defs);
-      if (nv > 256)
+      if (nv > 256) {
         free(used);
-      free(work);
+        free(work);
+      }
       return false;
     }
     size_t *def_head = (size_t *)malloc(nv * sizeof(*def_head));
@@ -569,9 +588,10 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
       free(def_next);
       dce_label_index_free(&labels);
       free(defs);
-      if (nv > 256)
+      if (nv > 256) {
         free(used);
-      free(work);
+        free(work);
+      }
       return false;
     }
     for (size_t v = 0; v < nv; ++v)
@@ -595,27 +615,30 @@ bool nyr_dce_with_changes(nyr_func_t *f, bool *changed) {
     free(def_next);
   }
 
-  for (size_t i = f->len; i > 0; --i) {
-    nyr_inst_t *in = &f->data[i - 1];
-    unsigned eff = dce_observable_effects(f, defs, in, i - 1);
-    bool side_effect =
-        (eff & ~(NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION |
-                 NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_READ_LOCAL)) !=
-            NYIR_EFFECT_NONE ||
-        in->op == NYIR_RET || in->op == NYIR_BR ||
-        in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT;
-    if (in->op == NYIR_LABEL)
-      side_effect = DCE_LABEL_REFERENCED(in->imm);
-    if (!side_effect && !(in->dst >= 0 && used[in->dst])) {
-      *changed = true;
-      (void)nyr_erase_instruction(f, i - 1);
+  if (has_phi) {
+    for (size_t i = f->len; i > 0; --i) {
+      nyr_inst_t *in = &f->data[i - 1];
+      unsigned eff = dce_observable_effects(f, defs, in, i - 1);
+      bool side_effect =
+          (eff & ~(NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION |
+                   NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_READ_LOCAL)) !=
+              NYIR_EFFECT_NONE ||
+          in->op == NYIR_RET || in->op == NYIR_BR ||
+          in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT;
+      if (in->op == NYIR_LABEL)
+        side_effect = DCE_LABEL_REFERENCED(in->imm);
+      if (!side_effect && !(in->dst >= 0 && used[in->dst])) {
+        *changed = true;
+        (void)nyr_erase_instruction(f, i - 1);
+      }
     }
   }
   dce_label_index_free(&labels);
   free(defs);
-  if (nv > 256)
+  if (nv > 256) {
     free(used);
-  free(work);
+    free(work);
+  }
 #undef DCE_LABEL_REFERENCED
   return true;
 }

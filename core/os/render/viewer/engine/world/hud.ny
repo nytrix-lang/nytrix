@@ -1,9 +1,11 @@
 ;; The interface of play: weapon, health, breath, aim and prompts. It uses the
 ;; editor palette and font size, so play and editor read as one app.
 module core.os.render.viewer.engine.world.hud(draw,wheel_pick,inspect_pick,inspect_step)
+use core.os.render.viewer.engine.world.suite as suite
 use core
 use core.os.render.viewer.engine.world.attachments as attach
 use core.os.render.viewer.engine.world.pad as pad
+use core.os.render.viewer.engine.world.plan as plan
 use core.os.render.viewer.engine.ui.bindings as bindings
 use core.os.render.window.consts as key
 use core.os.render.viewer.toolkit.gizmo as gizmo
@@ -23,11 +25,14 @@ use core.os.render.viewer.engine.world.capture as capture
 use core.os.render.viewer.engine.world.progress as progress
 use core.os.render.viewer.engine.world.icons as icons
 use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.engine.world.island as island
 
 mut int _slot_seen= -2
 mut f64 _names=0.0
 mut f64 _full=0.0
 mut dict _icons={}
+def dict _empty_d={}
+mut int _show_fps_env= -1
 
 ;; Weapon icons are side views made from each weapon's own model by
 ;; `icons.png_file` on first use and cached: white bodies with crease lines
@@ -86,34 +91,52 @@ fn _cut_line(f64 x,f64 y,f64 w,f64 h,f64 c,any tone) {
 
 ;; A key cap and what it does, centred on x.
 fn _prompt(any font,str key,str action,f64 x,f64 y,f64 u) {
-   def f64 kw=float(gfx.measure_text_fast(font,key)[0])+14.0*u,aw=float(gfx.measure_text_fast(font,action)[0])
-   def f64 text=gfx.font_line_height(int(font)),w=kw+aw+30.0*u,h=text+14.0*u,left=x-w*0.5
+   def f64 text=gfx.font_line_height(int(font)),h=text+14.0*u
+   def f64 aw=float(gfx.measure_text_plain(int(font),action))
+   if key=="" {
+      _card(x-aw*0.5-12.0*u,y,aw+24.0*u,h,8.0*u,false)
+      gfx.draw_text(font,action,x-aw*0.5,y+7.0*u,gui.theme_color("text"))
+      return
+   }
+   def f64 kw=float(gfx.measure_text_plain(int(font),key))+14.0*u
+   def f64 w=kw+aw+30.0*u,left=x-w*0.5
    _card(left,y,w,h,8.0*u,false)
    gfx.draw_rect_sharp(_px(left+8.0*u),_px(y+4.0*u),_px(kw),_px(h-8.0*u),gui.theme_color("surface_active"),_px(3.0*u))
    gfx.draw_text(font,key,left+15.0*u,y+7.0*u,gui.accent())
    gfx.draw_text(font,action,left+kw+18.0*u,y+7.0*u,gui.theme_color("text"))
 }
 
+mut list _notch_rim=[0.0,0.0,0.0,0.35]
+mut list _notch_fg=[1.0,1.0,1.0,0.90]
+
 fn _notch(f64 x,f64 y,f64 w0,f64 h0,f64 alpha) {
    ;; Square ticks on whole pixels, with a one pixel shadow rim.
+   if !is_list(_notch_rim) || _notch_rim.len<4 { _notch_rim=[0.0,0.0,0.0,0.35] }
+   if !is_list(_notch_fg) || _notch_fg.len<4 { _notch_fg=[1.0,1.0,1.0,0.90] }
+   _notch_rim[3]=0.35*alpha
+   _notch_fg[3]=0.90*alpha
    def f64 w=high(1.0,_px(w0)),h=high(1.0,_px(h0)),l=_px(x-w*0.5),t=_px(y-h*0.5)
-   gfx.draw_rect(l-1.0,t-1.0,w+2.0,h+2.0,[0.0,0.0,0.0,0.35*alpha])
-   gfx.draw_rect(l,t,w,h,[1.0,1.0,1.0,0.90*alpha])
+   gfx.draw_rect(l-1.0,t-1.0,w+2.0,h+2.0,_notch_rim)
+   gfx.draw_rect(l,t,w,h,_notch_fg)
 }
 
 ;; Four ticks that open with speed and recoil and vanish behind the sights,
 ;; plus a cross for a quarter second after a target is struck.
 fn _reticle(dict d,dict b,f64 cx,f64 cy,f64 u) {
+   def f64 scale=u*tuning.reticle_scale
    def f64 calm=1.0-float(b["aim"])
    if calm>0.02 {
       def f64 kick=float(d.get("travel",0.0))
-      def f64 gap=(8.0+6.0*float(b["stride"])+10.0*(kick>0.0 ? kick : 0.0)+(b["ground"] ? 0.0 : 7.0))*u
-      def f64 l=6.0*u
-      _notch(cx-gap-l*0.5,cy,l,1.6*u,calm) _notch(cx+gap+l*0.5,cy,l,1.6*u,calm)
-      _notch(cx,cy-gap-l*0.5,1.6*u,l,calm) _notch(cx,cy+gap+l*0.5,1.6*u,l,calm)
+      def f64 gap=(8.0+6.0*float(b["stride"])+10.0*(kick>0.0 ? kick : 0.0)+(b["ground"] ? 0.0 : 7.0))*scale
+      def f64 l=6.0*scale
+      _notch(cx-gap-l*0.5,cy,l,1.6*scale,calm) _notch(cx+gap+l*0.5,cy,l,1.6*scale,calm)
+      _notch(cx,cy-gap-l*0.5,1.6*scale,l,calm) _notch(cx,cy+gap+l*0.5,1.6*scale,l,calm)
    }
    def f64 wind=float(d.get("wind",0.0))
-   if wind>0.02 {
+   if float(d.get("reload",0.0))>0.0 {
+      ;; Keep the reload cue close to the sight without obscuring it.
+      _bar(cx-24.0*u,cy+32.0*scale,48.0*u,3.0*u,float(d["cycle"]),gui.accent())
+   } elif wind>0.02 {
       ;; Throw strength, under the aim point.
       def f64 span=64.0*u
       _bar(cx-span*0.5,cy+30.0*u,span,4.0*u,1.0,[0.0,0.0,0.0,0.45])
@@ -126,22 +149,28 @@ fn _reticle(dict d,dict b,f64 cx,f64 cy,f64 u) {
    if left<=0.0 { return }
    d["marker"]=left-gfx.get_frame_time()
    def f64 t=left/0.25
-   def f64 near=(5.0+5.0*(1.0-t))*u
-   def f64 far=near+8.0*u
+   def f64 near=(5.0+5.0*(1.0-t))*scale
+   def f64 far=near+8.0*scale
    ;; A headshot marks red.
    def bool head=float(d.get("headshot",0.0))>0.0
    def color=head ? [1.0,0.22,0.18,t] : [1.0,1.0-0.75*t,1.0-0.80*t,t]
    for sx in [-1.0,1.0] {
       for sy in [-1.0,1.0] {
-         gfx.draw_line_2d(cx+near*float(sx),cy+near*float(sy),cx+far*float(sx),cy+far*float(sy),color,2.2*u)
+         gfx.draw_line_2d(cx+near*float(sx),cy+near*float(sy),cx+far*float(sx),cy+far*float(sy),color,2.2*scale)
       }
    }
 }
 
 fn _bar(f64 x0,f64 y0,f64 w0,f64 h0,f64 fill,any tone) {
    def f64 x=_px(x0),y=_px(y0),w=_px(w0),h=high(1.0,_px(h0))
-   gfx.draw_rect(x,y,w,h,[0.0,0.0,0.0,0.42])
+   gfx.draw_rect(x,y,w,h,_ink(0.0,0.0,0.0,0.42))
    if fill>0.02 { gfx.draw_rect(x,y,_px(w*fill),h,tone) }
+}
+
+;; The held index doubles as the visible hand proxy during a pickup.
+;; Inventory and aim indicators follow ownership, which begins after lifting.
+fn _display_slot(dict d) int {
+   d.contains("pickup_pending") ? -1 : int(d.get("held",-1))
 }
 
 ;; Name, rounds and one tick per round, in the lower right corner.
@@ -171,6 +200,13 @@ fn _weapon(dict d,any font,any big,f64 right,f64 bottom,f64 u) {
    _card(x,y,w,h,10.0*u,false)
    def f64 ih=40.0*u
    _=_draw_icon(to_str(item["name"]),x-ih*192.0/72.0-10.0*u,y+(h-ih)*0.5,ih,[1.0,1.0,1.0,0.92])
+   if d.contains("pickup_pending") {
+      gfx.draw_text(font,"Picking up",x+14.0*u,y+12.0*u,gui.theme_color("text_dim"))
+      gfx.draw_text(font,item["name"],x+14.0*u,y+14.0*u+text,gui.theme_color("text"))
+      _bar(x+14.0*u,y+h-14.0*u,w-28.0*u,4.0*u,
+         low(1.0,high(0.0,float(d.get("lift_t",0.0)))),gui.accent())
+      return
+   }
    gfx.draw_text(font,item["name"],x+14.0*u,y+12.0*u,gui.theme_color("text"))
    def int drive=int(d.get("mode",held))
    ;; Slot 4 is the katana (training.KATANA_SLOT).
@@ -185,7 +221,7 @@ fn _weapon(dict d,any font,any big,f64 right,f64 bottom,f64 u) {
       gfx.draw_text(font,have>0 ? "LMB fire rocket" : "Reloading rocket",x+14.0*u,y+14.0*u+text,gui.theme_color("text_dim"))
       def f64 span=w-28.0*u,gap=4.0*u,each=(span-gap*3.0)/4.0
       for i in range(4) {
-         gfx.draw_rect(_px(x+14.0*u+float(i)*(each+gap)),_px(y+h-14.0*u),_px(each),high(1.0,_px(4.0*u)),i<have ? [0.62,0.70,0.36,1.0] : [0.0,0.0,0.0,0.42])
+         gfx.draw_rect(_px(x+14.0*u+float(i)*(each+gap)),_px(y+h-14.0*u),_px(each),high(1.0,_px(4.0*u)),i<have ? _ink(0.62,0.70,0.36,1.0) : _ink(0.0,0.0,0.0,0.42))
       }
       return
    }
@@ -195,8 +231,14 @@ fn _weapon(dict d,any font,any big,f64 right,f64 bottom,f64 u) {
       _bar(x+14.0*u,y+h-14.0*u,w-28.0*u,3.0*u,1.0,item["color"])
       return
    }
-   gfx.draw_text(font,reload ? "Reloading" : (rounds==0 ? "Empty, press "+bindings.play_hint(key.KEY_R,pad.Y,pad.live()) : (d.get("ap",false) && held!=2 ? "Ready  AP" : "Ready")),x+14.0*u,y+14.0*u+text,
-      rounds==0 && !reload ? gui.theme_color("warn") : gui.theme_color("text_dim"))
+   mut str status=d.get("ap",false) && held!=2 ? "Ready  AP" : "Ready"
+   if reload { status="Reloading" }
+   elif low_ammo {
+      status=(rounds==0 ? "Empty" : "Low")+"  "+bindings.play_hint(key.KEY_R,pad.Y,pad.live())+" reload"
+      if float(gfx.measure_text_fast(font,status)[0])>w-28.0*u { status=rounds==0 ? "Empty" : "Low ammo" }
+   }
+   gfx.draw_text(font,status,x+14.0*u,y+14.0*u+text,
+      low_ammo && !reload ? gui.theme_color("warn") : gui.theme_color("text_dim"))
    def str count=to_str(rounds),rest="/"+to_str(size)
    def f64 rw=float(gfx.measure_text_fast(font,rest)[0]),cw=float(gfx.measure_text_fast(big,count)[0])
    gfx.draw_text(font,rest,right-14.0*u-rw,y+12.0*u+tall-text,gui.theme_color("text_dim"))
@@ -213,7 +255,7 @@ fn _weapon(dict d,any font,any big,f64 right,f64 bottom,f64 u) {
 
 ;; Number keys above the weapon. Names show for a moment after a change.
 fn _slots(dict d,any font,f64 right,f64 bottom,f64 u) {
-   def int held=int(d["held"])
+   def int held=_display_slot(d)
    if held!=_slot_seen { _slot_seen=held _names=1.8 }
    _names=_names>0.0 ? _names-gfx.get_frame_time() : 0.0
    def f64 text=gfx.font_line_height(int(font)),h=text+10.0*u
@@ -284,7 +326,7 @@ fn _stamina(dict state,f64 w,f64 h,f64 u) {
    if left>=0.999 { return }
    def f64 span=_px(120.0*u),x=_px(w*0.5-span*0.5),y=_px(h*0.5+64.0*u)
    def f64 fade=left>0.9 ? (1.0-left)*10.0 : 1.0
-   gfx.draw_rect(x-1.0,y-1.0,span+2.0,_px(3.0*u)+2.0,[0.0,0.0,0.0,0.40*fade])
+   gfx.draw_rect(x-1.0,y-1.0,span+2.0,_px(3.0*u)+2.0,_ink(0.0,0.0,0.0,0.40*fade))
    def tone=v.get("winded",false) ? [1.0,0.62,0.22,0.95*fade] : [0.92,0.95,1.0,0.85*fade]
    if left>0.0 { gfx.draw_rect(x,y,_px(span*left),_px(3.0*u),tone) }
 }
@@ -320,13 +362,13 @@ fn _pain(dict state,f64 w,f64 h) {
 fn _wheel_items(dict d) list {
    mut list items=[-1]
    def tools=d["tools"]
-   for i in range(min(5,tools.len)) { if tools[i]["owned"] { items=items.append(i) } }
-   ;; Super is worn, not held: picking it puts it on or takes it off.
+   for i in range(min(attach.SMG+1,tools.len)) { if tools[i]["owned"] { items=items.append(i) } }
+   ;; Picking Wings toggles flight equipment without stowing the held tool.
    items.append(-3)
 }
 
 fn wheel_pick(dict state) int {
-   "The slot the wheel points at: -2 for none, -1 for hands, -3 for Super, else a weapon."
+   "The slot the wheel points at: -2 for none, -1 for hands, -3 for wings, else a weapon."
    def wheel=state.get("wheel",{})
    if !state.contains("drill") || !wheel.get("open",false) { return -2 }
    def items=_wheel_items(state["drill"])
@@ -348,7 +390,7 @@ fn _wheel(dict state,any font,f64 w,f64 h,f64 u) {
    def wheel=state.get("wheel",{})
    if !wheel.get("open",false) { return }
    def d=state["drill"],items=_wheel_items(state["drill"])
-   def int pick=wheel_pick(state),held=int(d["held"])
+   def int pick=wheel_pick(state),held=_display_slot(d)
    def f64 open=min(1.0,float(wheel.get("t",1.0))*7.0)
    def f64 ease=open*open*(3.0-2.0*open)
    gfx.draw_rect_fast(0.0,0.0,w,h,gfx.color_pack(0.0,0.0,0.0,0.40*ease))
@@ -381,8 +423,8 @@ fn _wheel(dict state,any font,f64 w,f64 h,f64 u) {
       }
       def f64 r=mid+lift
       def f64 px=cx+cos(c*0.01745329)*r,py=cy+sin(c*0.01745329)*r
-      def str name=slot== -3 ? "Super" : (slot<0 ? "Hands" : to_str(d["tools"][slot]["name"]))
-      def str key=slot== -3 ? "E" : to_str(slot+1)
+      def str name=slot== -3 ? "Wings" : (slot<0 ? "Hands" : to_str(d["tools"][slot]["name"]))
+      def str key=slot== -3 ? (current ? "On" : "Off") : to_str(slot+1)
       def bool pic=slot>=0 && _icon(name)>0
       ;; The icon fits the wedge: its width is capped by the chord at mid radius.
       def f64 chord=2.0*mid*sin(span*0.5*0.01745329)*0.78
@@ -407,8 +449,8 @@ fn _wheel(dict state,any font,f64 w,f64 h,f64 u) {
    gfx.draw_circle(cx,cy,inner-12.0*u,[0.02,0.02,0.05,0.85*ease],96)
    if pick!= -2 {
       def f64 text=gfx.font_line_height(int(font))
-      def str title=pick== -3 ? "Super" : (pick<0 ? "Hands" : to_str(d["tools"][pick]["name"]))
-      def str sub=pick== -3 ? (state.get("wings",false) ? "worn" : "off") : (pick<0 ? "melee" :
+      def str title=pick== -3 ? "Wings" : (pick<0 ? "Hands" : to_str(d["tools"][pick]["name"]))
+      def str sub=pick== -3 ? (state.get("wings",false) ? "Stow" : "Equip") : (pick<0 ? "melee" :
          to_str(int(d["tools"][pick].get("rounds",0)))+" / "+to_str(int(d["tools"][pick].get("capacity",d["tools"][pick].get("rounds",0)))))
       def f64 tw=float(gfx.measure_text_fast(font,title)[0]),sw=float(gfx.measure_text_fast(font,sub)[0])
       gfx.draw_text(font,title,cx-tw*0.5,cy-text-2.0*u,gui.theme_color("text"))
@@ -461,7 +503,7 @@ fn _mount_labels(dict d,any font,list vp,f64 w,f64 h,f64 u,str hot) {
          gfx.draw_line_2d(px,py,lx,ly+text*0.5,ink,1.0)
          gfx.draw_circle(px,py,(on ? 5.0 : 3.5)*u,ink,16)
          def f64 tw=float(gfx.measure_text_fast(font,name)[0])
-         gfx.draw_rect(_px(lx-tw-10.0*u),_px(ly-2.0*u),_px(tw+8.0*u),_px(text+4.0*u),[0.02,0.025,0.04,0.70])
+         gfx.draw_rect(_px(lx-tw-10.0*u),_px(ly-2.0*u),_px(tw+8.0*u),_px(text+4.0*u),_ink(0.02,0.025,0.04,0.70))
          gfx.draw_text(font,name,lx-tw-6.0*u,ly,on ? gui.accent() : gui.theme_color("text"))
       }
       k+=1
@@ -519,31 +561,38 @@ fn _stat_bar(any font,f64 x,f64 y,f64 w,f64 u,str label,f64 now,f64 next,bool lo
    gfx.draw_rect(_px(x+bw*0.5),_px(by-2.0*u),1.0,_px(bh+4.0*u),gui.theme_color_alpha("text",0.45))
 }
 
-fn _inspect(dict state,any font,f64 w,f64 h,f64 u,list vp=[]) {
+fn _inspect(dict state,any font,f64 w,f64 h,f64 scale,list vp=[]) {
    def ins=state["inspect"],d=state["drill"]
-   def int held=int(d["held"])
+   def int held=_display_slot(d)
    _inspect_size=[w,h]
    mut list rects=[]
    def f64 text=gfx.font_line_height(int(font))
-   def str gun=held>=0 && held<=3 ? to_str(d["tools"][held]["name"]) : "Nothing to fit"
+   def str gun=attach.is_gun(held) ? to_str(d["tools"][held]["name"]) : "Nothing to fit"
    ;; Right side of the screen: the gun is presented left of centre.
-   def f64 x0=w-48.0*u-894.0*u,y0=h*0.5-250.0*u
-   ;; Optic and Stock, Muzzle, then Rail and Magazine stacked in a third column.
-   def list columns=[["Optic","Stock"],["Muzzle"],["Rail","Magazine"]]
+   ;; Reserve space for the actual font even in a short docked viewport.
+   def f64 u=min(scale,min(w/730.0,max(0.5,(h-8.0*text-22.0)/490.0)))
+   def f64 x0=w-700.0*u
+   ;; Put the finish swatches under the magazine cards.
+   def list columns=[held==0 || held==attach.SMG ? ["Optic"] : ["Optic","Stock"],["Muzzle"],["Rail","Magazine","Finish"]]
    mut f64 rows=0.0
    for col in columns {
       mut f64 n=0.0
-      for m in col { n+=float(attach.options(to_str(m)).len)+(text+14.0*u)/(36.0*u) }
+      for m in col {
+         n+=(text+14.0*u)/(36.0*u)
+         for o in attach.options(to_str(m)) { if attach.takes(o,held) { n+=1.0 } }
+      }
       if n>rows { rows=n }
    }
-   gfx.draw_rect(_px(x0-18.0*u),_px(y0-16.0*u),_px(930.0*u),_px(2.0*text+40.0*u+rows*36.0*u+text),[0.02,0.025,0.04,0.62])
-   gfx.draw_rect(_px(x0-18.0*u),_px(y0-16.0*u),_px(930.0*u),_px(2.0*u),gui.accent())
-   gfx.draw_text(font,gun+"  attachments",x0,y0,gui.theme_color("text"))
-   def str hint=pad.live() ? "D-pad or right stick to pick    A fit    B close" : "Click a card to fit it    T to close"
+   def f64 panel=5.0*text+86.0*u+rows*36.0*u
+   def f64 y0=(h-panel)*0.5+16.0*u
+   gfx.draw_rect(_px(x0-18.0*u),_px(y0-16.0*u),_px(692.0*u),_px(panel),_ink(0.018,0.023,0.042,0.90))
+   gfx.draw_rect(_px(x0-18.0*u),_px(y0-16.0*u),_px(692.0*u),_px(2.0*u),gui.accent())
+   gfx.draw_text(font,gun+"    "+to_str(int(d.get("credits",0)))+" cr",x0,y0,gui.theme_color("text"))
+   def str hint=pad.live() ? "D-pad or right stick to pick    A fit    B close" : "Click to fit or buy    Prices in credits    T to close"
    gfx.draw_text(font,hint,x0,y0+text+6.0*u,gui.theme_color("text_dim"))
-   if held<0 || held>3 { _inspect_rects=[] return }
+   if !attach.is_gun(held) { _inspect_rects=[] return }
    def pick=inspect_pick(state)
-   def f64 cw=190.0*u,ch=30.0*u,gap=6.0*u
+   def f64 cw=208.0*u,ch=30.0*u,gap=6.0*u
    mut f64 cx=x0
    for col in columns {
       mut f64 top=y0+2.0*text+24.0*u
@@ -553,11 +602,18 @@ fn _inspect(dict state,any font,f64 w,f64 h,f64 u,list vp=[]) {
          def str now=to_str(attach.fitted(d,held,mount)["name"])
          mut f64 cy=top+text+8.0*u
          for o in attach.options(mount) {
+            if !attach.takes(o,held) { continue }
             def str name=to_str(o["name"])
             def bool on=name==now,hover=pick.len==2 && to_str(pick[0])==mount && to_str(pick[1])==name
             _card(cx+(hover ? 6.0*u : 0.0),cy,cw,ch,6.0*u,on || hover)
             def f64 tool=float(o.get("tool",0))
-            gfx.draw_text(font,name,cx+(hover ? 18.0 : 12.0)*u,cy+(ch-text)*0.5,gui.theme_color(on ? "text" : "text_dim"))
+            def bool paint=o.contains("paint")
+            if paint {
+               def list rgb=o["paint"]
+               gfx.draw_rect(_px(cx+(hover ? 18.0 : 12.0)*u),_px(cy+9.0*u),_px(12.0*u),_px(12.0*u),
+                  [sqrt(float(rgb[0])),sqrt(float(rgb[1])),sqrt(float(rgb[2])),1.0])
+            }
+            gfx.draw_text(font,name,cx+((hover ? 18.0 : 12.0)+(paint ? 18.0 : 0.0))*u,cy+(ch-text)*0.5,gui.theme_color(on ? "text" : "text_dim"))
             def int cost=attach.price(o,held)
             if tool>0.0 {
                def str tag="tool"
@@ -565,7 +621,7 @@ fn _inspect(dict state,any font,f64 w,f64 h,f64 u,list vp=[]) {
                gfx.draw_text(font,tag,cx+cw-tw-10.0*u,cy+(ch-text)*0.5,gui.accent())
             } elif cost>0 && !attach.owned(d,name) {
                ;; Locked: its price, dim when the credits do not reach it.
-               def str tag=to_str(cost)+" cr"
+               def str tag=to_str(cost)
                def f64 tw=float(gfx.measure_text_fast(font,tag)[0])
                gfx.draw_text(font,tag,cx+cw-tw-10.0*u,cy+(ch-text)*0.5,gui.theme_color(int(d.get("credits",0))>=cost ? "text" : "text_dim"))
             }
@@ -575,14 +631,14 @@ fn _inspect(dict state,any font,f64 w,f64 h,f64 u,list vp=[]) {
          }
          top=cy+6.0*u
       }
-      cx+=cw+28.0*u
+      cx+=cw+14.0*u
    }
    _inspect_rects=rects
    ;; Stats: the fitted build, and what the card under the cursor would change.
-   def f64 sx=cx,sw=180.0*u
-   mut f64 sy=y0+2.0*text+24.0*u
-   gfx.draw_text(font,"Stats",sx,sy,gui.accent())
-   sy+=text+10.0*u
+   def f64 sw=148.0*u
+   mut int meter=0
+   def f64 baseline=y0+2.0*text+32.0*u+rows*36.0*u
+   gfx.draw_rect(_px(x0),_px(baseline-9.0*u),_px(652.0*u),1.0,gui.theme_color_alpha("text",0.18))
    for row in [["damage","Damage",false],["recoil","Recoil",true],["spread","Hip spread",true],["flash","Muzzle flash",true],["noise","Report",true],["aim","Aim speed",false],["capacity","Magazine",false]] {
       def str key=to_str(row[0])
       def f64 now=attach.stat(d,held,key)
@@ -593,8 +649,10 @@ fn _inspect(dict state,any font,f64 w,f64 h,f64 u,list vp=[]) {
          for o in attach.options(mount) { if to_str(o["name"])==to_str(pick[1]) { hov=o } }
          next=now-float(attach.fitted(d,held,mount).get(key,0.0))+float(hov.get(key,0.0))
       }
+      def f64 sx=x0+float(meter%4)*167.0*u
+      def f64 sy=baseline+(meter>=4 ? text+18.0*u : 0.0)
       _stat_bar(font,sx,sy,sw,u,to_str(row[1]),now,next,bool(row[2]))
-      sy+=text+20.0*u
+      meter+=1
    }
    _mount_labels(d,font,vp,w,h,u,pick.len==2 ? to_str(pick[0]) : "")
    ;; Cursor.
@@ -665,12 +723,12 @@ fn _target_bars(dict d,list vp,f64 w,f64 h,f64 u) {
       def f64 x=_px(float(at[0])-bw*0.5),y=_px(float(at[1])-bh*0.5)
       def f64 fill=hp<0.0 ? 0.0 : (hp>1.0 ? 1.0 : hp)
       def f64 tail=trail<fill ? fill : (trail>1.0 ? 1.0 : trail)
-      gfx.draw_rect(x-1.0,y-1.0,bw+2.0,bh+2.0,[0.02,0.025,0.03,0.72*fade])
-      if tail>fill { gfx.draw_rect(x+_px(bw*fill),y,_px(bw*(tail-fill)),bh,[0.95,0.93,0.88,0.80*fade]) }
+      gfx.draw_rect(x-1.0,y-1.0,bw+2.0,bh+2.0,_ink(0.02,0.025,0.03,0.72*fade))
+      if tail>fill { gfx.draw_rect(x+_px(bw*fill),y,_px(bw*(tail-fill)),bh,_ink(0.95,0.93,0.88,0.80*fade)) }
       def tone=_shade(fill)
       if fill>0.0 { gfx.draw_rect(x,y,_px(bw*fill),bh,[float(tone[0]),float(tone[1]),float(tone[2]),0.95*fade]) }
       ;; Quarter ticks keep the bar readable at a glance.
-      for k in [1,2,3] { gfx.draw_rect(x+_px(bw*0.25*float(k)),y,1.0,bh,[0.02,0.025,0.03,0.55*fade]) }
+      for k in [1,2,3] { gfx.draw_rect(x+_px(bw*0.25*float(k)),y,1.0,bh,_ink(0.02,0.025,0.03,0.55*fade)) }
    }
 }
 
@@ -726,22 +784,27 @@ fn _feed(dict d,any font,f64 u,f64 below=0.0) {
 
 ;; Grenades carried: three small pips beside the health card, olive when
 ;; carried, a dim outline when thrown and coming back.
+fn _ink(f64 r,f64 g,f64 b,f64 a) int {
+   "The packed colour draw_rect makes of [r,g,b,a], without building the list."
+   (int(r*255.0)&255)|((int(g*255.0)&255)<<8)|((int(b*255.0)&255)<<16)|((int(a*255.0)&255)<<24)
+}
+
 fn _nades(dict d,f64 left,f64 bottom,f64 u) {
    def int have=int(d.get("nades",3)),stuns=int(d.get("stuns",2))
    def f64 s=_px(9.0*u),x0=left+204.0*u,y=_px(bottom-s-6.0*u)
    mut int k=0
    while k<3 {
       def f64 x=_px(x0+float(k)*(s+5.0*u))
-      gfx.draw_rect(x-1.0,y-1.0,s+2.0,s+2.0,[0.0,0.0,0.0,0.45])
-      gfx.draw_rect(x,y,s,s,k<have ? [0.50,0.62,0.34,0.95] : [0.30,0.32,0.30,0.45])
+      gfx.draw_rect(x-1.0,y-1.0,s+2.0,s+2.0,_ink(0.0,0.0,0.0,0.45))
+      gfx.draw_rect(x,y,s,s,k<have ? _ink(0.50,0.62,0.34,0.95) : _ink(0.30,0.32,0.30,0.45))
       k+=1
    }
    ;; Stun grenades: two pale pips after a gap.
    k=0
    while k<2 {
       def f64 x=_px(x0+float(3+k)*(s+5.0*u)+6.0*u)
-      gfx.draw_rect(x-1.0,y-1.0,s+2.0,s+2.0,[0.0,0.0,0.0,0.45])
-      gfx.draw_rect(x,y,s,s,k<stuns ? [0.86,0.90,0.96,0.95] : [0.30,0.32,0.30,0.45])
+      gfx.draw_rect(x-1.0,y-1.0,s+2.0,s+2.0,_ink(0.0,0.0,0.0,0.45))
+      gfx.draw_rect(x,y,s,s,k<stuns ? _ink(0.86,0.90,0.96,0.95) : _ink(0.30,0.32,0.30,0.45))
       k+=1
    }
    ;; Remote charges: two amber pips after another gap; the one out blinks.
@@ -750,9 +813,9 @@ fn _nades(dict d,f64 left,f64 bottom,f64 u) {
    k=0
    while k<2 {
       def f64 x=_px(x0+float(5+k)*(s+5.0*u)+12.0*u)
-      gfx.draw_rect(x-1.0,y-1.0,s+2.0,s+2.0,[0.0,0.0,0.0,0.45])
+      gfx.draw_rect(x-1.0,y-1.0,s+2.0,s+2.0,_ink(0.0,0.0,0.0,0.45))
       def bool live=out && k==charges
-      gfx.draw_rect(x,y,s,s,k<charges ? [0.92,0.58,0.16,0.95] : (live ? [0.95,0.22,0.12,0.95] : [0.30,0.32,0.30,0.45]))
+      gfx.draw_rect(x,y,s,s,k<charges ? _ink(0.92,0.58,0.16,0.95) : (live ? _ink(0.95,0.22,0.12,0.95) : _ink(0.30,0.32,0.30,0.45)))
       k+=1
    }
 }
@@ -761,7 +824,7 @@ fn _flashed(dict d,f64 w,f64 h) {
    ;; A stun grenade seen: the screen whites out, then clears.
    def f64 a=float(d.get("flashed",0.0))
    if a<=0.001 { return }
-   gfx.draw_rect(0.0,0.0,w,h,[1.0,1.0,0.97,low(0.96,a*a*(3.0-2.0*a)+0.15*a)])
+   gfx.draw_rect(0.0,0.0,w,h,_ink(1.0,1.0,0.97,low(0.96,a*a*(3.0-2.0*a)+0.15*a)))
 }
 
 ;; Frame rate averaged over about half a second, so it reads steadily.
@@ -776,7 +839,7 @@ fn _fps(any font,f64 w,f64 u) {
    def str label=to_str(int(_fps_shown+0.5))+" fps"
    def f64 tw=float(gfx.measure_text_fast(font,label)[0]),text=gfx.font_line_height(int(font))
    def f64 x=_px(18.0*u),y=_px(8.0*u)
-   gfx.draw_rect(x-6.0*u,y-2.0*u,tw+12.0*u,text+4.0*u,[0.0,0.0,0.0,0.45])
+   gfx.draw_rect(x-6.0*u,y-2.0*u,tw+12.0*u,text+4.0*u,_ink(0.0,0.0,0.0,0.45))
    def tone=_fps_shown>=55.0 ? [0.55,1.0,0.60,1.0] : (_fps_shown>=30.0 ? [1.0,0.85,0.40,1.0] : [1.0,0.45,0.40,1.0])
    gfx.draw_text(font,label,x,y,tone)
 }
@@ -820,14 +883,40 @@ fn _wrap(f64 a) f64 {
    r
 }
 
+mut list<str> _points=["N","NE","E","SE","S","SW","W","NW"]
+mut list _mark_list=[]
+mut list _mark_spots=[]
+mut int _mark_at= -1
+mut bool _mark_held=false
+mut bool _mark_halls=false
+
+fn _compass_marks(int at,bool held) list {
+   "Checkpoints, drill mats and the yard point as [x, z, colour]; rebuilt when one lights up."
+   def list spots=pickups.checkpoints()
+   if _mark_list.len>0 && _mark_spots==spots && _mark_at==at && _mark_held==held && _mark_halls==island.halls() { return _mark_list }
+   mut list marks=[]
+   mut int i=0
+   for c in spots {
+      marks=marks.append([float(c[0]),float(c[2]),i==at ? [0.45,1.0,0.55] : [0.85,0.70,0.40]])
+      i+=1
+   }
+   ;; The drill mats and the yard point are in the training wing (lab only).
+   if island.halls() {
+      for i in range(drill.LANES.len) { marks=marks.append([drill.pad_x(),drill.lane_z(i),[1.0,0.62,0.22]]) }
+      def point=capture.point()
+      marks=marks.append([float(point[0]),float(point[2]),held ? [0.45,1.0,0.55] : [0.45,0.75,1.0]])
+   }
+   _mark_list=marks _mark_spots=spots _mark_at=at _mark_held=held _mark_halls=island.halls()
+   marks
+}
+
 fn _compass(dict state,any font,f64 w,f64 u) f64 {
    def body=state.get("player",{})
    if body.len==0 { return 0.0 }
    def f64 yaw=float(body.get("yaw",0.0)),bx=float(body.get("x",0.0)),bz=float(body.get("z",0.0))
    def f64 text=gfx.font_line_height(int(font))
    def f64 span=150.0,sw=_px(340.0*u),sh=_px(text+12.0*u),cx=_px(w*0.5),x0=_px(cx-sw*0.5),y=_px(8.0*u)
-   gfx.draw_rect(x0,y,sw,sh,[0.04,0.05,0.07,0.55])
-   def names=["N","NE","E","SE","S","SW","W","NW"]
+   gfx.draw_rect(x0,y,sw,sh,_ink(0.04,0.05,0.07,0.55))
    mut int k=0
    while k<24 {
       def f64 rel=_wrap(float(k)*15.0-yaw)
@@ -836,36 +925,28 @@ fn _compass(dict state,any font,f64 w,f64 u) f64 {
          def f64 edge=1.0-abs(rel)/(span*0.5)
          def f64 fade=edge<0.25 ? edge/0.25 : 1.0
          if k%3==0 {
-            def str n=to_str(names[k/3])
+            def str n=_points[k/3]
             def f64 tw=float(gfx.measure_text_fast(font,n)[0])
             gfx.draw_text(font,n,_px(x-tw*0.5)+1.0,y+7.0*u,[0.0,0.0,0.0,0.6*fade])
             gfx.draw_text(font,n,_px(x-tw*0.5),y+6.0*u,k==0 ? [1.0,0.45,0.36,fade] : [1.0,1.0,1.0,0.92*fade])
          } else {
-            gfx.draw_rect(x,y+sh-8.0*u,1.0,6.0*u,[1.0,1.0,1.0,0.7*fade])
+            gfx.draw_rect(x,y+sh-8.0*u,1.0,6.0*u,_ink(1.0,1.0,1.0,0.7*fade))
          }
       }
       k+=1
    }
    def d=state.get("drill",{})
    def int at=int(d.get("checkpoint",-1))
-   mut list marks=[]
-   mut int i=0
-   for c in pickups.checkpoints() {
-      marks=marks.append([float(c[0]),float(c[2]),i==at ? [0.45,1.0,0.55] : [0.85,0.70,0.40]])
-      i+=1
-   }
-   for lane in drill.LANES { marks=marks.append([drill.PAD_X,float(lane[1]),[1.0,0.62,0.22]]) }
-   def point=capture.point()
-   marks=marks.append([float(point[0]),float(point[2]),float(d.get("capture",{}).get("held",0.0))>0.0 ? [0.45,1.0,0.55] : [0.45,0.75,1.0]])
+   def list marks=_compass_marks(at,float(d.get("capture",{}).get("held",0.0))>0.0)
    for m in marks {
       def f64 rel=_wrap(_bearing(bx,bz,float(m[0]),float(m[1]))-yaw)
       def bool off=abs(rel)>span*0.5
       def f64 shown=off ? (rel<0.0 ? -span*0.5 : span*0.5) : rel
       def f64 x=_px(cx+shown/span*sw),s=_px(5.0*u)
       def tone=m[2]
-      gfx.draw_rect(x-s*0.5,y+sh+2.0*u,s,s,[float(tone[0]),float(tone[1]),float(tone[2]),off ? 0.35 : 0.95])
+      gfx.draw_rect(x-s*0.5,y+sh+2.0*u,s,s,_ink(float(tone[0]),float(tone[1]),float(tone[2]),off ? 0.35 : 0.95))
    }
-   gfx.draw_rect(cx-1.0,y,2.0,4.0*u,[1.0,1.0,1.0,0.95])
+   gfx.draw_rect(cx-1.0,y,2.0,4.0*u,_ink(1.0,1.0,1.0,0.95))
    y+sh+8.0*u
 }
 
@@ -892,7 +973,7 @@ fn _capture(dict d,any font,f64 w,f64 u,f64 top) {
    gfx.draw_text(font,line,_px(w*0.5-lw*0.5),y+10.0*u+text,[1.0,1.0,1.0,1.0])
    if held<=0.0 {
       def f64 bw=cw-28.0*u,bx=x+14.0*u,by=_px(y+16.0*u+2.0*text)
-      gfx.draw_rect(bx,by,bw,4.0*u,[0.0,0.0,0.0,0.5])
+      gfx.draw_rect(bx,by,bw,4.0*u,_ink(0.0,0.0,0.0,0.5))
       gfx.draw_rect(bx,by,bw*fill,4.0*u,c.get("watched",false) ? [0.85,0.45,0.25,0.95] : [1.0,0.62,0.22,0.95])
    }
 }
@@ -917,8 +998,8 @@ fn _xp(dict d,any font,f64 w,f64 h,f64 u,f64 bottom) {
    def lv=progress.level(d)
    def f64 share=float(lv[1])/high(1.0,float(lv[2])),flash=float(d.get("level_up",0.0))
    def f64 bw=_px(260.0*u),bx=_px(w*0.5-bw*0.5),by=_px(bottom-4.0*u)
-   gfx.draw_rect(bx-1.0,by-1.0,bw+2.0,4.0*u+2.0,[0.0,0.0,0.0,0.5*show])
-   gfx.draw_rect(bx,by,bw*share,4.0*u,flash>0.0 ? [1.0,1.0,1.0,show] : [1.0,0.78,0.30,0.95*show])
+   gfx.draw_rect(bx-1.0,by-1.0,bw+2.0,4.0*u+2.0,_ink(0.0,0.0,0.0,0.5*show))
+   gfx.draw_rect(bx,by,bw*share,4.0*u,flash>0.0 ? _ink(1.0,1.0,1.0,show) : _ink(1.0,0.78,0.30,0.95*show))
    def str left="Level "+to_str(lv[0]),right=to_str(lv[3])+" credits"
    gfx.draw_text(font,left,bx+1.0,by-text-3.0*u+1.0,[0.0,0.0,0.0,0.55*show])
    gfx.draw_text(font,left,bx,by-text-3.0*u,[1.0,1.0,1.0,show])
@@ -947,7 +1028,7 @@ fn _buffs(dict d,dict body,any font,f64 w,f64 u,f64 bottom) {
       def f64 cw=float(gfx.measure_text_fast(font,label)[0])+24.0*u
       _card(x,y,cw,text+8.0*u,5.0*u,false)
       def tone=c[1]
-      gfx.draw_rect(x+7.0*u,y+text*0.5,6.0*u,6.0*u,[float(tone[0]),float(tone[1]),float(tone[2]),1.0])
+      gfx.draw_rect(x+7.0*u,y+text*0.5,6.0*u,6.0*u,_ink(float(tone[0]),float(tone[1]),float(tone[2]),1.0))
       gfx.draw_text(font,label,x+17.0*u,y+4.0*u,[1.0,1.0,1.0,1.0])
       x+=cw+6.0*u
    }
@@ -956,8 +1037,8 @@ fn _buffs(dict d,dict body,any font,f64 w,f64 u,f64 bottom) {
 fn _charge_bar(f64 share,f64 cx,f64 cy,f64 u) {
    if share<=0.0 { return }
    def f64 bw=_px(72.0*u),bh=_px(4.0*u),bx=_px(cx-36.0*u),by=_px(cy+24.0*u)
-   gfx.draw_rect(bx-1.0,by-1.0,bw+2.0,bh+2.0,[0.0,0.0,0.0,0.55])
-   gfx.draw_rect(bx,by,bw*share,bh,share>=0.999 ? [1.0,1.0,1.0,0.95] : [1.0,0.62,0.22,0.95])
+   gfx.draw_rect(bx-1.0,by-1.0,bw+2.0,bh+2.0,_ink(0.0,0.0,0.0,0.55))
+   gfx.draw_rect(bx,by,bw*share,bh,share>=0.999 ? _ink(1.0,1.0,1.0,0.95) : _ink(1.0,0.62,0.22,0.95))
 }
 
 ;; HUD sway: the corner panels lag a turn or a rise by a few pixels and
@@ -972,7 +1053,7 @@ mut int _sway_on= -1
 
 fn _sway(dict d,dict body,f64 u) {
    if _sway_on<0 { _sway_on=common.env_trim("NY_HUD_SWAY")=="0" ? 0 : 1 }
-   if _sway_on==0 { return }
+   if _sway_on==0 || !tuning.hud_sway { _sway_x=0.0 _sway_y=0.0 return }
    def f64 t=float(d.get("lab_time",0.0)),yaw=float(body.get("yaw",0.0))
    mut f64 dt=t-_sway_t
    if _sway_t<0.0 || dt<0.0 || dt>0.25 { dt=0.0 }
@@ -993,33 +1074,65 @@ fn _sway(dict d,dict body,f64 u) {
    if common.env_truthy("NY_HUD_TRACE") { print("[hud] sway",_sway_x,_sway_y,"turn",turn,"dt",dt) }
 }
 
+;; The lab bench panel, top left: the contact probe's lines (P) and the
+;; physics timeline while it holds a checkpoint (, and .).
+fn _bench_panel(dict state,any font,f64 u,f64 top) {
+   mut list lines=[]
+   def p=state.get("probe",{})
+   if is_dict(p) && p.len>0 { lines=suite.probe_lines(p) }
+   def str tl=suite.timeline_text(state)
+   if tl.len>0 && suite.held(state) { lines=lines.append(tl) }
+   if lines.len==0 { return }
+   def f64 text=gfx.font_line_height(int(font))
+   mut f64 wide=0.0
+   for l in lines { wide=high(wide,float(gfx.measure_text_fast(font,to_str(l))[0])) }
+   def f64 x=24.0*u,y=top+24.0*u,w0=wide+28.0*u,h0=float(lines.len)*(text+4.0*u)+18.0*u
+   _card(x,y,w0,h0,10.0*u,false)
+   for i in range(lines.len) {
+      gfx.draw_text(font,to_str(lines[i]),x+14.0*u,y+9.0*u+float(i)*(text+4.0*u),i==0 ? gui.theme_color("text") : gui.theme_color("text_dim"))
+   }
+}
+
+fn _pool_exit(dict body,dict d) bool {
+   if !body.get("swimming",false) || float(body.get("water_depth",9.0))>1.50 ||
+      float(body.get("mantle",0.0))>0.0 || body.get("ctrl",false) { return false }
+   def f64 x=float(body["x"]),z=float(body["z"])
+   def f=d.get("forward",[])
+   if f.len<3 || plan.pool_level(x,z)!=plan.LAB_POOL_LEVEL { return false }
+   ;; Show the prompt only when facing a reachable edge.
+   plan.pool_level(x+0.70*float(f[0]),z+0.70*float(f[2]))!=plan.LAB_POOL_LEVEL
+}
+
 fn draw(dict state,any font,any big,f64 w,f64 h,bool free=false,list vp=[]) {
    "Draw the play interface. Under the free camera it stays, without the aim marks."
-   def d=state["drill"],body=state.get("player",{})
-   if state.get("wheel",{}).get("visible",false) && !free {
+   def d=state["drill"],body=state.get("player",_empty_d)
+   if state.get("wheel",_empty_d).get("visible",false) && !free {
       def f64 u0=gfx.font_line_height(int(font))/18.0
       _wheel(state,font,w,h,u0)
       return
    }
-   if state.get("inspect",{}).get("open",false) && !free {
+   if state.get("inspect",_empty_d).get("open",false) && !free {
       _inspect(state,font,w,h,gfx.font_line_height(int(font))/18.0,vp)
       return
    }
    def int held=int(d["held"]),near=int(d["near"])
+   def int display_held=_display_slot(d)
    def f64 text=gfx.font_line_height(int(font)),u=text/18.0,edge=(w<700.0*u ? 10.0 : 24.0)*u,bottom=h-edge
    if !free {
       if _streak_on<0 { _streak_on=common.env_trim("NY_SPEED_LINES")=="0" ? 0 : 1 }
-      if _streak_on==1 { _speed_lines(body,w,h,u) }
+      if _streak_on==1 && tuning.speed_lines { _speed_lines(body,w,h,u) }
       _pain(state,w,h)
       _flashed(d,w,h)
       _target_bars(d,vp,w,h,u)
       _pops(d,font,big,vp,w,h,u)
    }
-   def bool counter=tuning.show_fps || common.env_truthy("NY_SHOW_FPS")
+   if _show_fps_env<0 { _show_fps_env=common.env_truthy("NY_SHOW_FPS") ? 1 : 0 }
+   def bool counter=tuning.show_fps || _show_fps_env==1
    if counter { _fps(font,w,u) }
    _feed(d,font,u,counter ? gfx.font_line_height(int(font))+10.0*u : 0.0)
    def f64 strip=!free && tuning.show_compass ? _compass(state,font,w,u) : 0.0
    _drill(d,font,big,w,u,strip)
+   if !free { _bench_panel(state,font,u,strip+(counter ? gfx.font_line_height(int(font))+10.0*u : 0.0)) }
    if !free { _capture(d,font,w,u,strip) }
    if free { _sway_x=0.0 _sway_y=0.0 } else { _sway(d,body,u) }
    def f64 sl=_px(edge+_sway_x),sr=_px(w-edge+_sway_x),sb=_px(bottom+_sway_y)
@@ -1031,27 +1144,35 @@ fn draw(dict state,any font,any big,f64 w,f64 h,bool free=false,list vp=[]) {
    elif held>=0 { _weapon(d,font,big,sr,sb,u) }
    _slots(d,font,sr,building ? sb-114.0*u : held>=0 ? sb-84.0*u : sb,u)
    if free { _prompt(font,"F5","Walk from here",w*0.5,bottom-text-14.0*u,u) return }
-   if state.get("fall",{}).get("arena",0) {
+   if state.get("fall",_empty_d).get("arena",0) {
       ;; Knocked out: the countdown to the checkpoint instead of Get up.
-      if state.get("vitals",{}).get("out",false) { _prompt(font,"",to_str(d.get("post_msg","")),w*0.5,h*0.5+86.0*u,u) }
+      if state.get("vitals",_empty_d).get("out",false) { _prompt(font,"",to_str(d.get("post_msg","")),w*0.5,h*0.5+86.0*u,u) }
       else { _prompt(font,bindings.play_hint(key.KEY_SPACE,pad.A,pad.live()),"Get up",w*0.5,bottom-text-14.0*u,u) }
       return
    }
-   if float(d.get("missed",0.0))>0.0 && near>=0 { _prompt(font,bindings.play_hint(key.KEY_F,pad.X,pad.live()),"Missed, try again",w*0.5,h*0.5+86.0*u,u) }
-   elif to_str(d.get("control_hint",""))=="" && to_str(d.get("gallery_hint",""))!="" { _prompt(font,"",to_str(d["gallery_hint"]),w*0.5,h*0.5+86.0*u,u) }
+   if _pool_exit(body,d) {
+      _prompt(font,bindings.play_hint(key.KEY_SPACE,pad.A,pad.live()),"Climb out",w*0.5,bottom-text-92.0*u,u)
+   }
+   elif float(d.get("missed",0.0))>0.0 && near>=0 { _prompt(font,bindings.play_hint(key.KEY_F,pad.X,pad.live()),"Missed, try again",w*0.5,h*0.5+86.0*u,u) }
+   elif to_str(d.get("control_hint",""))=="" && to_str(d.get("gallery_hint",""))!="" {
+      def str hint=to_str(d["gallery_hint"])
+      def f64 reserve=w<float(gfx.measure_text_plain(int(font),hint))+600.0*u ? 104.0 : 20.0
+      _prompt(font,"",hint,w*0.5,bottom-text-reserve*u,u)
+   }
    elif to_str(d.get("control_hint",""))!="" { _prompt(font,bindings.play_hint(key.KEY_F,pad.X,pad.live()),to_str(d["control_hint"]),w*0.5,h*0.5+86.0*u,u) }
    elif near>=0 && !d.contains("grab") && float(body.get("aim",0.0))<0.2 { _prompt(font,bindings.play_hint(key.KEY_F,pad.X,pad.live()),"Pick up "+to_str(d["tools"][near]["name"]),w*0.5,h*0.5+86.0*u,u) }
    elif float(d.get("post_msg_time",0.0))>0.0 { _prompt(font,"",to_str(d.get("post_msg","")),w*0.5,h*0.5+86.0*u,u) }
-   elif d.get("at_post",false) && float(body.get("aim",0.0))<0.2 { _prompt(font,(pad.live() ? "LT+" : "")+bindings.play_hint(key.KEY_U,pad.X,pad.live()),"Resupply  "+to_str(20)+" credits",w*0.5,h*0.5+86.0*u,u) }
+   elif d.get("at_post",false) && float(body.get("aim",0.0))<0.2 { _prompt(font,(pad.live() ? "LT+" : "")+bindings.play_hint(key.KEY_U,pad.X,pad.live()),"Resupply  20 credits",w*0.5,h*0.5+86.0*u,u) }
    if float(d.get("notice_time",0.0))>0.0 && held>=0 {
       _prompt(font,"",d["notice"],w*0.5,h*0.5+62.0*u,u)
    }
    ;; Fists draw no reticle, so their wind-up bar goes here; the katana
    ;; (slot 4) shows its charge in the same place.
-   if held<0 || held==4 { _charge_bar(float(body.get("charge",0.0)),_px(w*0.5),_px(h*0.5),u) }
+   if display_held<0 || display_held==4 { _charge_bar(float(body.get("charge",0.0)),_px(w*0.5),_px(h*0.5),u) }
    if building {
       if int(state.get("shoulder",0))==2 || !bool(d.get("mine_ready",false)) { return }
       def dict target=d.get("mine_aim",{})
+      if !tuning.show_reticle { return }
       def bool valid=bool(target.get("can_break",false)) || bool(target.get("can_place",false))
       def tone=valid ? gui.accent() : gui.theme_color_alpha("text",0.55)
       def f64 cx=_px(w*0.5),cy=_px(h*0.5),r=4.0*u
@@ -1061,18 +1182,19 @@ fn draw(dict state,any font,any big,f64 w,f64 h,bool free=false,list vp=[]) {
       gfx.draw_line_2d(cx,cy-r,cx,cy+r,tone,1.0*u)
       return
    }
-   if held<0 { return }
+   if display_held<0 { return }
    if float(body.get("optic",0.0))>0.3 && attach.optic_kind(d,held)>=2 { return }
    ;; Facing the camera there is nothing to aim at: no reticle.
    if int(state.get("shoulder",0))==2 { return }
    def f64 cx=_px(w*0.5),cy=_px(h*0.5)
-   _reticle(d,body,cx,cy,u)
+   if tuning.show_reticle { _reticle(d,body,cx,cy,u) }
    ;; Gravity punt or melee charge: a bar under the reticle fills while the
    ;; trigger is held and turns white when full.
    def f64 punt=d.get("punt_held",false) && attach.mode(d)==attach.GRAVITY ? punt_share(float(d.get("punt_charge",0.0))) : 0.0
    _charge_bar(punt,cx,cy,u)
-   if int(state.get("shoulder",0))==0 || float(body["aim"])>0.15 {
-      gfx.draw_rect(cx-2.0,cy-2.0,4.0,4.0,[0.0,0.0,0.0,0.55])
-      gfx.draw_rect(cx-1.0,cy-1.0,2.0,2.0,[1.0,1.0,1.0,0.95])
+   if tuning.show_reticle && (int(state.get("shoulder",0))==0 || float(body["aim"])>0.15) {
+      def f64 r=high(1.0,_px(tuning.reticle_scale*u*1.35))
+      gfx.draw_rect(cx-r-1.0,cy-r-1.0,2.0*r+2.0,2.0*r+2.0,_ink(0.0,0.0,0.0,0.55))
+      gfx.draw_rect(cx-r,cy-r,2.0*r,2.0*r,_ink(1.0,1.0,1.0,0.95))
    }
 }

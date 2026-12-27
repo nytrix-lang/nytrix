@@ -3571,6 +3571,30 @@ static void dep_skip_brace_body(dep_scanner_t *s) {
   s->pos = pos;
 }
 
+/* A check must also diagnose missing imports in otherwise unused functions
+ * and modules. Use the same path rules as source bundling. */
+bool ny_check_relative_import(const char *file, const char *name) {
+  if (!file || !name || (strncmp(name, "./", 2) && strncmp(name, "../", 3)))
+    return true;
+  char *base = dir_from_path(file);
+  char *resolved = find_local_module_in_base(name, base);
+  bool ok = resolved != NULL;
+  if (!ok)
+    NY_LOG_ERR("%s: module not found: %s\n", file, name);
+  if (ok && !is_ny_file(name)) {
+    char alt[4096];
+    int n = snprintf(alt, sizeof(alt), "%s/%s/mod.ny", base ? base : ".", name);
+    if (n > 0 && n < (int)sizeof(alt) && strcmp(resolved, alt) &&
+        ny_access(alt, R_OK) == 0) {
+      NY_LOG_ERR("%s: ambiguous import %s (%s and %s)\n", file, name, resolved, alt);
+      ok = false;
+    }
+  }
+  free(resolved);
+  free(base);
+  return ok;
+}
+
 static void scan_use_dependency(mod_list *list, size_t idx, const char *raw,
                                 const char *base_dir, bool prefer_local) {
   bool dep_is_std = false;

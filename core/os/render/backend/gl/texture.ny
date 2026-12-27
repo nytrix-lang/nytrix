@@ -5,8 +5,13 @@
 ;; - core.os.render.backend.gl.constants
 ;;
 ;; OpenGL texture upload and framebuffer readback.
-module core.os.render.backend.gl.texture(_read_pixels_buffer, _readback_detail_score, _readback_rgb_score, alt, alt_detail, alt_score, b0, bytes, cp, create_cubemap, create_texture, create_texture_ex, destroy_texture, dst, g0, i, id, last_created_texture_id, meta, off, out, pix, pixels, primary_buffer, primary_detail, primary_score, r0, raw, read_framebuffer, row_bytes, score, step, t, texture_count, texture_format, texture_size, tw, update_texture_rect, y)
+module core.os.render.backend.gl.texture(
+   create_cubemap, create_texture, create_texture_ex, destroy_texture,
+   last_created_texture_id, read_framebuffer, texture_count, texture_format,
+   texture_size, update_texture_rect
+)
 use core
+use core.os.render.backend.gl.resolve as color_resolve
 use core.math
 use core.os.ffi as ffi
 use core.os.render.viewer.shared as render_shared
@@ -48,7 +53,7 @@ fn create_texture_ex(
       def id = _last_tex
       def cp = _soft_copy_texture_pixels(width, height, pixels, format)
       if !cp { return -1 }
-      _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter}
+      _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter, "wrap_s":wrap_s, "wrap_t":wrap_t}
       _tex_formats[id] = format
       _tex_pixels[id] = cp
       return id
@@ -91,10 +96,12 @@ fn create_texture_ex(
          return -1
       }
    } else {
-      _call9("glTexImage2D", GL_TEXTURE_2D, 0, decoded ? 0x8C43 : _format_internal(format), width, height, 0, _format_external(format), GL_UNSIGNED_BYTE, pixels)
+      ;; VK_FORMAT_R32G32B32A32_SFLOAT (109): exact float tables (the meadow's tree cells).
+      if format==109 { _call9("glTexImage2D", GL_TEXTURE_2D, 0, 0x8814, width, height, 0, GL_RGBA, 0x1406, pixels) }
+      else { _call9("glTexImage2D", GL_TEXTURE_2D, 0, decoded ? 0x8C43 : _format_internal(format), width, height, 0, _format_external(format), GL_UNSIGNED_BYTE, pixels) }
       if use_mipmaps { _call1("glGenerateMipmap", GL_TEXTURE_2D) }
    }
-   _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter, "decoded":decoded}
+   _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter, "decoded":decoded, "mipmaps":use_mipmaps}
    _tex_formats[id] = format
    _last_tex = id
    id
@@ -104,7 +111,7 @@ fn update_texture_rect(int tex_id, int x, int y, int w, int h, any pixels) bool 
    "Updates a sub-rectangle of an existing OpenGL texture."
    if tex_id <= 0 || x < 0 || y < 0 || w <= 0 || h <= 0 || !pixels { return false }
    def meta = _tex_live.get(tex_id, 0)
-   if !is_dict(meta) { return false }
+   if !is_dict(meta) || meta.get("cube_map",false) { return false }
    if render_texture.bc_block_bytes(int(meta.get("format", 0))) > 0 { return false }
    def tw, th = int(meta.get("width", 0)), int(meta.get("height", 0))
    if x + w > tw || y + h > th { return false }
@@ -115,15 +122,17 @@ fn update_texture_rect(int tex_id, int x, int y, int w, int h, any pixels) bool 
    }
    gl_state.bind_texture(tex_id)
    _call2("glPixelStorei", GL_UNPACK_ALIGNMENT, 1)
-   _call9("glTexSubImage2D", GL_TEXTURE_2D, 0, x, y, w, h, _format_external(int(meta.get("format", 37))), GL_UNSIGNED_BYTE, pixels)
+   if !_call9("glTexSubImage2D", GL_TEXTURE_2D, 0, x, y, w, h, _format_external(int(meta.get("format", 37))), GL_UNSIGNED_BYTE, pixels) { return false }
+   if meta.get("mipmaps",false) { return _call1("glGenerateMipmap", GL_TEXTURE_2D) }
+   true
 }
 
 ;; Returns true when destroy texture.
 fn destroy_texture(int tex_id) bool {
-   if tex_id <= 0 { return false }
+   if tex_id <= 0 || !is_dict(_tex_live.get(tex_id,0)) { return false }
    if !_soft_enabled() { _delete_name("glDeleteTextures", tex_id) }
    def pix = _tex_pixels.get(tex_id, 0)
-   if pix { free(pix) }
+   gl_state._soft_free_pixels(pix)
    _tex_pixels = _tex_pixels.delete(tex_id)
    _tex_live = _tex_live.delete(tex_id)
    _tex_formats = _tex_formats.delete(tex_id)
@@ -152,6 +161,8 @@ fn create_cubemap(int face_size, list face_pixels_list) int {
    "Creates a GL cubemap texture from 6 RGBA8 face buffers."
    if face_size <= 0 { return -1 }
    if !is_list(face_pixels_list) || face_pixels_list.len < 6 { return -1 }
+   mut int face=0
+   while face<6 { if !face_pixels_list[face] { return -1 } face+=1 }
    def CUBE = 0x8513 ;; GL_TEXTURE_CUBE_MAP
    def CUBE_PX = 0x8515 ;; GL_TEXTURE_CUBE_MAP_POSITIVE_X
    if _soft_enabled() {
@@ -163,7 +174,7 @@ fn create_cubemap(int face_size, list face_pixels_list) int {
       while s_i < 6 {
          def px = face_pixels_list.get(s_i, 0)
          def cp = _soft_copy_texture_pixels(face_size, face_size, px, GL_RGBA)
-         if !cp { return -1 }
+         if !cp { gl_state._soft_free_pixels(faces) return -1 }
          faces = faces.append(cp)
          s_i += 1
       }
@@ -192,53 +203,6 @@ fn create_cubemap(int face_size, list face_pixels_list) int {
    id
 }
 
-fn _read_pixels_buffer(int buffer, any raw) bool {
-   if !raw || _w <= 0 || _h <= 0 { return false }
-   _ny_glReadBuffer(buffer)
-   _ny_glFinish()
-   _ny_glReadPixels(0, 0, _w, _h, GL_RGBA, GL_UNSIGNED_BYTE, raw)
-   true
-}
-
-fn _readback_rgb_score(any raw, int w, int h) int {
-   if !raw || w <= 0 || h <= 0 { return 0 }
-   def pixels = w * h
-   if pixels <= 0 { return 0 }
-   mut step = int(pixels / 4096)
-   if step < 1 { step = 1 }
-   mut i = 0
-   mut score = 0
-   while i < pixels {
-      def off = i * 4
-      if (load8(raw, off) & 255) != 0 || (load8(raw, off + 1) & 255) != 0 || (load8(raw, off + 2) & 255) != 0 {
-         score += 1
-      }
-      i += step
-   }
-   score
-}
-
-fn _readback_detail_score(any raw, int w, int h) int {
-   if !raw || w <= 0 || h <= 0 { return 0 }
-   def pixels = w * h
-   if pixels <= 0 { return 0 }
-   def r0 = load8(raw, 0) & 255
-   def g0 = load8(raw, 1) & 255
-   def b0 = load8(raw, 2) & 255
-   mut step = int(pixels / 4096)
-   if step < 1 { step = 1 }
-   mut i = 0
-   mut score = 0
-   while i < pixels {
-      def off = i * 4
-      if (load8(raw, off) & 255) != r0 || (load8(raw, off + 1) & 255) != g0 || (load8(raw, off + 2) & 255) != b0 {
-         score += 1
-      }
-      i += step
-   }
-   score
-}
-
 fn read_framebuffer() any {
    "Reads the visible OpenGL framebuffer as top-left-origin RGBA pixels."
    if _w <= 0 || _h <= 0 { return 0 }
@@ -251,45 +215,28 @@ fn read_framebuffer() any {
       return {"width": _soft_w, "height": _soft_h, "data": out, "channels": 4, "bpp": 4}
    }
    def bytes = _w * _h * 4
-   mut raw = malloc(bytes)
-   def out = malloc(bytes)
-   if !raw || !out {
-      if raw { free(raw) }
-      if out { free(out) }
-      return 0
-   }
-   def primary_buffer = _frame_open ? GL_BACK : GL_FRONT
-   _read_pixels_buffer(primary_buffer, raw)
-   def primary_score = _readback_rgb_score(raw, _w, _h)
-   def primary_detail = _readback_detail_score(raw, _w, _h)
-   if primary_score == 0 || primary_detail == 0 {
-      def alt = malloc(bytes)
-      if alt {
-         _read_pixels_buffer(primary_buffer == GL_BACK ? GL_FRONT : GL_BACK, alt)
-         def alt_score = _readback_rgb_score(alt, _w, _h)
-         def alt_detail = _readback_detail_score(alt, _w, _h)
-         if alt_detail > primary_detail || (primary_score == 0 && alt_score > primary_score) {
-            if common.env_truthy("NY_GL_READBACK_TRACE") {
-               print("[gl:readback] switched buffer primary_score=" + to_str(primary_score) +
-                  " primary_detail=" + to_str(primary_detail) +
-                  " alt_score=" + to_str(alt_score) +
-                  " alt_detail=" + to_str(alt_detail))
-            }
-            free(raw)
-            raw = alt
-         } else {
-            free(alt)
-         }
-      }
-   }
    def row_bytes = _w * 4
-   mut y = 0
-   while y < _h {
-      __copy_mem(out + y * row_bytes, raw + (_h - 1 - y) * row_bytes, row_bytes)
+   def out = malloc(bytes)
+   if !out { return 0 }
+   def row = malloc(row_bytes)
+   if !row { free(out) return 0 }
+   ;; The open back buffer owns this frame, including a uniform fade or
+   ;; black loading screen. glReadPixels synchronizes the client read.
+   _ny_glReadBuffer(_frame_open ? GL_BACK : GL_FRONT)
+   def resolved=_frame_open && color_resolve.begin_read(0,0,_w,_h)
+   _ny_glReadPixels(0, 0, _w, _h, GL_RGBA, GL_UNSIGNED_BYTE, out)
+   if resolved { color_resolve.end_read() }
+   mut int y = 0
+   while y < _h / 2 {
+      def top = out + y * row_bytes
+      def bottom = out + (_h - 1 - y) * row_bytes
+      __copy_mem(row, top, row_bytes)
+      __copy_mem(top, bottom, row_bytes)
+      __copy_mem(bottom, row, row_bytes)
       y += 1
    }
-   free(raw)
-   return {"width": _w, "height": _h, "data": out, "channels": 4, "bpp": 4}
+   free(row)
+   {"width": _w, "height": _h, "data": out, "channels": 4, "bpp": 4}
 }
 
 #main {

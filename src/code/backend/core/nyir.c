@@ -2332,89 +2332,113 @@ static void nyr_normalize_operands(nyr_inst_t *inst) {
   case NYR_NORM_NONE:
     return;
   case NYR_NORM_C_TO_F:
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->c & inst->d & inst->e & inst->f) != -1) {
+      inst->c = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_B_TO_F:
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->b & inst->c & inst->d & inst->e & inst->f) != -1) {
+      inst->b = -1;
+      inst->c = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_A_TO_F:
-    inst->a = -1;
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->a & inst->b & inst->c & inst->d & inst->e & inst->f) != -1) {
+      inst->a = -1;
+      inst->b = -1;
+      inst->c = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_D_TO_F:
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->d & inst->e & inst->f) != -1) {
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_DST_B_TO_F:
-    inst->dst = -1;
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->dst & inst->b & inst->c & inst->d & inst->e & inst->f) != -1) {
+      inst->dst = -1;
+      inst->b = -1;
+      inst->c = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_DST_C_TO_F:
-    inst->dst = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->dst & inst->c & inst->d & inst->e & inst->f) != -1) {
+      inst->dst = -1;
+      inst->c = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_DST_A_TO_F:
-    inst->dst = -1;
-    inst->a = -1;
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->dst & inst->a & inst->b & inst->c & inst->d & inst->e &
+         inst->f) != -1) {
+      inst->dst = -1;
+      inst->a = -1;
+      inst->b = -1;
+      inst->c = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_STORE_I64:
-    inst->dst = -1;
-    inst->b = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
+    if ((inst->dst & inst->b & inst->d & inst->e & inst->f) != -1) {
+      inst->dst = -1;
+      inst->b = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
     return;
   case NYR_NORM_COPY_STRUCT:
-    inst->dst = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    if (inst->imm >= 0)
+    if ((inst->dst & inst->d & inst->e & inst->f) != -1) {
+      inst->dst = -1;
+      inst->d = -1;
+      inst->e = -1;
+      inst->f = -1;
+    }
+    if (inst->imm >= 0 && inst->c != -1)
       inst->c = -1;
     return;
   case NYR_NORM_CALL:
-    if (inst->imm <= 0)
+    if (inst->imm <= 0 && inst->a != -1)
       inst->a = -1;
-    if (inst->imm <= 1)
+    if (inst->imm <= 1 && inst->b != -1)
       inst->b = -1;
-    if (inst->imm <= 2)
+    if (inst->imm <= 2 && inst->c != -1)
       inst->c = -1;
-    if (inst->imm <= 3)
+    if (inst->imm <= 3 && inst->d != -1)
       inst->d = -1;
-    if (inst->imm <= 4)
+    if (inst->imm <= 4 && inst->e != -1)
       inst->e = -1;
-    if (inst->imm <= 5)
+    if (inst->imm <= 5 && inst->f != -1)
       inst->f = -1;
     if (inst->imm <= 6) {
-      free(inst->extra_args);
-      inst->extra_args = NULL;
-      inst->extra_args_len = 0;
+      if (inst->extra_args) {
+        free(inst->extra_args);
+        inst->extra_args = NULL;
+      }
+      if (inst->extra_args_len != 0)
+        inst->extra_args_len = 0;
     } else {
-      inst->extra_args_len = (size_t)(inst->imm - 6);
+      size_t want = (size_t)(inst->imm - 6);
+      if (inst->extra_args_len != want)
+        inst->extra_args_len = want;
     }
     return;
   case NYR_NORM_INLINE_ASM:
@@ -2428,21 +2452,55 @@ void nyr_refresh_metadata(nyr_func_t *f) {
     return;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
-    nyr_normalize_operands(in);
-    /*
-     * Calls tagged with NYIR_INST_F_EFFECTS_KNOWN carry a builder-inferred
-     * interprocedural summary in in->effects; keep it instead of restoring
-     * the static CALL|UNKNOWN_SIDE_EFFECT default.
-     */
-    if (!(in->op == NYIR_CALL && (in->flags & NYIR_INST_F_EFFECTS_KNOWN)))
-      in->effects = nyr_inst_effects(in);
+    unsigned op = (unsigned)in->op;
+    if (op < (unsigned)NYIR_OP_COUNT) {
+      uint8_t nc = k_nyr_op_norm_class[op];
+      if (nc != NYR_NORM_NONE)
+        nyr_normalize_operands(in);
+      /*
+       * Calls tagged with NYIR_INST_F_EFFECTS_KNOWN carry a builder-inferred
+       * interprocedural summary in in->effects; keep it instead of restoring
+       * the static CALL|UNKNOWN_SIDE_EFFECT default.
+       */
+      if (!(op == NYIR_CALL && (in->flags & NYIR_INST_F_EFFECTS_KNOWN))) {
+        unsigned eff;
+        if (op == NYIR_LOAD_I64)
+          eff = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP |
+                (in->flags & NYIR_INST_F_MEM_VOLATILE ? NYIR_EFFECT_VOLATILE
+                                                      : 0);
+        else if (op == NYIR_STORE_I64)
+          eff = NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP |
+                (in->flags & NYIR_INST_F_MEM_VOLATILE ? NYIR_EFFECT_VOLATILE
+                                                      : 0);
+        else if (op == NYIR_INLINE_ASM)
+          eff = (in->imm == -196)
+                    ? NYIR_EFFECT_NONE
+                    : (NYIR_EFFECT_CALL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT |
+                       NYIR_EFFECT_VOLATILE |
+                       (in->imm == -186 ? NYIR_EFFECT_IO : 0) |
+                       (in->imm > 0 ? NYIR_EFFECT_WRITE_LOCAL
+                                    : NYIR_EFFECT_NONE));
+        else
+          eff = k_nyr_op_effects[op];
+        if (in->effects != eff)
+          in->effects = eff;
+      }
+    } else {
+      unsigned eff = NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+      if (in->effects != eff)
+        in->effects = eff;
+    }
     if (in->op == NYIR_CONST_I64) {
-      in->range = (nyr_range_t){
-          .has_min = true, .has_max = true, .min = in->imm, .max = in->imm};
+      if (!in->range.has_min || !in->range.has_max ||
+          in->range.min != in->imm || in->range.max != in->imm)
+        in->range = (nyr_range_t){
+            .has_min = true, .has_max = true, .min = in->imm, .max = in->imm};
     } else if (in->op == NYIR_CMP_I64 || in->op == NYIR_CMP_F64 ||
                in->op == NYIR_CMP_F32) {
-      in->range =
-          (nyr_range_t){.has_min = true, .has_max = true, .min = 0, .max = 1};
+      if (!in->range.has_min || !in->range.has_max || in->range.min != 0 ||
+          in->range.max != 1)
+        in->range =
+            (nyr_range_t){.has_min = true, .has_max = true, .min = 0, .max = 1};
     }
   }
 }

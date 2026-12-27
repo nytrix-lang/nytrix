@@ -471,7 +471,10 @@ fn _raster_entry(ptr r,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 near,f64 far) 
 
 fn _cell(f64 o,f64 d,f64 t,int res) int {
    def v=o+d*t
-   mut i=floor(v)
+   ;; Typed floor: core.math.floor takes `number`, and boxing the f64 cost
+   ;; one allocation on the first traced ray of each process.
+   mut i=int(v)
+   if float(i)>v { i-=1 }
    if d<0.0 && v-float(i)<1e-9 { i-=1 }
    elif d>0.0 && float(i+1)-v<1e-9 { i+=1 }
    int(low(float(res-1),high(0.0,float(i))))

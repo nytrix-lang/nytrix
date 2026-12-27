@@ -10,13 +10,23 @@ shape museum_crate_material {
 use core
 use core.math (abs,sin,cos)
 use core.os.render.viewer.shared (store_vertex64_typed)
+use core.os.render.viewer.geometry.clusters as planes
 use core.os.render.viewer.engine.world.solid as solid
 use core.os.render.viewer.engine.world.vault as vault
+use core.os.render.viewer.engine.world.island as island
 
 def list origin=[0.0,0.0,0.0],right=[1.0,0.0,0.0],up=[0.0,1.0,0.0],ahead=[0.0,0.0,1.0]
 def list tint=[0.8,0.3,0.1,1.0]
 solid.release()
 assert(solid.proof_material_layout(),"paint band, roughness, face normals, local metric UV2 and legacy zero UV")
+
+;; Clip boxes before tessellation, keeping primitives tangent to any plane.
+def ptr camera=planes.create(1)
+assert(planes.frustum(camera,[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]),"identity frustum")
+assert(planes.intersects_extents(camera,-1.5,0.0,0.0,0.5,0.1,0.1),"edge touches")
+assert(!planes.intersects_extents(camera,0.0,0.0,1.51,0.1,0.1,0.5),"outside depth range")
+assert(planes.intersects_extents(0,0.0,0.0,50.0,0.1,0.1,0.5),"no camera keeps everything")
+planes.release(camera)
 
 ;; A mixed material batch is reusable, including the last face at capacity.
 def list exact_key=["material-exact-capacity"]
@@ -49,6 +59,7 @@ assert(!solid.begin_cache(0,legacy_key),"legacy overflow cannot cache only the f
 solid.release()
 
 ;; Exercise the public closed/open draw paths without selecting a GPU backend.
+island.set_halls(true)
 def list all=vault.crates()
 assert(all.len==4,"four crate placements")
 ;; Draw consumes this exact private frame. Recover the physical hinge from
@@ -61,6 +72,16 @@ for placement in all {
    def f64 yaw=float(placement[3])*0.017453292519943295
    def list axis_r=[cos(yaw),0.0,sin(yaw)],axis_f=[-sin(yaw),0.0,cos(yaw)]
    def list at=[float(placement[0]),float(placement[1]),float(placement[2])]
+   for offset in [0.0,0.43,0.59] {
+      def dict walker={"x":float(at[0])-sin(yaw)*offset,"y":float(at[1])+0.18,"z":float(at[2])+cos(yaw)*offset,
+         "vx":cos(yaw)+sin(yaw),"vz":sin(yaw)-cos(yaw)}
+      vault.block(walker)
+      def f64 distance=(float(walker["z"])-float(at[2]))*cos(yaw)-(float(walker["x"])-float(at[0]))*sin(yaw)
+      assert(abs(distance-(offset<0.58 ? 0.5775 : offset))<0.00001,"shell blocks at its rotated face, including a spawn inside")
+      if offset<0.58 {
+         assert(abs(float(walker["vx"])-cos(yaw))+abs(float(walker["vz"])-sin(yaw))<0.00001,"slide retains tangent speed")
+      }
+   }
    for tilt in [0.0,0.43,0.86,1.29,1.72] {
       def list frame=vault._lid_frame(at,axis_f,0.49,0.70,0.11,tilt)
       for side in [-1.0,1.0] {
@@ -104,6 +125,7 @@ assert(abs(float(d["crate_wait"][0])-89.5)<0.00001,"opening draw does not change
 ;; Gold pays all rewards, regardless of the ordinary reward roll.
 def dict gold_player={"x":float(gold[0])+0.8,"y":float(gold[1])+0.18,"z":gold[2]}
 assert(vault.open_near(d,gold_player),"vault crate opens")
+assert(d["crate_rewards"][0]==5 && d["crate_rewards"][3]==6,"each open case displays its own reward")
 assert(int(d["credits"])==120 && int(d["nades"])==1,"vault currency and grenade")
 for tool in d["tools"] { assert(tool["rounds"]==tool["capacity"],"vault fills each magazine") }
 assert(float(d["power"])==10.0 && float(d["armour"])==15.0,"vault power and armour")

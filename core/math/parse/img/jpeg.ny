@@ -1312,6 +1312,10 @@ fn _jd_decode_native(any data, int max_pixels, ptr stop) any {
    mut mcux = 0
    mut mcuy = 0
    mut frame_ok = false
+   ;; One bit per frame component that some scan covered. A file cut off
+   ;; before its last sequential scan otherwise decoded with that component
+   ;; left at zero instead of failing.
+   mut int scanned_mask = 0
    mut ok = true
    _jd_pos = 2
    while ok && _jd_pos + 4 <= _jd_len {
@@ -1520,6 +1524,7 @@ fn _jd_decode_native(any data, int max_pixels, ptr stop) any {
                   _cs(c, _C_TA, arith ? tt & 15 : tt & 3)
                   store64_i(_jd_scan, c, _jd_ns * 8)
                   _jd_ns += 1
+                  scanned_mask = scanned_mask | (1 << c)
                   found = true
                }
                c += 1
@@ -1551,6 +1556,7 @@ fn _jd_decode_native(any data, int max_pixels, ptr stop) any {
       }
       _jd_pos = seg_end
    }
+   if frame_ok && scanned_mask != (1 << _jd_nc) - 1 { ok = false }
    if !ok || !frame_ok {
       _jd_free_frame()
       _jd_data = 0

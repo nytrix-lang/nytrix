@@ -42,96 +42,59 @@ fn fit_text(str value, f64 width, any measure, bool keep_tail=false) str {
 ;; Command rows share the actual render geometry with CPU-only probes:
 ;; ["rect", [x,y,w,h], theme role, alpha]
 ;; ["text", [x,y,w,h], theme role, line, title font?, retain suffix?, centered?]
+fn _pulse(f64 phase,int index) f64 {
+   def f64 t=phase>=0.0 && phase<1e9 ? phase : 0.0
+   0.575+0.275*cos(t*4.0-float(index)*2.0943951023931953)
+}
+
 fn status_commands(any viewport, any stage, any file, f64 scale=1.0, f64 progress=-1.0, f64 phase=0.0) list {
-   "Returns a small nonmodal status card inside the viewport's bottom-right corner. Progress is a supplied fraction or unknown; phase is elapsed seconds for the unknown sweep."
-   if !is_list(viewport) || viewport.len != 4 || !(scale > 0.0) { return [] }
-   def vw, vh = float(viewport[2]), float(viewport[3])
-   if vw < 140.0*scale || vh < 120.0*scale { return [] }
-   def label = _line(stage)
-   def name = _line(file)
-   def known = progress >= 0.0 && progress <= 1.0
-   def margin = 14.0*scale
-   def w = float(int(min(320.0*scale, vw-2.0*margin)))
-   def h = float(int((name.len > 0 ? 68.0 : 50.0)*scale))
-   def x = float(int(float(viewport[0])+vw-w-margin))
-   def y = float(int(float(viewport[1])+vh-h-margin))
-   def tx = x+16.0*scale
-   def tw = w-30.0*scale
-   def f64 cut = float(int(12.0*scale))
-   ;; The same cut card as the first-load panel: corners clipped at the top
-   ;; left and bottom right, a title in the display face.
-   mut out = [
-      ["chamfer",[x,y,w,h],[0.05,0.05,0.09,0.86],cut],
-      ["text", [tx,y+8.0*scale,tw,20.0*scale], "text", str.upper(label.len > 0 ? label : "Loading asset"), true, false]
+   "A nonmodal status in the bottom right. Only measured progress gets a track."
+   if !is_list(viewport) || viewport.len!=4 || !(scale>0.0) { return [] }
+   def vw,vh=float(viewport[2]),float(viewport[3])
+   if vw<140.0*scale || vh<100.0*scale { return [] }
+   def label=_line(stage),name=_line(file)
+   def known=progress>=0.0 && progress<=1.0
+   def margin=12.0*scale
+   def w=min(320.0*scale,vw-2.0*margin)
+   def h=(name.len>0 ? 52.0 : 34.0)*scale
+   def x=float(viewport[0])+vw-w-margin
+   def y=float(viewport[1])+vh-h-margin
+   def tx=x+14.0*scale,tw=w-26.0*scale
+   mut list out=[
+      ["rect",[x,y,w,h],"popup",0.97],
+      ["rect",[x+4.0*scale,y+6.0*scale,3.0*scale,h-12.0*scale],"accent",known ? 1.0 : _pulse(phase,0)],
+      ["text",[tx,y+5.0*scale,tw,20.0*scale],"text",label.len>0 ? label : "Loading asset",false,false]
    ]
-   if name.len > 0 {
-      out = out.append(["text", [tx,y+29.0*scale,tw,18.0*scale], "text_dim", name, false, true])
+   if name.len>0 {
+      out=out.append(["text",[tx,y+25.0*scale,tw,18.0*scale],"text_dim",name,false,true])
    }
-   ;; The bar is always there: it fills with known progress, otherwise a
-   ;; short segment glides along the track.
-   def f64 bh = float(int(5.0*scale)), bc = float(int(3.0*scale))
-   def f64 bx = tx, bw = float(int(tw)), by = float(int(y+h-bh-11.0*scale))
-   out = out.append(["chamfer",[bx,by,bw,bh],[1.0,1.0,1.0,0.09],bc])
    if known {
-      def f64 fill = float(int(bw*progress))
-      if fill > 2.0*bc { out = out.append(["chamfer",[bx,by,fill,bh],[0.60,0.50,1.0,0.95],bc]) }
-   } else {
-      def f64 sweep = phase*0.7-float(int(phase*0.7))
-      def f64 e = sweep*sweep*(3.0-2.0*sweep)
-      def f64 seg = bw*0.30
-      def f64 l = max(bx,bx-seg+(bw+seg)*e), r = min(bx+bw,bx+(bw+seg)*e)
-      if r-l > 2.0*bc { out = out.append(["chamfer",[float(int(l)),by,float(int(r-l)),bh],[0.60,0.50,1.0,0.95],bc]) }
+      def by=y+h-5.0*scale
+      out=out.append(["rect",[tx,by,tw,3.0*scale],"surface_hover",1.0])
+      if progress>0.0 { out=out.append(["rect",[tx,by,tw*progress,3.0*scale],"accent",1.0]) }
    }
    out
 }
 
 fn startup_status_commands(any viewport, any stage, any file, f64 scale=1.0, f64 phase=0.0) list {
-   "Returns a quiet centered first-load status with indeterminate dots. Phase is elapsed seconds, independent of work completed."
-   if !is_list(viewport) || viewport.len != 4 || !(scale > 0.0) { return [] }
-   def vw, vh = float(viewport[2]), float(viewport[3])
-   if vw < 140.0*scale || vh < 100.0*scale { return [] }
-   def label = _line(stage)
-   def name = _line(file)
-   def margin = 12.0*scale
-   def w = min(304.0*scale,vw-2.0*margin)
-   def h = (name.len > 0 ? 98.0 : 76.0)*scale
-   if vh < h+2.0*margin { return status_commands(viewport,label,name,scale) }
-   def x = float(viewport[0])+(vw-w)*0.5
-   def y = float(viewport[1])+(vh-h)*0.5
-   def tx = x+14.0*scale
-   def tw = w-28.0*scale
-   def cx = x+w*0.5
-   def t = phase >= 0.0 && phase < 1e9 ? phase : 0.0
-   def f64 vx = float(viewport[0]),vy = float(viewport[1])
-   ;; No backdrop: the sky and the axes stay visible. A chamfered panel,
-   ;; cut at the top left and bottom right, holds the status and a bar with
-   ;; the same cut.
-   ;; Ease in over 0.3 s, rising 10 px into place.
-   def f64 rise = min(1.0,t/0.3)
-   def f64 fade = rise*rise*(3.0-2.0*rise)
-   def f64 lift = (1.0-fade)*10.0*scale
-   def f64 px = float(int(x-14.0*scale)), py = float(int(y-46.0*scale+lift))
-   def f64 pw = float(int(w+28.0*scale)), ph = float(int(h+62.0*scale))
-   def f64 cut = float(int(26.0*scale))
-   mut list out = [
-      ["chamfer",[px,py,pw,ph],[0.05,0.05,0.09,0.82*fade],cut]
-   ]
-   out = out.append(["text", [tx,y-30.0*scale+lift,tw,24.0*scale], "accent", "NYTRIX", true, false, true])
-   out = out.append(["text", [tx,y+12.0*scale+lift,tw,24.0*scale], "text", label.len > 0 ? label : "Loading asset", false, false, true])
-   if name.len > 0 {
-      out = out.append(["text", [tx,y+36.0*scale+lift,tw,20.0*scale], "text_dim", name, false, true, true])
+   "A centered first-load card. Three lights cycle without shifting the labels."
+   if !is_list(viewport) || viewport.len!=4 || !(scale>0.0) { return [] }
+   def vw,vh=float(viewport[2]),float(viewport[3])
+   if vw<140.0*scale || vh<100.0*scale { return [] }
+   def label=_line(stage),name=_line(file)
+   def w=min(304.0*scale,vw-24.0*scale)
+   def h=(name.len>0 ? 98.0 : 76.0)*scale
+   if vh<h+24.0*scale { return status_commands(viewport,label,name,scale,-1.0,phase) }
+   def x=float(viewport[0])+(vw-w)*0.5
+   def y=float(viewport[1])+(vh-h)*0.5
+   def tx=x+14.0*scale,tw=w-28.0*scale
+   mut list out=[["chamfer",[x,y,w,h],[0.05,0.05,0.09,0.95],12.0*scale]]
+   for i in range(3) {
+      def px=x+w*0.5+(float(i)*12.0-14.5)*scale
+      out=out.append(["rect",[px,y+18.0*scale,5.0*scale,5.0*scale],"accent",_pulse(phase,i)])
    }
-   ;; The bar: a cut track and a cut segment gliding along it.
-   def f64 bh = float(int(10.0*scale)), bw = float(int(min(240.0*scale,tw)))
-   def f64 bx = float(int(cx-bw*0.5)), by = float(int(y+70.0*scale+lift))
-   def f64 bc = float(int(6.0*scale))
-   out = out.append(["chamfer",[bx,by,bw,bh],[1.0,1.0,1.0,0.08*fade],bc])
-   def f64 sweep = t*0.6-float(int(t*0.6))
-   def f64 e = sweep*sweep*(3.0-2.0*sweep)
-   def f64 seg = bw*0.32
-   def f64 l = max(bx,bx-seg+(bw+seg)*e), r = min(bx+bw,bx+(bw+seg)*e)
-   def f64 fl = float(int(l)), fr = float(int(r))
-   if fr-fl > 2.0*bc { out = out.append(["chamfer",[fl,by,fr-fl,bh],[0.60,0.50,1.0,0.95*fade],bc]) }
+   out=out.append(["text",[tx,y+34.0*scale,tw,24.0*scale],"text",label.len>0 ? label : "Loading asset",true,false,true])
+   if name.len>0 { out=out.append(["text",[tx,y+60.0*scale,tw,22.0*scale],"text_dim",name,false,true,true]) }
    out
 }
 
@@ -273,7 +236,7 @@ fn draw_startup_card(f64 ww, f64 wh, int title_font, int ui_font, any label, f64
 }
 
 #main {
-   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Cow.glb",1.0,-1.0,0.5).len == 5, "loading status commands")
-   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Cow.glb",1.0,0.5).len == 5, "loading status progress")
+   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Cow.glb",1.0,-1.0,0.5).len == 4, "loading status commands")
+   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Cow.glb",1.0,0.5).len == 6, "loading status progress")
    print("✓ viewer loading self-test passed")
 }

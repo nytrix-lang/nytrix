@@ -24,22 +24,46 @@
 ;; calls `step()` is the frame boundary: nothing is inlined into it, so an
 ;; edit reaches everything it runs from the next frame on.
 ;; NYTRIX_HOT_OFF=1 turns swaps off; NYTRIX_HOT_TRACE=1 prints each step.
+;; Off by default: `--hot` or `-hot` (before the source file or among the
+;; program's own arguments) or NY_HOT=1 turns code swaps and file watches
+;; on. Off, the program never polls, so no rebuild child starts and nothing
+;; is watched; `--no-hot` forces that.
 ;; References:
 ;; - core.os
-module core.os.hot(step, poll, request, status, active, on_reload, reloads, watch, changed, watch_all, any_changed)
+module core.os.hot(step, poll, request, status, active, disabled, on_reload, reloads, watch, changed, watch_all, any_changed)
 use core
+use core.common as cmn
+use core.os.args as osargs
 
 mut list _hooks=[]
 mut list _hook_names=[]
 mut int _reloads=0
+mut int _off=0 ;; 0 unset, 1 off, -1 on
+
+fn disabled() bool {
+   "True unless asked for (`--hot`, `-hot` or NY_HOT=1); `--no-hot` forces it off.
+   Off: no code swaps, no file watches."
+   if _off==0 {
+      mut bool on=cmn.env_truthy("NY_HOT")
+      for a in osargs.args() {
+         def str s=str(a)
+         if s=="--hot" || s=="-hot" { on=true }
+      }
+      for a in osargs.args() { if str(a)=="--no-hot" { on=false } }
+      _off=on ? -1 : 1
+   }
+   _off>0
+}
 
 fn poll() int {
    "One step without hooks: 0 idle, 1 swapped, 2 building, -1 failed."
+   if disabled() { return 0 }
    int(__hot_poll())
 }
 
 fn status() str {
    "What the last build or swap did, `watching N files`, or `off`."
+   if disabled() { return "off" }
    str(__hot_status())
 }
 
@@ -50,6 +74,7 @@ fn active() bool {
 
 fn request() bool {
    "Rebuild and swap now, without waiting for a file to change."
+   if disabled() { return false }
    int(__hot_request())!=0
 }
 
@@ -70,7 +95,8 @@ fn on_reload(any hook, str name="") {
 }
 
 fn watch(str path) int {
-   "Watch a file; returns an id for `changed`, or -1 when the path is not a string."
+   "Watch a file; returns an id for `changed`, or -1 when the path is not a string (or hot reload is disabled)."
+   if disabled() { return -1 }
    int(__hot_watch(path))
 }
 

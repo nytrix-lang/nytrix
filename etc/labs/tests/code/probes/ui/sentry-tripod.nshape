@@ -13,6 +13,10 @@ shape sentry_tripod {
 use core
 use core.math (sqrt,abs)
 use core.os.render.viewer.engine.world.turrets as turrets
+use core.os.render.viewer.engine.world.island as island
+;; The training halls (walls, turrets) exist only in the lab scene; the
+;; runtime enables them there, so a fixture has to as well.
+island.set_halls(true)
 
 fn _len(list a,list b) f64 {
    def f64 dx=float(a[0])-float(b[0]),dy=float(a[1])-float(b[1]),dz=float(a[2])-float(b[2])

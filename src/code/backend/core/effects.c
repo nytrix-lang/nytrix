@@ -436,9 +436,9 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      */
     {"rt_free_local",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
-    {"rt_free_local_str",
-     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
     {"rt_free_local_if_ne",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
+    {"rt_free_local_str",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},
     {"rt_free_temp",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY},

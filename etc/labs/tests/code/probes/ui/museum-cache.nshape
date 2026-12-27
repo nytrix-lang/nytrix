@@ -38,7 +38,7 @@ fn verify_layout(any blob) {
    assert(!data.contains("error"),"cached GLB is readable")
    def list places=blocks.anchors(data)
    assert(places.len==2,"cached layout contains both interactive exhibits")
-   def dict recipe=design.create()
+   def dict recipe=design.create({"lab":true})
    for place in places {
       mut int matches=0
       for item in recipe["objects"] {
@@ -71,34 +71,36 @@ fn exercise() {
       _=fs.remove_dir(root)
    }
    setting("NY_MUSEUM_COMPACT","1")
-   def str compact=session.cache_key(route.park,false)
+   def str compact=session.cache_key(route.lab,false)
+   assert(session.cache_key(route.lab,true)==compact,"meadow setting does not invalidate the lab")
+   assert(session.cache_key(route.park,true)!=session.cache_key(route.park,false),"live and static island meshes have separate cache slots")
    setting("NY_MUSEUM_COMPACT","0")
-   def str wide=session.cache_key(route.park,false)
+   def str wide=session.cache_key(route.lab,false)
    assert(compact.len==64 && wide.len==64 && compact!=wide,"compact and wide generated geometry cannot share a cache key")
    setting("NY_MUSEUM_COMPACT","true")
-   assert(session.cache_key(route.park,false)==compact,"equivalent effective options share a key")
+   assert(session.cache_key(route.lab,false)==compact,"equivalent effective options share a key")
 
-   def dict first=session.generate(route.park)
+   def dict first=session.generate(route.lab)
    assert(!first.contains("error"),"compact scene generated")
    def any first_blob=first["blob"]
    verify_layout(first_blob)
-   def str compact_file=path.join(dir,"park-"+str.str_slice(compact,0,16)+".glb")
+   def str compact_file=path.join(dir,"lab-"+str.str_slice(compact,0,16)+".glb")
    assert(file_exists(compact_file) && equal_blob(unwrap(file_read(compact_file)),first_blob),"actual compact cache payload")
-   assert(equal_blob(session.generate(route.park)["blob"],first_blob),"compact cache hit is exact")
+   assert(equal_blob(session.generate(route.lab)["blob"],first_blob),"compact cache hit is exact")
 
    setting("NY_MUSEUM_COMPACT","0")
-   def dict second=session.generate(route.park)
+   def dict second=session.generate(route.lab)
    assert(!second.contains("error"),"wide scene generated after compact")
    def any second_blob=second["blob"]
    verify_layout(second_blob)
    assert(!equal_blob(second_blob,first_blob),"wide layout has its own geometry")
-   def str wide_file=path.join(dir,"park-"+str.str_slice(wide,0,16)+".glb")
+   def str wide_file=path.join(dir,"lab-"+str.str_slice(wide,0,16)+".glb")
    assert(file_exists(wide_file) && equal_blob(unwrap(file_read(wide_file)),second_blob),"actual wide cache payload")
-   assert(equal_blob(session.generate(route.park)["blob"],second_blob),"wide cache hit is exact")
+   assert(equal_blob(session.generate(route.lab)["blob"],second_blob),"wide cache hit is exact")
 
    setting("NY_MUSEUM_COMPACT","1")
-   assert(session.cache_key(route.park,false)==compact,"returning to compact restores its identity")
-   def dict third=session.generate(route.park)
+   assert(session.cache_key(route.lab,false)==compact,"returning to compact restores its identity")
+   def dict third=session.generate(route.lab)
    assert(!third.contains("error") && equal_blob(third["blob"],first_blob),"compact to wide to compact is deterministic with caching enabled")
    verify_layout(third["blob"])
 }

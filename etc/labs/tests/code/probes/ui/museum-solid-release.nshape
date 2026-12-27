@@ -1,0 +1,46 @@
+shape museum_solid_release {
+  family "runtime-ui"
+  generator "regression"
+  features [renderer memory]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SOLID-OK"
+  source ny <<'NY'
+;; Keep this below one batch so the probe needs no graphics device.
+use core
+use core.os.render.viewer.engine.world.solid as solid
+fn keep(any id,list key) {
+   def int at=solid.mark()
+   solid.vertex(0.0,0.0,0.0,0xff336699)
+   solid.vertex(1.0,0.0,0.0,0xff336699)
+   solid.vertex(1.0,1.0,0.0,0xff336699)
+   solid.keep(id,key,at)
+}
+for turn in range(4) {
+   keep("doors",[0])
+   for i in range(28) {
+      keep("vault"+to_str(i),[i])
+      keep(-1-i,[i])
+      keep(-100000-i,[i])
+   }
+   for i in range(28) {
+      assert(solid.replay("vault"+to_str(i),[i]),"named runs")
+      assert(solid.replay(-1-i,[i]),"body runs")
+      assert(solid.replay(-100000-i,[i]),"item runs")
+   }
+   ;; Exercise the single dynamic lookup site used by the original cleanup.
+   ;; A cached name must never make the next numeric ID a string pointer.
+   def dict runs=solid._runs
+   assert(runs.len==85,"all runs retained")
+   for id in runs.keys() {
+      def list entry=runs[id]
+      assert(int(entry[2])==3,"mixed string and numeric cache keys")
+   }
+   solid.release()
+   solid.release()
+   assert(!solid.replay("doors",[0]),"released")
+}
+print("SOLID-OK")
+NY
+}

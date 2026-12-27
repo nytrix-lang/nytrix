@@ -16,7 +16,7 @@ def d=st.describe(w)
 ;; The audit reports the layout instead of assuming one: fixed-stride rows, one
 ;; header of 72 doubles, and event rows of three doubles.
 assert(d["body_stride"]==48,"body stride")
-assert(d["contact_stride"]==46,"contact stride")
+assert(d["contact_stride"]==103,"contact stride")
 assert(d["joint_stride"]==32,"joint stride")
 assert(d["event_stride"]==3,"event stride")
 assert(d["head"]==72 && d["rows"]==12,"head and rows")

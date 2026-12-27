@@ -652,13 +652,18 @@ bool ny_parallel_for(size_t count, size_t work_items, ny_parallel_task_fn fn,
       size_t active_workers = (size_t)threads - 1;
       if (active_workers > g_pool_workers)
         active_workers = g_pool_workers;
-      g_pool_job = (ny_parallel_job_t){.next = 0,
-                                       .failed = 0,
-                                       .count = count,
-                                       .chunk_size = count / ((size_t)threads * 8),
-                                       .active_workers = active_workers,
-                                       .fn = fn,
-                                       .ctx = ctx};
+      g_pool_job = (ny_parallel_job_t){
+          .next = 0,
+          .failed = 0,
+          .count = count,
+          /*
+           * Function-level loops are sorted largest-first (LPT); chunking
+           * them hands all the heaviest items to worker 0.
+           */
+          .chunk_size = count <= 65536 ? 1 : count / ((size_t)threads * 8),
+          .active_workers = active_workers,
+          .fn = fn,
+          .ctx = ctx};
       if (g_pool_job.chunk_size == 0)
         g_pool_job.chunk_size = 1;
       g_pool_done_count = 0;

@@ -137,8 +137,17 @@ static bool ny_lex_utf8(const unsigned char *p, size_t n, uint32_t *out,
   return true;
 }
 
-static __attribute__((noinline)) const unsigned char *ny_scan_ident_ascii(
+static inline const unsigned char *ny_scan_ident_ascii(
     const unsigned char *p, const unsigned char *end) {
+  /* Fast path for short identifiers (most tokens are 1-10 chars): avoid setting
+   * up 6 AVX2 constants for every short identifier. */
+  size_t rem = (size_t)(end - p);
+  size_t head = rem < 12 ? rem : 12;
+  for (size_t i = 0; i < head; ++i) {
+    if (!IS_ALNUM(p[i]))
+      return p + i;
+  }
+  p += head;
 #if defined(__AVX2__)
   const __m256i lo_a = _mm256_set1_epi8('a' - 1);
   const __m256i hi_z = _mm256_set1_epi8('z' + 1);
@@ -222,7 +231,7 @@ static token_t lex_radix_number_kind(lexer_t *lx, size_t start, int radix_kind,
     lexer_error(lx, start, err, hint);
     return make_token(lx, NY_T_ERROR, start);
   }
-  if (ny_lexer_loop_fast_enabled()) {
+  if (lx->loop_fast) {
     size_t pos = lx->pos;
     if (radix_kind == 16) {
       while (ny_is_xdigit(src[pos]) ||
@@ -257,7 +266,7 @@ static token_t lex_radix_number_kind(lexer_t *lx, size_t start, int radix_kind,
 static void lex_decimal_digits(lexer_t *lx) {
   const char *src = lx->src;
   size_t pos = lx->pos;
-  if (ny_lexer_loop_fast_enabled()) {
+  if (lx->loop_fast) {
     const unsigned char *end = (const unsigned char *)(src + lx->len);
     while ((const unsigned char *)(src + pos) + 8 <= end &&
            ny_is_digit8((const unsigned char *)(src + pos))) {
@@ -333,6 +342,8 @@ void lexer_init(lexer_t *lx, const char *src, const char *filename) {
   lx->split_filename = NULL;
   lx->skipped_newline = false;
   lx->intern_identifiers = true;
+  lx->scan_fast = ny_lexer_scan_fast_enabled();
+  lx->loop_fast = ny_lexer_loop_fast_enabled();
   lx->had_error = false;
   lx->error_count = 0;
   lx->quiet = false;
@@ -452,7 +463,7 @@ static void skip_whitespace(lexer_t *lx) {
     lexer_enter_split(lx);
     char c = peek(lx);
     if (IS_SPACE(c)) {
-      if (c != '\n' && ny_lexer_loop_fast_enabled()) {
+      if (c != '\n' && lx->loop_fast) {
         const char *src = lx->src;
         size_t pos = lx->pos;
         size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
@@ -464,7 +475,7 @@ static void skip_whitespace(lexer_t *lx) {
           lx->pos = pos;
           continue;
         }
-      } else if (c == '\n' && ny_lexer_loop_fast_enabled()) {
+      } else if (c == '\n' && lx->loop_fast) {
         const char *src = lx->src;
         size_t pos = lx->pos;
         size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
@@ -509,7 +520,7 @@ static void skip_whitespace(lexer_t *lx) {
           lexer_error(lx, semi_pos, "unterminated block comment",
                       "close the block comment with '};'");
       } else {
-        if (ny_lexer_loop_fast_enabled()) {
+        if (lx->loop_fast) {
           const char *src = lx->src;
           size_t pos = lx->pos;
           size_t limit = (lx->split_pos > pos) ? lx->split_pos : lx->len;
@@ -1067,7 +1078,7 @@ token_t lexer_next(lexer_t *lx) {
         advance(lx);
       }
     } else {
-      if (ny_lexer_loop_fast_enabled()) {
+      if (lx->loop_fast) {
         const char *f_src = lx->src;
         size_t scan_pos = lx->pos;
         size_t limit = (lx->split_pos > scan_pos) ? lx->split_pos : lx->len;
@@ -1167,8 +1178,7 @@ token_t lexer_next(lexer_t *lx) {
     lx->pos = (size_t)((const char *)p - src);
     lx->col += (int)len;
     token_t tok = make_token(lx, NY_T_IDENT, start);
-    bool scan_fast = ny_lexer_scan_fast_enabled();
-    tok.kind = scan_fast
+    tok.kind = lx->scan_fast
                    ? identifier_type_fast(lx, tok.lexeme, tok.len)
                    : identifier_type(lx, tok.lexeme, tok.len);
     if (tok.kind == NY_T_IDENT) {
@@ -1298,7 +1308,7 @@ token_t lexer_next(lexer_t *lx) {
         advance(lx);
       }
     } else {
-      if (ny_lexer_loop_fast_enabled()) {
+      if (lx->loop_fast) {
         const char *p_src = lx->src;
         size_t scan_pos = lx->pos;
         size_t limit = (lx->split_pos > scan_pos) ? lx->split_pos : lx->len;

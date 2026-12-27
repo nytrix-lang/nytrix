@@ -27,6 +27,8 @@ fn _style(str name) int {
    ;; The UVs are world-projected, so the slabs tile as one.
    def bool one=cmn.env_toggle("NY_MUSEUM_COMPACT",true)
    def bool walk=name=="Central promenade" || name=="Crossing" || name=="East concourse"
+   if name=="Plaza / Walk" { return 2 }
+   if str.startswith(name,"Plaza / ") && str.endswith(name," / Pad") { return 0 }
    if one && name=="Foundation" { return 0 }
    if name=="Foundation" { return 1 }
    if walk { return 2 }

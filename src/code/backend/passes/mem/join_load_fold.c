@@ -28,6 +28,7 @@
  */
 #include "base/debug.h"
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +38,14 @@
 #define JLF_MAX_PLAN 6
 
 static bool jlf_disabled(void) {
-  static int cached = -1;
-  if (cached < 0) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
     const char *env = getenv("NYTRIX_NO_JOIN_LOAD_FOLD");
-    cached = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    v = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
   }
-  return cached != 0;
+  return v != 0;
 }
 
 static bool jlf_trace_enabled(void) {
@@ -357,8 +360,14 @@ static int jlf_incoming_for(const nyr_inst_t *phi, int64_t label) {
 }
 
 static bool jlf_index_select_disabled(void) {
-  const char *env = getenv("NYTRIX_NO_JOIN_LOAD_INDEX_SELECT");
-  return env && *env && strcmp(env, "0") != 0;
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    const char *env = getenv("NYTRIX_NO_JOIN_LOAD_INDEX_SELECT");
+    v = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v != 0;
 }
 
 /*
@@ -916,7 +925,9 @@ static bool jlf_fold_select_index_loads(nyr_func_t *f, bool *changed) {
   return true;
 }
 
-bool nyr_join_load_fold(nyr_func_t *f) {
+bool nyr_join_load_fold_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0 || f->is_constant_time || jlf_disabled())
     return true;
   if (!nyr_has_control_flow(f) || f->len > 65536)
@@ -925,13 +936,24 @@ bool nyr_join_load_fold(nyr_func_t *f) {
     ny_trace_line("JOIN_LOAD", "run: len=%zu values=%d", f->len,
                   f->next_value);
   bool sel_changed = false;
+  bool any = false;
   (void)jlf_fold_select_index_loads(f, &sel_changed);
+  if (sel_changed)
+    any = true;
   for (unsigned round = 0; round < JLF_MAX_FOLDS; ++round) {
     bool changed = false;
     if (!jlf_run(f, &changed))
       return false;
     if (!changed)
       break;
+    any = true;
   }
+  if (any_change)
+    *any_change = any;
   return true;
+}
+
+bool nyr_join_load_fold(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_join_load_fold_with_changes(f, &changed);
 }

@@ -498,15 +498,29 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
         exit->src1.kind != NYR_MACH_OPERAND_BLOCK ||
         exit->src1.as.block_index != b + 1 || exit->args || exit->arg_sizes)
       continue;
+    static _Atomic int no_rotate_load_guard = -1;
+    if (no_rotate_load_guard < 0) {
+      const char *env = getenv("NYTRIX_NO_ROTATE_LOAD_GUARD");
+      no_rotate_load_guard = env && *env && strcmp(env, "0") != 0;
+    }
     bool safe = true;
     for (size_t n = 0; n + 1 < guard_count; ++n) {
       const nyr_mach_inst_t *in = &guard[n];
-      safe &= mach_rotate_guard_opcode(in, false) &&
-              !in->effects && !in->args && !in->arg_sizes &&
+      bool ro_load = !no_rotate_load_guard && in->opcode == NYR_MACH_LOAD &&
+                     !(in->effects & ~(unsigned)NYR_MACH_EFFECT_READ_MEMORY) &&
+                     (in->src0.kind == NYR_MACH_OPERAND_VREG ||
+                      in->src0.kind == NYR_MACH_OPERAND_FRAME);
+      bool pure_lea = !no_rotate_load_guard && in->opcode == NYR_MACH_LEA &&
+                      !in->effects &&
+                      (in->src0.kind == NYR_MACH_OPERAND_VREG ||
+                       in->src0.kind == NYR_MACH_OPERAND_FRAME);
+      bool op_ok = ro_load || pure_lea ||
+                   (mach_rotate_guard_opcode(in, false) && !in->effects &&
+                    (in->src0.kind == NYR_MACH_OPERAND_VREG ||
+                     in->src0.kind == NYR_MACH_OPERAND_IMM));
+      safe &= op_ok && !in->args && !in->arg_sizes &&
               in->dst.kind == NYR_MACH_OPERAND_VREG &&
               in->dst.reg_class == NYR_MACH_REGCLASS_GPR &&
-              (in->src0.kind == NYR_MACH_OPERAND_VREG ||
-               in->src0.kind == NYR_MACH_OPERAND_IMM) &&
               (in->src1.kind == NYR_MACH_OPERAND_NONE ||
                in->src1.kind == NYR_MACH_OPERAND_VREG ||
                in->src1.kind == NYR_MACH_OPERAND_IMM);
@@ -6743,9 +6757,12 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
                   nyir ? nyir->len : 0);
   if (!nyir || !out)
     return nyr_err(err, err_len, "machine lower: missing input or output");
-  char verify_err[256] = {0};
-  if (!nyr_ir_verify(nyir, verify_err, sizeof(verify_err)))
-    return nyr_err(err, err_len, "machine lower: invalid NYIR: %s", verify_err);
+  if (nyr_get_verify_each_pass()) {
+    char verify_err[256] = {0};
+    if (!nyr_ir_verify(nyir, verify_err, sizeof(verify_err)))
+      return nyr_err(err, err_len, "machine lower: invalid NYIR: %s",
+                     verify_err);
+  }
   /*
    * Segment-relative accesses need a %fs:/%gs: prefix on the memory operand.
    * The machine form has no field for that, so let the NYIR emitter, which

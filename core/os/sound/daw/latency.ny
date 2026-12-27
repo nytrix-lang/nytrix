@@ -9,7 +9,7 @@ use core.tbuf (i64buf_load as gi,i64buf_store as si,f64buf_load as gf,f64buf_sto
 ;; Each track has a voice input, a direct route, a delay send and eight
 ;; auxiliary sends. The last three lines align groups and the return.
 def int lines=69
-def int storage=rack.first+rack.stride*rack.slots*rack.channels
+def int storage=rack.keys+rack.key_words
 
 fn _cost(list chain) int {
    mut frames=0

@@ -2097,7 +2097,9 @@ static bool lf_try_conditional_default_free(const nyr_func_t *f,
   }
   if (dc_ui == SIZE_MAX || dc_dst < 0 || dc_dst == root)
     return false;
-  /* Ensure no other use occurs after the default/passthrough call. */
+  /*
+   * Ensure no other use occurs after the default/passthrough call.
+   */
   for (size_t qi = 0; qi < nvals; ++qi) {
     int cur = vals[qi];
     if (vals[qi] == dc_dst)
@@ -2148,7 +2150,8 @@ static bool lf_is_child_store_call(const char *sym) {
          strcmp(sym, "rt_append") == 0;
 }
 
-static bool lf_elem_value_non_escaping(const nyr_func_t *f,
+static __attribute__((unused)) bool
+lf_elem_value_non_escaping(const nyr_func_t *f,
                                        const nyr_use_def_t *ud, int v,
                                        int depth) {
   if (v < 0 || (size_t)v >= ud->value_count)
@@ -2203,14 +2206,31 @@ static bool lf_parent_elements_safe(const nyr_func_t *f,
       return false;
     for (size_t k = ud->offsets[cur]; k < ud->offsets[cur + 1]; ++k) {
       const nyr_inst_t *u = &f->data[ud->users[k]];
+      /*
+       * Only scalar element reads are safe. A heap element read out of the
+       * parent can be the owned child itself, and the drop is placed after
+       * the parent's last use, not after the last use of that element:
+       * `rec().get("items", 0)` then `is_list(items)` read the freed list.
+       * lf_elem_value_non_escaping proves the element stays local, not that
+       * it is dead at the drop point.
+       */
       if (u->op == NYIR_LOAD_I64 && u->dst >= 0) {
         if (u->scalar_class != NYIR_SCALAR_I64_RAW &&
             u->scalar_class != NYIR_SCALAR_F64 &&
-            u->scalar_class != NYIR_SCALAR_F32 &&
-            !lf_elem_value_non_escaping(f, ud, u->dst, 2))
+            u->scalar_class != NYIR_SCALAR_F32)
           return false;
         continue;
       }
+      /*
+       * A borrowed container can still publish its elements. For example,
+       * a callee can copy nodes from its second list argument into a graph.
+       * The borrow summary proves only that the list itself stays local.
+       * Check all argument positions before considering receiver getters.
+       */
+      if (u->op == NYIR_CALL &&
+          ((u->flags & NYIR_INST_F_INDIRECT) || !u->symbol ||
+           strncmp(u->symbol, "rt_", 3) != 0))
+        return false;
       if (u->op == NYIR_CALL && !(u->flags & NYIR_INST_F_INDIRECT) &&
           u->symbol && u->a == cur) {
         if (strncmp(u->symbol, "rt_tbuf_clone", 13) == 0 ||
@@ -2224,8 +2244,7 @@ static bool lf_parent_elements_safe(const nyr_func_t *f,
         if (lf_receiver_call(u->symbol) == LF_RECV_GETTER && u->dst >= 0) {
           if (u->scalar_class != NYIR_SCALAR_I64_RAW &&
               u->scalar_class != NYIR_SCALAR_F64 &&
-              u->scalar_class != NYIR_SCALAR_F32 &&
-              !lf_elem_value_non_escaping(f, ud, u->dst, 2))
+              u->scalar_class != NYIR_SCALAR_F32)
             return false;
         }
       }
@@ -2280,8 +2299,10 @@ static size_t lf_owned_child_drops(const nyr_func_t *f, const nyr_cfg_t *cfg,
           case NYIR_STORE_I64:
             if (u->a == cur && u->b != cur && u->c != cur)
               continue;
-            /* Child stored directly into a safe parent list slot:
-             * `st.i64 base, offset, child` or `st.i64 (parent+off), child`. */
+            /*
+             * Child stored directly into a safe parent list slot:
+             * `st.i64 base, offset, child` or `st.i64 (parent+off), child`.
+             */
             if (u->b == cur && u->a != cur && u->c != cur) {
               int base = u->a;
               if (base >= 0 && base < f->next_value && defs[base] >= 0 &&
@@ -2407,7 +2428,9 @@ static size_t lf_owned_child_drops(const nyr_func_t *f, const nyr_cfg_t *cfg,
         if (!lf_region(f, cfg, P_c, B_p, between, stack))
           continue;
       }
-      /* Pick the newest exact dominating value of the child (handles growth). */
+      /*
+       * Pick the newest exact dominating value of the child (handles growth).
+       */
       int fv = -1;
       size_t fv_block = 0, fv_index = 0;
       for (size_t i = 0; i < cs->nvals; ++i) {
@@ -2501,7 +2524,9 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
         b0 ? phi->phi_incoming[0].value : phi->phi_incoming[1].value;
     if (v_next < 0 || v_next >= f->next_value || defs[v_next] < 0)
       continue;
-    /* v_init must be non-heap or a fresh producer (never a string). */
+    /*
+     * v_init must be non-heap or a fresh producer (never a string).
+     */
     bool init_non_heap = lf_non_heap(f, defs, v_init);
     bool init_fresh = false;
     if (!init_non_heap && v_init >= 0 && v_init < f->next_value &&
@@ -2514,17 +2539,21 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
     }
     if (!init_non_heap && !init_fresh)
       continue;
-    /* If v_init is a fresh heap object, ensure phi is its only user so the
-     * latch drop cannot free an object still read elsewhere. */
+    /*
+     * If v_init is a fresh heap object, ensure phi is its only user so the
+     * latch drop cannot free an object still read elsewhere.
+     */
     if (!init_non_heap) {
       size_t n_init_uses =
           ud->offsets[v_init + 1] - ud->offsets[v_init];
       if (n_init_uses != 1 || &f->data[ud->users[ud->offsets[v_init]]] != phi)
         continue;
     }
-    /* v_next must be a completely fresh producer (never a growth call, since
+    /*
+     * v_next must be a completely fresh producer (never a growth call, since
      * rt_free_local follows growth forwarders old->new and would free the
-     * still-live grown replacement). */
+     * still-live grown replacement).
+     */
     const nyr_inst_t *dn = &f->data[defs[v_next]];
     bool next_fresh = lf_is_list_producer(dn, ctx) &&
                       !lf_is_str_producer(dn->symbol) &&
@@ -2532,8 +2561,10 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
                        dn->scalar_class != NYIR_SCALAR_STRING);
     if (!next_fresh)
       continue;
-    /* Ensure no alias of phi escapes (excluding feeding back into phi itself
-     * and the latch's v_next). */
+    /*
+     * Ensure no alias of phi escapes (excluding feeding back into phi itself
+     * and the latch's v_next).
+     */
     s->nvals = 0;
     s->nuses = 0;
     if (!lf_add_val(s, phi->dst, true))
@@ -2611,7 +2642,9 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
     }
     if (!ok)
       continue;
-    /* Find the latch terminator; v_next must dominate it (same block or dom). */
+    /*
+     * Find the latch terminator; v_next must dominate it (same block or dom).
+     */
     size_t lt = cfg->block_end[latch_blk];
     while (lt > cfg->block_start[latch_blk] && f->data[lt - 1].op == NYIR_NOP)
       --lt;
@@ -2626,9 +2659,11 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
     if (!(nb_next == latch_blk ? (size_t)defs[v_next] < lt - 1
                                : nyr_cfg_dominates(cfg, nb_next, latch_blk)))
       continue;
-    /* Ensure every use of phi outside pre_blk stays inside blocks dominated
+    /*
+     * Ensure every use of phi outside pre_blk stays inside blocks dominated
      * by hdr (Wait: allow exit free only at hdr's direct non-loop successors
-     * that have hdr as their sole predecessor!). */
+     * that have hdr as their sole predecessor!).
+     */
     (void)pre_blk;
     if (cfg->succ_offsets[hdr + 1] - cfg->succ_offsets[hdr] != 2)
       continue;
@@ -2645,8 +2680,10 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
     if (exit_blk == SIZE_MAX ||
         cfg->pred_offsets[exit_blk + 1] - cfg->pred_offsets[exit_blk] != 1)
       continue;
-    /* Make sure no use of phi happens in exit_blk or outside hdr-dominated
-     * loop body blocks. */
+    /*
+     * Make sure no use of phi happens in exit_blk or outside hdr-dominated
+     * loop body blocks.
+     */
     bool uses_ok = true;
     for (size_t k = 0; k < s->nvals && uses_ok; ++k) {
       int cur = s->vals[k];
@@ -2662,7 +2699,9 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
     }
     if (!uses_ok)
       continue;
-    /* Avoid double-free if a normal free already targets v_init/v_next. */
+    /*
+     * Avoid double-free if a normal free already targets v_init/v_next.
+     */
     bool dup = false;
     for (size_t e = 0; e < nedits && !dup; ++e)
       dup = (edits[e].value == phi->dst || edits[e].value == v_next ||
@@ -2676,7 +2715,9 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
       ++ex_pos;
     if (ex_pos >= cfg->block_end[exit_blk])
       continue;
-    /* 1. At latch: free previous iteration's phi if replaced by v_next. */
+    /*
+     * 1. At latch: free previous iteration's phi if replaced by v_next.
+     */
     lf_edit_t e_latch = {0};
     e_latch.pos = lt - 1;
     e_latch.value = phi->dst;
@@ -2684,7 +2725,9 @@ static size_t lf_loop_reassigned_drops(const nyr_func_t *f,
     e_latch.keep = v_next;
     e_latch.loc = phi->debug;
     edits[nedits++] = e_latch;
-    /* 2. At loop exit: free final surviving phi. */
+    /*
+     * 2. At loop exit: free final surviving phi.
+     */
     lf_edit_t e_exit = {0};
     e_exit.pos = ex_pos;
     e_exit.value = phi->dst;

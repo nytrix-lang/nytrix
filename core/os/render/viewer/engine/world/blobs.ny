@@ -26,8 +26,6 @@ mut ptr _cols=0
 mut int _tris=0
 
 fn triangles_last() int { _tris }
-
-
 def list _paint=[[0.95,0.35,0.30],[0.98,0.72,0.20],[0.30,0.78,0.62],[0.32,0.55,0.95],[0.78,0.40,0.92],[0.90,0.90,0.92]]
 
 ;; Per frame: ball centres and radii (5 x 4) and the morph weights.
@@ -115,6 +113,11 @@ fn _at(int i,int j,int k) int { (k*(N+1)+j)*(N+1)+i }
 ;; Tetrahedra of a cube by corner index (bit 0 x, bit 1 y, bit 2 z).
 def list _tets=[[0,5,1,7],[0,1,3,7],[0,3,2,7],[0,2,6,7],[0,6,4,7],[0,4,5,7]]
 
+;; _tets flattened into a table: corner q of tetrahedron i.
+mut ptr _tet_tab=0
+
+fn _tv(int i,int q) int { int(read_f(_tet_tab,i*4+q)) }
+
 ;; The current cell: per corner x, y, z, value, gradient (8 x 7), and three
 ;; cut points of the face being built (3 x 7: position, normal, colour).
 mut ptr _cell=0
@@ -124,7 +127,24 @@ fn _g(int i,int j,int k) f64 {
    read_f(_grid,_at(i<0 ? 0 : (i>N ? N : i),j<0 ? 0 : (j>N ? N : j),k<0 ? 0 : (k>N ? N : k)))
 }
 
+;; The six tetrahedra of a cell share edges (all six the main diagonal):
+;; each directed edge's cut is worked out once per cell and copied after.
+mut ptr _cuts=0
+mut ptr _cut_cell=0
+mut int _cell_no=0
+
 fn _cut(int slot,int a,int b) {
+   def int e=a*8+b
+   if read_f(_cut_cell,e)==float(_cell_no) {
+      for q in range(7) { write_f(_face,slot*7+q,read_f(_cuts,e*7+q)) }
+      return
+   }
+   _cut_new(slot,a,b)
+   for q in range(7) { write_f(_cuts,e*7+q,read_f(_face,slot*7+q)) }
+   write_f(_cut_cell,e,float(_cell_no))
+}
+
+fn _cut_new(int slot,int a,int b) {
    def f64 va=read_f(_cell,a*7+3),vb=read_f(_cell,b*7+3)
    def f64 s=va/(va-vb)
    for q in range(3) { write_f(_face,slot*7+q,read_f(_cell,a*7+q)+(read_f(_cell,b*7+q)-read_f(_cell,a*7+q))*s) }
@@ -171,7 +191,17 @@ fn _tri(f64 cx,f64 cy,f64 cz) {
 
 fn _alloc() bool {
    if !_grid { _grid=malloc(8*(N+1)*(N+1)*(N+1)) _cell=malloc(8*56) _face=malloc(8*21) _back=malloc(8*7*MAXV) _front=malloc(8*7*MAXV) }
-   _grid && _cell && _face && _back && _front
+   if !_cuts {
+      _cuts=malloc(8*7*64) _cut_cell=malloc(8*64)
+      if _cut_cell { for e in range(64) { write_f(_cut_cell,e,-1.0) } }
+   }
+   if !_tet_tab {
+      _tet_tab=malloc(8*24)
+      ;; Literal corners: a module list literal can read back empty on the AOT route.
+      def list t=[0,5,1,7, 0,1,3,7, 0,3,2,7, 0,2,6,7, 0,6,4,7, 0,4,5,7]
+      if _tet_tab { for i in range(24) { write_f(_tet_tab,i,float(t[i])) } }
+   }
+   _grid && _cell && _face && _back && _front && _cuts && _cut_cell && _tet_tab
 }
 
 fn _grid_rows(int k0,int k1) {
@@ -228,6 +258,7 @@ fn _cells(f64 from,int k1,f64 cx,f64 cy,f64 cz) {
             mut int below=0
             for c in range(8) { if read_f(_grid,_at(i+(c&1),j+((c>>1)&1),k+((c>>2)&1)))<0.0 { below+=1 } }
             if below==0 || below==8 { continue }
+            _cell_no+=1
             for c in range(8) {
                def int a=i+(c&1),b=j+((c>>1)&1),e=k+((c>>2)&1)
                write_f(_cell,c*7,o+h*float(a)) write_f(_cell,c*7+1,o+h*float(b)) write_f(_cell,c*7+2,o+h*float(e))
@@ -236,25 +267,25 @@ fn _cells(f64 from,int k1,f64 cx,f64 cy,f64 cz) {
                write_f(_cell,c*7+5,_g(a,b+1,e)-_g(a,b-1,e))
                write_f(_cell,c*7+6,_g(a,b,e+1)-_g(a,b,e-1))
             }
-            for tet in _tets {
-               def int t0=int(tet[0]),t1=int(tet[1]),t2=int(tet[2]),t3=int(tet[3])
+            for ti in range(6) {
+               def int t0=_tv(ti,0),t1=_tv(ti,1),t2=_tv(ti,2),t3=_tv(ti,3)
                def int m=(read_f(_cell,t0*7+3)<0.0 ? 1 : 0)|(read_f(_cell,t1*7+3)<0.0 ? 2 : 0)|(read_f(_cell,t2*7+3)<0.0 ? 4 : 0)|(read_f(_cell,t3*7+3)<0.0 ? 8 : 0)
                if m==0 || m==15 { continue }
                ;; One corner apart from the other three: one face.
                mut int lone= -1
                if m==1 || m==14 { lone=0 } elif m==2 || m==13 { lone=1 } elif m==4 || m==11 { lone=2 } elif m==8 || m==7 { lone=3 }
                if lone>=0 {
-                  def int a=int(tet[lone])
+                  def int a=_tv(ti,lone)
                   mut int slot=0
-                  for q in range(4) { if q!=lone { _cut(slot,a,int(tet[q])) slot+=1 } }
+                  for q in range(4) { if q!=lone { _cut(slot,a,_tv(ti,q)) slot+=1 } }
                   _tri(cx,cy,cz)
                } else {
                   ;; Two and two: a quad, as two faces.
                   mut int a0= -1,a1= -1,b0= -1,b1= -1
                   for q in range(4) {
                      def bool inside=(m>>q)&1==1
-                     if inside { if a0<0 { a0=int(tet[q]) } else { a1=int(tet[q]) } }
-                     else { if b0<0 { b0=int(tet[q]) } else { b1=int(tet[q]) } }
+                     if inside { if a0<0 { a0=_tv(ti,q) } else { a1=_tv(ti,q) } }
+                     else { if b0<0 { b0=_tv(ti,q) } else { b1=_tv(ti,q) } }
                   }
                   _cut(0,a0,b0) _cut(1,a0,b1) _cut(2,a1,b1) _tri(cx,cy,cz)
                   _cut(0,a0,b0) _cut(1,a1,b1) _cut(2,a1,b0) _tri(cx,cy,cz)
@@ -264,6 +295,5 @@ fn _cells(f64 from,int k1,f64 cx,f64 cy,f64 cz) {
       }
    }
 }
-
 
 fn dist(f64 x,f64 y,f64 z) f64 { "Distance only, for tests." _dist(x,y,z) }

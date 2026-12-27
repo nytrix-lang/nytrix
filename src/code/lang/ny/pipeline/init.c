@@ -201,8 +201,12 @@ static bool ny_pipe_check_member_splices(program_t *prog) {
       .ctx = &check,
       .visit_expr_pre = ny_pipe_check_member_splice_expr,
   };
-  for (size_t i = 0; prog && i < prog->body.len; ++i)
-    ny_visit_stmt(&visitor, prog->body.data[i]);
+  for (size_t i = 0; prog && i < prog->body.len; ++i) {
+    stmt_t *s = prog->body.data[i];
+    if (!s || (s->kind == NY_S_MODULE && ny_is_stdlib_tok(s->tok)))
+      continue;
+    ny_visit_stmt(&visitor, s);
+  }
   return check.found;
 }
 
@@ -561,10 +565,12 @@ static const char *ny_cross_runner(const ny_options *opt) {
  * polls never reads these.
  */
 #if defined(__linux__) && defined(__x86_64__)
-/* The NYTRIX_* names the user set, read before main: by the time a program
+/*
+ * The NYTRIX_* names the user set, read before main: by the time a program
  * is launched the compiler has written its own option settings (GC, heap
  * policy, fast paths) into the environment. A rebuild child that inherited
- * those would build, and run its own collector, as the program was built. */
+ * those would build, and run its own collector, as the program was built.
+ */
 static char g_ny_hot_user_env[8192];
 extern char **environ;
 __attribute__((constructor)) static void ny_hot_snapshot_user_env(void) {
@@ -667,7 +673,7 @@ static int ny_spawn_aot_program(const ny_options *opt, const char *path,
     run_argv = cross_argv;
   }
   const char *executable = runner ? runner : path;
-  if (!runner)
+  if (!runner && (!opt || !opt->no_hot))
     ny_hot_export_rebuild_recipe();
   ny_elevate_enter();
   int result = safe
@@ -2158,6 +2164,237 @@ static NY_UNUSED_FUNC void ny_dump_ir_if_requested(LLVMModuleRef module,
     LLVMDisposeMessage(err);
 }
 
+static LLVMTypeRef ny_wasm_abi_type(LLVMContextRef ctx, const char *type_name,
+                                    bool is_ret, bool *is_unsigned) {
+  if (is_unsigned)
+    *is_unsigned = false;
+  if (!type_name || !*type_name)
+    return LLVMInt64TypeInContext(ctx);
+  if (is_ret && strcmp(type_name, "void") == 0)
+    return LLVMVoidTypeInContext(ctx);
+  if (strcmp(type_name, "u32") == 0) {
+    if (is_unsigned)
+      *is_unsigned = true;
+    return LLVMInt32TypeInContext(ctx);
+  }
+  if (strcmp(type_name, "i32") == 0)
+    return LLVMInt32TypeInContext(ctx);
+  if (strcmp(type_name, "u16") == 0) {
+    if (is_unsigned)
+      *is_unsigned = true;
+    return LLVMInt16TypeInContext(ctx);
+  }
+  if (strcmp(type_name, "i16") == 0)
+    return LLVMInt16TypeInContext(ctx);
+  if (strcmp(type_name, "u8") == 0) {
+    if (is_unsigned)
+      *is_unsigned = true;
+    return LLVMInt8TypeInContext(ctx);
+  }
+  if (strcmp(type_name, "i8") == 0)
+    return LLVMInt8TypeInContext(ctx);
+  if (strcmp(type_name, "f32") == 0)
+    return LLVMFloatTypeInContext(ctx);
+  if (strcmp(type_name, "f64") == 0)
+    return LLVMDoubleTypeInContext(ctx);
+  if (strcmp(type_name, "u64") == 0 && is_unsigned)
+    *is_unsigned = true;
+  return LLVMInt64TypeInContext(ctx);
+}
+
+static const stmt_t *ny_wasm_find_ast_func(const program_t *prog,
+                                           const char *ex) {
+  if (!prog || !ex || !*ex)
+    return NULL;
+  for (size_t i = 0; i < prog->body.len; i++) {
+    const stmt_t *s = prog->body.data[i];
+    if (!s || s->kind != NY_S_FUNC || !s->as.fn.name)
+      continue;
+    if (strcmp(s->as.fn.name, ex) == 0)
+      return s;
+  }
+  size_t ex_len = strlen(ex);
+  for (size_t i = 0; i < prog->body.len; i++) {
+    const stmt_t *s = prog->body.data[i];
+    if (!s || s->kind != NY_S_FUNC || !s->as.fn.name)
+      continue;
+    size_t slen = strlen(s->as.fn.name);
+    if (slen > ex_len + 1 && s->as.fn.name[slen - ex_len - 1] == '.' &&
+        strcmp(s->as.fn.name + slen - ex_len, ex) == 0)
+      return s;
+  }
+  return NULL;
+}
+
+static LLVMValueRef ny_wasm_find_impl_func(LLVMModuleRef mod, const char *ex) {
+  char buf[256];
+  int n = snprintf(buf, sizeof(buf), "ny_fn_%s", ex);
+  if (n > 0 && (size_t)n < sizeof(buf)) {
+    LLVMValueRef fn = LLVMGetNamedFunction(mod, buf);
+    if (fn && !LLVMIsDeclaration(fn))
+      return fn;
+  }
+  LLVMValueRef exact = LLVMGetNamedFunction(mod, ex);
+  if (exact && !LLVMIsDeclaration(exact))
+    return exact;
+  size_t ex_len = strlen(ex);
+  for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;
+       fn = LLVMGetNextFunction(fn)) {
+    if (LLVMIsDeclaration(fn))
+      continue;
+    size_t name_len = 0;
+    const char *name = LLVMGetValueName2(fn, &name_len);
+    if (!name || strncmp(name, "ny_fn_", 6) != 0)
+      continue;
+    if (name_len > 6 + ex_len + 1 &&
+        name[name_len - ex_len - 1] == '.' &&
+        strcmp(name + name_len - ex_len, ex) == 0)
+      return fn;
+  }
+  return NULL;
+}
+
+static void ny_wasm_emit_export_wrappers(const ny_options *opt,
+                                         const program_t *prog,
+                                         LLVMModuleRef mod) {
+  if (!opt || !mod || opt->wasm_export_count == 0)
+    return;
+  if (!opt->emit_wasm_path && opt->native_backend != NY_NATIVE_BACKEND_WASM)
+    return;
+  LLVMContextRef ctx = LLVMGetModuleContext(mod);
+  for (size_t i = 0; i < opt->wasm_export_count; i++) {
+    const char *ex = opt->wasm_exports[i];
+    if (!ex || !*ex)
+      continue;
+    LLVMValueRef impl = ny_wasm_find_impl_func(mod, ex);
+    if (!impl || LLVMIsDeclaration(impl))
+      continue;
+    size_t impl_name_len = 0;
+    const char *impl_name = LLVMGetValueName2(impl, &impl_name_len);
+    if (impl_name && strcmp(impl_name, ex) == 0) {
+      LLVMSetLinkage(impl, LLVMExternalLinkage);
+      continue;
+    }
+    LLVMValueRef existing = LLVMGetNamedFunction(mod, ex);
+    if (existing && !LLVMIsDeclaration(existing))
+      continue;
+    LLVMTypeRef impl_ty = LLVMGlobalGetValueType(impl);
+    unsigned nparams = LLVMCountParamTypes(impl_ty);
+    LLVMTypeRef *impl_ptys =
+        nparams ? calloc(nparams, sizeof(LLVMTypeRef)) : NULL;
+    if (nparams && !impl_ptys)
+      continue;
+    if (nparams)
+      LLVMGetParamTypes(impl_ty, impl_ptys);
+    LLVMTypeRef impl_ret = LLVMGetReturnType(impl_ty);
+
+    const stmt_t *ast_fn = ny_wasm_find_ast_func(prog, ex);
+    LLVMTypeRef *wrap_ptys =
+        nparams ? calloc(nparams, sizeof(LLVMTypeRef)) : NULL;
+    bool *param_unsigned = nparams ? calloc(nparams, sizeof(bool)) : NULL;
+    if (nparams && (!wrap_ptys || !param_unsigned)) {
+      free(impl_ptys);
+      free(wrap_ptys);
+      free(param_unsigned);
+      continue;
+    }
+    for (unsigned p = 0; p < nparams; p++) {
+      const char *pt =
+          (ast_fn && p < ast_fn->as.fn.params.len)
+              ? ast_fn->as.fn.params.data[p].type
+              : NULL;
+      bool u = false;
+      LLVMTypeRef wt = pt ? ny_wasm_abi_type(ctx, pt, false, &u) : impl_ptys[p];
+      wrap_ptys[p] = wt;
+      param_unsigned[p] = u;
+    }
+    bool ret_unsigned = false;
+    LLVMTypeRef wrap_ret =
+        (ast_fn && ast_fn->as.fn.return_type)
+            ? ny_wasm_abi_type(ctx, ast_fn->as.fn.return_type, true,
+                               &ret_unsigned)
+            : impl_ret;
+
+    LLVMTypeRef wrap_ty = LLVMFunctionType(wrap_ret, wrap_ptys, nparams, false);
+    LLVMValueRef wrap = existing;
+    if (wrap && LLVMGlobalGetValueType(wrap) != wrap_ty) {
+      if (LLVMGetFirstUse(wrap) == NULL) {
+        LLVMDeleteFunction(wrap);
+        wrap = NULL;
+      } else {
+        free(impl_ptys);
+        free(wrap_ptys);
+        free(param_unsigned);
+        continue;
+      }
+    }
+    if (!wrap)
+      wrap = LLVMAddFunction(mod, ex, wrap_ty);
+    LLVMSetLinkage(wrap, LLVMExternalLinkage);
+    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(ctx, wrap, "entry");
+    LLVMBuilderRef builder = LLVMCreateBuilderInContext(ctx);
+    LLVMPositionBuilderAtEnd(builder, entry);
+
+    LLVMValueRef *call_args =
+        nparams ? calloc(nparams, sizeof(LLVMValueRef)) : NULL;
+    for (unsigned p = 0; p < nparams; p++) {
+      LLVMValueRef a = LLVMGetParam(wrap, p);
+      LLVMTypeRef dst_ty = impl_ptys[p];
+      if (LLVMTypeOf(a) != dst_ty) {
+        LLVMTypeKind sk = LLVMGetTypeKind(LLVMTypeOf(a));
+        LLVMTypeKind dk = LLVMGetTypeKind(dst_ty);
+        if (sk == LLVMIntegerTypeKind && dk == LLVMIntegerTypeKind) {
+          unsigned sw = LLVMGetIntTypeWidth(LLVMTypeOf(a));
+          unsigned dw = LLVMGetIntTypeWidth(dst_ty);
+          if (sw < dw)
+            a = param_unsigned[p]
+                    ? LLVMBuildZExt(builder, a, dst_ty, "arg_zext")
+                    : LLVMBuildSExt(builder, a, dst_ty, "arg_sext");
+          else if (sw > dw)
+            a = LLVMBuildTrunc(builder, a, dst_ty, "arg_trunc");
+        } else if (sk == LLVMFloatTypeKind && dk == LLVMDoubleTypeKind) {
+          a = LLVMBuildFPExt(builder, a, dst_ty, "arg_fpext");
+        } else if (sk == LLVMDoubleTypeKind && dk == LLVMFloatTypeKind) {
+          a = LLVMBuildFPTrunc(builder, a, dst_ty, "arg_fptrunc");
+        }
+      }
+      call_args[p] = a;
+    }
+
+    LLVMValueRef res = LLVMBuildCall2(builder, impl_ty, impl, call_args,
+                                      nparams, "");
+    if (LLVMGetTypeKind(wrap_ret) == LLVMVoidTypeKind) {
+      LLVMBuildRetVoid(builder);
+    } else {
+      LLVMTypeRef res_ty = LLVMTypeOf(res);
+      if (res_ty != wrap_ret) {
+        LLVMTypeKind sk = LLVMGetTypeKind(res_ty);
+        LLVMTypeKind dk = LLVMGetTypeKind(wrap_ret);
+        if (sk == LLVMIntegerTypeKind && dk == LLVMIntegerTypeKind) {
+          unsigned sw = LLVMGetIntTypeWidth(res_ty);
+          unsigned dw = LLVMGetIntTypeWidth(wrap_ret);
+          if (sw > dw)
+            res = LLVMBuildTrunc(builder, res, wrap_ret, "ret_trunc");
+          else if (sw < dw)
+            res = ret_unsigned
+                      ? LLVMBuildZExt(builder, res, wrap_ret, "ret_zext")
+                      : LLVMBuildSExt(builder, res, wrap_ret, "ret_sext");
+        } else if (sk == LLVMDoubleTypeKind && dk == LLVMFloatTypeKind) {
+          res = LLVMBuildFPTrunc(builder, res, wrap_ret, "ret_fptrunc");
+        } else if (sk == LLVMFloatTypeKind && dk == LLVMDoubleTypeKind) {
+          res = LLVMBuildFPExt(builder, res, wrap_ret, "ret_fpext");
+        }
+      }
+      LLVMBuildRet(builder, res);
+    }
+    LLVMDisposeBuilder(builder);
+    free(call_args);
+    free(impl_ptys);
+    free(wrap_ptys);
+    free(param_unsigned);
+  }
+}
+
 static void ny_dump_diagnose_ir_stage(const ny_options *opt,
                                       LLVMModuleRef module,
                                       const char *file_name,
@@ -2424,7 +2661,8 @@ static bool ny_is_llvm_special_global(const char *name) {
   return name && strncmp(name, "llvm.", 5) == 0;
 }
 
-static bool ny_should_preserve_symbol(const codegen_t *cg, const char *name,
+static bool ny_should_preserve_symbol(const codegen_t *cg,
+                                      const ny_options *opt, const char *name,
                                       bool is_jit) {
   if (!name || !*name)
     return false;
@@ -2434,6 +2672,26 @@ static bool ny_should_preserve_symbol(const codegen_t *cg, const char *name,
     return true;
   if (name[0] == '.')
     return true;
+  if (opt && opt->wasm_export_count > 0) {
+    const char *bare = strncmp(name, "ny_fn_", 6) == 0 ? name + 6 : name;
+    for (size_t i = 0; i < opt->wasm_export_count; i++) {
+      const char *ex = opt->wasm_exports[i];
+      if (ex && (strcmp(name, ex) == 0 || strcmp(bare, ex) == 0))
+        return true;
+    }
+  }
+  if (cg) {
+    for (size_t i = 0; i < cg->fun_sigs.len; i++) {
+      const fun_sig *sig = &cg->fun_sigs.data[i];
+      if (!sig->is_extern || !sig->link_name || !*sig->link_name)
+        continue;
+      const char *llvm_name =
+          (sig->llvm_name && *sig->llvm_name) ? sig->llvm_name : sig->name;
+      if ((llvm_name && strcmp(llvm_name, name) == 0) ||
+          strcmp(sig->link_name, name) == 0)
+        return true;
+    }
+  }
   if (is_jit)
     return false;
 
@@ -2456,13 +2714,15 @@ static bool ny_should_preserve_symbol(const codegen_t *cg, const char *name,
 }
 
 static bool ny_should_preserve_aot_symbol(const codegen_t *cg,
+                                          const ny_options *opt,
                                           const char *name) {
-  return ny_should_preserve_symbol(cg, name, false);
+  return ny_should_preserve_symbol(cg, opt, name, false);
 }
 
 static bool ny_should_preserve_jit_symbol(const codegen_t *cg,
+                                          const ny_options *opt,
                                           const char *name) {
-  return ny_should_preserve_symbol(cg, name, true);
+  return ny_should_preserve_symbol(cg, opt, name, true);
 }
 
 static void ny_build_llvm_used(LLVMModuleRef module, const LLVMValueRef *values,
@@ -2534,8 +2794,8 @@ static void ny_prepare_internalize(LLVMModuleRef module, const ny_options *opt,
     const char *name = LLVMGetValueName2(fn, &name_len);
     if (!name || name_len == 0)
       continue;
-    if (is_jit ? ny_should_preserve_jit_symbol(cg, name)
-               : ny_should_preserve_aot_symbol(cg, name)) {
+    if (is_jit ? ny_should_preserve_jit_symbol(cg, opt, name)
+               : ny_should_preserve_aot_symbol(cg, opt, name)) {
       vec_push(&preserve, fn);
     }
   }
@@ -2549,8 +2809,8 @@ static void ny_prepare_internalize(LLVMModuleRef module, const ny_options *opt,
       continue;
     if (ny_is_llvm_special_global(name))
       continue;
-    if (is_jit ? ny_should_preserve_jit_symbol(cg, name)
-               : ny_should_preserve_aot_symbol(cg, name)) {
+    if (is_jit ? ny_should_preserve_jit_symbol(cg, opt, name)
+               : ny_should_preserve_aot_symbol(cg, opt, name)) {
       vec_push(&preserve, gv);
     }
   }
@@ -2563,7 +2823,7 @@ static void run_dead_strip_if_needed(const ny_options *opt, codegen_t *cg,
                                      LLVMModuleRef module) {
   if (!opt || !module)
     return;
-  bool is_aot = (opt->output_file != NULL);
+  bool is_aot = (opt->output_file != NULL || opt->emit_wasm_path != NULL);
   bool is_jit = opt->run_jit && (opt->mode != NY_MODE_REPL);
   if (!is_aot && !is_jit)
     return;
@@ -3264,6 +3524,7 @@ int ny_pipeline_run(ny_options *opt) {
   int exit_code = 0;
   bool debug_bundle_written = false;
   ny_tick_t pipeline_prof_t0 = ny_ticks_now();
+  ny_check_cache check = {0};
   ny_lookup_prof_register_atexit();
   if (handle_non_compile_modes(opt, &exit_code))
     return exit_code;
@@ -3441,7 +3702,7 @@ int ny_pipeline_run(ny_options *opt) {
   bool reuse_semantic_artifact = false;
   bool write_compile_caches = ny_should_write_compile_caches(opt);
 #ifndef _WIN32
-  if (ny_preparse_try_before_stdlib(user_src, parse_name, uses, use_count,
+  if (!opt->check_identity && ny_preparse_try_before_stdlib(user_src, parse_name, uses, use_count,
                                     opt, show_progress, &exit_code))
     goto exit_success;
 #endif
@@ -4027,6 +4288,18 @@ int ny_pipeline_run(ny_options *opt) {
    * semantic/codegen path.
    */
   ny_pipeline_run_incremental(&prog, opt);
+  if (opt->check_identity && !ny_check_imports(&prog.body)) {
+    exit_code = 1;
+    goto exit_success;
+  }
+  if (opt->check_identity && !use_std_bc_cache) {
+    uint64_t config = ny_hash64_u64(opt->check_identity,
+                                    ny_stage_semantic_config_fingerprint(opt));
+    if (ny_check_lookup(&check, source, has_local ? source : user_src, config))
+      goto exit_success;
+    ny_diag_capture_reset();
+    ny_diag_capture_set(true);
+  }
   if (ny_stop_after_is(opt, NY_STOP_AFTER_PARSE)) {
     if (!ny_stage_emit_artifact(opt, NY_STOP_AFTER_PARSE, &prog, NULL,
                                 parse_name, NULL, true)) {
@@ -4535,8 +4808,11 @@ int ny_pipeline_run(ny_options *opt) {
     return 0;
   }
   if (!reuse_semantic_artifact) {
+    if (check.key && has_local && !type_include_std)
+      ny_check_modules(&check, &prog, source, false);
     type_errors = ny_type_pipeline_validate_semantics(
-        &prog, &cg, parse_name, type_include_std, max_type_stage,
+        &prog, &cg, opt->check_identity ? NULL : parse_name,
+        type_include_std, max_type_stage,
         &failed_type_stage, true, &type_errors_json);
   } else if (!ny_type_pipeline_verify_proof_claims(&prog, &cg, parse_name)) {
     type_errors = 1;
@@ -4577,7 +4853,8 @@ int ny_pipeline_run(ny_options *opt) {
           opt->stop_after == NY_STOP_AFTER_ABI)) ||
         (failed_type_stage == NY_TYPE_PIPELINE_STAGE_ABI &&
          opt->stop_after == NY_STOP_AFTER_ABI)) {
-      ny_stage_emit_artifact(opt, opt->stop_after, &prog, &cg, parse_name,
+      if (!opt->check_identity)
+        ny_stage_emit_artifact(opt, opt->stop_after, &prog, &cg, parse_name,
                              cg.module, true);
     }
     if (opt && opt->collect_errors && type_errors_json)
@@ -4612,6 +4889,16 @@ int ny_pipeline_run(ny_options *opt) {
       exit_code = 1;
       goto exit_success;
     }
+  }
+
+  if (opt->check_identity) {
+    if (ny_diag_warn_as_error_count() || ny_diag_error_total_count())
+      exit_code = 1;
+    else {
+      if (check.modules) ny_check_modules(&check, &prog, source, true);
+      ny_check_publish(&check, &prog, parse_name);
+    }
+    goto exit_success;
   }
 
   if (opt->stop_after == NY_STOP_AFTER_HM ||
@@ -4876,10 +5163,12 @@ int ny_pipeline_run(ny_options *opt) {
     auto_std_bc_cache_saved = cache_ok;
   }
   ny_tick_t t_opt = opt->do_timing ? ny_ticks_now() : 0;
-  if (!(opt->run_jit && ny_jit_module_is_apple_arm64(cg.module)) ||
-      ny_env_enabled("NYTRIX_JIT_HOST_ATTRS")) {
+  if (opt->native_backend != NY_NATIVE_BACKEND_WASM && !opt->emit_wasm_path &&
+      (!(opt->run_jit && ny_jit_module_is_apple_arm64(cg.module)) ||
+       ny_env_enabled("NYTRIX_JIT_HOST_ATTRS"))) {
     ny_llvm_apply_host_attrs(cg.module);
   }
+  ny_wasm_emit_export_wrappers(opt, &prog, cg.module);
   run_dead_strip_if_needed(opt, &cg, cg.module);
   ny_dump_diagnose_ir_stage(opt, cg.module, "diag.pre.ll", "pre-opt");
   if (opt->emit_ir_pre_path) {
@@ -5198,10 +5487,20 @@ skip_compilation:
     codegen_prepare(&cg);
   ny_clear_origin_sections(cg.module);
 
+  if ((opt->native_backend == NY_NATIVE_BACKEND_WASM || opt->emit_wasm_path) &&
+      !opt->run_jit) {
+    codegen_export_extern_link_names(&cg);
+  }
   if (opt->emit_ir_path) {
     ny_ensure_parent_dir_for_path(opt->emit_ir_path);
     ny_pipe_trace_phase_memory("llvm-ir-emission.begin");
     LLVMModuleRef dump_mod = ny_prepare_ir_dump_module(opt, cg.module);
+    if (dump_mod &&
+        (opt->emit_wasm_path ||
+         (opt->native_backend == NY_NATIVE_BACKEND_WASM && !opt->run_jit))) {
+      LLVMSetTarget(dump_mod, "wasm32-unknown-unknown");
+      LLVMSetDataLayout(dump_mod, "");
+    }
     char *err = NULL;
     if (LLVMPrintModuleToFile(dump_mod ? dump_mod : cg.module,
                               opt->emit_ir_path, &err) != 0) {
@@ -5566,7 +5865,8 @@ skip_compilation:
       LLVMValueRef jit_script_fn = LLVMGetNamedFunction(jmod, "_ny_top_entry");
       LLVMValueRef jit_main_fn = LLVMGetNamedFunction(jmod, "main");
       bool call_implicit_main =
-          jit_main_fn && !ny_program_has_explicit_main_entry(&cg, cg.prog);
+          jit_main_fn && !LLVMIsDeclaration(jit_main_fn) &&
+          !ny_program_has_explicit_main_entry(&cg, cg.prog);
 
       ny_jit_canonicalize_internal_calls(jmod);
 
@@ -5710,7 +6010,7 @@ skip_compilation:
       ny_tick_t t_run = opt->do_timing ? ny_ticks_now() : 0;
       if (saddr) {
         uint64_t main_addr =
-            (jit_main_fn && !ny_program_has_explicit_main_entry(&cg, cg.prog))
+            call_implicit_main
                 ? (uint64_t)LLVMGetPointerToGlobal(ee, jit_main_fn)
                 : 0;
         bool jit_use_safe_run2 = ny_safe_run_requested(&opt->safe_run) ||
@@ -5748,6 +6048,11 @@ skip_compilation:
     }
   }
 exit_success:
+  if (opt->check_identity)
+    fprintf(stderr, "[check] %s %s cache=%s hm-reused=%zu/%zu %.2f ms\n", parse_name,
+            exit_code ? "failed" : "ok", check.hit ? "hit" :
+            check.key ? "miss" : "off", check.reused, check.modules,
+            ny_ticks_elapsed_sec(pipeline_prof_t0) * 1000);
   ny_preparse_ctx_reset();
   if (exit_code != 0 && opt && opt->dump_on_error && !debug_bundle_written)
     dump_debug_bundle(opt, user_src, cg.module, "pipeline",

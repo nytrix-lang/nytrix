@@ -1,0 +1,44 @@
+shape module_global_script_shadow {
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "globals"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "MODULE_GLOBAL_SCRIPT_SHADOW_OK"
+  source ny <<'NY'
+;; A script's top-level `mut` must not capture a module's own same-named
+;; binding (daw rack.adopt wrote through a script's `first` and crashed).
+use core
+module rmod(get){
+   def int voice_words = 2120
+   def int first = 128 + 6 * 4 * voice_words
+   def int stride = 8352
+   fn get(int i) int { first + i * stride }
+}
+module cmod(bump, peek){
+   mut int count = 0
+   fn bump() int { count += 1 count }
+   fn peek() int { count }
+}
+module viewport(scene_width, padded){
+   def width = 1200
+   fn scene_width() int { width }
+   fn padded(int extra) int { width + extra }
+}
+mut f64 width = 27.25
+mut int first = 0
+mut int count = 100
+def int got = rmod.get(1)
+assert(got == 59360, "module def shadowed by script mut: " + to_str(got))
+assert(cmod.bump() == 1 && cmod.bump() == 2, "module mut cell")
+first = 5
+count += 1
+assert(first == 5 && count == 101, "script cells stay writable")
+assert(cmod.peek() == 2, "script write did not touch module cell")
+assert(viewport.scene_width() == 1200, "module width keeps integer representation")
+width += 1.0
+assert(viewport.padded(3) == 1203 && width == 28.25, "script and module widths stay independent")
+print("MODULE_GLOBAL_SCRIPT_SHADOW_OK")
+NY
+}

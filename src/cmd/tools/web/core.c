@@ -3,15 +3,10 @@
  * rendering, and website builder shared by `ny doc` and `ny web`.
  */
 #include "base/args.h"
+#include "cmd/tools/read.h"
 #include "base/strbuf.h"
 #include "base/util.h"
-#ifdef NYTRIX_EMBEDDED_TOOLS
-#include <nytrix/nytrix.h>
-#endif
 #include "base/ui.h"
-#ifdef NYTRIX_EMBEDDED_TOOLS
-#include <nytrix/nytrix.h>
-#endif
 
 #include <ctype.h>
 #include <dirent.h>
@@ -2800,6 +2795,7 @@ typedef struct {
   size_t cap;
   size_t *dedup_slots;
   size_t dedup_cap;
+  bool cli;
 } doc_search_index_t;
 
 static uint64_t doc_search_hash_field(uint64_t hash, const char *value) {
@@ -3101,6 +3097,43 @@ static char *markdown_heading_title(const char *line, size_t n) {
   return e > p ? strndup0(line + p, e - p) : NULL;
 }
 
+/* Validate the ordered section offsets against the original buffer before
+ * adding anything. A malformed response discards the entire document batch. */
+static char *doc_heading_rows(const char *text, size_t length) {
+  if (!length || length > 1048576) return NULL;
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  char *rows = ny_read_field(batch, text)
+                   ? ny_read_run(batch, "sections", 4 * length + 32)
+                   : NULL;
+  fclose(batch);
+  if (!rows) return NULL;
+  const char *line = text;
+  long at = 1, previous = 0;
+  for (char *row = rows; row;) {
+    char *end;
+    long number = strtol(row, &end, 10);
+    if (number <= previous || number > (long)length+1 || *end != ' ')
+      goto invalid;
+    while (at < number) {
+      line = strchr(line, '\n');
+      if (!line) goto invalid;
+      ++line;
+      ++at;
+    }
+    ++end;
+    size_t n = strcspn(end, "\n");
+    if (!n && (previous || number != 1 || end[n])) goto invalid;
+    if (n > strcspn(line, "\n")) goto invalid;
+    previous = number;
+    row = end[n] ? end+n+1 : NULL;
+  }
+  return rows;
+invalid:
+  free(rows);
+  return NULL;
+}
+
 static void add_markdown_doc_entries(doc_search_index_t *idx, const char *root,
                                      const char *path, const char *txt) {
   char *display = display_path_for(root, path);
@@ -3115,6 +3148,8 @@ static void add_markdown_doc_entries(doc_search_index_t *idx, const char *root,
   size_t len = strlen(txt);
   size_t section_start = 0;
   int section_line = 1;
+  char *rows = idx->cli ? doc_heading_rows(txt, len) : NULL;
+  char *next = rows;
   char *section_title = NULL;
   int line = 1;
 
@@ -3123,7 +3158,15 @@ static void add_markdown_doc_entries(doc_search_index_t *idx, const char *root,
     while (pos < len && txt[pos] != '\n')
       pos++;
     size_t line_len = pos - line_start;
-    char *title = markdown_heading_title(txt + line_start, line_len);
+    char *title = NULL;
+    if (!rows) {
+      title = markdown_heading_title(txt + line_start, line_len);
+    } else if (next && strtol(next, NULL, 10) == line) {
+      char *value = strchr(next, ' ') + 1;
+      next = strchr(value, '\n');
+      if (next) *next++ = 0;
+      if (*value) title = strdup(value);
+    }
     if (title) {
       saw_heading = 1;
       if (section_title) {
@@ -3168,6 +3211,7 @@ static void add_markdown_doc_entries(doc_search_index_t *idx, const char *root,
                    body ? body : "", "");
     free(body);
   }
+  free(rows);
   free(display);
   free(stem);
 }
@@ -3301,6 +3345,7 @@ static void append_symbol_entries_from_bundle(doc_search_index_t *idx,
       free(mod_name);
       free(mod_keywords);
       free(doc);
+      continue; /* A script has no module header to index. */
     }
 
     size_t mp = (size_t)(mm - body) + 7;
@@ -3978,8 +4023,25 @@ static int doc_search_match_compare(const void *left, const void *right) {
          (a->source_order < b->source_order);
 }
 
+static int *doc_rank_batch(doc_search_index_t *idx, const char *query) {
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return NULL;
+  int ok = ny_read_field(batch, query);
+  for (size_t i = 0; ok && i < idx->len; ++i) {
+    const doc_search_entry_t *e = &idx->items[i];
+    ok = ny_read_field(batch, e->full_name) && ny_read_field(batch, e->name) &&
+         ny_read_field(batch, e->signature) && ny_read_field(batch, e->keywords) &&
+         ny_read_field(batch, e->path) && ny_read_field(batch, e->doc) &&
+         ny_read_field(batch, e->code) && ny_read_field(batch, e->kind);
+  }
+  int *scores = ok ? ny_read_numbers(batch, "rank", idx->len) : NULL;
+  fclose(batch);
+  return scores;
+}
+
 static bool doc_search_collect_matches(doc_search_index_t *idx,
-                                       const char *query,
+                                       const char *query, bool cli,
                                        doc_search_entry_t ***matches_out,
                                        size_t *match_n_out) {
   *matches_out = NULL;
@@ -3995,14 +4057,16 @@ static bool doc_search_collect_matches(doc_search_index_t *idx,
     free(ranked);
     return false;
   }
+  int *scores = cli ? doc_rank_batch(idx, query_copy) : NULL;
   size_t count = 0;
   for (size_t i = 0; i < idx->len; ++i) {
-    int score = doc_rank_score(&idx->items[i], query_copy);
+    int score = scores ? scores[i] : doc_rank_score(&idx->items[i], query_copy);
     if (!score)
       continue;
     ranked[count++] = (doc_search_match_t){
         .entry = &idx->items[i], .source_order = i, .score = score};
   }
+  free(scores);
   free(query_copy);
   if (count > 1)
     qsort(ranked, count, sizeof(*ranked), doc_search_match_compare);
@@ -4039,7 +4103,7 @@ static int ny_doc_search_main(int argc, char **argv, int get_one) {
   char default_input[PATH_MAX];
   const char *input = doc_search_resolve_input(root, opts.input, default_input);
 
-  doc_search_index_t idx = {0};
+  doc_search_index_t idx = {.cli = true};
   int source_files = 0, modules = 0, symbols = 0;
   if (!build_search_index(&idx, root, input, opts.include_docs,
                           opts.include_symbols, &source_files, &modules,
@@ -4052,7 +4116,7 @@ static int ny_doc_search_main(int argc, char **argv, int get_one) {
 
   doc_search_entry_t **matches = NULL;
   size_t match_n = 0;
-  if (!doc_search_collect_matches(&idx, opts.query, &matches, &match_n)) {
+  if (!doc_search_collect_matches(&idx, opts.query, true, &matches, &match_n)) {
     doc_search_index_free(&idx);
     free(opts.query);
     return 1;
@@ -5593,6 +5657,40 @@ static bool write_rss_feed(const char *out_dir, const char *site,
   return ok;
 }
 
+/* The worker receives expanded Markdown and logical routes, never a
+ * destination. Length framing preserves arbitrary newlines in the HTML. */
+static char *static_markdown_batch(const char *root, const char *docs_dir,
+                                   char **paths, size_t len, char **pages) {
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  size_t count = 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < len; ++i) {
+    if (!path_has_suffix(paths[i], ".md")) continue;
+    ++count;
+    size_t n = 0;
+    char *txt = ny_read_file_raw(paths[i], &n);
+    char *route = doc_route_name(docs_dir, paths[i]);
+    char *expanded = txt && strlen(txt) == n
+                         ? prepare_markdown_doc_body(root, paths[i], txt) : NULL;
+    ok = route && expanded && ny_read_field(batch, expanded) &&
+         ny_read_field(batch, route);
+    free(expanded);
+    free(route);
+    free(txt);
+  }
+  long size = ftell(batch);
+  char *data = ok && size > 0 && size <= NY_READ_LIMIT
+                   ? ny_read_blocks(batch, "markdown", pages, count, (size_t)size * 4)
+                   : NULL;
+  fclose(batch);
+  if (data) {
+    for (size_t i = len; i > 0; --i)
+      pages[i-1] = path_has_suffix(paths[i-1], ".md") ? pages[--count] : NULL;
+  }
+  return data;
+}
+
 static void generate_static_doc_file(const char *out_dir, const char *root,
                                      const char *docs_dir, const char *path,
                                      const char *site, sb_t *sitemap,
@@ -5605,8 +5703,9 @@ static void generate_static_doc_file(const char *out_dir, const char *root,
   char *txt = ny_read_file_raw(path, NULL);
   char *expanded = prepare_markdown_doc_body(root, path, txt);
   char *summary = markdown_summary(expanded);
-  char *body = rendered_body ? strdup(rendered_body)
-                             : render_markdown_static(expanded, route);
+  char *native = render_markdown_static(expanded, route);
+  const char *body = rendered_body && native && !strcmp(rendered_body, native)
+                         ? rendered_body : native;
   if (route && title && body &&
       write_static_doc_page(out_dir, site, route, title, summary, body)) {
     char safe[PATH_MAX];
@@ -5637,7 +5736,7 @@ static void generate_static_doc_file(const char *out_dir, const char *root,
   free(txt);
   free(expanded);
   free(summary);
-  free(body);
+  free(native);
 }
 
 static int generate_static_docs_from_ny(const char *out_dir, const char *root,
@@ -5832,7 +5931,7 @@ static char *mcp_tool_search(const char *repo_root, const char *query) {
   }
   doc_search_entry_t **matches = NULL;
   size_t count = 0;
-  if (!doc_search_collect_matches(&idx, query, &matches, &count)) {
+  if (!doc_search_collect_matches(&idx, query, false, &matches, &count)) {
     doc_search_index_free(&idx);
     return strdup("Could not search the Nytrix documentation index.");
   }
@@ -6093,11 +6192,18 @@ static int generate_static_docs_from_ny(const char *out_dir, const char *root,
       return 0;
     }
   }
+  char **pages = NULL;
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && len && len <= 100000) pages = calloc(len, sizeof(*pages));
+#endif
+  char *data = pages ? static_markdown_batch(root, docs_dir, paths, len, pages) : NULL;
   for (size_t i = 0; i < len; i++) {
     generate_static_doc_file(out_dir, root, docs_dir, paths[i], site, sitemap,
-                             plain, full, count, NULL);
+                             plain, full, count, data ? pages[i] : NULL);
     free(paths[i]);
   }
+  free(data);
+  free(pages);
   free(paths);
   return 1;
 }
@@ -6989,6 +7095,7 @@ static void web_print_usage(void) {
   nyt_kv("ny web / ny doc", "Build the documentation portal");
   nyt_kv("MCP endpoint", "POST /mcp exposes read-only Nytrix docs tools");
   nyt_kv("ny web|doc search", "Search documentation or exported symbols");
+  nyt_kv("ny doc meta", "Read a source header or --collect DOCS_DIR");
   nyt_kv("ny web|doc get", "Print the best documentation or symbol match");
   nyt_kv("Search options", "--docs or --symbols selects the search catalog");
 }

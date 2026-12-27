@@ -23,14 +23,15 @@ def int CELL_H=72
 def int SS=3
 def int PAD=6
 
-fn names() list { ["Pulse","Relay","Fan","Ridge","Katana"] }
+fn names() list { ["Pulse","Relay","Fan","Ridge","Katana","AK-12"] }
 
 fn _sources(str name) list {
    if name=="Pulse" { return ["Mk23"] }
    if name=="Relay" { return ["Mk18"] }
    if name=="Fan" { return ["FAL"] }
    if name=="Ridge" { return ["FAL","Scope"] }
-   if name=="Katana" { return ["Katana"] }
+   if name=="Katana" { return [name] }
+   if name=="AK-12" { return ["Ak12"] }
    []
 }
 

@@ -41,10 +41,10 @@ fn moves() dict {
    m["flight_gun"] = ["tap:1 wait:.8 " + wings, "wait:.6 tap:space wait:.4 {s} down:1 wait:.1 {s} up:1 wait:.4 {s} +:Control_L wait:.6 -:Control_L wait:1.5", spring]
    m["swim"] = ["wait:1.5", "+:w wait:.6 {s} +:space wait:.5 {s} -:space +:Control_L wait:.5 {s} -:Control_L -:w wait:.4", sea]
    m["fall_getup"] = ["wait:.1", "wait:1.0 {s} wait:.8 {s} wait:1.0 {s} tap:space wait:1.4 {s}", high]
-   m["grapple"] = ["tap:1 wait:1.0 look:0,-120", "down:1 wait:.4 {s} +:w wait:.5 {s} wait:.5 {s} -:w up:1 wait:.6 {s} wait:1.0", plaza]
+   m["grapple"] = ["at:400,256 wait:1.0", "down:1 wait:1.6 {s} up:1 down:3 wait:2.0 {s} +:w wait:2.0 {s} -:w up:3 wait:.6 {s} wait:1.0", "-14,0.3,-27,0,10"]
    m["pickup"] = ["tap:1 wait:1.0", "tap:g wait:.4 {s} wait:.8 {s} tap:f wait:.5 {s} wait:.8", plaza]
    m["gravity"] = ["tap:1 wait:1.0", "wait:.2 {s} down:3 wait:.5 {s} up:3 wait:.4", plaza]
-   m["katana"] = ["tap:5 wait:1.0", "down:1 wait:.12 {s} wait:.12 {s} up:1 wait:.5 down:3 down:1 wait:.15 {s} up:1 up:3 wait:.6", plaza]
+   m["katana"] = ["at:400,256 wait:1.0", "+:w down:1 wait:.6 {s} wait:.6 {s} up:1 wait:.8 down:1 wait:.6 {s} up:1 -:w wait:1.0", "-12,0.3,-2,135,-5"]
    m["punch"] = ["tap:0 wait:1.0", "down:1 wait:.1 {s} up:1 wait:.12 {s} down:3 wait:.1 {s} up:3 wait:.6", plaza]
    m["pistol"] = ["tap:1 wait:1.0", "down:3 wait:.5 {s} down:1 wait:.05 {s} up:1 up:3 tap:r wait:.6 {s} wait:.8", plaza]
    m["relay"] = ["tap:2 wait:1.2", "down:3 wait:.5 {s} down:1 wait:.1 {s} up:1 up:3 tap:r wait:.8 {s} wait:1.2", plaza]
@@ -89,7 +89,12 @@ fn env_pairs(str name, int slow=25) list {
    def any mv = moves().get(name, 0)
    mut list out = ["NY_TIME_SCALE_PCT=" + to_str(slow)]
    if is_list(mv) { out = append(out, "NY_SPAWN=" + to_str(mv[2])) }
-   if name=="grapple" { out=append(out,"NY_FIT=0:Muzzle:Grapple") }
+   if name=="katana" { out=append(out,"NY_HELD=4") }
+   if name=="grapple" {
+      out=append(out,"NY_HELD=1")
+      out=append(out,"NY_FIT=1:Muzzle:Grapple")
+      out=append(out,"NY_HOOK=-14,10.8,-36")
+   }
    if name=="gravity" { out=append(out,"NY_FIT=0:Muzzle:Gravity") }
    out
 }

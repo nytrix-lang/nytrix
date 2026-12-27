@@ -12,7 +12,7 @@ module core.os.render.viewer.shared(
    MATERIAL_U7_MAX, BUILTIN_GLYPH_WIDTH, BUILTIN_GLYPH_HEIGHT,
    BUILTIN_GLYPH_ROW_MASK,
    safe_f32_limit, pack_rgba_u32, color_component, color_u32, store_mat4_cm_raw, store_vertex64, store_vertex64_typed,
-   push_vertex64
+   push_vertex64, store_ui_quad
 )
 
 use core
@@ -141,8 +141,9 @@ fn store_vertex64(ptr base, int idx, any x, any y, any z, any u, any v, any colo
 }
 
 @jit
-fn store_vertex64_typed(ptr base, int idx, f64 x, f64 y, f64 z, f64 u, f64 v, int color, int tex_id=0, f64 nx=0.0, f64 ny=0.0, f64 nz=1.0) any {
+fn store_vertex64_typed(ptr base, int idx, f64 x, f64 y, f64 z, f64 u, f64 v, int color, int tex_id=0, f64 nx=0.0, f64 ny=0.0, f64 nz=1.0) bool {
    "Writes one vertex at index `idx` of a vertex buffer."
+   ;; bool, not any: the last store's f64 result was boxed on every vertex.
    def ptr off = base + idx * VERTEX_STRIDE
    store32_f32(off, _safe_f32_limit_f64(x), OFF_X)
    store32_f32(off, _safe_f32_limit_f64(y), OFF_Y)
@@ -160,14 +161,41 @@ fn store_vertex64_typed(ptr base, int idx, f64 x, f64 y, f64 z, f64 u, f64 v, in
    store32_f32(off, 1.0, OFF_TW)
    store32_f32(off, 0.0, OFF_U2)
    store32_f32(off, 0.0, OFF_V2)
+   true
 }
 
+@inline
 fn _safe_f32_limit_f64(f64 v, f64 fallback=0.0, f64 limit=1048576.0) f64 {
+   if v >= 0.0 - limit && v <= limit { return v }
    def self_difference = v - v
    if v != v || self_difference != self_difference { return fallback }
    if v > limit { return limit }
-   if v < 0.0 - limit { return 0.0 - limit }
-   v
+   0.0 - limit
+}
+
+@inline
+fn _ui_vertex(ptr p,f64 x,f64 y,f64 u,f64 v,int color) bool {
+   store32_f32(p,x,OFF_X)
+   store32_f32(p,y,OFF_Y)
+   store32(p,0,OFF_Z)
+   store32_f32(p,u,OFF_U)
+   store32_f32(p,v,OFF_V)
+   store32(p,color,OFF_C)
+   true
+}
+
+fn store_ui_quad(ptr p,f64 x,f64 y,f64 right,f64 bottom,f64 u,f64 v,f64 u2,f64 v2,int color) bool {
+   "Write position, primary UV and color only for the unlit GL client arrays."
+   x=_safe_f32_limit_f64(x) right=_safe_f32_limit_f64(right)
+   y=_safe_f32_limit_f64(y) bottom=_safe_f32_limit_f64(bottom)
+   u=_safe_f32_limit_f64(u) u2=_safe_f32_limit_f64(u2)
+   v=_safe_f32_limit_f64(v) v2=_safe_f32_limit_f64(v2)
+   _ui_vertex(p,x,y,u,v,color)
+   _ui_vertex(p+VERTEX_STRIDE,x,bottom,u,v2,color)
+   _ui_vertex(p+VERTEX_STRIDE*2,right,bottom,u2,v2,color)
+   _ui_vertex(p+VERTEX_STRIDE*3,right,bottom,u2,v2,color)
+   _ui_vertex(p+VERTEX_STRIDE*4,right,y,u2,v,color)
+   _ui_vertex(p+VERTEX_STRIDE*5,x,y,u,v,color)
 }
 
 @jit

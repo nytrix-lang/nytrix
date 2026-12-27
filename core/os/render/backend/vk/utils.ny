@@ -438,6 +438,14 @@ fn _vkr_pipeline_known(?handle p) bool {
       _vkr_pipe_eq(p, _skybox_pipeline) ||
       _vkr_pipe_eq(p, _meadow_pipeline) ||
       _vkr_pipe_eq(p, _meadow_water_pipeline) ||
+      _vkr_pipe_eq(p, _meadow_p2) ||
+      _vkr_pipe_eq(p, _meadow_p4) ||
+      _vkr_pipe_eq(p, _meadow_p5) ||
+      _vkr_pipe_eq(p, _meadow_p6) ||
+      _vkr_pipe_eq(p, _meadow_p7) ||
+      _vkr_pipe_eq(p, _meadow_p8) ||
+      _vkr_pipe_eq(p, _meadow_p9) ||
+      _vkr_pipe_eq(p, _meadow_p10) ||
       _vkr_pipe_eq(p, _mesh_opaque_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_nocull_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_nocull_flip_pipeline) ||
@@ -511,11 +519,11 @@ fn _vkr_bind_pipeline_if_needed(?handle cb, ?handle requested) bool {
    true
 }
 
-fn _vkr_bgra_to_rgba_if_needed(any pixels, int size, int format) any {
+fn _vkr_bgra_to_rgba_if_needed(?ptr pixels, int size, int format) any {
    if !pixels || size <= 0 { return 0 }
    if format < 44 || format > 52 { return 0 }
    mut b = 0
-   while b < size {
+   while b + 3 < size {
       def blue = load8(pixels, b)
       def red  = load8(pixels, b + 2)
       store8(pixels, red, b)

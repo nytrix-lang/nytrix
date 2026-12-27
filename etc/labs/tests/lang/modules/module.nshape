@@ -697,3 +697,26 @@ for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=ll
 print("PTR-GLOBAL-TERNARY-OK")
 NY
 }
+
+shape module_unreferenced_global_initializer_callee {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "globals", "reachability"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "UNREFERENCED-INIT-CALLEE-OK"
+  source ny <<'NY'
+use core
+;; The module's `__init__` runs every global initializer, but the callee of
+;; one nothing reads was never made reachable: the program linked against an
+;; undefined ny_fn_mm._mk (and the REPL's `use core.dict` called null).
+module mm(hello){
+   fn _mk(int n) any { dict(n) }
+   mut cache = _mk(8)
+   fn hello() int { 1 }
+}
+assert(mm.hello() == 1, "the module still works")
+print("UNREFERENCED-INIT-CALLEE-OK")
+NY
+}

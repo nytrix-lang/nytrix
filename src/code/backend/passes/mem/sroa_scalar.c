@@ -35,17 +35,34 @@ typedef struct {
 
 static nyr_inst_t sroa_raw_inst(nyr_op_t op, int dst, int a, int b, int64_t imm,
                                 nyr_debug_loc_t debug) {
-  return (nyr_inst_t){.op = op,
-                      .dst = dst,
-                      .a = a,
-                      .b = b,
-                      .c = -1,
-                      .d = -1,
-                      .e = -1,
-                      .f = -1,
-                      .imm = imm,
-                      .scalar_class = NYIR_SCALAR_I64_RAW,
-                      .debug = debug};
+  nyr_inst_t in = {.op = op,
+                   .dst = dst,
+                   .a = a,
+                   .b = b,
+                   .c = -1,
+                   .d = -1,
+                   .e = -1,
+                   .f = -1,
+                   .imm = imm,
+                   .scalar_class = NYIR_SCALAR_I64_RAW,
+                   .debug = debug};
+  in.effects = nyr_inst_effects(&in);
+  return in;
+}
+
+/* A local slot has full-word semantics. Narrow or specially qualified
+ * pointer accesses must keep their original width and memory effects. */
+static bool sroa_can_promote_local_access(const nyr_inst_t *in) {
+  if (!in || in->scalar_class != NYIR_SCALAR_I64_RAW ||
+      (in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
+                          NYIR_INST_F_MEM_I32 | NYIR_INST_F_MEM_VOLATILE |
+                          NYIR_INST_F_MEM_SEG_FS | NYIR_INST_F_MEM_SEG_GS |
+                          NYIR_INST_F_MEM_NONTEMPORAL |
+                          NYIR_INST_F_CONSTANT_TIME)) ||
+      (in->effects & NYIR_EFFECT_VOLATILE))
+    return false;
+  return in->b < 0 && in->d < 0 && in->e < 0 && in->f < 0 &&
+         !in->extra_args_len && !in->phi_incoming_len && !in->symbol;
 }
 
 /*
@@ -734,7 +751,9 @@ bool nyr_sroa_unified(nyr_func_t *f) {
         }
         for (size_t i = 0; i < f->len; ++i) {
           nyr_inst_t *in = &f->data[i];
-          if (in->op == NYIR_LOAD_I64 && in->a >= 0 && (size_t)in->a < nv &&
+          if (in->op == NYIR_LOAD_I64 &&
+              sroa_can_promote_local_access(in) &&
+              in->a >= 0 && (size_t)in->a < nv &&
               pt[in->a] >= 0 && (size_t)pt[in->a] < slot_count &&
               !pt_escaped[pt[in->a]] && in->dst >= 0) {
             nyr_range_t range = in->range;
@@ -753,7 +772,9 @@ bool nyr_sroa_unified(nyr_func_t *f) {
                                .alias_class = 0,
                                .debug = debug,
                                .range = range};
-          } else if (in->op == NYIR_STORE_I64 && in->a >= 0 &&
+            in->effects = nyr_inst_effects(in);
+          } else if (in->op == NYIR_STORE_I64 &&
+                     sroa_can_promote_local_access(in) && in->a >= 0 &&
                      (size_t)in->a < nv && pt[in->a] >= 0 &&
                      (size_t)pt[in->a] < slot_count && !pt_escaped[pt[in->a]] &&
                      in->c >= 0) {
@@ -770,6 +791,7 @@ bool nyr_sroa_unified(nyr_func_t *f) {
                                .semantic_mutable = mutable_fact,
                                .alias_class = 0,
                                .debug = debug};
+            in->effects = nyr_inst_effects(in);
           }
         }
         free(pt_escaped);

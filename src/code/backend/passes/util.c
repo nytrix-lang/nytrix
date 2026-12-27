@@ -1181,23 +1181,22 @@ size_t nyr_count_nops(const nyr_func_t *f) {
  */
 #define NYIR_COMPACT_SPARSE_DIVISOR 8u
 
-bool nyr_compact_if_sparse(nyr_func_t *f) {
+bool nyr_compact_if_sparse_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len == 0)
     return true;
   size_t nops = nyr_count_nops(f);
-  /*
-   * Compact when at least 1/NYIR_COMPACT_SPARSE_DIVISOR of the array is dead
-   * NOPs (plus a floor of 2).  The former second arm (nops * 2 >= f->len)
-   * was redundant under the OR: whenever the first arm fails, the second
-   * fails too, so it could never be the deciding term and was removed.
-   * ceil(f->len / divisor) is computed without a multiply so the threshold
-   * can never overflow size_t.
-   */
   size_t min_nops = f->len / NYIR_COMPACT_SPARSE_DIVISOR +
                     (f->len % NYIR_COMPACT_SPARSE_DIVISOR != 0);
   if (nops >= 2 && nops >= min_nops)
-    return nyr_compact(f);
+    return nyr_compact_with_changes(f, any_change);
   return true;
+}
+
+bool nyr_compact_if_sparse(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_compact_if_sparse_with_changes(f, &changed);
 }
 
 size_t nyr_block_last_non_nop(const nyr_func_t *f, const nyr_cfg_t *cfg,
@@ -1325,6 +1324,10 @@ uint64_t nyr_debug_fingerprint(const nyr_func_t *f) {
   NIR_HASH(f->source_param_count);
   for (size_t i = 0; i < f->source_param_count; ++i)
     NIR_HASH(f->source_param_widths ? f->source_param_widths[i] : 0);
+  const char *last_dbg_file = NULL;
+  uint64_t last_dbg_file_hash = 0;
+  const char *last_sym = NULL;
+  uint64_t last_sym_hash = 0;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
     NIR_HASH(in->op);
@@ -1360,9 +1363,17 @@ uint64_t nyr_debug_fingerprint(const nyr_func_t *f) {
      */
     NIR_HASH(in->debug.file != NULL);
     if (in->debug.file) {
-      for (const unsigned char *p = (const unsigned char *)in->debug.file; *p;
-           ++p)
-        NIR_HASH(*p);
+      if (in->debug.file != last_dbg_file) {
+        uint64_t fh = UINT64_C(1469598103934665603);
+        for (const unsigned char *p = (const unsigned char *)in->debug.file; *p;
+             ++p) {
+          fh ^= (uint64_t)(*p);
+          fh *= UINT64_C(1099511628211);
+        }
+        last_dbg_file = in->debug.file;
+        last_dbg_file_hash = fh;
+      }
+      NIR_HASH(last_dbg_file_hash);
     }
     NIR_HASH(0xfeu);
     NIR_HASH(in->debug.line);
@@ -1370,17 +1381,28 @@ uint64_t nyr_debug_fingerprint(const nyr_func_t *f) {
     NIR_HASH(in->ret_aggregate_size);
     NIR_HASH(in->ret_aggregate_classes[0]);
     NIR_HASH(in->ret_aggregate_classes[1]);
-    for (size_t k = 0;
-         k < sizeof(in->arg_scalar_classes) / sizeof(in->arg_scalar_classes[0]);
-         ++k)
-      NIR_HASH(in->arg_scalar_classes[k]);
-    for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k)
-      NIR_HASH(in->arg_ownership[k]);
-    for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k)
-      NIR_HASH(in->arg_contracts[k]);
+    if (in->op == NYIR_CALL) {
+      for (size_t k = 0; k < sizeof(in->arg_scalar_classes) /
+                                 sizeof(in->arg_scalar_classes[0]);
+           ++k)
+        NIR_HASH(in->arg_scalar_classes[k]);
+      for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k)
+        NIR_HASH(in->arg_ownership[k]);
+      for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k)
+        NIR_HASH(in->arg_contracts[k]);
+    }
     if (in->symbol) {
-      for (const unsigned char *p = (const unsigned char *)in->symbol; *p; ++p)
-        NIR_HASH(*p);
+      if (in->symbol != last_sym) {
+        uint64_t sh = UINT64_C(1469598103934665603);
+        for (const unsigned char *p = (const unsigned char *)in->symbol; *p;
+             ++p) {
+          sh ^= (uint64_t)(*p);
+          sh *= UINT64_C(1099511628211);
+        }
+        last_sym = in->symbol;
+        last_sym_hash = sh;
+      }
+      NIR_HASH(last_sym_hash);
     }
     NIR_HASH(0xffu);
     NIR_HASH(in->extra_args_len);

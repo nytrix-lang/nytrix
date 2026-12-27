@@ -469,6 +469,7 @@ static inline int rt_addr_probe_os(uintptr_t p, size_t n);
 /* Whether the byte at `p` can be read, decided by having the kernel copy it
  * (works for device mappings that process_vm_readv refuses). Linux only. */
 int rt_addr_probe_copy(uintptr_t p);
+int rt_probe_read_copy(uintptr_t p, void *out, size_t n);
 #ifdef __linux__
 extern _Atomic pid_t g_rt_cached_pid;
 pid_t rt_cached_pid_slow(void);
@@ -542,7 +543,7 @@ static inline int rt_addr_probe_os(uintptr_t p, size_t n) {
    * reservation (the unused tail of a glibc arena, a thread stack guard)
    * passes it, and the header load that follows faults.  Have the kernel
    * copy one byte per page instead; it reports EFAULT for anything that is
-   * not readable.  Sandboxes that forbid the call fall back to mincore.
+   * not readable.  Sandboxes that forbid the call use the pipe probe below.
    * process_vm_readv also reports EFAULT for device memory mapped with
    * VM_IO/VM_PFNMAP (a Vulkan buffer mapped from /dev/dri), which the
    * program reads and writes directly; rt_addr_probe_copy settles those.
@@ -578,8 +579,13 @@ static inline int rt_addr_probe_os(uintptr_t p, size_t n) {
   }
 #endif
   for (uintptr_t cur = start; cur <= end; cur += (uintptr_t)ps) {
+#ifdef __linux__
+    if (!rt_addr_probe_copy(cur))
+      return 0;
+#else
     if (mincore((void *)cur, (size_t)ps, (void *)&vec) != 0)
       return 0;
+#endif
   }
   return 1;
 #endif
@@ -899,29 +905,27 @@ static inline int rt_safe_read_bytes(uintptr_t p, void *out, size_t n) {
   if (__asan_region_is_poisoned((void *)p, n))
     return 0;
 #endif
-  int oracle = rt_map_oracle_check(p, n);
-  if (oracle > 0) {
-    memcpy(out, (const void *)p, n);
-    return 1;
+  /* A header just before a page-aligned payload can lie in a different
+   * mapping. A cached hit on that previous page may already be stale. */
+  if ((p & 4095u) < 4096u - 32u) {
+    int oracle = rt_map_oracle_check(p, n);
+    if (oracle > 0) {
+      memcpy(out, (const void *)p, n);
+      return 1;
+    }
+    if (oracle < 0)
+      return 0;
   }
-  if (oracle < 0)
-    return 0;
   struct iovec local = {out, n};
   struct iovec remote = {(void *)p, n};
   int saved_errno = errno;
   ssize_t got = process_vm_readv(rt_cached_pid(), &local, 1, &remote, 1, 0);
-  int err = errno;
   errno = saved_errno;
-  if (got == (ssize_t)n)
-    return 1;
-  if (got >= 0 || err != EFAULT)
-    return got >= 0 ? 0 : (rt_addr_readable_safe(p, n) ? (memcpy(out, (const void *)p, n), 1) : 0);
-  /* process_vm_readv refuses device mappings; those are never freed under us. */
-  if (rt_addr_probe_copy(p) && rt_addr_readable_safe(p, n)) {
-    memcpy(out, (const void *)p, n);
-    return 1;
-  }
-  return 0;
+  if (got >= 0)
+    return got == (ssize_t)n;
+  /* Device memory and restricted kernels can refuse process_vm_readv.
+   * Copy through the kernel even then. Never dereference a probed page. */
+  return rt_probe_read_copy(p, out, n);
 #else
   if (!rt_addr_readable_safe(p, n))
     return 0;
@@ -2136,6 +2140,8 @@ int64_t rt_any_div(int64_t left, int64_t right);
 int64_t rt_any_mod(int64_t left, int64_t right);
 int64_t rt_any_lt(int64_t left, int64_t right);
 int64_t rt_any_le(int64_t left, int64_t right);
+int64_t rt_any_min(int64_t left, int64_t right);
+int64_t rt_any_max(int64_t left, int64_t right);
 
 /* GC and FFI gates. */
 #include "code/backend/runtime/ffigates.h"

@@ -264,8 +264,10 @@ fn _pendulums(dict r,f64 x) {
       def f64 length=_pendulum_length(i)
       def str key="Pendulum "+to_str(i)
       r["geometry"][key]=_pendulum(length)
-      ;; A plumb line on the backdrop marks each rest position.
-      _place(r,key+" / Plumb","box","grey",[u,_pivot-0.5*length-0.1,-0.362],[0.006,length+0.2,0.004])
+      ;; A faint plumb line on the backdrop marks each rest position. It
+      ;; stops at the bob's rest height, so it reads as a reference mark
+      ;; and not as a second, detached wire.
+      _place(r,key+" / Plumb","box","grey",[u,_pivot-0.5*length,-0.362],[0.003,length,0.003])
       _place(r,key,key,"kin_brass",[u,_pivot,0.0],[1.0,1.0,1.0],{"collide":false})
       _place(r,key+" / Anchor","bevel","dark",[u,_pivot+0.005,0.0],[0.05,0.045,0.10])
       def str text=to_str(int(_wave_loop*100.0/float(6+i)+0.5))

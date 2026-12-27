@@ -2110,7 +2110,13 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
   return output;
 }
 
-static _Thread_local char a64_output[131072];
+/*
+ * Disassembly is cold: a static 128 KiB thread-local array made every thread
+ * a Ny program spawned zero it at creation, so the buffer is heap-allocated
+ * per thread on first use instead (held for the thread's lifetime).
+ */
+#define A64_OUTPUT_BYTES ((size_t)131072)
+static _Thread_local char *a64_output;
 
 static int64_t nyr_sign_extend(uint64_t v, unsigned bits) {
   uint64_t sign = UINT64_C(1) << (bits - 1);
@@ -2171,6 +2177,8 @@ static int nyr_a64_logical_imm(uint32_t insn, unsigned width, uint64_t *out) {
 const char *nyr_internal_aarch64_disasm(const unsigned char *b, int64_t n,
                                         int64_t base) {
   size_t used = 0;
+  if (!a64_output && !(a64_output = malloc(A64_OUTPUT_BYTES)))
+    return "";
   a64_output[0] = 0;
   if (!b || n < 0 || (n & 3))
     return "";
@@ -2660,16 +2668,16 @@ const char *nyr_internal_aarch64_disasm(const unsigned char *b, int64_t n,
       char bytes_hex[16];
       snprintf(bytes_hex, sizeof(bytes_hex), "%02x %02x %02x %02x", b[off],
                b[off + 1], b[off + 2], b[off + 3]);
-      int z = snprintf(a64_output + used, sizeof(a64_output) - used,
+      int z = snprintf(a64_output + used, A64_OUTPUT_BYTES - used,
                        "%" PRId64 "\t%s\t%s\t%u\t%s\n", base + off, mnemonic,
                        operands, size, bytes_hex);
-      if (z < 0 || (size_t)z >= sizeof(a64_output) - used)
+      if (z < 0 || (size_t)z >= A64_OUTPUT_BYTES - used)
         break;
       used += (size_t)z;
     }
     continue;
   unsupported_a64:
-    snprintf(a64_output + used, sizeof(a64_output) - used,
+    snprintf(a64_output + used, A64_OUTPUT_BYTES - used,
              "%" PRId64 "\tunsupported\tinstruction word 0x%08" PRIx32
              " at 0x%" PRIx64 "\t4\t%02x %02x %02x %02x\n",
              base + off, insn, (uint64_t)(base + off), b[off], b[off + 1],

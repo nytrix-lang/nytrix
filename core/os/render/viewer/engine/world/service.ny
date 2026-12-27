@@ -2,7 +2,7 @@
 ;; Nothing here is a clip. The magazine, its well and the bolt are read from
 ;; the mesh, one hand path is laid through them, and the magazine moves
 ;; rigidly with the hand that holds it. A new weapon needs no animation.
-module core.os.render.viewer.engine.world.service(anatomy,begin,advance,cancel,place,seated,parts,smooth)
+module core.os.render.viewer.engine.world.service(anatomy,begin,advance,cancel,place,seated,parts,smooth,magazine_pose)
 use core
 use core.math (sqrt,abs,exp)
 use core.tbuf (f64buf_load,i32buf_load)
@@ -10,6 +10,8 @@ use core.math.physics.bvh (low,high)
 use core.math.parse.3d.gltf.geometry as geometry
 use core.str (str_contains,lower)
 use core.os.render.viewer.geometry.vector as g
+use core.os.render.viewer.geometry.quaternion (qrotate,qslerp)
+use core.os.render.viewer.engine.world.loose (quat)
 
 ;; Beats of a change in seconds, before the weapon's own pace.
 def f64 RELEASE=0.10
@@ -93,7 +95,7 @@ fn anatomy(dict data,dict s) dict {
    def middle=latch<0 ? [] : _middle(data,s,_below(nodes,latch))
    {"mag":ids,"centre":centre,"axis":axis,"across":across,
       "half":[0.5*(float(box[3])-float(box[0])),0.5*(float(box[4])-float(box[1])),0.5*(float(box[5])-float(box[2]))],
-      "bolt":bolt,"latch":latch,"latch_at":middle,
+      "bolt":bolt,"bolt_ids":bolt<0 ? [] : _below(nodes,bolt),"latch":latch,"latch_at":middle,
       "pull":latch>=0 && str_contains(lower(to_str(nodes[latch].get("name",""))),"charg")}
 }
 
@@ -121,9 +123,34 @@ fn place(list m,list p) list {
 
 fn seated() list { [[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],[0.0,0.0,0.0]] }
 
+;; At the belt the arm can reach its limit. Follow the actual posed
+;; palm until the well takes over as the guide for the last straight push.
+fn magazine_pose(dict job,dict hold,list palm) list {
+   if job.len==0 { return seated() }
+   def grab=hold.get("mag",[])
+   def f64 t=float(job.get("t",0.0))
+   if palm.len!=9 || grab.len!=9 || t<TAKEN-0.05 || t>=UNDER || !job.get("shown",false) { return job["mag"] }
+   def carried=_carry(grab,palm)
+   if t<=UNDER-0.115 { return carried }
+   def guide=job["mag"]
+   def f64 k=smooth((t-UNDER+0.115)/0.115)
+   def q=qslerp(quat(carried[0],carried[1],carried[2]),quat(guide[0],guide[1],guide[2]),k)
+   def move=g.vmad(carried[3],g.vsub(guide[3],carried[3]),k)
+   [qrotate(q,[1.0,0.0,0.0]),qrotate(q,[0.0,1.0,0.0]),qrotate(q,[0.0,0.0,1.0]),move]
+}
+
 fn _shift(list h,list by) list {
    mut list out=[]
    for i in range(9) { out=out.append(i<3 ? float(h[i])+float(by[i]) : float(h[i])) }
+   out
+}
+
+;; The hand turned a quarter about the receiver's ahead axis (palm right
+;; to palm down) around `pivot`, with the pivot carried to `to`.
+fn _over(list h,list pivot,list to) list {
+   def f64 x=float(h[0])-float(pivot[0]),y=float(h[1])-float(pivot[1])
+   mut list out=[float(to[0])+y,float(to[1])-x,float(to[2])+float(h[2])-float(pivot[2])]
+   for k in [3,6] { out=out.append(float(h[k+1])).append(-float(h[k])).append(float(h[k+2])) }
    out
 }
 
@@ -136,9 +163,10 @@ fn _moved(list h,list to) list {
 ;; Turn the hand about the receiver's right axis.
 fn _dip(list h,f64 s,f64 c) list {
    mut list out=[float(h[0]),float(h[1]),float(h[2])]
+   def f64 scale=1.0/sqrt(s*s+c*c)
    for k in [3,6] {
       def f64 y=float(h[k+1]),z=float(h[k+2])
-      out=out.append(float(h[k])).append(c*y-s*z).append(s*y+c*z)
+      out=out.append(float(h[k])).append((c*y-s*z)*scale).append((s*y+c*z)*scale)
    }
    out
 }
@@ -153,7 +181,7 @@ fn _path(list keys,f64 t) list {
    def pa=a[1],pb=b[1]
    def f64 x2=x*x,x3=x2*x
    mut list out=[]
-   for k in range(9) {
+   for k in range(3) {
       def f64 u=float(pa[k]),v=float(pb[k])
       mut f64 leave=0.0,arrive=0.0
       if int(a[2])==1 && i>0 { leave=h*(v-float(keys[i-1][1][k]))/(t1-float(keys[i-1][0])) }
@@ -161,7 +189,11 @@ fn _path(list keys,f64 t) list {
       if int(b[2])==2 { arrive=2.2*(v-u) }
       out=out.append((2.0*x3-3.0*x2+1.0)*u+(x3-2.0*x2+x)*leave+(3.0*x2-2.0*x3)*v+(x3-x2)*arrive)
    }
-   out
+   ;; Keep the hand rigid. Interpolating two nearly opposite palm and
+   ;; knuckle vectors independently can flip the wrist between keyframes.
+   def rotation=_carry(pa,pb)
+   def turn=qslerp([0.0,0.0,0.0,1.0],quat(rotation[0],rotation[1],rotation[2]),smooth(x))
+   out.extend(qrotate(turn,[pa[3],pa[4],pa[5]])).extend(qrotate(turn,[pa[6],pa[7],pa[8]]))
 }
 
 fn _pace(int tool) f64 { tool<=0 ? 1.18 : (tool==1 ? 1.32 : 1.46) }
@@ -184,13 +216,14 @@ fn cancel(dict weapon,dict s) { if s.get("dropped",false) && !s.get("in",false) 
 fn advance(dict s,dict weapon,list rest,list pouch,f64 dt) dict {
    def a=weapon.get("anatomy",{}),hold=weapon.get("hold",{})
    def grab=hold.get("mag",[])
-   def f64 before=float(s["t"]),t=low(float(s["done"]),before+dt/float(s["pace"]))
+   def f64 start=float(s["from"]),before=float(s["t"])
+   def f64 t=low(float(s["done"]),before+high(dt,0.0)/float(s["pace"]))
    s["t"]=t s["cues"]=[]
    def bool full=a.len>0 && grab.len==9
    def axis=a.get("axis",[0.0,1.0,0.0])
    def f64 length=full ? 2.0*float(a["half"][1]) : 0.12
    mut list hand=rest
-   mut f64 grip=high(0.0,1.0-smooth((t-float(s["from"]))/0.10)),reach=0.0
+   mut f64 grip=1.0-smooth((t-start)/0.10),reach=0.0
    mut str use_="rest"
    if t>=RELEASE && !s["dropped"] {
       ;; The catch lets go and the old magazine slides out under its weight.
@@ -205,24 +238,39 @@ fn advance(dict s,dict weapon,list rest,list pouch,f64 dt) dict {
       ;; Come in from slightly behind and outside the well.
       def under=_shift(grab,g.vadd(well,[-0.012,0.0,-0.018]))
       def belt=_dip(_moved(grab,pouch),-0.90,0.43)
-      mut list keys=[[float(s["from"]),rest,0],[POUCH,belt,0],[TAKEN,belt,0],[UNDER-0.05,under,1],[UNDER,_shift(grab,well),0],[SEATED,grab,2],[SEATED+0.07,_shift(grab,g.vscale(axis,0.004)),0]]
+      ;; Peel the support hand off the fore-end before sweeping back.
+      ;; The thumb clears the well on the way up. Arrive on the magazine
+      ;; axis first, then drive it straight in and hold through the catch.
+      def clear=_shift(rest,[-0.054,-0.075,-0.018])
+      def guide=_dip(_shift(grab,g.vadd(well,[-0.066,-0.083,-0.054])),-0.280,0.960)
+      mut list keys=[[start,rest,0],[start+0.09,clear,1],[POUCH,belt,0],[TAKEN,belt,0],
+         [UNDER-0.115,guide,1],[UNDER-0.05,under,1],[UNDER,_shift(grab,well),0],
+         [SEATED,grab,2],[SEATED+0.065,grab,0]]
       if s["work"] {
          ;; Slap the release, or draw the handle and let it fly.
          def f64 hit=float(s["latch"])
-         def at=g.vadd(g.vsub(a["latch_at"],hold.get("mag_at",a["centre"])),[-0.030,0.0,0.0])
-         def touch=_shift(grab,at)
+         def pivot=hold.get("mag_at",a["centre"])
+         ;; A handle on the right (the AK-12's) is taken over the top of the
+         ;; receiver: the magazine hold turned palm-down with its fingers
+         ;; hooked on the knob, instead of reaching through the gun.
+         def bool right=float(a["latch_at"][0])>0.005
+         def touch=right ? _over(grab,pivot,g.vadd(a["latch_at"],[-0.004,0.012,0.0])) : _shift(grab,g.vadd(g.vsub(a["latch_at"],pivot),[-0.030,0.0,0.0]))
+         ;; Rise clear of the receiver top before reaching over to it.
+         if right { keys=keys.append([hit-0.30,_shift(touch,[-0.035,0.065,0.0]),1]) }
          if a["pull"] { keys=keys.append([hit-0.20,touch,0]).append([hit-0.15,touch,0]).append([hit,_shift(touch,[0.0,0.0,-0.085]),2]) }
          else { keys=keys.append([hit-0.07,_shift(touch,[-0.045,0.0,0.0]),1]).append([hit,touch,2]) }
       }
-      keys=keys.append([float(s["done"]),rest,0])
+      ;; Arc back outside the receiver, then settle the palm before
+      ;; curling the fingers around the fore-end.
+      def f64 finish=float(s["done"])
+      keys=keys.append([finish-0.105,_shift(rest,[-0.038,-0.046,-0.028]),1]).append([finish,rest,0])
       hand=_path(keys,t)
-      reach=smooth((t-0.10)/0.16)*(1.0-smooth((t-TAKEN-0.08)/0.20))
+      reach=smooth((t-start-0.075)/0.16)*(1.0-smooth((t-TAKEN-0.08)/0.20))
       if t>=TAKEN-0.05 && t<SEATED { s["mag"]=_carry(grab,hand) s["shown"]=true }
       if t>0.28 && t<SEATED+0.10 { use_="mag" grip=smooth((t-0.36)/0.12)*(1.0-smooth((t-SEATED-0.02)/0.06)) }
       elif t>=SEATED+0.10 { grip=smooth((t-float(s["done"])+0.12)/0.10) }
-      elif t>=0.16 { grip=0.0 }
    } else {
-      grip=high(1.0-smooth(t/0.15),smooth((t-float(s["done"])+0.15)/0.15))
+      grip=high(1.0-smooth((t-start)/0.15),smooth((t-float(s["done"])+0.15)/0.15))
       if t>=SEATED { s["shown"]=true }
    }
    if t>=SEATED && !s["in"] {
@@ -230,10 +278,12 @@ fn advance(dict s,dict weapon,list rest,list pouch,f64 dt) dict {
       weapon["rounds"]=weapon["capacity"] weapon["bare"]=false
       s["cues"]=s["cues"].append("in")
    }
+   ;; The fingers take the handle: a light knock before it is drawn.
+   if s["work"] && a.get("pull",false) && before<float(s["latch"])-0.15 && t>=float(s["latch"])-0.15 { s["cues"]=s["cues"].append("grab") }
    if t>=float(s["latch"]) && !s["closed"] { s["closed"]=true s["cues"]=s["cues"].append("bolt") }
    def f64 done=float(s["done"])
    {"hand":hand,"grip":grip,"use":use_,"reach":reach,"done":t>=done-0.000001,"cycle":t/done,
-      "work":smooth(t/0.17)*(1.0-smooth((t-done+0.30)/0.30)),
+      "work":smooth((t-start)/0.17)*(1.0-smooth((t-done+0.30)/0.30)),
       "draw":a.get("pull",false) && s["work"] ? smooth((t-float(s["latch"])+0.15)/0.15)*(t<float(s["latch"]) ? 1.0 : high(0.0,1.0-(t-float(s["latch"]))/0.05)) : 0.0}
 }
 
@@ -267,8 +317,14 @@ fn parts(dict rest,dict a,list pivot,f64 sign,list mag,bool shown,f64 bolt,f64 h
          out[id]=_apply(rest.get(id),[[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0],at],pivot,sign)
       }
    }
+   ;; Parts below the bolt ride with it (the AK-12's charging handle).
    def int slide=int(a.get("bolt",-1))
-   if slide>=0 && bolt>0.0 && rest.contains(slide) { out[slide]=_apply(rest.get(slide),[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],[0.0,0.0,-bolt]],pivot,sign) }
+   if slide>=0 && bolt>0.0 {
+      for id_ in a.get("bolt_ids",[slide]) {
+         def int id=int(id_)
+         if rest.contains(id) { out[id]=_apply(rest.get(id),[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],[0.0,0.0,-bolt]],pivot,sign) }
+      }
+   }
    if handle>0.0 { for id_ in handle_ids { def int id=int(id_) if rest.contains(id) { out[id]=_apply(rest.get(id),[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],[0.0,0.0,-handle]],pivot,sign) } } }
    out
 }

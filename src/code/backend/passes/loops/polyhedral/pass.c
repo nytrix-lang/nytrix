@@ -3,6 +3,7 @@
  */
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include "base/debug.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -63,20 +64,45 @@ static bool possible_inline(const nyr_func_t *f,const nyr_poly_region_t *r) {
   return true;
 }
 
+static bool poly_env_eq1_cached(_Atomic int *slot, const char *name) {
+  int v = atomic_load_explicit(slot, memory_order_relaxed);
+  if (v < 0) {
+    const char *e = getenv(name);
+    v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+    atomic_store_explicit(slot, v, memory_order_relaxed);
+  }
+  return v != 0;
+}
+
 static bool run_polyhedral(nyr_func_t *f,bool allow_simd,bool auto_horizontal) {
   if (!f || f->len<16) return true;
-  const char *experimental = getenv("NYTRIX_POLY_EXPERIMENTAL_3D");
-  bool allow_3d = experimental && strcmp(experimental, "1") == 0;
-  const char *fusion=getenv("NYTRIX_POLY_EXPERIMENTAL_FUSION");
-  bool allow_fusion=fusion&&strcmp(fusion,"1")==0;
-  const char *inline_stage=getenv("NYTRIX_POLY_INLINE_STAGE");
-  bool allow_inline=!inline_stage||strcmp(inline_stage,"0");
-  const char *recompute=getenv("NYTRIX_POLY_EXPERIMENTAL_RECOMPUTE");
-  bool allow_recompute=recompute&&!strcmp(recompute,"1");
-  const char *symbolic=getenv("NYTRIX_POLY_EXPERIMENTAL_SYMBOLIC_STRIDE");
-  bool allow_symbolic_stride=symbolic&&strcmp(symbolic,"1")==0;
-  nyr_poly_replay_t profile;
-  bool replay=nyr_poly_parse_replay(getenv("NYTRIX_POLY_REPLAY"),&profile);
+  static _Atomic int exp3d_c = -1, fusion_c = -1, inline_c = -1, recompute_c = -1, sym_c = -1;
+  bool allow_3d = poly_env_eq1_cached(&exp3d_c, "NYTRIX_POLY_EXPERIMENTAL_3D");
+  bool allow_fusion = poly_env_eq1_cached(&fusion_c, "NYTRIX_POLY_EXPERIMENTAL_FUSION");
+  int inl_v = atomic_load_explicit(&inline_c, memory_order_relaxed);
+  if (inl_v < 0) {
+    const char *inline_stage = getenv("NYTRIX_POLY_INLINE_STAGE");
+    inl_v = (!inline_stage || strcmp(inline_stage, "0")) ? 1 : 0;
+    atomic_store_explicit(&inline_c, inl_v, memory_order_relaxed);
+  }
+  bool allow_inline = inl_v != 0;
+  bool allow_recompute = poly_env_eq1_cached(&recompute_c, "NYTRIX_POLY_EXPERIMENTAL_RECOMPUTE");
+  bool allow_symbolic_stride = poly_env_eq1_cached(&sym_c, "NYTRIX_POLY_EXPERIMENTAL_SYMBOLIC_STRIDE");
+  static _Atomic int replay_init = 0;
+  static nyr_poly_replay_t replay_profile_cached;
+  static bool replay_cached;
+  if (!atomic_load_explicit(&replay_init, memory_order_acquire)) {
+    const char *rv = getenv("NYTRIX_POLY_REPLAY");
+    if (!rv || !*rv) {
+      replay_cached = false;
+      atomic_store_explicit(&replay_init, 1, memory_order_release);
+    } else {
+      replay_cached = nyr_poly_parse_replay(rv, &replay_profile_cached);
+      atomic_store_explicit(&replay_init, 2, memory_order_release);
+    }
+  }
+  nyr_poly_replay_t profile = replay_profile_cached;
+  bool replay = replay_cached;
   size_t start=0;
   nyr_poly_scan_t *scan=NULL;
   for (unsigned attempt=0;attempt<4;++attempt) {

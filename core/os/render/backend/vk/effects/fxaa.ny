@@ -1,6 +1,5 @@
 ;; Optional spatial antialiasing of the completed Vulkan scene, before UI.
 module core.os.render.backend.vk.effects.fxaa(requested, set_enabled, supported, enabled, failed, apply, release)
-
 use core
 use core.os.render as gfx
 use core.os.render.viewer.diagnostics.dump as profile
@@ -11,10 +10,12 @@ use core.os.render.backend.vk.vulkan as vulkan
 ;; The explicit override is useful to callers and tests; otherwise opt in
 ;; through the environment. Other renderers continue the normal scene path.
 mut int _override = -1
-fn requested() bool { _override >= 0 ? _override == 1 : profile.env_truthy_cached("NY_UI_FXAA") }
-fn supported() bool { gfx.vk_available() && vks._cfg_msaa == 1 && !!vks._bindless_ds }
-fn enabled() bool { requested() && supported() }
 
+fn requested() bool { _override >= 0 ? _override == 1 : profile.env_truthy_cached("NY_UI_FXAA") }
+
+fn supported() bool { gfx.vk_available() && vks._cfg_msaa == 1 && !!vks._bindless_ds }
+
+fn enabled() bool { requested() && supported() }
 def _vertex = """#version 450
 layout(location=1) in vec2 uv;
 void main() {
@@ -41,13 +42,17 @@ void main() {
     vec2 uv = gl_FragCoord.xy * texel;
     vec3 center = sampleScene(uv, texel);
     float m = luma(center);
-    float nw = luma(sampleScene(uv + vec2(-1.0,-1.0)*texel, texel));
-    float ne = luma(sampleScene(uv + vec2( 1.0,-1.0)*texel, texel));
-    float sw = luma(sampleScene(uv + vec2(-1.0, 1.0)*texel, texel));
-    float se = luma(sampleScene(uv + vec2( 1.0, 1.0)*texel, texel));
+    vec3 c_nw = sampleScene(uv + vec2(-1.0,-1.0)*texel, texel);
+    float nw = luma(c_nw);
+    vec3 c_ne = sampleScene(uv + vec2( 1.0,-1.0)*texel, texel);
+    float ne = luma(c_ne);
+    vec3 c_sw = sampleScene(uv + vec2(-1.0, 1.0)*texel, texel);
+    float sw = luma(c_sw);
+    vec3 c_se = sampleScene(uv + vec2( 1.0, 1.0)*texel, texel);
+    float se = luma(c_se);
     float lo = min(m, min(min(nw, ne), min(sw, se)));
     float hi = max(m, max(max(nw, ne), max(sw, se)));
-    if (hi - lo < max(0.0312, hi * 0.125)) {
+    if (hi - lo < max(0.024, hi * 0.105)) {
         outColor = vec4(center, 1.0);
         return;
     }
@@ -57,10 +62,14 @@ void main() {
     vec3 a = 0.5 * (sampleScene(uv - dir / 6.0, texel) + sampleScene(uv + dir / 6.0, texel));
     vec3 b = 0.5 * a + 0.25 * (sampleScene(uv - dir * 0.5, texel) + sampleScene(uv + dir * 0.5, texel));
     float lb = luma(b);
-    outColor = vec4(lb < lo || lb > hi ? a : b, 1.0);
+    // Opposing gradients cancel on subpixel highlights and thin lines.
+    // Reuse the four taps only for extrema, leaving broad edges directional.
+    vec3 ring = 0.25 * (c_nw + c_ne + c_sw + c_se);
+    float impulse = smoothstep(0.55, 1.0, abs(luma(ring) - m) / (hi - lo));
+    vec3 edge = (lb < lo || lb > hi) ? a : b;
+    outColor = vec4(mix(edge, ring, 0.30 * impulse), 1.0);
 }
 """
-
 mut ?handle _pipe = 0
 mut ?handle _device = 0
 mut ?handle _pass = 0
@@ -115,7 +124,7 @@ fn _ensure() bool {
 fn apply(bool force=false) bool {
    "Filters the completed opaque scene once, before overlays. Failure leaves the existing scene intact."
    if !(requested() || force) || !supported() || !vks.frame_open() || !_ensure() { return false }
-   if !renderer.capture_scene_color_resume_pass() { return false }
+   if !renderer.capture_scene_color_resume_pass(true) { return false }
    def int tex = renderer.scene_color_capture_texture_id()
    if tex < 0 || tex >= 1024 {
       renderer.clear_scene_color_capture()

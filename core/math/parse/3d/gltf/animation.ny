@@ -2,7 +2,7 @@
 ;; Submodule: animation
 ;; References:
 ;; - core.math.parse.3d.gltf
-module core.math.parse.3d.gltf.animation(_gltf_read_mat4_accessor_value, _gltf_mat4_transpose, _gltf_pack_skin_sidecars, gltf_skin_joint_mats, _gltf_skin_inv_bind_mats, _gltf_mesh_inv_key, _gltf_mesh_inv_cached, _gltf_pack_skin_mat_slab, _gltf_write_skin_mat_slab, _gltf_skin_mats_cache_record, gltf_free_skin_mats_cache, _gltf_apply_skinning_slab, _gltf_skin_weighted_mat4_vec3, _gltf_apply_skinning_fallback, gltf_apply_skinning, gltf_skin_count, gltf_skin_info, gltf_morph_target_count, _gltf_mesh_morph_weights, _gltf_collect_morph_targets, _gltf_release_morph_targets, _gltf_read_acc_f32, _gltf_read_acc_components, _gltf_read_acc_scalar_tuple, _gltf_read_anim_tuple, _gltf_lerp_vec, _gltf_nlerp_quat, _gltf_normalize_quat, _gltf_read_norm_i16_quat, _gltf_find_time_bracket, _gltf_sample_channel, gltf_animation_count, _gltf_animation_duration_from_anim, _gltf_animation_duration_from_samples, gltf_animation_info, _gltf_anim_fast_records, _gltf_anim_record_bracket, _gltf_anim_clean_tiny, _gltf_anim_fast_value, _gltf_sample_animation_fast, _gltf_anim_sample_component_count, _gltf_anim_store_override, gltf_sample_animation, gltf_sample_animation_merged, gltf_sample_animation_merged_raw, gltf_rebuild_animated_mats_raw, gltf_apply_morph_weights, _gltf_build_node_world_mats_animated_fast, gltf_rebuild_animated_mats, _gltf_anim_fast_tuple_into, _gltf_anim_fast_value_into, _gltf_anim_trs_world_into, _gltf_anim_matrix_owned, _gltf_anim_mul_into, _gltf_anim_zero3, _gltf_anim_one3, _gltf_anim_one_quat, _gltf_acc_read_comp, _gltf_norm_i16_quat_comp, _gltf_sample_channel_into, _gltf_skin_joint_slab_fill_fast, gltf_skin_palette)
+module core.math.parse.3d.gltf.animation(_gltf_read_mat4_accessor_value, _gltf_mat4_transpose, _gltf_pack_skin_sidecars, gltf_skin_joint_mats, _gltf_skin_inv_bind_mats, _gltf_mesh_inv_key, _gltf_mesh_inv_cached, _gltf_pack_skin_mat_slab, _gltf_write_skin_mat_slab, _gltf_skin_mats_cache_record, gltf_free_skin_mats_cache, _gltf_apply_skinning_slab, _gltf_skin_weighted_mat4_vec3, _gltf_apply_skinning_fallback, gltf_apply_skinning, gltf_skin_count, gltf_skin_info, gltf_morph_target_count, _gltf_mesh_morph_weights, _gltf_collect_morph_targets, _gltf_release_morph_targets, _gltf_read_acc_f32, _gltf_read_acc_components, _gltf_read_acc_scalar_tuple, _gltf_read_anim_tuple, _gltf_lerp_vec, _gltf_nlerp_quat, _gltf_normalize_quat, _gltf_read_norm_i16_quat, _gltf_find_time_bracket, _gltf_sample_channel, gltf_animation_count, _gltf_animation_duration_from_anim, _gltf_animation_duration_from_samples, gltf_animation_info, _gltf_anim_fast_records, _gltf_anim_record_bracket, _gltf_anim_clean_tiny, _gltf_anim_fast_value, _gltf_sample_animation_fast, _gltf_anim_sample_component_count, _gltf_anim_store_override, gltf_sample_animation, gltf_sample_animation_into, gltf_sample_animation_merged, gltf_sample_animation_merged_raw, gltf_rebuild_animated_mats_raw, gltf_apply_morph_weights, _gltf_build_node_world_mats_animated_fast, gltf_rebuild_animated_mats, _gltf_anim_fast_tuple_into, _gltf_anim_fast_value_into, _gltf_anim_trs_world_into, _gltf_anim_matrix_owned, _gltf_anim_mul_into, _gltf_anim_zero3, _gltf_anim_one3, _gltf_anim_one_quat, _gltf_acc_read_comp, _gltf_norm_i16_quat_comp, _gltf_sample_channel_into, _gltf_skin_joint_slab_fill_fast, gltf_skin_palette)
 use core
 use core.math.bin
 use core.math
@@ -339,7 +339,7 @@ fn _gltf_skin_raw_data(any gltf_data, int skin_idx, any g) ptr {
 }
 
 @jit
-fn _gltf_skin_joint_slab_fill_raw(ptr world_mats, int mesh_node, ptr raw_skin, ptr slab) bool {
+fn _gltf_skin_joint_slab_fill_raw(ptr world_mats, int mesh_node, ptr raw_skin, ptr slab, int node_count) bool {
    if !world_mats || !raw_skin || !slab || mesh_node < 0 { return false }
    def ptr jp = load64(raw_skin, 0)
    def int joints_n = int(load64(raw_skin, 8))
@@ -390,7 +390,7 @@ fn _gltf_skin_joint_slab_fill_raw(ptr world_mats, int mesh_node, ptr raw_skin, p
    mut ji = 0
    while ji < joints_n {
       def int jidx = int(load64(jp, ji * 8))
-      if jidx < 0 { return false }
+      if jidx < 0 || jidx >= node_count { return false }
       def ptr jw = world_mats + jidx * 128
       def ptr ib = ip + ji * 128
       def f64 a0 = load64_f64(jw, 0)
@@ -463,7 +463,7 @@ fn _gltf_skin_joint_slab_fill_raw(ptr world_mats, int mesh_node, ptr raw_skin, p
    true
 }
 
-fn _gltf_skin_mats_cache_record_raw(any gltf_data, int skin_idx, any g, ptr world_mats, int mesh_node, any skin_mats_cache) any {
+fn _gltf_skin_mats_cache_record_raw(any gltf_data, int skin_idx, any g, ptr world_mats, int mesh_node, any skin_mats_cache, int node_count) any {
    def raw_skin = _gltf_skin_raw_data(gltf_data, skin_idx, g)
    def ptr rp = __ffi_untag_ptr(raw_skin)
    if !rp { return 0 }
@@ -474,7 +474,7 @@ fn _gltf_skin_mats_cache_record_raw(any gltf_data, int skin_idx, any g, ptr worl
          def slab0 = cached.get(1, 0)
          def count0 = int(cached.get(2, 0))
          if slab0 && count0 > 0 && count0 == joints_n {
-            if _gltf_skin_joint_slab_fill_raw(world_mats, mesh_node, rp, slab0) {
+            if _gltf_skin_joint_slab_fill_raw(world_mats, mesh_node, rp, slab0, node_count) {
                return cached
             }
             free(slab0)
@@ -485,7 +485,7 @@ fn _gltf_skin_mats_cache_record_raw(any gltf_data, int skin_idx, any g, ptr worl
    }
    def slab = malloc(joints_n * 64)
    if !slab { return 0 }
-   if !_gltf_skin_joint_slab_fill_raw(world_mats, mesh_node, rp, slab) {
+   if !_gltf_skin_joint_slab_fill_raw(world_mats, mesh_node, rp, slab, node_count) {
       free(slab)
       return 0
    }
@@ -1224,6 +1224,15 @@ fn gltf_skin_palette(any part,any gltf_data,any node_world_mats,any skin_mats_ca
    def int skin_idx=int(part.get("skin_idx",-1))
    if skin_idx<0 || shr._gltf_disable_skinning_enabled() { return 0 }
    def int node_idx=int(part.get("node_idx",-1))
+   ;; Merged animation stores world matrices in a contiguous buffer. Read
+   ;; this frame's mesh inverse and joints from it, even for GPU consumers.
+   def ptr raw=__ffi_untag_ptr(node_world_mats.get("__raw_anim",0))
+   if raw {
+      def g=gltf_data.get("gltf",0)
+      def int node_count=int(load64(raw,72))
+      if !is_dict(g) || node_idx<0 || node_idx>=node_count { return 0 }
+      return _gltf_skin_mats_cache_record_raw(gltf_data,skin_idx,g,load64(raw,64),node_idx,skin_mats_cache,node_count)
+   }
    mut mesh_bind_world=node_idx>=0 ? node_world_mats.get(node_idx,part.get("model",0)) : part.get("model",0)
    if !is_list(mesh_bind_world) || mesh_bind_world.len<16 { mesh_bind_world=part.get("skin_mesh_bind_world",part.get("model",0)) }
    _gltf_skin_mats_cache_record(gltf_data,skin_idx,node_world_mats,mesh_bind_world,skin_mats_cache)
@@ -1245,17 +1254,7 @@ fn gltf_apply_skinning(any part, any gltf_data, any node_world_mats, any skin_ma
    if !is_dict(skin_mats_cache) { skin_mats_cache = dict(4) }
    def sk_on = _anim_perf_on()
    def sk_t0 = sk_on ? ticks() : 0
-   def node_idx = int(part.get("node_idx", -1))
-   mut ptr raw_ctx = 0
-   if is_dict(node_world_mats) { raw_ctx = __ffi_untag_ptr(node_world_mats.get("__raw_anim", 0)) }
-   mut skin_rec = 0
-   if raw_ctx {
-      def ptr world_mats = load64(raw_ctx, 64)
-      def g = gltf_data.get("gltf", 0)
-      if is_dict(g) { skin_rec = _gltf_skin_mats_cache_record_raw(gltf_data, skin_idx, g, world_mats, node_idx, skin_mats_cache) }
-   } else {
-      skin_rec = gltf_skin_palette(part, gltf_data, node_world_mats, skin_mats_cache)
-   }
+   def skin_rec=gltf_skin_palette(part,gltf_data,node_world_mats,skin_mats_cache)
    if sk_on { _sk_rec_ns += ticks() - sk_t0 }
    mut list skin_mats = is_list(skin_rec) ? skin_rec.get(0, 0) : []
    def skin_slab = is_list(skin_rec) ? skin_rec.get(1, 0) : 0
@@ -2451,6 +2450,37 @@ fn _gltf_anim_wrap_time(any gltf_data, int anim_idx, f64 time_sec) f64 {
    def info = gltf_animation_info(gltf_data, anim_idx)
    def dur = is_dict(info) ? float(info.get("duration", 0.0)) : 0.0
    _gltf_anim_wrap_time_value(time_sec, dur)
+}
+
+;; Refresh the pose `gltf_sample_animation_into` returned for the same clip: its
+;; dicts and value lists are overwritten, so a clip that plays every frame
+;; allocates once. Any other `prior` gives a new pose.
+fn gltf_sample_animation_into(any gltf_data, int anim_idx, f64 time_sec, any prior=0) any {
+   "Like gltf_sample_animation without the per-node list, reusing `prior` in place. The caller must own `prior` and keep no older pose."
+   def f64 at = _gltf_anim_wrap_time(gltf_data, anim_idx, time_sec)
+   def records = _gltf_anim_fast_records(gltf_data, anim_idx)
+   if is_list(records) && is_dict(prior) && __ffi_untag_ptr(prior.get("__records", 0)) == __ffi_untag_ptr(records) {
+      def slots = prior.get("__slots", 0)
+      if is_list(slots) && slots.len == records.len {
+         for i in range(records.len) { _ = _gltf_anim_fast_value_into(records[i], at, slots[i]) }
+         return prior
+      }
+   }
+   mut pose = gltf_sample_animation(gltf_data, anim_idx, time_sec, false)
+   if !is_list(records) || !is_dict(pose) || !pose.contains("__fast_numeric") { return pose }
+   ;; A channel writes the list its node shows. When two channels drive one
+   ;; property the later one wins, as in the sampler.
+   mut list slots = []
+   for rec in records {
+      def node = pose.get(int(rec.get(0, -1)), 0)
+      def int code = int(rec.get(1, 0))
+      def value = is_dict(node) ? node.get(code == 1 ? "T" : (code == 2 ? "R" : "S"), 0) : 0
+      if !is_list(value) { return pose }
+      slots = slots.append(value)
+   }
+   pose["__slots"] = slots
+   pose["__records"] = records
+   pose
 }
 
 fn gltf_sample_animation(any gltf_data, int anim_idx, f64 time_sec, bool node_list=true) any {

@@ -1,9 +1,9 @@
 /*
- * Compare saved ny-test benchmark reports. Keep this in the native test tool
- * so report comparison does not need a scripting runtime.
+ * Shared saved-report comparison for ny-test and ny-perf.
  */
 #define _POSIX_C_SOURCE 200809L
 #include "cmd/tools/dev/bench/compare.h"
+#include "cmd/tools/read.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -45,14 +45,14 @@ typedef struct {
 } Metric;
 
 static const Metric metrics[] = {
-    {"ny_native_ms", "NYR runtime ms", "ny_static_metrics_seen"},
-    {"ny_compile_ms", "NYR compile ms", "ny_static_metrics_seen"},
-    {"ny_total_ms", "NYR total ms", "ny_static_metrics_seen"},
-    {"ny_code_bytes", "NYR code bytes", "ny_code_bytes_seen"},
-    {"ny_spills", "NYR spills", "ny_static_metrics_seen"},
-    {"ny_reloads", "NYR reloads", "ny_static_metrics_seen"},
+    {"ny_native_ms", "NYR runtime ms", "ny_static_metrics_seen", false},
+    {"ny_compile_ms", "NYR compile ms", "ny_static_metrics_seen", false},
+    {"ny_total_ms", "NYR total ms", "ny_static_metrics_seen", false},
+    {"ny_code_bytes", "NYR code bytes", "ny_code_bytes_seen", false},
+    {"ny_spills", "NYR spills", "ny_static_metrics_seen", false},
+    {"ny_reloads", "NYR reloads", "ny_static_metrics_seen", false},
     {"ny_peak_compiler_rss_kb", "NYR peak RSS KiB",
-     "ny_peak_compiler_rss_seen"},
+     "ny_peak_compiler_rss_seen", false},
     /*
      * Counts, so the sign of a good change is inverted: fewer vectorized loops
      * or fewer attempts is the regression, not the win.
@@ -386,17 +386,6 @@ static bool parse_rows(const char *path, JsonSpan array, BenchRows *rows) {
       row.metric_seen[i] =
           seen && span_number(value, &row.metrics[i]);
     }
-    for (size_t i = 0; i < rows->len; ++i) {
-      BenchRow *old = &rows->items[i];
-      if (strcmp(old->name, row.name) == 0 &&
-          strcmp(old->backend, row.backend) == 0 &&
-          strcmp(old->engine, row.engine) == 0 &&
-          strcmp(old->cache, row.cache) == 0) {
-        fprintf(stderr, "error: %s: duplicate benchmark key %s\n", path,
-                row.name);
-        return false;
-      }
-    }
     if (!rows_push(rows, &row)) {
       fprintf(stderr, "error: out of memory reading benchmark rows\n");
       return false;
@@ -432,11 +421,53 @@ static bool checksum_pair(const BenchRow *a, const BenchRow *b) {
   return *a->ny_checksum && strcmp(a->ny_checksum, b->ny_checksum) == 0;
 }
 
-static const BenchRow *find_row(const BenchRows *rows, const BenchRow *key) {
-  for (size_t i = 0; i < rows->len; ++i)
-    if (row_key_cmp(&rows->items[i], key) == 0)
-      return &rows->items[i];
-  return NULL;
+typedef struct {
+  const BenchRow *row;
+  bool candidate;
+} ReportEntry;
+
+static int report_entry_cmp(const void *aa, const void *bb) {
+  const ReportEntry *a = aa, *b = bb;
+  int order = row_key_cmp(a->row, b->row);
+  if (order)
+    return order;
+  if (a->candidate != b->candidate)
+    return a->candidate ? 1 : -1;
+  /* Ties within one report retain source order, like the Ny stable sort. */
+  return (a->row > b->row) - (a->row < b->row);
+}
+
+static bool comparison_fields(FILE *batch, const char *name, const BenchRow *a,
+                              const BenchRow *b, const char *left, const char *right,
+                              const char *delta, bool regressed) {
+  static const BenchRow empty = {0};
+  bool paired = a && b;
+  if (!a) a = &empty;
+  if (!b) b = &empty;
+  const char *fields[] = {
+      name, paired ? "pair" : "missing", a->status, b->status,
+      a->checksum_ok ? "1" : "0", b->checksum_ok ? "1" : "0",
+      a->checksum, b->checksum, a->ny_checksum, b->ny_checksum,
+      a->llvm_checksum, b->llvm_checksum, a->c_checksum, b->c_checksum,
+      left, right, delta, regressed ? "1" : "0"};
+  for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
+    if (!ny_read_field(batch, fields[i])) return false;
+  return true;
+}
+
+/* Gate and diagnostics stay independent of the worker. Buffer only opt-in
+ * rows, then compare the complete table before sending it to stdout. */
+static void print_comparison(FILE *batch, FILE *reference) {
+  char *out = ny_read_verified(batch, "bench-row", reference);
+  if (out) {
+    puts(out);
+    free(out);
+    return;
+  }
+  rewind(reference);
+  char buf[8192];
+  size_t got;
+  while ((got = fread(buf, 1, sizeof(buf), reference))) fwrite(buf, 1, got, stdout);
 }
 
 static int compare_reports(const char *before_path, const char *after_path,
@@ -453,12 +484,56 @@ static int compare_reports(const char *before_path, const char *after_path,
   }
   JsonSpan before_env, after_env, before_array, after_array;
   BenchRows before = {0}, after = {0};
+  ReportEntry *keys = NULL;
   int rc = 2;
   if (!report_sections(before_path, before_json, &before_env, &before_array) ||
       !report_sections(after_path, after_json, &after_env, &after_array) ||
       !parse_rows(before_path, before_array, &before) ||
       !parse_rows(after_path, after_array, &after))
     goto done;
+
+  size_t total = before.len + after.len;
+  /* One permutation supports duplicate detection and the two-way merge. */
+  keys = calloc(total ? total : 1, sizeof(*keys));
+  if (!keys) {
+    fprintf(stderr, "error: out of memory comparing reports\n");
+    goto done;
+  }
+  for (size_t i = 0; i < before.len; ++i)
+    keys[i].row = &before.items[i];
+  for (size_t i = 0; i < after.len; ++i)
+    keys[before.len + i] = (ReportEntry){&after.items[i], true};
+  FILE *batch = total > 1 ? ny_read_begin() : NULL;
+  int sorted = 0;
+  if (batch) {
+    size_t a = (size_t)(before_array.end - before_array.begin);
+    size_t b = (size_t)(after_array.end - after_array.begin);
+    sorted = a <= NY_READ_LIMIT - 2 && b <= NY_READ_LIMIT - 2 - a &&
+             fwrite(before_array.begin, 1, a, batch) == a && fputc(0, batch) == 0 &&
+             fwrite(after_array.begin, 1, b, batch) == b && fputc(0, batch) == 0 &&
+             ny_read_order(batch, "bench-index", keys, total, sizeof(*keys), report_entry_cmp);
+    fclose(batch);
+  }
+  if (!sorted)
+    qsort(keys, total, sizeof(*keys), report_entry_cmp);
+
+  /* Preserve the original diagnostic order even if the first duplicate
+   * appears late in the sorted output. Only compare offsets in one array. */
+  const BenchRow *duplicate[2] = {NULL, NULL};
+  for (size_t i = 1; i < total; ++i) {
+    const ReportEntry *prev = &keys[i - 1], *cur = &keys[i];
+    if (prev->candidate == cur->candidate && !row_key_cmp(prev->row, cur->row)) {
+      const BenchRow **first = &duplicate[cur->candidate];
+      if (!*first || cur->row < *first)
+        *first = cur->row;
+    }
+  }
+  if (duplicate[0] || duplicate[1]) {
+    fprintf(stderr, "error: %s: duplicate benchmark key %s\n",
+            duplicate[0] ? before_path : after_path,
+            (duplicate[0] ? duplicate[0] : duplicate[1])->name);
+    goto done;
+  }
 
   bool config_diff = false;
   for (size_t i = 0; i < sizeof(config_keys) / sizeof(config_keys[0]); ++i) {
@@ -479,77 +554,74 @@ static int compare_reports(const char *before_path, const char *after_path,
     goto done;
   }
 
-  size_t total = before.len + after.len;
-  BenchRow *keys = malloc((total ? total : 1) * sizeof(*keys));
-  if (!keys) {
-    fprintf(stderr, "error: out of memory comparing reports\n");
-    goto done;
-  }
-  size_t key_count = 0;
-  for (size_t i = 0; i < before.len; ++i) keys[key_count++] = before.items[i];
-  for (size_t i = 0; i < after.len; ++i)
-    if (!find_row(&before, &after.items[i]))
-      keys[key_count++] = after.items[i];
-  qsort(keys, key_count, sizeof(*keys), row_key_cmp);
   printf("baseline:  %s\ncandidate: %s\nmetric: %s · regression limit %.2f%%\n",
          before_path, after_path, metrics[metric].label, max_regression);
   printf("%-28s %12s %12s %10s  result\n", "fixture", "before", "after",
          "change");
   puts("------------------------------------------------------------------------------");
+  batch = total ? ny_read_begin() : NULL;
+  FILE *reference = batch ? tmpfile() : NULL;
+  FILE *output = reference ? reference : stdout;
+  bool ready = reference != NULL;
   size_t failures = 0, compared = 0;
-  for (size_t i = 0; i < key_count; ++i) {
-    const BenchRow *a = find_row(&before, &keys[i]);
-    const BenchRow *b = find_row(&after, &keys[i]);
+  for (size_t i = 0; i < total; ++i) {
+    const BenchRow *a = keys[i].candidate ? NULL : keys[i].row;
+    const BenchRow *b = keys[i].candidate ? keys[i].row : NULL;
+    if (i + 1 < total && !row_key_cmp(keys[i].row, keys[i + 1].row)) {
+      const ReportEntry *other = &keys[++i];
+      if (other->candidate)
+        b = other->row;
+      else
+        a = other->row;
+    }
+    const char *name = keys[i].row->name;
+    char status[288], left[32] = "", right[32] = "", delta_text[32] = "";
+    const char *result;
+    bool regressed = false;
     if (!a || !b) {
-      printf("%-28s %12s %12s %10s  missing row\n", keys[i].name, "—", "—", "—");
+      result = "missing row";
       ++failures;
-      continue;
-    }
-    if ((!strcmp(a->status, "timer-floor") || !strcmp(a->status, "floor")) &&
-        (!strcmp(b->status, "timer-floor") || !strcmp(b->status, "floor"))) {
-      printf("%-28s %12s %12s %10s  timer floor\n", a->name, "—", "—", "—");
-      continue;
-    }
-    if (strcmp(a->status, "ok") || strcmp(b->status, "ok")) {
-      printf("%-28s %12s %12s %10s  status %s → %s\n",
-             a->name, "—", "—", "—", a->status, b->status);
-      if (!ignore_unavailable)
-        ++failures;
-      continue;
-    }
-    if (!checksum_pair(a, b)) {
-      printf("%-28s %12s %12s %10s  checksum/status failure\n",
-             a->name, "—", "—", "—");
+    } else if ((!strcmp(a->status, "timer-floor") || !strcmp(a->status, "floor")) &&
+               (!strcmp(b->status, "timer-floor") || !strcmp(b->status, "floor"))) {
+      result = "timer floor";
+    } else if (strcmp(a->status, "ok") || strcmp(b->status, "ok")) {
+      snprintf(status, sizeof(status), "status %s → %s", a->status, b->status);
+      result = status;
+      if (!ignore_unavailable) ++failures;
+    } else if (!checksum_pair(a, b)) {
+      result = "checksum/status failure";
       ++failures;
-      continue;
+    } else if (!a->metric_seen[metric] || !b->metric_seen[metric]) {
+      result = "metric unavailable";
+      if (!ignore_unavailable) ++failures;
+    } else {
+      double delta = a->metrics[metric] == 0
+                         ? (b->metrics[metric] == 0 ? 0 : INFINITY)
+                         : (b->metrics[metric] / a->metrics[metric] - 1.0) * 100.0;
+      regressed = metrics[metric].higher_is_better
+                      ? delta < -max_regression : delta > max_regression;
+      result = regressed ? "REGRESSION" : "pass";
+      if (regressed) ++failures;
+      ++compared;
+      if (isfinite(delta)) snprintf(delta_text, sizeof(delta_text), "%+.2f%%", delta);
+      else snprintf(delta_text, sizeof(delta_text), "+inf");
+      snprintf(left, sizeof(left), "%.5g", a->metrics[metric]);
+      snprintf(right, sizeof(right), "%.5g", b->metrics[metric]);
     }
-    if (!a->metric_seen[metric] || !b->metric_seen[metric]) {
-      printf("%-28s %12s %12s %10s  metric unavailable\n",
-             a->name, "—", "—", "—");
-      if (!ignore_unavailable)
-        ++failures;
-      continue;
-    }
-    double delta = a->metrics[metric] == 0
-                      ? (b->metrics[metric] == 0 ? 0 : INFINITY)
-                      : (b->metrics[metric] / a->metrics[metric] - 1.0) * 100.0;
-    const bool regressed = metrics[metric].higher_is_better
-                               ? delta < -max_regression
-                               : delta > max_regression;
-    const char *result = regressed ? "REGRESSION" : "pass";
-    if (regressed) ++failures;
-    ++compared;
-    char delta_text[32];
-    if (isfinite(delta)) snprintf(delta_text, sizeof(delta_text), "%+.2f%%", delta);
-    else snprintf(delta_text, sizeof(delta_text), "+inf");
-    printf("%-28s %12.5g %12.5g %10s  %s\n",
-           a->name, a->metrics[metric], b->metrics[metric], delta_text, result);
+    ready = ready && comparison_fields(batch, name, a, b, left, right, delta_text, regressed);
+    fprintf(output, "%-28s %12s %12s %10s  %s\n", name, *left ? left : "—",
+            *right ? right : "—", *delta_text ? delta_text : "—", result);
   }
+  if (reference) {
+    print_comparison(ready ? batch : NULL, reference);
+    fclose(reference);
+  }
+  if (batch) fclose(batch);
   puts("------------------------------------------------------------------------------");
   printf("compared %zu fixtures; %zu failures\n", compared, failures);
-  free(keys);
   rc = failures ? 1 : 0;
 done:
+  free(keys);
   free(before.items); free(after.items);
   free(before_json); free(after_json);
   return rc;

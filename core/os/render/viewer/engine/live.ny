@@ -9,16 +9,19 @@
 ;; shader folder is watched, and a save rebuilds the graphics pipelines
 ;; between two frames, with nothing else touched.
 ;;
-;; On by default. NY_LIVE=0 turns off both the shader watch and the frame's
-;; reactions; NYTRIX_HOT_OFF=1 turns off code swaps (see core.os.hot).
+;; On only with hot reload (`--hot`, `-hot` or NY_HOT=1, see core.os.hot).
+;; NY_LIVE=0 turns off both the shader watch and the frame's reactions even
+;; then; NYTRIX_HOT_OFF=1 turns off code swaps.
 ;; References:
 ;; - core.os.hot
 ;; - core.os.render.backend.vk.renderer
-module core.os.render.viewer.engine.live(frame, enabled, on_shaders, shader_reloads, last)
+module core.os.render.viewer.engine.live(frame, enabled, on_shaders, shader_reloads, last, generator_key, set_render_wait)
 use core
 use core.common as cmn
 use core.os.hot as hot
 use core.os.fs as fs
+use core.os (file_read)
+use core.math.hash as digest
 use core.os.path as ospath
 use core.os.render.backend.vk.renderer as vk_renderer
 use core.os.render.backend.vk.lighting.prepass as light_prepass
@@ -26,15 +29,40 @@ use core.os.render.backend.vk.effects.fxaa as fxaa
 use core.os.render.backend.vk.effects.temporal as taa
 use core.os.render.backend.vk.effects.dof as dof
 
-mut int _state=0          ;; 0 unset, 1 on, -1 off
+mut int _state=0 ;; 0 unset, 1 on, -1 off
 mut list _shader_ids=[]
 mut list _shader_hooks=[]
 mut int _shader_reloads=0
 mut str _last=""
+mut list _render_wait=[]
+
+fn set_render_wait(any wait) {
+   "A threaded editor must finish the previous draw before replacing renderer resources."
+   _render_wait=[wait]
+   hot.on_reload(wait,"engine.render_wait")
+}
+
+mut bool _building=false
+mut int _next_scan=0
+mut int _pending_save=0
+
+fn generator_key(str name) str {
+   "Fingerprint the mesh builder and its scene adapter only when loading or swapping code."
+   if name!="terrain" && name!="foliage" { return "" }
+   mut str key=name
+   for folder in ["geometry","engine/world"] {
+      def str path=ospath.resolve_repo_asset("core/os/render/viewer/"+folder+"/"+name+".ny")
+      match file_read(path) {
+         ok(source) -> { key+="|"+digest.sha256_hex(source) }
+         err(code) -> { return "" }
+      }
+   }
+   key
+}
 
 fn enabled() bool {
-   "True unless NY_LIVE=0."
-   if _state==0 { _state=cmn.env_falsey("NY_LIVE") ? -1 : 1 }
+   "True unless NY_LIVE=0 or `--no-hot`."
+   if _state==0 { _state=(cmn.env_falsey("NY_LIVE") || hot.disabled()) ? -1 : 1 }
    _state>0
 }
 
@@ -46,7 +74,7 @@ fn last() str {
 fn shader_reloads() int { _shader_reloads }
 
 fn on_shaders(any hook) {
-   "Run `hook()` after the graphics pipelines were rebuilt from saved shaders."
+   "Notify shader consumers once per save batch, including hosts without a Vulkan device."
    _shader_hooks=_shader_hooks.append(hook)
 }
 
@@ -82,23 +110,43 @@ fn _release_passes() {
 
 fn _reload_shaders() {
    def int t0=ticks()
+   for wait in _render_wait { wait() }
    def bool ok=vk_renderer.reload_shaders()
-   _release_passes()
+   if ok { _release_passes() }
    _shader_reloads+=1
    for h in _shader_hooks { h() }
    def str ms=to_str(int(float(ticks()-t0)/1e6))
    _say(ok ? "shaders reloaded in "+ms+" ms" : "shader compile failed: fix and save again")
 }
 
-fn frame(int swapped) {
-   "Call once a frame with hot.step()'s result."
-   if !enabled() { return }
+fn frame(int swapped) bool {
+   "Drive file reloads and report status transitions once, even during a long code build."
+   if !enabled() { return false }
    if _state==1 {
       _state=2
       _watch_shaders()
       hot.on_reload(fn() { _release_passes() }, "engine.passes")
    }
-   if swapped==1 { _say("code: "+hot.status()) }
-   elif swapped== -1 { _say("code: "+hot.status()) }
-   if hot.any_changed(_shader_ids) { _reload_shaders() }
+   mut bool event=false
+   if swapped==2 && !_building {
+      _say("building code…")
+      event=true
+   } elif swapped==1 || swapped== -1 {
+      _say("code: "+hot.status())
+      event=true
+   }
+   _building=swapped==2
+   ;; Poll at 20 Hz instead of pumping the OS queue once per shader per
+   ;; rendered frame. Coalesce editor writes and include-file saves.
+   def int now=ticks()
+   if now>=_next_scan {
+      _next_scan=now+50000000
+      if hot.any_changed(_shader_ids) { _pending_save=now+75000000 }
+      if _pending_save>0 && now>=_pending_save {
+         _pending_save=0
+         _reload_shaders()
+         event=true
+      }
+   }
+   event
 }

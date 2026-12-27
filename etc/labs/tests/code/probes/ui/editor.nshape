@@ -541,6 +541,31 @@ print("EDITOR-GIT-INLINE-OK")
 NY
 }
 
+shape editor-studio {
+  family "runtime-ui"
+  generator "embedded"
+  features [ui editor studio workspace]
+  template ny-test-case
+  flags "--native --run -O0 --no-progress"
+  timeout 600
+  expect compile_and_run
+  expect_stdout "EDITOR-STUDIO-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.subprocess (run_capture)
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
+def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_STUDIO=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=1000", "NYTRIX_FIXTURE_FRAMES=60",
+   compiler, "--native-only", "-O0", "--run", "etc/labs/tests/code/probes/ui/support/editor-probe-run.ny", compiler], [], nil, false)
+def out = to_str(result.get("stdout", ""))
+assert(int(result.get("code", 127)) == 0, "Studio workspace probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
+assert(out.contains("EDITOR-STUDIO-OK"), "Studio workspace probe reached the end")
+print("EDITOR-STUDIO-OK")
+NY
+}
+
 shape editor-gui-popups {
   family "runtime-ui"
   generator "embedded"
@@ -1282,6 +1307,12 @@ use core
 use core.str as str
 use core.os.render.viewer.editor.preview.markdown as md
 
+def article=["# Café **été**", "<!-- hidden -->", "> [世界](site) and `a+b`", "| A | **B** |", "```", "**literal**", "```"]
+assert(md.visible_text(article,[0,4,6,3],["","","","","","text",""],[0,-1])=="fé été\n世界 and a+b\nA\tB\n**literal**","copy rendered text across hidden rows, tables and fences")
+assert(md.visible_text(article,[2,4,2,5],[],[])=="界","partial Unicode label")
+assert(md.word_range("**café**",4)==[2,6],"double-click excludes emphasis")
+def cells=md.table_cells("| a\\|b | `x|y` | 你好 |")
+assert(cells.len==3 && cells[1][0]=="`x|y`" && cells[2][0]=="你好","escaped and inline-code pipes stay in cells")
 def str row="[Website](https://nytrix.org/) · [Changelog](etc/docs/CHANGELOG.md)"
 def list spans=md.spans(row)
 assert(spans.len==3,"README inline spans")
@@ -1760,6 +1791,34 @@ print("EDITOR-POWER-MODELINE-OK")
 NY
 }
 
+shape editor-find-edits {
+  family "runtime/ui"
+  generator "regression"
+  features ["ny", "editor", "regex", "replace"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "EDITOR-FIND-EDITS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.editor.tools.find as find
+
+def st=find.show_replace(find.open(find.state()))
+_=find.set_query(st,"(tw)(o)")
+_=find.toggle_regex(st)
+_=find.set_replacement(st,"\\2\\1")
+def lines=["one two","two two","unchanged"]
+_=find.refresh(st,lines,0,0)
+def result=find.replace_all(st,lines)
+assert(result["ok"] && result["count"]==3,"all three capture groups replaced")
+assert(result["lines"][0]=="one otw" && result["lines"][1]=="otw otw","expand captures at each match")
+assert(lines[0]=="one two" && lines[1]=="two two","keep original for undo")
+def stale=find.replace_all(st,["one two","two six","unchanged"])
+assert(!stale["ok"] && stale["lines"][0]=="one two","stale result cancels the entire edit")
+print("EDITOR-FIND-EDITS-OK")
+NY
+}
+
 shape editor-responsive-chrome {
   family "runtime/ui"
   generator "regression"
@@ -2003,6 +2062,15 @@ fn exercise() {
    assert(buffers.len==2 && buffers[0]["path"]==code && buffers[1]["readonly"],"source and safe model tab")
    assert(launch.scene_request(["editor","--engine","--gltf",model])["file"]==model,"explicit glTF option")
    assert(launch.scene_request(["editor","--engine"])["file"]=="","empty scene")
+   for recipe in ["terrain:42:alpine","terrain:0","foliage:42"] {
+      def live=launch.scene_request(["editor","--engine","--hot",code,"load",recipe])
+      assert(live["recipe"]==recipe && live["file"]=="" && live["documents"].len==2,"host procedural view without a fake file tab")
+      assert(launch.scene_request(["editor","--engine","load",recipe,model]).len==0,"multiple scene targets stay scripted")
+   }
+   assert(launch.scene_request(["editor","--engine","load","terrain:42:bad"]).len==0,"engine handles invalid recipes")
+   for flag in ["--hot","-hot","--no-hot"] {
+      assert(launch.scene_request(["editor","--engine",flag,code,model])["file"]==model,"live editor handoff")
+   }
    for tail in [["--help"],["--studio","--museum"],["load","Cow"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
       assert(launch.scene_request(["editor","--engine"].extend(tail)).len==0,"preserve scripted launch")
    }

@@ -13,7 +13,7 @@ use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
 use core.os.render.viewer.museum.session as session
-def path = museum.chamber
+def path = museum.lab
 mut data = session.load(path)
 data["scene_index"] = museum.embedded_scene
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
@@ -24,16 +24,29 @@ use core.math.physics.bvh (read_f)
 use core.math.physics.solver as solver
 use core.math.physics.world as world
 mut scene={"gltf_data":data,"collision_parts":parts,"parts":parts}
+;; Every moving lab exhibit (the contact bay's rings, balls, stack and
+;; vessel, the rebound and contact spheres, the sliders) gets one body.
+use core.math.physics.instances as instances
+mut dict moving={}
+for part in parts {
+   def idx=int(part.get("node_idx",-1))
+   def node=data.get("gltf").get("nodes").get(idx,{})
+   def ex=node.get("extras",{})
+   if instances.base_mode(node)!=0 && !(is_dict(ex) && ex.get("collide",true)==false) { moving[idx]=true }
+}
+def int dynamic=moving.len
+assert(dynamic>=17,"the contact bay and the other moving exhibits")
 print(sim.command(scene,"ragdoll"))
 def state=scene.get("physics")
 def ptr w=state.get("world")
-assert(st.body_count(w)==38 && st.joint_count(w)==20,"partition, auto shapes and skin")
+assert(st.body_count(w)==dynamic+21 && st.joint_count(w)==20,"partition, auto shapes and skin")
 assert(sim.command(scene,"record")=="Recording","tape")
 assert(sim.command(scene,"drive")=="Pose drive on","motor")
 assert(sim.advance(scene,0.017),"fixed tick")
 assert(sim.command(scene,"drive")=="Pose drive off","passive")
 print(sim.command(scene,"step",119))
 def hash=solver.checksum(w)
+;; The lab's contact bay stands on the gallery pad, 0.1 m above the floor.
 mut rings,balls,boxes=0,0,0
 mut i=1
 while i<=st.body_count(w) {
@@ -41,9 +54,9 @@ while i<=st.body_count(w) {
    def node=data.get("gltf").get("nodes").get(int(read_f(w,a+41)))
    def test=node.get("extras",{}).get("test","")
    def y=read_f(w,a+1)
-   if test=="ring" { assert(read_f(w,a+10)==4.0 && y>1.67 && y<1.70,"mesh peg") rings+=1 }
-   if test=="drop" { assert(read_f(w,a+10)==1.0 && y>0.25 && y<0.26,"ball in vessel") balls+=1 }
-   if test=="stack" { assert(read_f(w,a+10)==2.0 && y>0.21,"box supported") boxes+=1 }
+   if test=="ring" { assert(read_f(w,a+10)==4.0 && y>1.77 && y<1.80,"mesh peg") rings+=1 }
+   if test=="drop" { assert(read_f(w,a+10)==1.0 && y>0.35 && y<0.36,"ball in vessel") balls+=1 }
+   if test=="stack" { assert(read_f(w,a+10)==2.0 && y>0.31,"box supported") boxes+=1 }
    i+=1
 }
 assert(rings==3 && balls==3 && boxes==10,"all authored fixtures")
@@ -75,7 +88,7 @@ for part in parts {
 assert(ball_id>=0,"drop ball node")
 print(sim.edit(scene,ball_id,"spawn",{"mass":2.0,"friction":0.5,"bounce":0.1}))
 def ptr expanded=scene.get("physics").get("world")
-assert(st.body_count(expanded)==18 && scene.get("parts").len==parts.len+1,"spawn")
+assert(st.body_count(expanded)==dynamic+1 && scene.get("parts").len==parts.len+1,"spawn")
 def baseline=solver.checksum(expanded)
 print(sim.command(scene,"play"))
 def preview=scene.get("physics")

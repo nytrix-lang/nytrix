@@ -1,4 +1,5 @@
-;; Directional cascades: nearest, half and quarter resolution tiles. Store
+;; Directional cascades: three full resolution tiles (the far one was a
+;; quarter, and walls past the mid split cast stair-stepped edges). Store
 ;; actual linear depth and second moment in R32F row bands (no byte carries).
 module core.os.render.backend.vk.lighting.shadows(prepare,record,texture_id,invalidate,release)
 use core
@@ -25,7 +26,20 @@ void main() {
     if(p.x<pc.sizes.z) {
         ivec2 q=min(p*pc.offsets.z+pc.offsets.z/2,pc.sizes.xy-1);
         if(pc.offsets.w==0) {
-            float z=readDepth(q); moment=vec2(z,z*z);
+            // Close one-texel cracks: a texel farther than both of its
+            // opposite neighbours on any axis takes the farther of the two.
+            // Separately built faces of a box left such cracks along its
+            // edges, drawn as dashed light lines across its floor shadow.
+            float z=readDepth(q);
+            float fill=min(max(readDepth(q-ivec2(1,0)),readDepth(q+ivec2(1,0))),
+                           max(readDepth(q-ivec2(0,1)),readDepth(q+ivec2(0,1))));
+            // At a tile border a clamped diagonal turns into an axial
+            // sample. That pair no longer straddles the receiver.
+            if(all(greaterThan(q,ivec2(0))) && all(lessThan(q,pc.sizes.xy-1))) {
+                fill=min(fill,min(max(readDepth(q-ivec2(1,1)),readDepth(q+ivec2(1,1))),
+                                  max(readDepth(q+ivec2(-1,1)),readDepth(q+ivec2(1,-1)))));
+            }
+            z=min(z,fill); moment=vec2(z,z*z);
         } else {
             moment=vec2(0.0); float sum=0.0;
             // Tent filter the first AND second depth moments independently.
@@ -59,12 +73,14 @@ mut int _h=0
 mut int _pitch=0
 mut int _atlas_h=0
 mut int _mask=0
+mut int _dirty_mask=0
+mut bool _last_variance=false
 mut bool _ready=false
 mut bool _attempted=false
 
 fn texture_id() int { _ready ? _slot : -1 }
 
-fn invalidate() { _ready=false _mask=0 }
+fn invalidate() { _ready=false _mask=0 _dirty_mask=0 }
 
 fn release() {
    if _owner && _owner==vks._device {
@@ -140,9 +156,9 @@ fn _init_pipeline(handle source_sampler,int bytes) bool {
    true
 }
 
-fn prepare(int source,int w,int h,int cascade) bool {
+fn prepare(int source,int w,int h,int cascade,bool keep_cached=false) bool {
    "Allocate once per extent/source; no per-frame descriptor writes or CPU readback."
-   if cascade==0 { invalidate() }
+   if cascade==0 && !keep_cached { invalidate() }
    if !vks._device || !vks._bindless_ds || w<2 || h<2 || w>4096 || h>2048 { return false }
    def src=vks._textures.get(source,0)
    if !is_dict(src) { return false }
@@ -163,8 +179,8 @@ fn prepare(int source,int w,int h,int cascade) bool {
    free(props)
    if !supported { return false }
    _pitch=w
-   ;; Near and mid cascades at full size, the far one at a quarter.
-   _atlas_h=2*(2*h+int((h+3)/4))
+   ;; All three cascades at full size.
+   _atlas_h=2*(3*h)
    def bytes=_pitch*_atlas_h*4
    ;; Bound the atlas allocation and the required staging initialization.
    if bytes<=0 || bytes>201326592 { return false }
@@ -177,7 +193,7 @@ fn prepare(int source,int w,int h,int cascade) bool {
    if _slot<0 || _slot>=1024 || !tex.bindless_sync_texture_slot(_slot) { return false }
    tex.set_texture_protected(_slot,true)
    _image=tex._texture_meta(_slot,"image",0)
-   _scratch=zalloc(192)
+   _scratch=zalloc(512)
    if !_image || !_scratch { return false }
    _init_pipeline(sampler,bytes)
 }
@@ -191,18 +207,19 @@ fn _memory_barrier(any cb,int src_stage,int dst_stage,int src_access,int dst_acc
    cmd_pipeline_barrier(cb,src_stage,dst_stage,0,1,mb,0,0,0,0)
 }
 
-fn record(any cb,int cascade,bool variance) bool {
+fn record(any cb,int cascade,bool variance,int flush_override=-1) bool {
    if !cb || !_pipe || !_set || !_scratch || !_buffer || !_image || !_source_image || cascade<0 || cascade>2 { return false }
+   if variance!=_last_variance { _mask=0 _dirty_mask=0 _ready=false _last_variance=variance }
    def bar=_scratch
    def region=_scratch+96
-   def pc=_scratch+152
+   def pc=_scratch+448
    VkImageMemoryBarrierColor(bar,_source_image,0x1000,0x20,5,5)
    cmd_pipeline_barrier(cb,0x1000,0x800,0,0,0,0,0,1,bar)
    _memory_barrier(cb,0x1000|0x800,0x800,0x800|0x40,0x40)
    cmd_bind_pipeline(cb,1,_pipe)
    store64_h(pc,_set,0)
    cmd_bind_descriptor_sets(cb,1,_layout,0,1,pc,0,0)
-   def step=cascade==2 ? 4 : 1
+   def step=1
    def dw=int((_w+step-1)/step), dh=int((_h+step-1)/step)
    def row=cascade==0 ? 0 : cascade==1 ? _h : 2*_h
    store32(pc,_w,0) store32(pc,_h,4) store32(pc,dw,8) store32(pc,dh,12)
@@ -210,15 +227,45 @@ fn record(any cb,int cascade,bool variance) bool {
    cmd_push_constants(cb,_layout,32,0,32,pc)
    cmd_dispatch(cb,int((_w+7)/8),int((dh+7)/8),1)
    _mask=_mask|(1<<cascade)
-   if cascade!=2 { return true }
+   _dirty_mask=_dirty_mask|(1<<cascade)
+   def bool do_flush=flush_override<0 ? cascade==2 : flush_override!=0
+   if !do_flush { return true }
    if _mask!=7 { return false }
    _memory_barrier(cb,0x800,0x1000,0x40,0x800)
-   VkImageMemoryBarrierColor(bar,_image,0x20,0x1000,5,7)
+   VkImageMemoryBarrierColor(bar,_image,0x20,0x1000,_ready ? 5 : 0,7)
    cmd_pipeline_barrier(cb,0x80,0x1000,0,0,0,0,0,1,bar)
-   memset(region,0,56)
-   store32(region,1,16) store32(region,1,28)
-   store32(region,_pitch,44) store32(region,_atlas_h,48) store32(region,1,52)
-   cmd_copy_buffer_to_image(cb,_buffer,_image,7,1,region)
+   if _dirty_mask==7 || !_ready {
+      memset(region,0,56)
+      store32(region,1,16) store32(region,1,28)
+      store32(region,_pitch,44) store32(region,_atlas_h,48) store32(region,1,52)
+      cmd_copy_buffer_to_image(cb,_buffer,_image,7,1,region)
+   } else {
+      def int plane_h=int(_atlas_h/2)
+      mut int rcnt=0
+      mut int ci=0
+      while ci<3 {
+         if (_dirty_mask&(1<<ci))!=0 {
+            def int cstep=1
+            def int cdh=int((_h+cstep-1)/cstep)
+            def int crow=ci==0 ? 0 : ci==1 ? _h : 2*_h
+            def ptr r0=region+rcnt*56
+            memset(r0,0,56)
+            store64(r0,crow*_pitch*4,0)
+            store32(r0,1,16) store32(r0,1,28) store32(r0,crow,36)
+            store32(r0,_pitch,44) store32(r0,cdh,48) store32(r0,1,52)
+            rcnt+=1
+            def ptr r1=region+rcnt*56
+            memset(r1,0,56)
+            store64(r1,(crow+plane_h)*_pitch*4,0)
+            store32(r1,1,16) store32(r1,1,28) store32(r1,crow+plane_h,36)
+            store32(r1,_pitch,44) store32(r1,cdh,48) store32(r1,1,52)
+            rcnt+=1
+         }
+         ci+=1
+      }
+      if rcnt>0 { cmd_copy_buffer_to_image(cb,_buffer,_image,7,rcnt,region) }
+   }
+   _dirty_mask=0
    VkImageMemoryBarrierColor(bar,_image,0x1000,0x20,7,5)
    cmd_pipeline_barrier(cb,0x1000,0x80,0,0,0,0,0,1,bar)
    _ready=true

@@ -1072,6 +1072,7 @@ bool nyr_get_preserve_phis(void);
 void nyr_set_pass_controls(const char *disable_pass, const char *stop_after);
 /* Require verifier checkpoints after every normal optimization pass. */
 void nyr_set_verify_each_pass(bool enable);
+bool nyr_get_verify_each_pass(void);
 /* On verify failure, restore the pre-pass IR (requires verify_each_pass). */
 void nyr_set_rollback_on_verify_fail(bool enable);
 /* Global instruction cap: abort pipeline when total IR instructions exceed cap.

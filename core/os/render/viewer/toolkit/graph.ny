@@ -3,7 +3,7 @@
 ;; packet is used by immediate and retained GUI frames. No renderer state is
 ;; owned here. Vulkan uses the existing analytic rounded/capsule shaders;
 ;; other backends use an antialiased triangle mesh for connected strokes.
-module core.os.render.viewer.toolkit.graph(panel,rounded,begin_clip,end_clip,grid,line,stroke,segments,curve,handle,snap_rect,curve_points)
+module core.os.render.viewer.toolkit.graph(panel,rounded,begin_clip,end_clip,grid,line,stroke,segments,curve,handle,snap_rect,curve_points,area)
 use core
 use core.math (floor,round,ceil,sqrt,sin,cos,min,max)
 use core.os.render as gfx
@@ -112,6 +112,33 @@ fn _emit(list vertices) bool {
       first+=size
    }
    true
+}
+
+fn area(list points,f64 baseline,any color) bool {
+   "Shade a trace to a horizontal baseline, fading to transparent at the axis."
+   if points.len<2 || !_valid(baseline) { return false }
+   def int ink=_packed_graph_ink(color),clear=ink&0xffffff
+   mut vertices=[]
+   mut a=points[0]
+   if !_point(a) { return false }
+   for i in range(1,points.len) {
+      def b=points[i]
+      if !_point(b) { return false }
+      def f64 x0=float(a[0]),x1=float(b[0]),y0=float(a[1]),y1=float(b[1])
+      if x1<x0 { return false }
+      if x1>x0 {
+         ;; Split a sign change at zero to avoid overlapping triangles.
+         if (y0-baseline)*(y1-baseline)<0.0 {
+            def cross=[x0+(x1-x0)*(baseline-y0)/(y1-y0),baseline]
+            vertices=_tri(vertices,a,cross,[x0,baseline],ink,clear,clear)
+            vertices=_tri(vertices,cross,b,[x1,baseline],clear,ink,clear)
+         } else {
+            vertices=_quad(vertices,a,b,[x1,baseline],[x0,baseline],ink,ink,clear,clear)
+         }
+      }
+      a=b
+   }
+   _emit(vertices)
 }
 
 fn _mesh_path(list points,f64 width,int ink) bool {

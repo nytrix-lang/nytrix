@@ -15,6 +15,7 @@
 #include "code/backend/passes/verify/loop.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2096,7 +2097,11 @@ static void scev_fold_iv_multiples(nyr_func_t *f, const nyr_scev_info_t *info,
 /*
  * Materialize proven IV intervals as verifier-visible range facts.
  */
-bool nyr_scev_lite(nyr_func_t *f) {
+bool nyr_scev_lite_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
+  if (!f || f->len < 4 || !nyr_has_loop(f))
+    return true;
   /*
    * This pass records facts about SSA induction values. Calls may mutate
    * reachable memory, but they cannot mutate an already-defined SSA value.
@@ -2108,6 +2113,12 @@ bool nyr_scev_lite(nyr_func_t *f) {
   nyr_scev_info_t info = {0};
   if (!nyr_scev_analyze(f, &info))
     return false;
+  if (info.count == 0) {
+    nyr_scev_free(&info);
+    return true;
+  }
+  if (any_change)
+    *any_change = true;
   for (size_t i = 0; i < info.count; ++i) {
     nyr_scev_loop_t *l = &info.loops[i];
     if (!l->trip_count_known || l->trip_count == 0) {
@@ -2163,7 +2174,15 @@ bool nyr_scev_lite(nyr_func_t *f) {
   nyr_cfg_t cfg = {0};
   int *defs = NULL;
   bool have_cfg = false;
-  if (!getenv("NYTRIX_NO_SCEV_MULTIPLE_FOLD")) {
+  static _Atomic int no_mult_fold_cached = -1;
+  int no_mult_fold =
+      atomic_load_explicit(&no_mult_fold_cached, memory_order_relaxed);
+  if (no_mult_fold < 0) {
+    no_mult_fold = getenv("NYTRIX_NO_SCEV_MULTIPLE_FOLD") ? 1 : 0;
+    atomic_store_explicit(&no_mult_fold_cached, no_mult_fold,
+                          memory_order_relaxed);
+  }
+  if (!no_mult_fold) {
     have_cfg = nyr_cfg_build(f, &cfg);
     if (have_cfg) {
       defs = nyr_build_defs(f);
@@ -2180,4 +2199,9 @@ bool nyr_scev_lite(nyr_func_t *f) {
     nyr_cfg_free(&cfg);
   nyr_scev_free(&info);
   return true;
+}
+
+bool nyr_scev_lite(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_scev_lite_with_changes(f, &changed);
 }

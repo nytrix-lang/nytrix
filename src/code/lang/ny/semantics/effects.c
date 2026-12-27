@@ -7333,6 +7333,22 @@ static uint32_t ny_func_decl_effects(codegen_t *cg, stmt_t *fn_stmt,
   fx |= ny_stmt_effects(cg, fn_stmt->as.fn.body, &local_names, &local_hashes,
                         local_bloom, &fn_stmt->as.fn.params, &fn_stmt->as.fn,
                         NULL, false, &body_known);
+  /*
+   * A call that omits an argument evaluates its default, so the default's
+   * effects belong to the function: `fn f(int x, int t = ticks())`.
+   */
+  for (size_t i = 0; i < fn_stmt->as.fn.params.len; i++) {
+    expr_t *def = fn_stmt->as.fn.params.data[i].def;
+    if (!def || def->kind == NY_E_LITERAL)
+      continue;
+    stmt_t value = {.kind = NY_S_EXPR, .tok = def->tok};
+    value.as.expr.expr = def;
+    bool default_known = true;
+    fx |= ny_stmt_effects(cg, &value, &local_names, &local_hashes, local_bloom,
+                          &fn_stmt->as.fn.params, NULL, NULL, false,
+                          &default_known);
+    body_known = body_known && default_known;
+  }
   vec_free(&local_names);
   vec_free(&local_hashes);
   if (known)
@@ -9186,6 +9202,11 @@ static void ny_collect_direct_calls_for_sig(codegen_t *cg, fun_sig *sig,
   }
   ny_collect_calls_stmt(cg, sig->stmt_t->as.fn.body, &local_names,
                         &local_hashes, local_bloom, out_calls);
+  for (size_t i = 0; i < sig->stmt_t->as.fn.params.len; i++)
+    if (sig->stmt_t->as.fn.params.data[i].def)
+      ny_collect_calls_expr(cg, sig->stmt_t->as.fn.params.data[i].def,
+                            &local_names, &local_hashes, local_bloom,
+                            out_calls);
   ny_sig_ptr_list_sort_unique(out_calls);
   vec_free(&local_names);
   vec_free(&local_hashes);
@@ -9620,6 +9641,14 @@ static bool ny_func_decl_is_pure(codegen_t *cg, stmt_t *fn_stmt) {
   }
   bool pure = ny_stmt_is_pure(cg, fn_stmt->as.fn.body, &local_names,
                               &local_hashes, local_bloom);
+  for (size_t i = 0; pure && i < fn_stmt->as.fn.params.len; i++) {
+    expr_t *def = fn_stmt->as.fn.params.data[i].def;
+    if (!def || def->kind == NY_E_LITERAL)
+      continue;
+    stmt_t value = {.kind = NY_S_EXPR, .tok = def->tok};
+    value.as.expr.expr = def;
+    pure = ny_stmt_is_pure(cg, &value, &local_names, &local_hashes, local_bloom);
+  }
   vec_free(&local_names);
   vec_free(&local_hashes);
   return pure;
@@ -9645,6 +9674,14 @@ static bool ny_func_decl_is_memo_safe(codegen_t *cg, stmt_t *fn_stmt) {
   }
   bool safe = ny_stmt_is_memo_safe(cg, fn_stmt->as.fn.body, &local_names,
                                    &local_hashes, local_bloom);
+  for (size_t i = 0; safe && i < fn_stmt->as.fn.params.len; i++) {
+    expr_t *def = fn_stmt->as.fn.params.data[i].def;
+    if (!def || def->kind == NY_E_LITERAL)
+      continue;
+    stmt_t value = {.kind = NY_S_EXPR, .tok = def->tok};
+    value.as.expr.expr = def;
+    safe = ny_stmt_is_memo_safe(cg, &value, &local_names, &local_hashes, local_bloom);
+  }
   vec_free(&local_names);
   vec_free(&local_hashes);
   return safe;

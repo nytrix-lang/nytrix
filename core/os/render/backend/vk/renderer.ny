@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.renderer(reload_shaders, meadow_blades, invalidate_pc, inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
+module core.os.render.backend.vk.renderer(reload_shaders, set_vsync, meadow_blades, meadow_sky, meadow_ready, warm_meadow_step, grains_step, invalidate_pc, inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, set_scissor_clip, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, portal_capture, portal_release, portal_current, portal_clip, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.os.render.backend.vk.compute.queues as async_compute
@@ -20,6 +20,7 @@ use core.os.render.backend.vk.lighting.binning as forward_compute
 use core.os.render.backend.vk.lighting.prepass as light_prepass
 use core.os.render.backend.vk.lighting.gibs as gibs
 use core.os.render.backend.vk.compute.blades as blades
+use core.os.render.backend.vk.compute.grains as grains
 use core.mem
 use core.math
 use core.math.matrix
@@ -259,6 +260,7 @@ fn ui_cache_loaded() bool { _ui_cache_did_load }
 mut _scene_color_capture_tex_id, _active_scene_color_tex_id = -1, -1
 mut _scene_color_capture_w, _scene_color_capture_h = 0, 0
 mut int _scene_color_capture_levels = 1
+mut bool _scene_mips_ready = false
 mut int _solid_capture_tex_id = -1
 mut int _solid_capture_format = 0
 mut int _solid_capture_key = -1
@@ -334,14 +336,19 @@ fn inspection_targets() dict {
    out
 }
 
-fn _release_geometry_targets() {
+fn _release_geometry_targets(bool all=true) {
    _inspection_mask=0
    light_prepass.release()
    _lp_first_pass=false _lp_frame_ready=false
    screen_hiz.release()
    shadow_atlas.release()
    gibs.release()
-   blades.release()
+   ;; The meadow's blade and probe buffers do not depend on the screen
+   ;; size and are read through raw device addresses (push constants): only
+   ;; shutdown frees them. Freed on a resize mid-frame, the frames still in
+   ;; flight and this frame's recorded meadow compute read freed memory
+   ;; (GPUVM faults, ring timeouts and MODE1 resets on RDNA4, 2026-12-25).
+   if all { blades.release() grains.release() }
    if _gibs_geometry >= 0 { destroy_texture(_gibs_geometry) }
    _gibs_geometry = -1
    _gibs_frame_atlas=-1
@@ -375,7 +382,9 @@ fn begin_geometry_pass(int mode) bool {
    if mode==1 && (_inspection_mask&256)!=0 { _inspection_mask=_inspection_mask&(~256) }
    if mode == 2 { screen_hiz.invalidate() }
    if _pass_width != _swapchain_extent_w || _pass_height != _swapchain_extent_h {
-      _release_geometry_targets()
+      ;; Earlier frames may still be reading these targets on the GPU.
+      _ = device_wait_idle(_device)
+      _release_geometry_targets(false)
       _pass_width = _swapchain_extent_w
       _pass_height = _swapchain_extent_h
    }
@@ -422,7 +431,7 @@ fn meshlet_depth(int revision) ptr {
    visibility.matching(_current_mvp,revision)
 }
 
-fn finish_geometry_pass(int revision=0, bool screen_hierarchy=false,int cascade=-1,bool variance=false) bool {
+fn finish_geometry_pass(int revision=0, bool screen_hierarchy=false,int cascade=-1,bool variance=false,bool keep_cached=false,int flush_shadow=-1) bool {
    "Copy the packed target, then restore the normal material shader path."
    if _geometry_pass == 0 { return false }
    _flush()
@@ -437,9 +446,9 @@ fn finish_geometry_pass(int revision=0, bool screen_hierarchy=false,int cascade=
    screen_hiz.prepare(target,_pass_width,_pass_height)
    ;; A cascade atlas is inspectable only after all three reductions in
    ;; the same frame, not just because an older atlas remains allocated.
-   if mode==1 && cascade==0 { _inspection_mask=_inspection_mask&(~3840) }
-   def shadow_tile=target==_sun_depth && cascade>=0 && shadow_atlas.prepare(target,_pass_width,_pass_height,cascade) ? cascade : -1
-   def ok = _copy_frame_attachment(target, levels, false, target == _view_depth ? revision : 0,0,0,0,reduce,shadow_tile,variance)
+   if mode==1 && cascade==0 && !keep_cached { _inspection_mask=_inspection_mask&(~3840) }
+   def shadow_tile=target==_sun_depth && cascade>=0 && shadow_atlas.prepare(target,_pass_width,_pass_height,cascade,keep_cached) ? cascade : -1
+   def ok = _copy_frame_attachment(target, levels, false, target == _view_depth ? revision : 0,0,0,0,reduce,shadow_tile,variance,flush_shadow)
    if ok { _inspection_mask=_inspection_mask|(1<<mode) }
    if ok && reduce && screen_hiz.texture_id()>=0 { _inspection_mask=_inspection_mask|128 }
    if shadow_tile>=0 && !ok { _inspection_mask=_inspection_mask&(~(512<<shadow_tile)) }
@@ -1023,7 +1032,47 @@ fn _schedule_swapchain_recreate(bool force=false) bool {
    true
 }
 
+mut list _portal_images=[]
+
+;; World gates: while set, draws keep only what lies on the positive side of
+;; an upright plane (heading of its normal, distance), in lit.frag.
+mut int _portal_clip=0
+mut f64 _portal_clip_a=0.0,_portal_clip_d=0.0
+
+fn portal_clip(bool enabled,f64 heading,f64 distance) {
+   if _vertex_offset != _last_flush_offset { _flush() }
+   _portal_clip=enabled ? 0x08000000 : 0
+   _portal_clip_a=heading _portal_clip_d=distance
+   _pc_dirty=true _pc_model_only_ok=false
+}
+
+fn portal_current(int slot) int {
+   slot>=0 && slot<_portal_images.len ? int(_portal_images[slot]) : -1
+}
+
+fn portal_release() {
+   for id in _portal_images { if int(id)>=0 { destroy_texture(int(id)) } }
+   _portal_images=[]
+}
+
+;; Dedicated single-level targets. Ordinary transmission and scope copies
+;; must never overwrite a neighbouring aperture. Swapchain teardown owns
+;; invalidation, including size and colour-format changes.
+fn portal_capture(int slot) int {
+   if slot<0 || slot>=3 || _geometry_pass!=0 || !vk_state.frame_open() { return -1 }
+   if _portal_images.len==0 { _portal_images=[-1,-1,-1] }
+   mut int id=int(_portal_images[slot])
+   if id<0 {
+      id=create_texture_ex(_swapchain_extent_w,_swapchain_extent_h,0,_render_color_format(),1,33071,33071,false)
+      if id<0 { return -1 }
+      bindless_sync_texture_slot(id)
+      _portal_images[slot]=id
+   }
+   _copy_frame_attachment(id,1,false) ? id : -1
+}
+
 fn _destroy_scene_color_capture_tex() any {
+   _scene_mips_ready = false
    if _scene_color_capture_tex_id >= 0 { destroy_texture(_scene_color_capture_tex_id) }
    if _solid_capture_tex_id >= 0 { destroy_texture(_solid_capture_tex_id) }
    _scene_color_capture_tex_id = -1
@@ -1069,7 +1118,7 @@ fn _ensure_scene_color_capture_tex() bool {
    }
    _destroy_scene_color_capture_tex()
    ;; Full mip chain: rough transmission samples blurrier levels (built by
-   ;; _record_scene_capture_mips after each capture).
+   ;; _record_scene_capture_mips on transmission captures).
    def tex_id = create_texture_ex(_swapchain_extent_w, _swapchain_extent_h, 0, capture_format, 1, 33071, 33071, true)
    if tex_id < 0 { return false }
    _scene_color_capture_tex_id = tex_id
@@ -1112,6 +1161,7 @@ fn _begin_load_render_pass() bool {
    cmd_set_scissor(_current_frame_cb, 0, 1, _ptr_sci)
    _active_scissor_x, _active_scissor_y = 0, 0
    _active_scissor_w, _active_scissor_h = _swapchain_extent_w, _swapchain_extent_h
+   if _clip_sw >= 0 { _=_apply_scissor_rect_i32(0, 0, _swapchain_extent_w, _swapchain_extent_h) }
    _last_bound_pipe = 0
    _last_bound_ds = 0
    _last_bound_ubo_ds = 0
@@ -1130,6 +1180,14 @@ fn set_next_frame_load_color(bool enabled) any {
    "Requests the next begin_frame to load the existing color attachment instead of clearing it."
    _next_begin_load_color = enabled ? true : false
 }
+
+;; A clip every scissor is intersected with (w<0: none): a picture-in-picture
+;; view (a rifle scope) redraws the world into one rectangle, and the
+;; overlay resets inside that pass must not reopen the whole frame.
+mut int _clip_sx=0
+mut int _clip_sy=0
+mut int _clip_sw= -1
+mut int _clip_sh= -1
 
 @jit
 fn _apply_scissor_rect_i32(int x, int y, int w, int h) bool {
@@ -1150,6 +1208,14 @@ fn _apply_scissor_rect_i32(int x, int y, int w, int h) bool {
    if sy > _swapchain_extent_h { sy = _swapchain_extent_h }
    if sx + sw > _swapchain_extent_w { sw = max(0, _swapchain_extent_w - sx) }
    if sy + sh > _swapchain_extent_h { sh = max(0, _swapchain_extent_h - sy) }
+   if _clip_sw >= 0 {
+      def int x1 = min(sx + sw, _clip_sx + _clip_sw)
+      def int y1 = min(sy + sh, _clip_sy + _clip_sh)
+      sx = max(sx, _clip_sx)
+      sy = max(sy, _clip_sy)
+      sw = max(0, x1 - sx)
+      sh = max(0, y1 - sy)
+   }
    if sx == _active_scissor_x && sy == _active_scissor_y && sw == _active_scissor_w && sh == _active_scissor_h { return true }
    if _vertex_offset != _last_flush_offset { _flush() }
    store32(_ptr_sci, sx, 0)
@@ -1194,19 +1260,54 @@ fn reset_scissor_rect() bool {
    _apply_scissor_rect_i32(0, 0, _swapchain_extent_w, _swapchain_extent_h)
 }
 
+fn set_scissor_clip(int x, int y, int w, int h) bool {
+   "Intersects every later scissor with this rectangle; w<0 removes the clip."
+   if w < 0 || h < 0 {
+      _clip_sw = -1
+      _clip_sh = -1
+   } else {
+      _clip_sx, _clip_sy = x, y
+      _clip_sw, _clip_sh = w, h
+   }
+   _apply_scissor_rect_i32(0, 0, _swapchain_extent_w, _swapchain_extent_h)
+}
+
 fn invalidate_pc() {
    "A draw pushed bytes outside the shared constant state: push all of it next time."
    _pc_dirty = true
    _pc_full_valid = false
 }
 
+mut ?ptr _meadow_pcs_scratch = 0
+
+mut bool _meadow_blades_warmed = false
+
+fn meadow_ready() bool {
+   meadow_pipelines_ready() && _meadow_blades_warmed
+}
+
+fn warm_meadow_step() int {
+   "Warm one meadow pipeline (or the blade compute program) per frame. Returns 1 ready, 0 in progress, -1 unavailable."
+   if meadow_ready() { return 1 }
+   def int p = warm_meadow_pipeline_step()
+   if p <= 0 { return p }
+   if !_meadow_blades_warmed {
+      _=blades.ready()
+      _meadow_blades_warmed = true
+   }
+   1
+}
+
 fn meadow_blades(list near, list mid) int {
    "Cull the near and mid grass bands on the GPU. Returns the record address, or 0 to draw them directly."
    if _geometry_pass != 0 || !vk_state.frame_open() || !_current_frame_cb || _use_custom_pc { return 0 }
-   if !blades.ready() { return 0 }
-   def ptr pcs = zalloc(512)
+   ;; A short matrix could leave a previous pass's mode in the push
+   ;; constants. The compute shader also uses this field to select writes.
+   if near.len!=18 || mid.len!=18 || float(near[7])!=1.0 || float(mid[7])!=2.0 { return 0 }
+   if !_scene_light_ubo_slab || !blades.ready() { return 0 }
+   if !_meadow_pcs_scratch { _meadow_pcs_scratch = zalloc(512) }
+   def ?ptr pcs = _meadow_pcs_scratch
    if !pcs { return 0 }
-   defer { free(pcs) }
    ;; Stage each band's constants exactly as its draw would push them.
    set_model_matrix(near)
    _pc_dirty = true
@@ -1225,11 +1326,51 @@ fn meadow_blades(list near, list mid) int {
    ok ? blades.address() : 0
 }
 
-fn capture_scene_color_resume_pass() bool {
-   "Runs the capture scene color resume pass operation."
+fn meadow_sky(list frame_mat) bool {
+   "Compute the 6 frame-constant sky/sun/light vec4s (FRAME_SKY) once per frame without full blade culling."
+   if _geometry_pass != 0 || !vk_state.frame_open() || !_current_frame_cb || _use_custom_pc { return false }
+   if frame_mat.len!=18 || !_scene_light_ubo_slab { return false }
+   if !_meadow_pcs_scratch { _meadow_pcs_scratch = zalloc(512) }
+   def ?ptr pcs = _meadow_pcs_scratch
+   if !pcs { return false }
+   set_model_matrix(frame_mat)
+   _pc_dirty = true
+   _sync_pc()
+   memcpy(pcs, _pc_buffer, 256)
+   _flush()
+   cmd_end_render_pass(_current_frame_cb)
+   def bool ok = blades.record_sky_only(_current_frame_cb, pcs, _scene_light_ubo_slab + 480, _total_frames)
+   invalidate_pc()
+   _begin_load_render_pass()
+   ok
+}
+
+fn grains_step(ptr params, int frame, int substeps) bool {
+   "Advance the granular station one frame: break the main pass, record its compute substeps, resume."
+   if _geometry_pass != 0 || !vk_state.frame_open() || !_current_frame_cb || _use_custom_pc { return false }
+   if !grains.live() { return false }
+   _flush()
+   cmd_end_render_pass(_current_frame_cb)
+   def bool ok = grains.record(_current_frame_cb, params, frame, substeps)
+   invalidate_pc()
+   _begin_load_render_pass()
+   ok
+}
+
+fn _capture_levels(bool base_only) int {
+   ;; Initialize every subresource in the bindless view once. FXAA and
+   ;; temporal resolves read only LOD 0. Transmission always refreshes all.
+   base_only && _scene_mips_ready ? 1 : _scene_color_capture_levels
+}
+
+fn capture_scene_color_resume_pass(bool base_only=false) bool {
+   "Capture scene color, optionally updating only the full resolution level."
+   ;; Inside a picture-in-picture clip the capture taken before it stands:
+   ;; recapturing would copy the half-drawn inset over the frame outside it.
+   if _clip_sw >= 0 && _active_scene_color_tex_id >= 0 { return true }
    if _geometry_pass != 0 || !vk_state.frame_open() || !_current_frame_cb { return false }
    if !_ensure_scene_color_capture_tex() { return false }
-   return _copy_frame_attachment(_scene_color_capture_tex_id, _scene_color_capture_levels, true)
+   return _copy_frame_attachment(_scene_color_capture_tex_id, _capture_levels(base_only), true)
 }
 
 fn peel_prepare(int layers) bool {
@@ -1282,7 +1423,7 @@ fn capture_temporal_scene(int depth_slot, handle buffer, ptr scratch) bool {
    int(target.get("height",0)) != _swapchain_extent_h { return false }
    def image = target.get("image",0)
    if !_handle_ok(image) || !_ensure_scene_color_capture_tex() { return false }
-   _copy_frame_attachment(_scene_color_capture_tex_id, _scene_color_capture_levels, true, 0, image, buffer, scratch)
+   _copy_frame_attachment(_scene_color_capture_tex_id, _capture_levels(true), true, 0, image, buffer, scratch)
 }
 
 fn capture_temporal_history(int target) bool {
@@ -1296,7 +1437,7 @@ fn capture_temporal_history(int target) bool {
 }
 
 fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int revision=0,
-   any temporal_depth=0, any temporal_buffer=0, any temporal_scratch=0, bool screen_reduce=false,int shadow_tile=-1,bool shadow_variance=false) bool {
+   any temporal_depth=0, any temporal_buffer=0, any temporal_scratch=0, bool screen_reduce=false,int shadow_tile=-1,bool shadow_variance=false,int shadow_flush=-1) bool {
    if target < 0 || !_current_frame_cb || !vk_state.frame_open() { return false }
    def tex_obj = _textures.get(target, 0)
    if !is_dict(tex_obj) { return false }
@@ -1435,7 +1576,7 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
       VK_ACCESS_TRANSFER_READ_BIT,
       _frame_draw_image_pass_layout(),
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
-   ;; Every level is rewritten, so the previous contents can be discarded.
+   ;; Discard only the levels being rewritten.
    def capture_levels = max(1, levels)
    VkImageMemoryBarrierColor(dst_bar,
       dst_image,
@@ -1482,6 +1623,11 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
    store32(copy_region, _swapchain_extent_w, 56)
    store32(copy_region, _swapchain_extent_h, 60)
    store32(copy_region, 1, 64)
+   if _clip_sw>0 && _clip_sh>0 && _portal_images.contains(target) {
+      store32(copy_region,_clip_sx,16) store32(copy_region,_clip_sy,20)
+      store32(copy_region,_clip_sx,44) store32(copy_region,_clip_sy,48)
+      store32(copy_region,_clip_sw,56) store32(copy_region,_clip_sh,60)
+   }
    cmd_copy_image(_current_frame_cb,
       src_image,
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1506,8 +1652,9 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
       1,
       src_bar)
    _record_scene_capture_mips(_current_frame_cb, dst_image, _swapchain_extent_w, _swapchain_extent_h, capture_levels, dst_bar, copy_region)
+   if target == _scene_color_capture_tex_id && capture_levels == _scene_color_capture_levels { _scene_mips_ready = true }
    if screen_reduce { _ = screen_hiz.record(_current_frame_cb) }
-   if shadow_tile>=0 && shadow_atlas.record(_current_frame_cb,shadow_tile,shadow_variance) {
+   if shadow_tile>=0 && shadow_atlas.record(_current_frame_cb,shadow_tile,shadow_variance,shadow_flush) {
       _inspection_mask=_inspection_mask|(512<<shadow_tile)
    }
    if target==_gibs_geometry {
@@ -1531,7 +1678,7 @@ fn scene_color_capture_texture_id() int {
 
 fn clear_scene_color_capture() any {
    "Runs the clear scene color capture operation."
-   if _active_scene_color_tex_id < 0 { return 0 }
+   if _active_scene_color_tex_id < 0 || _clip_sw >= 0 { return 0 }
    _active_scene_color_tex_id = -1
    _pc_dirty = true
    0
@@ -1595,9 +1742,9 @@ fn _create_load_render_pass(any msaa, int final_color_layout) bool {
    def color_format = _render_color_format()
    if msaa {
       mut atts = _renderer_alloc(108)
-      _store_attachment_desc(atts, 0, color_format, _cfg_msaa, 0, 2, 2, 2, 2, 2)
-      _store_attachment_desc(atts, 36, _depth_format, _cfg_msaa, 0, 2, 2, 2, 3, 3)
-      _store_attachment_desc(atts, 72, color_format, 1, 0, 0, 2, 2, 2, final_color_layout)
+      _store_attachment_desc(atts, 0, color_format, _cfg_msaa, 0, 0, 2, 2, 2, 2)
+      _store_attachment_desc(atts, 36, _depth_format, _cfg_msaa, 0, 0, 2, 2, 3, 3)
+      _store_attachment_desc(atts, 72, color_format, 1, 2, 0, 2, 2, 0, final_color_layout)
       mut car = _renderer_alloc(8) store32(car, 0, 0) store32(car, 2, 4)
       mut dar = _renderer_alloc(8) store32(dar, 1, 0) store32(dar, 3, 4)
       mut rar = _renderer_alloc(8) store32(rar, 2, 0) store32(rar, 2, 4)
@@ -1632,9 +1779,9 @@ fn _create_load_color_clear_depth_render_pass(any msaa, int final_color_layout) 
    def color_format = _render_color_format()
    if msaa {
       mut atts = _renderer_alloc(108)
-      _store_attachment_desc(atts, 0, color_format, _cfg_msaa, 0, 2, 2, 2, 2, 2)
-      _store_attachment_desc(atts, 36, _depth_format, _cfg_msaa, 1, 2, 2, 2, 3, 3)
-      _store_attachment_desc(atts, 72, color_format, 1, 0, 0, 2, 2, 2, final_color_layout)
+      _store_attachment_desc(atts, 0, color_format, _cfg_msaa, 0, 0, 2, 2, 2, 2)
+      _store_attachment_desc(atts, 36, _depth_format, _cfg_msaa, 1, 0, 2, 2, 3, 3)
+      _store_attachment_desc(atts, 72, color_format, 1, 2, 0, 2, 2, 0, final_color_layout)
       mut car = _renderer_alloc(8) store32(car, 0, 0) store32(car, 2, 4)
       mut dar = _renderer_alloc(8) store32(dar, 1, 0) store32(dar, 3, 4)
       mut rar = _renderer_alloc(8) store32(rar, 2, 0) store32(rar, 2, 4)
@@ -2129,7 +2276,7 @@ fn _sync_flat_part_model(?ptr base) any {
 }
 
 @inline
-fn _mat4_ptr_is_identity(any p) bool {
+fn _mat4_ptr_is_identity(?ptr p) bool {
    if !p { return false }
    ;; IEEE-754 1.0f == 0x3f800000; 0.0f == 0x00000000 (treat +0.0 as exact identity).
    if load32(p, 0) != 0x3f800000 || load32(p, 20) != 0x3f800000 ||
@@ -2145,7 +2292,7 @@ fn _mat4_ptr_mul_store(any a, any b, any dst) bool {
    true
 }
 
-fn _sync_flat_part_model_composed(?ptr base, any base_model) any {
+fn _sync_flat_part_model_composed(?ptr base, ?ptr base_model) any {
    if !base_model || _mat4_ptr_is_identity(base_model) { return _sync_flat_part_model(base) }
    def model_ptr = base + 64
    if !_scratch_model_saved_b || !_current_model {
@@ -2245,7 +2392,7 @@ fn _draw_flat_part_buffers_loaded(
 }
 
 fn instancing_allowed() bool {
-   vk_state.frame_open() && _geometry_pass==0 && _peel_draw_word==0 && !_is_wireframe && !_use_custom_pc && _mat4_ptr_is_identity(_current_model)
+   vk_state.frame_open() && _geometry_pass==0 && _peel_draw_word==0 && _portal_clip==0 && !_is_wireframe && !_use_custom_pc && _mat4_ptr_is_identity(_current_model)
 }
 
 fn draw_flat_instanced(ptr base,any matrices,int count,?handle pipe) bool {
@@ -3613,6 +3760,8 @@ fn _vk_begin_frame_record_commands(bool _deep_on, bool has_surface) bool {
    cmd_set_line_width(cb, 1.0)
    def _t_vp = _deep_on ? ticks() : 0
    if _vk_stage_trace_on { _vk_stage("begin.scissor") }
+   _clip_sw = -1
+   _clip_sh = -1
    store32(_ptr_sci, 0, 0)
    store32(_ptr_sci, 0, 4)
    store32(_ptr_sci, _swapchain_extent_w, 8)
@@ -4945,7 +5094,7 @@ fn _sync_pc(bool task_only=false) any {
          memcpy(pc_ptr + 64, _current_model, 64)
          _model_dirty = false
       }
-      store32(pc_ptr, _last_is_mask | (_geometry_pass << 8) | (_geometry_pass==4 ? (_gibs_owner << 16) : 0) | _peel_draw_word, 128)
+      store32(pc_ptr, _last_is_mask | (_geometry_pass << 8) | (_geometry_pass==4 ? (_gibs_owner << 16) : 0) | _peel_draw_word | _portal_clip, 128)
       store32(pc_ptr, _last_is_unlit, 132)
       store32(pc_ptr, _current_base_color_u32, 136)
       store32(pc_ptr, _current_metallic_roughness_u32, 140)
@@ -4981,6 +5130,7 @@ fn _sync_pc(bool task_only=false) any {
          store32(pc_ptr, _current_occlusion_uv_xf1, 236)
          store32(pc_ptr, _current_emissive_uv_xf0, 240)
          store32(pc_ptr, _current_emissive_uv_xf1, 244)
+         if _portal_clip!=0 { store32_f32(pc_ptr,_portal_clip_a,240) store32_f32(pc_ptr,_portal_clip_d,244) }
       }
       store32(pc_ptr, _current_normal_tex_word, 248)
       store32(pc_ptr, _current_ext2_tex_word, 252)
@@ -5040,8 +5190,11 @@ fn draw_mesh_tasks(ptr data,int gen,bool nocull,int icnt,?handle pipe_override,i
    ;; when history is unavailable. This is the lossless task shader, never
    ;; an uncertified/stale HZB query.
    def bool large_prepass=certified_prepass && mesh_tasks.prepass_worthwhile(data,gen)
+   ;; Skinned GPU mesh tasks use the same fragment shader and render pass in
+   ;; the depth prepass; allowing them avoids a late CPU deform + upload.
+   def bool skin_prepass=_geometry_pass==2 && variant==2 && pose!=0 && joint_count>0
    if !data || !mesh_tasks.available() || !vk_state.frame_open() || !_current_frame_cb ||
-   (_geometry_pass!=0 && !previous && !large_prepass) || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) || !pipe_override { return false }
+   (_geometry_pass!=0 && !previous && !large_prepass && !skin_prepass) || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) || !pipe_override { return false }
    if pipe_override!=(nocull ? _mesh_opaque_nocull_pipeline : _mesh_opaque_pipeline) { return false }
    if _vertex_offset!=_last_flush_offset {
       _flush_reason=3
@@ -5355,7 +5508,10 @@ fn _vk_end_frame_download_capture(bool has_surface) bool {
    if _capture_request {
       _capture_request = false
       _capture_ready = false
-      def capture_wait_res = wait_for_fences(_device, 1, _ptr_fence, 1, 5000000000)
+      ;; Software Vulkan may JIT the material shader on the first submit.
+      ;; Allow that one cold capture to finish before reading its staging buffer.
+      def capture_timeout = _device_type==4 ? 60000000000 : 5000000000
+      def capture_wait_res = wait_for_fences(_device, 1, _ptr_fence, 1, capture_timeout)
       if capture_wait_res == 0 {
          def w, h = _swapchain_extent_w, _swapchain_extent_h
          def size = w * h * 4
@@ -5666,8 +5822,8 @@ fn clear(any r, any g, any b, any a) any {
    0
 }
 
-fn clear_depth() any {
-   "Clears the depth buffer, ensuring subsequent depth passes render correctly over past layers."
+fn clear_depth(int x=0,int y=0,int w= -1,int h= -1) any {
+   "Clears the depth buffer, ensuring subsequent depth passes render correctly over past layers. A rectangle (w>=0) clears only that part."
    if !vk_state.frame_open() { return 0 }
    _flush()
    if _clear_ca == 0 { _clear_ca = _renderer_alloc(24) _clear_rect = _renderer_alloc(24) }
@@ -5676,8 +5832,17 @@ fn clear_depth() any {
    store32(_clear_ca, 0, 4)
    store32_f32(_clear_ca, _vk_reverse_z_cached ? 0.0 : 1.0, 8)
    store32(_clear_ca, 0, 12)
-   store32(_clear_rect, 0, 0) store32(_clear_rect, 0, 4)
-   store32(_clear_rect, _swapchain_extent_w, 8) store32(_clear_rect, _swapchain_extent_h, 12)
+   mut int rx=0
+   mut int ry=0
+   mut int rw=_swapchain_extent_w
+   mut int rh=_swapchain_extent_h
+   if w>=0 && h>=0 {
+      rx=max(0,min(x,_swapchain_extent_w)) ry=max(0,min(y,_swapchain_extent_h))
+      rw=max(0,min(x+w,_swapchain_extent_w)-rx) rh=max(0,min(y+h,_swapchain_extent_h)-ry)
+      if rw==0 || rh==0 { return 0 }
+   }
+   store32(_clear_rect, rx, 0) store32(_clear_rect, ry, 4)
+   store32(_clear_rect, rw, 8) store32(_clear_rect, rh, 12)
    store32(_clear_rect, 0, 16)
    store32(_clear_rect, 1, 20)
    cmd_clear_attachments(cb, 1, _clear_ca, 1, _clear_rect)
@@ -5813,6 +5978,7 @@ fn _destroy_pipelines() {
    }
    release_blend_pipelines(_target_pipeline)
    release_meadow_passes()
+   _meadow_blades_warmed = false
    _pipeline = 0
    _nocull_pipeline = 0
    _unlit_pipeline = 0
@@ -5854,6 +6020,7 @@ fn _destroy_pipelines() {
    _meadow_pipeline = 0
    _meadow_water_pipeline = 0
    _target_pipeline = 0
+   _last_bound_pipe = 0
    if _vert_module { destroy_shader_module(_device, _vert_module, 0) }
    if _frag_module { destroy_shader_module(_device, _frag_module, 0) }
    if _frag_fast_module { destroy_shader_module(_device, _frag_fast_module, 0) }
@@ -5866,11 +6033,14 @@ fn _destroy_pipelines() {
 }
 
 fn reload_shaders() bool {
-   "Rebuilds the graphics pipelines from the shader sources on disk, keeping layouts, passes and every resource. The lit pipeline comes back at once; the rest rebuild on first use. False when a shader failed to compile: the next draw rebuilds from whatever source is current."
+   "Rebuilds the graphics pipelines from the shader sources on disk, keeping layouts, passes and every resource. The lit pipeline comes back at once; the rest rebuild on first use. On a compile error keep the active pipelines until a later save succeeds."
    if !_device || !_pipeline_layout || !_render_pass { return false }
-   _ = device_wait_idle(_device)
+   if !prepare_shader_reload(blades.address()!=0) { return false }
+   if device_wait_idle(_device)!=0 { return false }
    _destroy_pipelines()
-   _create_graphics_pipeline(true)
+   blades.release()
+   _meadow_blades_warmed = false
+   _create_graphics_pipeline(true,true)
 }
 
 fn _destroy_pipeline_resources() any {
@@ -5966,6 +6136,8 @@ fn shutdown() any {
    _present_copy_slab = 0
    _present_dst_bar = 0
    _present_copy_region = 0
+   if _meadow_pcs_scratch { free(_meadow_pcs_scratch) }
+   _meadow_pcs_scratch = 0
    _release_readback_slab()
    _capture_request = false
    _capture_ready = false
@@ -6688,6 +6860,7 @@ fn _create_logical_device() bool {
    memset(dev_features, 0, 232)
    if load32(supported_core, 36) != 0 { store32(dev_features, 1, 36) }
    if load32(supported_core, 40) != 0 { store32(dev_features, 1, 40) }
+   _multi_draw_indirect = load32(supported_core, 36) != 0
    _mdi_device_supported = load32(supported_core, 36) != 0 && load32(supported_core, 40) != 0 &&
    _mdi_draw_limit > 0 && _mdi_storage_supported
    if load32(supported_core, 52) != 0 { store32(dev_features, 1, 52) }
@@ -7294,6 +7467,7 @@ fn _create_swapchain_image_views() bool {
 }
 
 fn _destroy_swapchain_objects() any {
+   portal_release()
    if _device == 0 { return 0 }
    mut i = 0
    while i < _framebuffers_count {
@@ -7332,6 +7506,9 @@ fn _recreate_swapchain() bool {
    if common.env_truthy("NY_RS_TIME") { print("RS " + "recreate.enter t=" + to_str(ticks() / 1000000)) }
    if !vk_state.window_ref() || _device == 0 { return false }
    if device_wait_idle(_device)!=0 { return false }
+   _release_geometry_targets(false)
+   _pass_width = 0
+   _pass_height = 0
    _destroy_sync_objects()
    def old_swapchain = _swapchain
    _swapchain = 0
@@ -7657,8 +7834,8 @@ fn _create_render_pass() bool {
    def final_color_layout = _render_final_color_layout()
    if msaa {
       mut atts = _renderer_alloc(108)
-      _store_attachment_desc(atts, 0, color_format, samples, 1, 2, 2, 2, 0, 2)
-      _store_attachment_desc(atts, 36, _depth_format, samples, 1, 2, 2, 2, 0, 3)
+      _store_attachment_desc(atts, 0, color_format, samples, 1, 0, 2, 2, 0, 2)
+      _store_attachment_desc(atts, 36, _depth_format, samples, 1, 0, 2, 2, 0, 3)
       ;; The resolve target is fully overwritten by the MSAA resolve; do not
       ;; clear it (and do not supply a third clear value).
       _store_attachment_desc(atts, 72, color_format, 1, 2, 0, 2, 2, 0, final_color_layout)
@@ -7943,6 +8120,7 @@ fn _mdi_release() {
    _mdi_run_count, _mdi_cmd_count, _mdi_last_part = 0, 0, -1
    _mdi_cursor_frame, _mdi_cursor_cmds = -1, 0
    _mdi_part_full, _mdi_device_supported = false, false
+   _multi_draw_indirect = false
    _mdi_storage_supported, _mdi_draw_limit = false, 0
    _mdi_env_cached = -1
    _mdi_env_gen = -1
@@ -8021,6 +8199,15 @@ fn notify_window_resize(int w, int h) bool {
    _logged_suboptimal_acquire = false
    _logged_suboptimal_present = false
    true
+}
+
+fn set_vsync(bool on) bool {
+   "Switch the present mode while running (the pause menu's VSync): the swapchain is rebuilt on the next frame. False when unchanged."
+   if on==bool(_cfg_vsync) { return false }
+   _cfg_vsync = on
+   _cfg_present_policy = ""
+   if _device == 0 { return true }
+   _schedule_swapchain_recreate(true)
 }
 
 fn get_swapchain_size() list {

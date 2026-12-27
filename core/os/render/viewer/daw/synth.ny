@@ -27,6 +27,7 @@ use core.os.render.viewer.daw.presets as presets
 use core.os.render.viewer.daw.soundfont as sfui
 use core.os.render.viewer.daw.tracker as tracker
 use core.os.render.viewer.daw.instrument as panel
+use core.os.render.viewer.daw.instrument_controls as controls
 use core.os.render.viewer.daw.actions as action
 
 def RATE = 48000
@@ -563,6 +564,8 @@ fn workspace_lane(dict s) int {
 }
 
 fn release_workspace(dict s) {
+   controls.release_hit(s,true)
+   s["env_handle"]=0
    if is_list(s.get("held",{}).get("synth:pointer")) {
       _=session.perform(s,"synth:pointer",0,0)
    }
@@ -627,7 +630,7 @@ fn _workspace_piano(dict s,int lane,f64 scale,f64 h) {
    }
    if !down || gui.any_popup_open() {
       s["synth_pointer_capture"]=false
-      release_workspace(s)
+      if is_list(s["held"].get("synth:pointer")) { release_workspace(s) }
    } elif s.get("synth_pointer_capture",false) {
       def at=gui.mouse_xy()
       def int picked=over ? _piano_index(bounds,float(at[0]),float(at[1]),scale) : -1
@@ -680,15 +683,7 @@ fn _piano_height(dict s,f64 width,f64 scale,f64 audition) f64 {
    min(available,(width>=640.0*scale ? 60.0 : 48.0)*scale)
 }
 
-fn _audition_strip(dict s,int lane,f64 scale,bool piano,f64 piano_h) {
-   gui.separator()
-   def f64 width=gui.remaining_w()
-   if width>=340.0*scale {
-      gui.layout_row([0.0,78.0*scale,98.0*scale],6.0*scale)
-      gui.text_cell("Audition")
-   } else {
-      if width>=180.0*scale { gui.layout_row([0.0,98.0*scale],6.0*scale) }
-   }
+fn _live_controls(dict s,f64 scale) {
    def octave=gui.combo_box("octave","Octave",["0","1","2","3","4","5","6","7","8"],int(s["octave"]))
    gui.tooltip("Octave for the live keyboard")
    if octave!=int(s["octave"]) {
@@ -702,6 +697,26 @@ fn _audition_strip(dict s,int lane,f64 scale,bool piano,f64 piano_h) {
       release_workspace(s)
       s["synth_pointer_capture"]=false
    }
+}
+
+fn _audition_strip(dict s,int lane,f64 scale,bool piano,f64 piano_h) {
+   gui.separator()
+   def f64 width=gui.remaining_w()
+   if width>=340.0*scale {
+      gui.layout_row([0.0,78.0*scale,98.0*scale],6.0*scale)
+      def notes=s.get("held",{})
+      mut count=0
+      for key in dict_keys(notes) {
+         def held=notes.get(key)
+         if is_list(held) && int(held[0])==lane { count+=1 }
+      }
+      def track=s["doc"]["tracks"][lane]
+      def hint=width>=660.0*scale ? (int(track["patch"])==0 ? "   ·   Use the pads for kick, snare and hi-hat" : "   ·   A W S E D F T G   ·   Z / X octave") : ""
+      gui.text_cell("Audition  ·  "+to_str(track["name"])+(count>0 ? "   ·   Held "+to_str(count) : hint))
+   } else {
+      if width>=180.0*scale { gui.layout_row([0.0,98.0*scale],6.0*scale) }
+   }
+   _live_controls(s,scale)
    gui.finish_layout_row()
    def ptr e=s.get("engine",0)
    def int peak=e ? engine.track_peak(e,lane) : 0
@@ -710,12 +725,13 @@ fn _audition_strip(dict s,int lane,f64 scale,bool piano,f64 piano_h) {
    gui.spacer_px(3.0*scale)
    if piano { _workspace_piano(s,lane,scale,piano_h) }
    else {
-      release_workspace(s)
+      if is_list(s["held"].get("synth:pointer")) { release_workspace(s) }
       s["synth_pointer_capture"]=false
    }
 }
 
 fn draw_workspace(dict s) {
+   controls.release_hit(s)
    gui.push_id("synth")
    def scale=gui.scale()
    def tracks=s["doc"]["tracks"]
@@ -724,13 +740,16 @@ fn draw_workspace(dict s) {
    mut int lane=workspace_lane(s)
    ;; Keep the actual audition destination, track and source in one place.
    ;; The same selection survives switching the graph and preset library.
-   def bool inline_source=gui.remaining_w()>=336.0*scale
+   def bool inline_source=gui.remaining_w()>=280.0*scale
+   def low=gui.remaining_h()<400.0*scale
+   def inline_keys=low && gui.remaining_w()>=564.0*scale
    ;; Preserve explicit graph entry points and compact graph navigation.
    ;; A fresh desktop Instrument opens on the hands-on front panel.
    if !s.contains("synth_front") {
-      s["synth_front"]=gui.remaining_w()>=850.0*scale && !s.contains("synth_graph") && !s.contains("synth_node")
+      s["synth_front"]=(s.get("studio",false) || gui.remaining_w()>=850.0*scale) && !s.contains("synth_graph") && !s.contains("synth_node")
    }
-   if inline_source { gui.layout_row([0.0,0.0,72.0*scale],6.0*scale) }
+   if inline_keys { gui.layout_row([0.0,0.0,66.0*scale,69.0*scale,90.0*scale],6.0*scale) }
+   elif inline_source { gui.layout_row([0.0,0.0,65.0*scale],6.0*scale) }
    elif gui.remaining_w()>=190.0*scale { gui.layout_row([0.0,82.0*scale],6.0*scale) }
    def int next=gui.combo_box("track","Track",names,lane)
    gui.tooltip("Select the instrument and audition track")
@@ -768,6 +787,7 @@ fn draw_workspace(dict s) {
       session.release_keys(s)
       s["arm"]=armed ? -1 : lane
    }
+   if inline_keys { _live_controls(s,scale) }
    gui.finish_layout_row()
    if !inline_source {
       modular.draw_source(s,lane,"Instrument source")
@@ -776,19 +796,23 @@ fn draw_workspace(dict s) {
    def bool one_row=gui.remaining_w()>=280.0*scale
    def bool separated=gui.remaining_w()>=500.0*scale
    def bool wide_graph=gui.remaining_w()>=940.0*scale
+   mut bool page_selected=false
    ;; A page selector is a small control group on desktop, with the
    ;; independent piano switch aligned to the other edge.
    if separated { gui.layout_row([90.0*scale,90.0*scale,90.0*scale,0.0,76.0*scale],4.0*scale) }
    else { gui.layout_row(one_row ? [0.0,0.0,0.0,66.0*scale] : [0.0,0.0,0.0],4.0*scale) }
    if gui.segment("front","Panel",s.get("synth_front",false) && !s.get("synth_presets",false),0.0,27.0*scale,true) {
+      page_selected=true
       s["synth_front"]=true s["synth_presets"]=false
    }
    gui.tooltip("Edit the instrument front panel")
    if gui.segment("graph","Graph",!s.get("synth_front",false) && !s.get("synth_presets",false),0.0,27.0*scale,true) {
+      page_selected=true
       s["synth_front"]=false s["synth_presets"]=false
    }
    gui.tooltip("Edit the signal path, modulation, routing and insert rack")
    if gui.segment("presets","Presets",s.get("synth_presets",false),0.0,27.0*scale,true) {
+      page_selected=true
       s["synth_presets"]=true
       s["synth_sf_library"]=0
    }
@@ -796,19 +820,45 @@ fn draw_workspace(dict s) {
    def bool inline_mode=wide_graph && !s.get("synth_front",false) && !s.get("synth_presets",false)
    if inline_mode { _=modular.mode_switch(s) }
    elif separated { gui.text_cell("") }
-   def bool keys=s.get("synth_keys",true)
+   ;; Preserve an explicit piano choice. In short windows start with room
+   ;; for the sound controls and keep keyboard audition available.
+   def bool auto_keys=!low && gui.remaining_h()>=370.0*scale
+   def bool keys=s.get("synth_keys",auto_keys)
    if gui.segment("keyboard","Piano",keys,one_row ? 0.0 : min(gui.remaining_w(),90.0*scale),27.0*scale,true) {
       s["synth_keys"]=!keys
       if keys { release_workspace(s) s["synth_pointer_capture"]=false }
    }
-   gui.tooltip("Show or hide the playable piano at the bottom of the Instrument")
+   gui.tooltip("Show or hide the playable piano")
    gui.finish_layout_row()
    gui.spacing(0.5)
-   def f64 audition_h=max(56.0*scale,_audition_height(gui.remaining_w(),scale))
-   def f64 piano_h=_piano_height(s,gui.remaining_w(),scale,audition_h)
+   mut bool show_strip=!inline_keys && (!low || s.get("synth_keys",false))
+   def f64 audition_h=show_strip ? max(56.0*scale,_audition_height(gui.remaining_w(),scale)) : 0.0
+   def f64 piano_h=s.get("synth_keys",auto_keys) ? _piano_height(s,gui.remaining_w(),scale,audition_h) : 0.0
+   ;; A shallow dock can host either the editor or the keys. Keep the
+   ;; current patch page intact while the piano borrows its space.
+   s["synth_piano_only"]=false
+   if low && s.get("synth_keys",false) && piano_h<=0.0 {
+      if page_selected {
+         show_strip=false
+         s["synth_keys"]=false
+         release_workspace(s)
+         s["synth_pointer_capture"]=false
+      } else {
+         if !inline_keys && gui.remaining_h()>=gui._labelled_h("Octave")+42.0*scale {
+            gui.layout_row([0.0,98.0*scale],6.0*scale)
+            _live_controls(s,scale)
+            gui.finish_layout_row()
+         }
+         s["synth_piano_only"]=true
+         s["synth_piano_visible"]=true
+         _workspace_piano(s,lane,scale,max(1.0,gui.remaining_h()))
+         gui.pop_id()
+         return
+      }
+   }
    def bool piano=piano_h>0.0
    s["synth_piano_visible"]=piano
-   def f64 footer=(piano ? piano_h : 0.0)+audition_h
+   def f64 footer=piano_h+(show_strip ? audition_h : 0.0)
    if s.get("synth_presets",false) {
       gui.begin_scroll_area("presetsBody",0.0,max(1.0,gui.remaining_h(footer)))
       mut bool programs=false
@@ -828,7 +878,12 @@ fn draw_workspace(dict s) {
    ;; the live audition controls keep their existing accessibility IDs.
    gui.pop_id()
    gui.push_id("synth")
-   _audition_strip(s,lane,scale,piano,piano_h)
+   if show_strip { _audition_strip(s,lane,scale,piano,piano_h) }
+   elif piano { _workspace_piano(s,lane,scale,piano_h) }
+   else {
+      if is_list(s["held"].get("synth:pointer")) { release_workspace(s) }
+      s["synth_pointer_capture"]=false
+   }
    gui.pop_id()
 }
 

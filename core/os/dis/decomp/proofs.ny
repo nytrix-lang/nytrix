@@ -17,15 +17,24 @@ fn _hex_width_local(str hex0, int bits) str {
    def width = max(1, (bits + 3) / 4)
    mut h = str.lower(str.strip(hex0))
    if str.startswith(h, "0x") { h = slice(h, 2, h.len, 1) }
-   while h.len > 1 && load8(h, 0) == 48 { h = slice(h, 1, h.len, 1) }
+   mut start = 0
+   while start + 1 < h.len && load8(h, start) == 48 { start += 1 }
+   if start > 0 { h = slice(h, start, h.len, 1) }
    if h.len == 0 { h = "0" }
-   if h.len > width { h = slice(h, h.len - width, h.len, 1) }
-   while h.len < width { h = "0" + h }
-   h
+   if h.len > width { return slice(h, h.len - width, h.len, 1) }
+   if h.len == width { return h }
+   mut b = str.Builder(width)
+   mut pad = width - h.len
+   while pad > 0 {
+      b = str.builder_append_byte(b, 48)
+      pad -= 1
+   }
+   b = str.builder_append(b, h)
+   str.builder_to_str(b)
 }
 
 fn _dec_divmod_small(str dec0, int base) dict {
-   mut q = ""
+   mut qb = str.Builder(dec0.len)
    mut rem = 0
    mut started = false
    mut i = 0
@@ -36,29 +45,37 @@ fn _dec_divmod_small(str dec0, int base) dict {
          def d = n / base
          rem = n - d * base
          if d != 0 || started {
-            q = q + str.chr(48 + d)
+            qb = str.builder_append_byte(qb, 48 + d)
             started = true
          }
       }
       i += 1
    }
-   {"q": started ? q : "0", "rem": rem}
+   {"q": started ? str.builder_to_str(qb) : "0", "rem": rem}
 }
 
 fn _dec_to_hex_local(str dec0) str {
    mut dec = str.strip(dec0)
    if dec.len == 0 { return "0" }
    if load8(dec, 0) == 45 { dec = slice(dec, 1, dec.len, 1) }
-   mut out = ""
+   mut rev = str.Builder(max(8, dec.len))
    def digits = "0123456789abcdef"
    mut guard = 0
    while dec != "0" && guard < 4096 {
       def dm = _dec_divmod_small(dec, 16)
-      out = str.chr(load8(digits, int(dm.get("rem", 0)))) + out
+      rev = str.builder_append_byte(rev, load8(digits, int(dm.get("rem", 0))))
       dec = dm.get("q", "0")
       guard += 1
    }
-   out.len == 0 ? "0" : out
+   def rs = str.builder_to_str(rev)
+   if rs.len == 0 { return "0" }
+   mut out = str.Builder(rs.len)
+   mut k = rs.len - 1
+   while k >= 0 {
+      out = str.builder_append_byte(out, load8(rs, k))
+      k -= 1
+   }
+   str.builder_to_str(out)
 }
 
 fn _smt_bv(any ctx, any value, int bits) any {

@@ -1,0 +1,24 @@
+shape platform_guarded_globals_provider {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+module platform.guarded (rows, name, table)
+use core
+
+#linux {
+   mut list _rows = [1, 2, 3]
+   mut str _name = "host"
+} #else {
+   mut list _rows = [1, 2, 3]
+   mut str _name = "host"
+} #endif
+#linux { def dict _table = {"k": 4} } #else { def dict _table = {"k": 4} } #endif
+
+fn rows() list { _rows }
+fn name() str { _name }
+fn table() dict { _table }
+NY
+}

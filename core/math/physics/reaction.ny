@@ -148,7 +148,23 @@ fn update(ptr w) {
    if !source { return }
    def torso=st.resolve(w,int(read_f(w,source)))
    if !torso { return }
-   def vx,vy,vz=read_f(w,torso+3),read_f(w,torso+4),read_f(w,torso+5)
+   ;; The chest receives the initial blow. Once braced, steer from
+   ;; whole-body momentum so the swinging arms cannot trigger a new hit
+   ;; on every correction. A sharp downward blow still starts a fall.
+   mut f64 vx=read_f(w,torso+3),vy=read_f(w,torso+4),vz=read_f(w,torso+5)
+   if (mode(w)!=0 || read_f(w,source+23)>0.02) && vy> -2.0 {
+      mut f64 x=0.0,y=0.0,z=0.0,mass=0.0
+      mut int a=st.body(1)
+      while a<=st.body(st.body_count(w)) {
+         if read_f(w,a+45)>0.0 && read_f(w,a+6)>0.0 {
+            def f64 m=1.0/read_f(w,a+6)
+            x+=m*read_f(w,a+3) y+=m*read_f(w,a+4) z+=m*read_f(w,a+5)
+            mass+=m
+         }
+         a+=st.BODY
+      }
+      if mass>0.0 { vx=x/mass vy=y/mass vz=z/mass }
+   }
    def dx,dy,dz=vx-read_f(w,source+27),vy-read_f(w,source+28),vz-read_f(w,source+29)
    write_f(w,source+27,vx) write_f(w,source+28,vy) write_f(w,source+29,vz)
    def speed=sqrt(vx*vx+vz*vz)

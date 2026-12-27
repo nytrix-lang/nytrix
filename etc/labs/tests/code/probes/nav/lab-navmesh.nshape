@@ -1,0 +1,153 @@
+shape nav_lab_navmesh {
+  family "nav"
+  generator "regression"
+  features [nav navmesh lab bvh crowd]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_stdout "LAB-NAV-OK"
+  source ny <<'NY'
+use core
+use core.math (abs, sqrt)
+use core.math.physics.bvh as tri
+use core.math.nav.build as B
+use core.math.nav.mesh as M
+use core.math.nav.steer as S
+use core.os.render.viewer.engine.world.plan as plan
+
+fn box(ptr t, f64 x0, f64 y0, f64 z0, f64 x1, f64 y1, f64 z1) {
+   ;; Top (counter-clockwise from above, normal +y), bottom and four sides.
+   tri.add(t, x0, y1, z0, x0, y1, z1, x1, y1, z1)
+   tri.add(t, x0, y1, z0, x1, y1, z1, x1, y1, z0)
+   tri.add(t, x0, y0, z0, x1, y0, z1, x0, y0, z1)
+   tri.add(t, x0, y0, z0, x1, y0, z0, x1, y0, z1)
+   tri.add(t, x0, y0, z0, x0, y1, z0, x1, y1, z0)
+   tri.add(t, x0, y0, z0, x1, y1, z0, x1, y0, z0)
+   tri.add(t, x0, y0, z1, x1, y1, z1, x0, y1, z1)
+   tri.add(t, x0, y0, z1, x1, y0, z1, x1, y1, z1)
+   tri.add(t, x0, y0, z0, x0, y1, z1, x0, y1, z0)
+   tri.add(t, x0, y0, z0, x0, y0, z1, x0, y1, z1)
+   tri.add(t, x1, y0, z0, x1, y1, z0, x1, y1, z1)
+   tri.add(t, x1, y0, z0, x1, y1, z1, x1, y0, z1)
+}
+
+;; The lab's floor plan: open floor, zone pads, walkways, the swim tank and sign posts.
+def ptr t = tri.create(4096)
+box(t, -60.0, -0.5, -100.0, 120.0, 0.0, 60.0)
+for z in plan.zones() {
+   def list r = z[2]
+   def bool pad = z[3]
+   if pad { box(t, float(r[0]), -0.1, float(r[2]), float(r[1]), plan.PAD_TOP, float(r[3])) }
+}
+for p in plan.paths() {
+   def list r = p
+   box(t, float(r[0]), -0.1, float(r[2]), float(r[1]), 0.05, float(r[3]))
+}
+def list pool = plan.pool_bounds()
+def f64 px0 = pool[0], px1 = pool[1], pz0 = pool[2], pz1 = pool[3]
+box(t, px0-0.3, 0.0, pz0-0.3, px1+0.3, 1.2, pz1+0.3)
+for mk in plan.markers() {
+   def f64 x = mk[2], z = mk[3]
+   box(t, x-0.3, 0.0, z-0.3, x+0.3, 2.5, z+0.3)
+}
+tri.build(t, false)
+print("lab collision triangles", tri.face_count(t))
+
+def int t0 = 0
+mut ptr m = B.nav_from_bvh(t, 0.25, 0.35, 1.8, 0.4, 45.0)
+def int t1 = 0
+def list cells = B.nav_cells(m)
+print("navmesh build ms", float(t1-t0)/1e6, "polys", M.mesh_polys(m), "links", M.mesh_links(m), "grid", cells[0], "x", cells[1], "walkable cells", B.nav_walkable_cells(m))
+
+;; Path between every pair of stations on the floor.
+mut list pts = []
+for s in plan.stations() {
+   def list p = s[2]
+   def f64 y = p[1]
+   if y < 1.0 { pts = pts.append(p) }
+}
+mut int n = 0
+mut int found = 0
+mut f64 total = 0.0
+mut f64 straight = 0.0
+def int q0 = 0
+mut int i = 0
+while i < pts.len {
+   mut int j = i+1
+   while j < pts.len {
+      def list a = pts[i], b = pts[j]
+      def f64 ax = a[0], az = a[2], bx = b[0], bz = b[2]
+      def list path = M.mesh_find_path(m, ax, 0.1, az, bx, 0.1, bz, 0.0, 3.0)
+      n += 1
+      if path.len > 0 {
+         found += 1
+         total += M.mesh_path_length(path)
+         straight += sqrt((bx-ax)*(bx-ax)+(bz-az)*(bz-az))
+      }
+      j += 1
+   }
+   i += 1
+}
+def int q1 = 0
+print("station pairs", n, "found", found, "ms/query", float(q1-q0)/1e6/float(n), "detour", total/straight)
+
+;; One path from the spawn grid around the swim tank to the range, checked point by point.
+def list path = M.mesh_find_path(m, 0.0, 0.1, -28.0, 72.0, 0.1, 19.0)
+assert(path.len >= 6, "spawn to range")
+mut int k = 0
+while k+5 < path.len {
+   def f64 ax = path[k], ay = path[k+1], az = path[k+2], bx = path[k+3], bz = path[k+5]
+   mut int s = 0
+   while s <= 20 {
+      def f64 x = ax+(bx-ax)*float(s)/20.0, z = az+(bz-az)*float(s)/20.0
+      assert(M.mesh_locate(m, x, ay, z, 1.0) >= 0, "path stays on the mesh")
+      s += 1
+   }
+   ;; And never through the tank.
+   assert(!(ax > px0 && ax < px1 && az > pz0 && az < pz1), "not in the tank")
+   k += 3
+}
+print("spawn->range corners", path.len/3, "length", M.mesh_path_length(path))
+
+;; A crowd of 8 walks it.
+def ptr c = S.crowd_new(8)
+mut list idx = []
+i = 0
+while i < 8 {
+   def int id = S.crowd_add(c, -1.5+float(i % 4), -28.0+float(i/4), 0.35, 1.6)
+   idx = idx.append(0)
+   i += 1
+}
+mut int step = 0
+mut int arrived = 0
+def int c0 = 0
+while step < 2400 && arrived < 8 {
+   arrived = 0
+   i = 0
+   while i < 8 {
+      def int wi = idx[i]
+      def int ni = S.path_next(path, wi, S.crowd_x(c, i), S.crowd_z(c, i), 1.0)
+      idx[i] = ni
+      S.crowd_target(c, i, path[3*ni], path[3*ni+2])
+      if ni == path.len/3-1 && S.crowd_arrived(c, i, 1.5) { arrived += 1 }
+      i += 1
+   }
+   S.crowd_step(c, 1.0/30.0, m)
+   step += 1
+}
+def int c1 = 0
+print("crowd arrived", arrived, "of 8 after", step, "steps,", float(c1-c0)/1e6/float(step), "ms/step")
+
+;; Drop a crate across the spine walkway and rebuild.
+def int ob = B.nav_obstacle_add(m, 32.5, 0.0, 3.0)
+def int r0 = 0
+m = B.nav_rebuild(m)
+def int r1 = 0
+print("rebuild with obstacle ms", float(r1-r0)/1e6, "polys", M.mesh_polys(m))
+assert(M.mesh_locate(m, 32.5, 0.1, 0.0, 1.0) < 0, "obstacle carved")
+M.mesh_free(m)
+tri.destroy(t)
+print("LAB-NAV-OK")
+NY
+}

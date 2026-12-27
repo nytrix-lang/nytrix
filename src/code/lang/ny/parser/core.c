@@ -613,6 +613,7 @@ static void parser_init_with_arena_opts(parser_t *p, const char *src,
   p->error_limit = 10;
   p->quiet = quiet;
   p->exit_on_limit = true;
+  p->intern_fast = !parser_intern_fast_disabled();
   p->error_ctx = NULL;
   p->last_error_line = 0;
   p->last_error_col = 0;

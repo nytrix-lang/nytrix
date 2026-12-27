@@ -978,18 +978,28 @@ void nyr_cfg_cache_end(void) {
   cfg_cache.enabled = cfg_cache.profile = false;
 }
 
+static const unsigned char k_cfg_key_kind[NYIR_OP_COUNT] = {
+    [NYIR_NOP] = 1,
+    [NYIR_LABEL] = 2,
+    [NYIR_BR] = 4,
+    [NYIR_BR_IF] = 5,
+    [NYIR_BR_INDIRECT] = 6,
+    [NYIR_RET] = 7,
+    [NYIR_INLINE_ASM] = 8,
+};
+
 static inline unsigned char cfg_key_kind(const nyr_inst_t *in) {
-  switch (in->op) {
-  case NYIR_NOP: return 1;
-  case NYIR_LABEL: return (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) ? 3 : 2;
-  case NYIR_BR: return 4;
-  case NYIR_BR_IF: return 5;
-  case NYIR_BR_INDIRECT: return 6;
-  case NYIR_RET: return 7;
-  case NYIR_INLINE_ASM:
+  unsigned op = (unsigned)in->op;
+  if (op >= (unsigned)NYIR_OP_COUNT)
+    return 0;
+  unsigned char k = k_cfg_key_kind[op];
+  if (!k)
+    return 0;
+  if (k == 2)
+    return (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) ? 3 : 2;
+  if (k == 8)
     return (in->imm == -14 || in->imm == -82 || in->imm == -83) ? 8 : 0;
-  default: return 0;
-  }
+  return k;
 }
 
 static inline int64_t cfg_key_argument(const nyr_inst_t *in, unsigned char kind) {
@@ -1046,7 +1056,7 @@ static bool cfg_build_cached(const nyr_func_t *f, nyr_cfg_t *cfg,
   /*
    * Bound cache overhead for tiny bodies and extreme generated IR.
    */
-  if (!cfg_cache.enabled || !f || !cfg || f->len < 128 || f->len > 65536) {
+  if (!cfg_cache.enabled || !f || !cfg || f->len < 32 || f->len > 65536) {
     if (cfg_cache.profile)
       atomic_fetch_add_explicit(&cfg_uncached, 1, memory_order_relaxed);
     return nyr_cfg_build_impl(f, cfg, dominance);
@@ -1067,7 +1077,7 @@ static bool cfg_build_cached(const nyr_func_t *f, nyr_cfg_t *cfg,
     atomic_fetch_add_explicit(&cfg_misses, 1, memory_order_relaxed);
   if (!nyr_cfg_build_impl(f, cfg, dominance))
     return false;
-  if (cfg->block_count < 8)
+  if (cfg->block_count < 3)
     return true;
   if (entry->capacity < f->len) {
     cfg_key_inst_t *key = realloc(entry->key, f->len * sizeof(*key));
@@ -1096,7 +1106,10 @@ bool nyr_cfg_build_topology(const nyr_func_t *f, nyr_cfg_t *cfg) {
   return cfg_build_cached(f, cfg, false);
 }
 
-bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *borrowed) {
+bool nyr_prune_phis_with_cfg_changes(nyr_func_t *f, const nyr_cfg_t *borrowed,
+                                     bool *changed) {
+  if (changed)
+    *changed = false;
   if (!f)
     return false;
   bool has_phi = false;
@@ -1151,13 +1164,23 @@ bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *borrowed) {
     if (out == 1 && incoming_pred < block) {
       int src = phi->phi_incoming[0].value;
       nir_make_copy(phi, src);
+      if (changed)
+        *changed = true;
       continue;
     }
-    phi->phi_incoming_len = out;
+    if (out != phi->phi_incoming_len) {
+      phi->phi_incoming_len = out;
+      if (changed)
+        *changed = true;
+    }
   }
   if (!borrowed)
     nyr_cfg_free(&cfg);
   return true;
+}
+
+bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *borrowed) {
+  return nyr_prune_phis_with_cfg_changes(f, borrowed, NULL);
 }
 
 bool nyr_prune_phis(nyr_func_t *f) {
@@ -1839,7 +1862,9 @@ static bool nyr_mem2reg_verify_enabled(void) {
   return cached != 0;
 }
 
-bool nyr_mem2reg(nyr_func_t *f) {
+bool nyr_mem2reg_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = true;
   if (!f)
     return false;
   size_t local_count = 0;
@@ -1850,8 +1875,11 @@ bool nyr_mem2reg(nyr_func_t *f) {
         in->imm >= 0 && (size_t)in->imm + 1 > local_count)
       local_count = (size_t)in->imm + 1;
   }
-  if (!local_count)
+  if (!local_count) {
+    if (any_change)
+      *any_change = false;
     return true;
+  }
   unsigned char *local_flags =
       ny_calloc_array(local_count, sizeof(*local_flags));
   if (!local_flags)
@@ -1877,6 +1905,8 @@ bool nyr_mem2reg(nyr_func_t *f) {
   }
   if (!has_candidate) {
     free(local_flags);
+    if (any_change)
+      *any_change = false;
     return true;
   }
   bool do_verify = nyr_mem2reg_verify_enabled();
@@ -2307,6 +2337,11 @@ oom:
   return false;
 }
 
+bool nyr_mem2reg(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_mem2reg_with_changes(f, &changed);
+}
+
 /*
  * MemorySSA for NYIR locals (and a single global memory chain).
  *
@@ -2338,12 +2373,20 @@ static bool ny_mssa_phi_for_local(const ny_mssa_local_phi_t *phis,
   return false;
 }
 
-bool nyr_memory_ssa_forward(nyr_func_t *f) {
-  if (!f || f->len == 0)
+bool nyr_memory_ssa_forward_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = true;
+  if (!f || f->len == 0) {
+    if (any_change)
+      *any_change = false;
     return true;
+  }
   size_t local_n = nyr_max_local(f);
-  if (!local_n)
+  if (!local_n) {
+    if (any_change)
+      *any_change = false;
     return true;
+  }
 
   /*
    * A local whose address was taken (ADDR_LOCAL) may be written through a
@@ -2372,6 +2415,8 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
   }
   if (!has_unaddressed_load) {
     free(addr_taken);
+    if (any_change)
+      *any_change = false;
     return true;
   }
 
@@ -2608,7 +2653,20 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
    * explicitly created by this pass; ordinary value PHIs also use `imm` and
    * must not be mistaken for a local slot. Process high→low so indices stay
    * valid.
+   *
+   * A slot written with values of different machine classes (the `str` or
+   * `f64` arm of `cond ? buf : out` feeding an `any` argument) must stay in
+   * memory: a PHI joining them hands the backend one register class for
+   * both, and the str arm was then passed in xmm0 (gui drag fields
+   * crashed in rt_cstr_len).
    */
+  size_t class_n = f->next_value > 0 ? (size_t)f->next_value : 0;
+  unsigned char *value_class = class_n ? calloc(class_n, 1) : NULL;
+  for (size_t i = 0; value_class && i < f->len; ++i) {
+    int d = f->data[i].dst;
+    if (d >= 0 && (size_t)d < class_n)
+      value_class[d] = (unsigned char)f->data[i].scalar_class;
+  }
   for (size_t bi = cfg.block_count; bi-- > 0;) {
     size_t pc = cfg.pred_offsets[bi + 1] - cfg.pred_offsets[bi];
     if (pc < 2 || cfg.block_label[bi] < 0)
@@ -2639,6 +2697,23 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         else if (first != v)
           disagree = true;
       }
+      if (all_def && disagree && value_class) {
+        unsigned char seen = 0;
+        for (size_t e = cfg.pred_offsets[bi]; e < cfg.pred_offsets[bi + 1];
+             ++e) {
+          size_t pred = cfg.pred_blocks[e];
+          int v = reachable[pred] ? exit_def[pred * local_n + l] : -1;
+          unsigned char c =
+              v >= 0 && (size_t)v < class_n ? value_class[v] : 0;
+          if (!c)
+            continue;
+          if (seen && c != seen) {
+            all_def = false;
+            break;
+          }
+          seen = c;
+        }
+      }
       if (!all_def || !disagree || reachable_pred_count < 2)
         continue;
       size_t at = cfg.block_start[bi];
@@ -2668,6 +2743,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         free(addr_taken);
         nyr_cfg_free(&cfg);
         nyr_ir_func_free(&backup);
+        free(value_class);
         return false;
       }
       size_t pi = 0;
@@ -2688,6 +2764,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         free(addr_taken);
         nyr_cfg_free(&cfg);
         nyr_ir_func_free(&backup);
+        free(value_class);
         return false;
       }
       if (local_phi_count >= exit_def_count) {
@@ -2699,6 +2776,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         free(addr_taken);
         nyr_cfg_free(&cfg);
         nyr_ir_func_free(&backup);
+        free(value_class);
         return false;
       }
       local_phis[local_phi_count++] =
@@ -2717,6 +2795,8 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
       exit_def[bi * local_n + l] = phi_dst;
     }
   }
+
+  free(value_class);
 
   /*
    * Pass 3: forward loads using joins + PHIs.
@@ -2806,8 +2886,17 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
   if (needs_phi && !forwarded_load) {
     nyr_ir_func_free(f);
     *f = backup;
+    if (any_change)
+      *any_change = false;
     return true;
   }
   nyr_ir_func_free(&backup);
+  if (any_change)
+    *any_change = forwarded_load || needs_phi;
   return true;
+}
+
+bool nyr_memory_ssa_forward(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_memory_ssa_forward_with_changes(f, &changed);
 }

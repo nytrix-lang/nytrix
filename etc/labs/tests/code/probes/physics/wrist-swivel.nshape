@@ -1,0 +1,30 @@
+shape wrist_swivel {
+  family "physics"
+  generator "regression"
+  features [physics ik]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "WRIST-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,cos,sin)
+use core.os.render.viewer.player.rig.arm as arm
+use core.os.render.viewer.geometry.vector as vec
+
+def axis=[0.0,0.0,1.0]
+def fore=[1.0,0.0,0.0]
+assert(arm.swivel(axis,fore,fore)==0.0,"neutral wrist")
+assert(arm.swivel(axis,axis,fore)==0.0,"straight elbow is singular")
+for side in [-1.0,1.0] {
+   def hand=[0.0,side,0.0]
+   def f64 angle=arm.swivel(axis,fore,hand)
+   assert(abs(angle*float(side)-0.7853981634)<0.00001,"closest signed turn")
+   def updated=[cos(angle),sin(angle),0.0]
+   assert(abs(vec.vdot(updated,hand)-0.7071067812)<0.00001,"wrist reaches limit")
+   def f64 extreme=arm.swivel(axis,fore,[-0.8,0.6*float(side),0.0])
+   assert(abs(extreme*float(side)-1.0471975512)<0.00001,"bounded excursion")
+}
+print("WRIST-OK")
+NY
+}

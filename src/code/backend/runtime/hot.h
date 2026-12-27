@@ -1,3 +1,4 @@
+/* Live-swap backend interface for runtime hot reload (JIT and AOT images). */
 #ifndef NY_RUNTIME_HOT_H
 #define NY_RUNTIME_HOT_H
 

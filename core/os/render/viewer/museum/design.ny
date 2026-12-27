@@ -13,8 +13,9 @@ use core.os.render.viewer.museum.labs as labs
 use core.os.render.viewer.museum.collection as collection
 use core.os.render.viewer.museum.studies as studies
 use core.os.render.viewer.museum.comparators as comparators
-use core.os.render.viewer.museum.chamber as chamber
+use core.os.render.viewer.museum.bay as contact_bay
 use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.plan as plan
 use core.os.render.viewer.museum.course as course
 use core.os.render.viewer.museum.prototype as prototype
 use core.os.render.viewer.museum.miniatures as miniatures
@@ -52,11 +53,21 @@ fn _place(dict r,str name,str shape,str finish,list pos,list size,list rotation=
    r["objects"]=items.append(obj)
 }
 
-fn _label(dict r,str text,list pos,f64 height,bool reverse=false) {
+fn _label(dict r,str text,list pos,f64 height,bool reverse=false,f64 width=0.0) {
+   "Cap height `height`; a `width` above 0 shrinks a long label to fit it."
    def key="Sign / "+text
    def geo=r["geometry"]
-   geo[key]=lettering.sign(text)
-   def f64 unit=height/6.0
+   def mesh=lettering.sign(text)
+   geo[key]=mesh
+   mut f64 unit=height/6.0
+   if width>0.0 {
+      ;; The mesh is centered on x: its widest point is the half width.
+      def list ps=mesh.get("positions",[])
+      mut f64 half=0.0
+      mut int i=0
+      while i<ps.len { half=max(half,abs(float(ps[i]))) i+=3 }
+      if half>0.0 && 2.0*half*unit>width { unit=width/(2.0*half) }
+   }
    _place(r,key,key,"letter",pos,[unit,unit,unit],reverse ? [0.0,1.0,0.0,0.0] : [])
 }
 
@@ -205,7 +216,6 @@ fn _open_wall(dict r,str name,f64 x,f64 z,f64 length,f64 height,bool along_x,f64
 
 fn _block(dict r,str name,f64 x,f64 z,f64 w,f64 d,f64 height,str finish="kit_a") {
    _place(r,name,"box",finish,[x,0.1+height*0.5,z],[w,height,d],[],true)
-   _place(r,name+" / Edge","box","bronze",[x,0.105+height,z],[w+0.02,0.012,d+0.02])
 }
 
 fn _ramp(dict r,str name,f64 top_x,f64 top_z,f64 rise,f64 degrees,bool along_x,f64 width) {
@@ -229,12 +239,12 @@ fn _ramp(dict r,str name,f64 top_x,f64 top_z,f64 rise,f64 degrees,bool along_x,f
 fn _gantry(dict r,f64 x0,f64 x1,f64 z,f64 top) {
    for x in [x0,x1] {
       for dz in [-1.4,1.4] { _place(r,"Proving / Rope post","box","dark",[x,0.1+top*0.5,z+dz],[0.2,top,0.2],[],true) }
-      _place(r,"Proving / Rope portal","box","dark",[x,top,z],[0.22,0.22,3.0],[],true)
+      _place(r,"Proving / Rope portal","box","dark",[x,top,z],[0.22,0.22,3.02],[],true)
    }
    _place(r,"Proving / Rope beam","box","bronze",[0.5*(x0+x1),top,z],[x1-x0+0.2,0.24,0.24],[],true)
 }
 
-fn _proving(dict r) {
+fn _kit_materials(dict r) {
    r["materials"]["kit_a"]=_surface("Kit / plaster",[0.80,0.76,0.68,1.0],0.84)
    r["materials"]["kit_b"]=_surface("Kit / slate band",[0.27,0.33,0.36,1.0],0.78)
    r["materials"]["kit_run"]=_surface("Kit / run band",[0.22,0.62,0.60,1.0],0.70)
@@ -252,6 +262,10 @@ fn _proving(dict r) {
    r["materials"]["pad_clay"]=_surface("Pad / clay",[0.58,0.38,0.31,1.0],0.92)
    r["materials"]["pad_sky"]=_surface("Pad / sky",[0.40,0.48,0.58,1.0],0.92)
    r["materials"]["pad_rose"]=_surface("Pad / rose",[0.60,0.44,0.47,1.0],0.92)
+}
+
+fn _proving(dict r) {
+   _kit_materials(r)
    def f64 cx=58.0,cz=3.0
    _place(r,"Proving / Footing","box","mineral",[cx,-0.68,cz],[39.42,0.6,25.42])
    _place(r,"Proving / limestone","box","stone",[cx,-0.27,cz],[40.0,0.42,26.0],[],true)
@@ -269,7 +283,7 @@ fn _proving(dict r) {
          _place(r,"Proving / Low wall / Vault cap","box","kit_vault",[float(v[0]),0.1+h+0.012,2.0],[0.32,0.024,2.62])
       }
    }
-   _place(r,"Proving / Vault pad","box","pad_sand",[46.2,0.102,2.0],[13.6,0.004,4.0])
+   _place(r,"Proving / Vault pad","box","pad_sand",[46.2,0.104,2.0],[13.6,0.008,4.0])
    _label(r,"Vault",[39.0,0.11,2.0],0.3)
    ;; Climb: blocks to scramble and mantle, each a little taller.
    def list climb=[[41.0,1.2],[44.5,1.8],[48.0,2.4],[51.5,3.0]]
@@ -279,7 +293,7 @@ fn _proving(dict r) {
       ;; Mantle ledges carry a green lip band (runnable teal, vaultable amber).
       _place(r,"Proving / Climb "+to_str(c[1])+" / Lip","box","kit_climb",[float(c[0]),0.1+h-0.07,10.0],[2.42,0.12,3.02])
    }
-   _place(r,"Proving / Climb pad","box","pad_sage",[46.2,0.102,10.0],[13.6,0.004,4.4])
+   _place(r,"Proving / Climb pad","box","pad_sage",[46.2,0.104,10.0],[13.6,0.008,4.4])
    _label(r,"Climb",[39.0,0.11,10.0],0.3)
    ;; Gap jumps along Z: a step up, then gaps of 1.5, 2.5 and 3.5 m.
    _block(r,"Proving / Gap step",60.0,-8.4,2.0,1.2,0.8,"kit_clay")
@@ -289,7 +303,7 @@ fn _proving(dict r) {
       _block(r,"Proving / Gap",60.0,z,2.0,2.0,1.6,"kit_clay")
       z+=2.0
    }
-   _place(r,"Proving / Gap pad","box","pad_clay",[60.0,0.102,-0.7],[3.4,0.004,17.4])
+   _place(r,"Proving / Gap pad","box","pad_clay",[60.0,0.104,-0.7],[3.4,0.008,17.4])
    _label(r,"Gaps",[57.6,0.11,-8.4],0.3)
    ;; Wall jumps: a chimney 1.6 m wide and 6 m tall, a ledge at the top.
    for x in [63.6,66.0] { _kit_wall(r,"Proving / Chimney",x,11.0,4.0,6.0,false,0) }
@@ -303,7 +317,7 @@ fn _proving(dict r) {
    _block(r,"Proving / Rope deck",67.6,-6.0,2.4,2.4,1.6,"kit_sky")
    _block(r,"Proving / Rope deck",76.4,-6.0,2.4,2.4,1.6,"kit_sky")
    _gantry(r,69.4,74.6,-6.0,7.1)
-   _place(r,"Proving / Rope pad","box","pad_sky",[72.0,0.102,-6.0],[12.0,0.004,3.6])
+   _place(r,"Proving / Rope pad","box","pad_sky",[72.0,0.104,-6.0],[12.0,0.008,3.6])
    _label(r,"Rope swing",[72.0,0.11,-9.0],0.3)
    ;; Poles (engine/world/ropes.ny, poles): three 6 m steel posts 2.8 m
    ;; apart off a 1.6 m deck. Climb with W/S, circle with A/D, Space kicks
@@ -313,7 +327,7 @@ fn _proving(dict r) {
       _place(r,"Proving / Pole","cylinder","brushed",[x,3.1,-6.0],[0.1,6.0,0.1],[],true)
       _place(r,"Proving / Pole cap","cylinder","bronze",[x,6.12,-6.0],[0.16,0.05,0.16])
    }
-   _place(r,"Proving / Pole pad","box","pad_rose",[47.0,0.102,-6.0],[10.6,0.004,3.0])
+   _place(r,"Proving / Pole pad","box","pad_rose",[47.0,0.104,-6.0],[10.6,0.008,3.0])
    _label(r,"Poles",[44.0,0.11,-3.8],0.3)
    _view(r,"Proving ground",[40.0,9.0,20.0],[60.0,0.8,1.0],64.0)
 }
@@ -338,7 +352,9 @@ fn _yard(dict r) {
    def f64 cx=58.0,cz=-22.0
    _place(r,"Yard / Footing","box","mineral",[cx,-0.68,cz],[39.42,0.6,23.42])
    _place(r,"Yard / limestone","box","stone",[cx,-0.27,cz],[40.0,0.42,24.0],[],true)
-   _slab(r,"Yard / Floor","floor",cx,cz,40.0,24.0)
+   def yard=plan.zone("yard")[2]
+   def f64 north=float(yard[2]),south=float(yard[3])
+   _slab(r,"Yard / Floor","floor",cx,(north+south)*0.5,40.0,south-north)
    ;; Wall-run gauntlet: decks 34 m apart, walls switching sides every
    ;; 7.5 m so each run ends in a jump to the opposite wall. The last
    ;; wall turns 12 degrees across the line.
@@ -360,7 +376,6 @@ fn _yard(dict r) {
    _run_band(r,"Yard / Long wall",48.5,-22.9,11.0,true,[])
    ;; The strip burns whoever lands on it (engine/world/pickups.ny, HAZARDS).
    _place(r,"Yard / Fall strip","box","dark",[48.5,0.104,-21.5],[11.0,0.006,2.4])
-   for x in [43.2,53.8] { _place(r,"Yard / Hazard edge","box","bronze",[x,0.108,-21.5],[0.12,0.012,2.4]) }
    _label(r,"Long run",[48.5,0.12,-20.0],0.3)
    ;; Shock plate and tar patch (drawn and run by engine/world/pickups.ny):
    ;; time the plate's off beats; wade the tar at half pace.
@@ -378,11 +393,13 @@ fn _yard(dict r) {
    _label(r,"Lookout",[68.0,0.12,-15.2],0.24)
    ;; Zipline (engine/world/ropes.ny, zips): a mast on the lookout roof holds
    ;; the cable 2.1 m over the deck, and it runs 23 m west, clear of the
-   ;; window jumps and the long run, to a post that holds it at 2.4 m.
+   ;; window jumps and the long run, to a post that holds it at 3.0 m. The
+   ;; post stands beside the line with its arm reaching over, so a rider
+   ;; letting go at the end flies on past it instead of into it.
    _place(r,"Yard / Zip mast","box","dark",[69.0,0.1+4.5+1.1,-17.5],[0.16,2.2,0.16],[],true)
    _place(r,"Yard / Zip arm","box","dark",[69.0,0.1+4.5+2.12,-17.5],[0.5,0.12,0.12],[],true)
-   _place(r,"Yard / Zip post","box","dark",[45.3,0.1+1.3,-17.5],[0.2,2.6,0.2],[],true)
-   _place(r,"Yard / Zip post arm","box","dark",[45.5,0.1+2.42,-17.5],[0.5,0.12,0.12],[],true)
+   _place(r,"Yard / Zip post","box","dark",[45.6,0.1+1.51,-17.95],[0.2,3.02,0.2],[],true)
+   _place(r,"Yard / Zip post arm","box","dark",[45.6,3.05,-17.74],[0.12,0.12,0.48],[],true)
    _label(r,"Zipline",[64.5,0.12,-16.0],0.24)
    ;; Slope fan: six ramps side by side up to one 2 m deck. The walker
    ;; stands on ground up to about 49 degrees (normal y 0.65), so 10 to 40
@@ -406,7 +423,7 @@ fn _yard(dict r) {
    for f in frames {
       def f64 x=float(f[0]),sill=float(f[1])
       _open_wall(r,"Yard / Window frame",x,-14.5,4.0,sill+3.1,false,sill,sill+2.6,1.6)
-      _place(r,"Yard / Window ledge","box","bronze",[x,0.1+sill-0.03,-14.5],[0.6,0.06,1.6],[],true)
+      _place(r,"Yard / Window ledge","box","bronze",[x,0.1+sill-0.025,-14.5],[0.6,0.06,1.6],[],true)
    }
    _label(r,"Window jumps",[47.0,0.12,-12.4],0.3)
    ;; Slide lane, run west: off a 1.5 m deck, down a 15 degree ramp, under
@@ -423,7 +440,7 @@ fn _yard(dict r) {
       _place(r,"Yard / Slide bar","box","bronze",[x,1.41,lz],[0.12,0.12,2.6],[],true)
    }
    for x in [64.0,46.0] {
-      for z in [lz-1.35,lz+1.35] { _place(r,"Yard / Tunnel wall","box","kit_b",[x,0.75,z],[4.0,1.3,0.3],[],true) }
+      for z in [lz-1.35,lz+1.35] { _place(r,"Yard / Tunnel wall","box","kit_b",[x,0.7,z],[4.0,1.2,0.3],[],true) }
       _place(r,"Yard / Tunnel roof","box","kit_a",[x,1.55,lz],[4.0,0.5,3.0],[],true)
    }
    _label(r,"Slide lane",[dx-6.5,0.12,lz+1.8],0.3)
@@ -467,7 +484,8 @@ fn _firing(dict r) {
       _place(r,"Range / Divider","box","bronze",[56.0,0.104,float(z)],[32.0,0.006,0.05])
    }
    for z in [21.5,25.5,29.5] { _kit_wall(r,"Range / Baffle",74.0,float(z),4.0,2.4,true,0) }
-   _place(r,"Range / Firing line","box","bronze",[72.0,0.104,25.5],[0.06,0.006,16.0])
+   ;; The firing line crosses the divider ends: lift it clear of their tops.
+   _place(r,"Range / Firing line","box","bronze",[72.0,0.109,25.5],[0.06,0.006,16.0])
    _place(r,"Range / Header","box","dark",[74.0,3.55,25.5],[0.3,0.3,16.4],[],true)
    for z in [17.4,33.6] { _place(r,"Range / Header post","box","dark",[74.0,1.8,float(z)],[0.22,3.4,0.22],[],true) }
    ;; Benches in the first three bays; the fourth is a walk-in lane.
@@ -493,6 +511,11 @@ fn _firing(dict r) {
    ;; standing out of the direct line behind each.
    _kit_wall(r,"Range / CQB door",66.0,31.5,4.0,2.8,false,2)
    _kit_wall(r,"Range / CQB window",60.0,31.5,4.0,2.8,false,1)
+   ;; An unlocked exit behind the last target lets the player loop back
+   ;; along the outside of the lane without backtracking through the vault puzzle.
+   _kit_wall(r,"Range / Exit",43.5,31.5,4.0,2.8,false,2)
+   _place(r,"Range / Exit light","box","kit_run",[43.64,2.39,31.5],[0.036,0.07,1.14])
+   _label(r,"Exit",[45.1,0.119,31.5],0.18)
    _view(r,"Firing range",[76.5,1.7,25.5],[50.0,1.0,25.5],60.0)
 }
 
@@ -501,7 +524,7 @@ fn _firing(dict r) {
 ;; built here at ground level, then create() lowers it and gives its
 ;; materials a dark occlusion so no skylight fills it: rows of ceiling
 ;; strips and lamps light it. Hall x 36..82, z -37..39, ceiling 10.6 m.
-fn _bunker(dict r) {
+fn _bunker_materials(dict r) {
    r["materials"]["bunker_ceiling"]=_surface("Bunker / plaster ceiling",[0.80,0.78,0.74,1.0],0.90)
    def glow=_surface("Bunker / ceiling glow",[0.96,0.94,0.90,1.0],0.6)
    glow["emissiveFactor"]=[0.62,0.58,0.50]
@@ -509,68 +532,19 @@ fn _bunker(dict r) {
    def light=_surface("Bunker / light strip",[1.0,1.0,1.0,1.0],0.5)
    light["emissiveFactor"]=[1.0,0.92,0.80]
    r["materials"]["bunker_light"]=light
-   ;; West wall: it divides the training hall from the museum hall, with
-   ;; one portal (z -2.3..0.7) between them. The way in is the ladder.
-   ;; The compact hall adds a second portal (z -11.5..-8.5) from the
-   ;; museum's north court, so the two halls make a loop.
-;; A third (compact) comes in at z 35.3 from the museum's A/C/E gallery
-   ;; through a vestibule behind the arcade, past the shortened backstop.
-   def list west=_compact() ? [[-37.0,-11.5],[-8.5,-2.3],[0.7,34.1],[36.5,39.0]] : [[-37.0,-2.3],[0.7,39.0]]
-   for sp in west {
-      def f64 z0=float(sp[0]),z1=float(sp[1])
-      _place(r,"Bunker / West","box","concrete",[37.1,5.0,(z0+z1)*0.5],[2.2,11.2,z1-z0],[],true)
-   }
-   if _compact() {
-      _place(r,"Bunker / Lintel","box","concrete",[37.1,7.25,-10.0],[2.2,6.7,3.0],[],true)
-      _place(r,"Bunker / Threshold","box","walkway",[37.1,0.0,-10.0],[2.2,0.2,3.0],[],true)
-      _place(r,"Bunker / Lintel","box","concrete",[37.1,7.25,35.3],[2.2,6.7,2.4],[],true)
-      _place(r,"Bunker / Threshold","box","walkway",[37.1,0.0,35.3],[2.2,0.2,2.4],[],true)
-   }
-   _place(r,"Bunker / Lintel","box","concrete",[37.1,7.25,-0.8],[2.2,6.7,3.0],[],true)
-   _place(r,"Bunker / Threshold","box","walkway",[37.1,0.0,-0.8],[2.2,0.2,3.0],[],true)
-   ;; The museum hall: x -42..36, z -13..56 inside (compact: _hall()).
-   def list hb=_hall()
-   def f64 hx0=float(hb[0]),hx1=float(hb[1]),hz0=float(hb[2]),hz1=float(hb[3])
-   _place(r,"Museum hall / West","box","concrete",[hx0-1.0,4.6,(hz0+hz1)*0.5],[2.0,12.0,hz1-hz0+4.0],[],true)
-   _place(r,"Museum hall / North","box","concrete",[(hx0+hx1)*0.5,5.0,hz1+1.0],[hx1-hx0+2.0,11.2,2.0],[],true)
-   _place(r,"Museum hall / South","box","concrete",[(hx0+hx1)*0.5,5.0,hz0-1.0],[hx1-hx0+2.0,11.2,2.0],[],true)
-   _place(r,"Museum hall / East","box","concrete",[37.1,5.0,48.5],[2.2,11.2,19.0],[],true)
-   ;; Base floors under both halls, just below the exhibit slabs.
-   _place(r,"Museum hall / Base","box","floor",[(hx0+hx1)*0.5,-0.05,(hz0+hz1)*0.5],[hx1-hx0,0.2,hz1-hz0],[],true)
-   _place(r,"Bunker / Base","box","floor",[59.1,-0.05,1.0],[41.8,0.2,72.0],[],true)
-   ;; East wall, shared with the climbing course hall, with a portal at
-   ;; the yard end (z -33..-29) next to the sentries and a second one at
-   ;; the range end (z 27..31, behind the firing line), so the training
-   ;; hall and the course hall make one loop.
-   for sp in [[-37.0,-33.0],[-29.0,27.0],[31.0,39.0]] {
-      def f64 z0=float(sp[0]),z1=float(sp[1])
-      _place(r,"Bunker / East","box","concrete",[81.0,4.6,(z0+z1)*0.5],[2.0,12.0,z1-z0],[],true)
-   }
-   _place(r,"Bunker / Lintel","box","concrete",[81.0,7.25,-31.0],[2.0,6.7,4.0],[],true)
-   _place(r,"Bunker / Course door","box","walkway",[81.0,0.0,-31.0],[2.0,0.2,4.0],[],true)
-   _place(r,"Bunker / Door light","box","bunker_light",[79.96,3.95,-31.0],[0.06,0.08,3.6])
-   _place(r,"Bunker / Lintel","box","concrete",[81.0,7.25,29.0],[2.0,6.7,4.0],[],true)
-   _place(r,"Bunker / Range door","box","walkway",[81.0,0.0,29.0],[2.0,0.2,4.0],[],true)
-   _place(r,"Bunker / Door light","box","bunker_light",[79.96,3.95,29.0],[0.06,0.08,3.6])
-   for z in [-36.0,38.0] { _place(r,"Bunker / End","box","concrete",[59.1,5.0,z],[41.8,11.2,2.0],[],true) }
-   for z in [-34.5,36.5] { _slab(r,"Bunker / Floor","floor",59.1,z,41.8,1.0) }
-   _slab(r,"Bunker / Floor","floor",79.0,1.0,2.0,72.0)
-   ;; The climbing course hall, east of the training hall: x 82..100 and
-   ;; z -35..32 inside (island COURSE_DX/DZ), its floor level with the other
-   ;; halls (top 0.1). The ways in are the training hall's east portals at
-   ;; z -31 and z 29, flat thresholds.
-   _place(r,"Course hall / East","box","concrete",[101.0,4.6,-1.5],[2.0,12.0,71.0],[],true)
-   _place(r,"Course hall / North","box","concrete",[91.0,4.6,33.0],[18.0,12.0,2.0],[],true)
-   _place(r,"Course hall / South","box","concrete",[91.0,4.6,-36.0],[18.0,12.0,2.0],[],true)
-   _place(r,"Course hall / Base","box","floor",[91.0,0.0,-1.5],[18.0,0.2,67.0],[],true)
+}
+
+;; The vault: the one closed room left, a key puzzle on the course pad
+;; (doors.ny lock 1 in its north wall; the key comes from a vault.ny crate).
+fn _vault_room(dict r) {
    ;; The vault: a closed room on the course floor, x 88.5..94.5, z 12..17,
    ;; clear of the Tide and Tern paths. Its door (doors.ny, lock 1) is in
    ;; the north wall at x 91.55; the key comes from a crate (vault.ny).
-   _place(r,"Vault / North","box","concrete",[89.75,1.6,12.0],[2.5,3.0,0.3],[],true)
-   _place(r,"Vault / North","box","concrete",[93.3,1.6,12.0],[2.4,3.0,0.3],[],true)
+   _place(r,"Vault / North","box","concrete",[89.675,1.6,12.0],[2.65,3.0,0.3],[],true)
+   _place(r,"Vault / North","box","concrete",[93.375,1.6,12.0],[2.55,3.0,0.3],[],true)
    _place(r,"Vault / Lintel","box","concrete",[91.55,2.7,12.0],[1.1,0.8,0.3],[],true)
    _place(r,"Vault / South","box","concrete",[91.5,1.6,17.0],[6.3,3.0,0.3],[],true)
-   for x in [88.5,94.5] { _place(r,"Vault / Side","box","concrete",[float(x),1.6,14.5],[0.3,3.0,5.0],[],true) }
+   for x in [88.5,94.5] { _place(r,"Vault / Side","box","concrete",[float(x),1.6,14.5],[0.3,3.0,4.7],[],true) }
    _place(r,"Vault / Roof","box","concrete",[91.5,3.2,14.5],[6.3,0.2,5.3],[],true)
    _place(r,"Vault / Light","box","bunker_light",[91.5,3.08,14.5],[3.0,0.04,0.2])
    _place(r,"Vault / Door light","box","bunker_light",[91.55,2.44,11.84],[1.1,0.04,0.04])
@@ -581,47 +555,18 @@ fn _bunker(dict r) {
    mut list vault_lamps=r["lights"]
    r["lights"]=vault_lamps.append({"name":"Vault / Lamp","type":"point","color":[1.0,0.88,0.70],
          "translation":[91.5,2.85,14.5],"intensity":9.0,"range":6.0})
-   ;; The museum ends at x = 27.2: the arcade studies stand against this
-   ;; wall, and the strip behind it is closed off except for a corridor
-   ;; (z -2.3..0.7) to the training hall's portal.
-   def list east=_compact() ? [[-13.0,-11.5],[-8.5,-2.3],[0.7,24.8],[27.2,hz1]] : [[-13.0,-2.3],[0.7,hz1]]
-   for sp in east {
-      def f64 z0=float(sp[0]),z1=float(sp[1])
-      _place(r,"Museum hall / East wall","box","wall",[27.4,5.3,(z0+z1)*0.5],[0.4,10.6,z1-z0],[],true)
-   }
-   ;; The north-court portal (compact hall): the same corridor 9.2 m north.
-   if _compact() {
-      def f64 nz= -10.0
-      _place(r,"Museum hall / East wall","box","wall",[27.4,7.1,nz],[0.4,7.0,3.0],[],true)
-      _place(r,"Museum hall / Portal light","box","bunker_light",[27.17,3.57,nz],[0.04,0.04,2.6])
-      for z in [nz-1.7,nz+1.7] { _place(r,"Museum hall / Corridor","box","wall",[31.8,5.3,z],[8.6,10.6,0.4],[],true) }
-      _place(r,"Museum hall / Corridor roof","box","wall",[31.8,3.8,nz],[8.6,0.2,3.8],[],true)
-      _place(r,"Museum hall / Corridor light","box","bunker_light",[31.8,3.68,nz],[7.8,0.04,0.2])
-      _slab(r,"Crossing","walkway",31.8,nz,8.6,3.0)
-      ;; The loop door: from the A/C/E gallery (z 24.8..27.2, in the gap of
-      ;; the arcade) into a vestibule over the strip behind the east wall
-      ;; (x 27.6..36, z 24.8..36.5), out through the training hall's west
-      ;; wall at z 35.3, behind the backstop's north end.
-      _place(r,"Museum hall / East wall","box","wall",[27.4,7.1,26.0],[0.4,7.0,2.4],[],true)
-      _place(r,"Museum hall / Portal light","box","bunker_light",[27.17,3.57,26.0],[0.04,0.04,2.0])
-      _place(r,"Museum hall / Corridor","box","wall",[31.8,5.3,24.6],[8.6,10.6,0.4],[],true)
-      _place(r,"Museum hall / Corridor","box","wall",[31.8,5.3,36.7],[8.6,10.6,0.4],[],true)
-      _place(r,"Museum hall / Corridor roof","box","wall",[31.8,4.0,30.65],[8.6,0.2,11.7],[],true)
-      for z in [27.5,30.65,33.8] { _place(r,"Museum hall / Corridor light","box","bunker_light",[31.8,3.88,float(z)],[7.8,0.04,0.2]) }
-      _slab(r,"Crossing","walkway",31.8,30.65,8.6,11.7)
-      ;; The hall lamps hang above its roof: one lamp under it.
-      mut list loop_lamps=r["lights"]
-      r["lights"]=loop_lamps.append({"name":"Museum hall / Vestibule lamp","type":"point","color":[1.0,0.9,0.76],
-            "translation":[31.8,3.5,30.65],"intensity":24.0,"range":10.0})
-   }
-   _place(r,"Museum hall / East wall","box","wall",[27.4,7.1,-0.8],[0.4,7.0,3.0],[],true)
-   _place(r,"Museum hall / Portal light","box","bunker_light",[27.17,3.57,-0.8],[0.04,0.04,2.6])
-   for z in [-2.5,0.9] { _place(r,"Museum hall / Corridor","box","wall",[31.8,5.3,z],[8.6,10.6,0.4],[],true) }
-   _place(r,"Museum hall / Corridor roof","box","wall",[31.8,3.8,-0.8],[8.6,0.2,3.8],[],true)
-   _place(r,"Museum hall / Corridor light","box","bunker_light",[31.8,3.68,-0.8],[7.8,0.04,0.2])
-   _ceiling(r,"Museum hall",hx0,hx1,hz0,hz1)
-   _ceiling(r,"Bunker",38.2,80.0,-35.0,37.0)
-   _ceiling(r,"Course hall",82.0,100.0,-35.0,32.0)
+}
+
+;; Everything in the training column: field lab, proving ground, firing
+;; range, parkour yard and climbing course, with the vault on the course.
+fn _training_wing(dict r) {
+   _bunker_materials(r)
+   _vault_room(r)
+   _workyard(r)
+   _proving(r)
+   _firing(r)
+   _yard(r)
+   _course(r)
 }
 
 ;; Lettering is decoration: the walker passes through it (world.build
@@ -638,39 +583,6 @@ fn _ghost_letters(dict r) {
    }
 }
 
-;; A coffered ceiling over x0..x1, z0..z1 at 10.6 m: warm plaster, bevelled
-;; beams every 6 m both ways, a soft glowing panel in each bay and a lamp
-;; over every other bay. Reads as a gallery, not a hangar.
-fn _ceiling(dict r,str key,f64 x0,f64 x1,f64 z0,f64 z1) {
-   def f64 w=x1-x0,d=z1-z0
-   _place(r,key+" / Soffit","box","bunker_ceiling",[(x0+x1)*0.5,10.9,(z0+z1)*0.5],[w+0.4,0.6,d+0.4],[],true)
-   def int nx=int(w/6.0+0.5),nz=int(d/6.0+0.5)
-   def f64 sx=w/float(nx),sz=d/float(nz)
-   for i in range(1,nx) { _place(r,key+" / Beam","bevel","concrete",[x0+sx*float(i),10.15,(z0+z1)*0.5],[0.5,0.9,d],[]) }
-   for j in range(1,nz) { _place(r,key+" / Beam","bevel","concrete",[(x0+x1)*0.5,10.15,z0+sz*float(j)],[w,0.9,0.5],[]) }
-   ;; No light coves: the thin glowing strip under a ledge round each room
-   ;; aliased into a jagged line, and without it the ledge was a dark band.
-   mut list all=r["lights"]
-   for i in range(nx) {
-      for j in range(nz) {
-         def f64 cx=x0+sx*(float(i)+0.5),cz=z0+sz*(float(j)+0.5)
-         _place(r,key+" / Panel","bevel","bunker_glow",[cx,10.58,cz],[sx-1.6,0.04,sz-1.6])
-         if i%2==0 && j%2==0 {
-            ;; A dimmer omni lamp for the walls and a downlight whose pool
-            ;; and the shade between pools give the floor depth; one bright
-            ;; omni lamp lit every face the same.
-            all=all.append({"name":key+" / Lamp","type":"point","color":[1.0,0.92,0.80],
-                  "translation":[cx+0.5*sx,9.4,cz+0.5*sz],"intensity":55.0,"range":17.0})
-            all=all.append({"name":key+" / Downlight","type":"spot","color":[1.0,0.90,0.76],
-                  "translation":[cx+0.5*sx,9.3,cz+0.5*sz],"intensity":220.0,"range":15.0,
-                  "rotation":[-0.7071067811865476,0.0,0.0,0.7071067811865476],
-                  "spot":{"innerConeAngle":0.25,"outerConeAngle":0.72}})
-         }
-      }
-   }
-   r["lights"]=all
-}
-
 ;; True for what stays on the meadow: the meadow itself, the coast course
 ;; and its platforms and springs.
 fn _surface_item(str name) bool {
@@ -681,196 +593,9 @@ fn _surface_item(str name) bool {
    false
 }
 
-;; The climbing course is built in its hall already (course.ny moves it).
-fn _course_item(str name) bool {
-   for pre in ["Course /","Spring /"] {
-      if name.len>=pre.len && name[0:pre.len]==pre { return true }
-   }
-   name=="Motion / Ferry" || name=="Motion / Lift" || name=="Motion / Tern" || name=="Motion / Tide"
-}
-
-;; Lower everything else by depth and move its finishes to "/ under"
-;; copies (author.ny gives them the originals' textures and a dark
-;; occlusion: no sky reaches under the meadow). Aerial and island views
-;; stay where they are.
-fn _bury(dict r,f64 depth) {
-   r["buried"]=true r["depth"]=depth
-   def dict mats=r["materials"]
-   def dict parents=r.get("parents",{})
-   for obj in r["objects"] {
-      def str nm=to_str(obj["name"])
-      if _surface_item(nm) { continue }
-      ;; A child's translation is local to its parent, which moves it.
-      def p=obj["translation"]
-      if parents.contains(nm) || _course_item(nm) { p[1]=float(p[1])-depth }
-      p[1]=float(p[1])+depth
-      def str m=to_str(obj["material"])
-      if m!="bunker_light" && m!="bunker_glow" && m!="lamp_core" && m!="letter" && mats.contains(m) {
-         def str key=m+" / under"
-         if !mats.contains(key) {
-            def dict copy={}
-            def dict src=mats[m]
-            for k in src.keys() { copy[k]=src[k] }
-            copy["name"]=to_str(src.get("name",m))+" / under"
-            mats[key]=copy
-         }
-         obj["material"]=key
-      }
-   }
-   for light in r["lights"] {
-      if to_str(light.get("type",""))=="directional" || !light.contains("translation") { continue }
-      def p=light["translation"]
-      p[1]=float(p[1])+depth
-   }
-   for cam in r["cameras"] {
-      def e=cam["eye"],t=cam["target"]
-      def str cn=to_str(cam["name"])
-      if float(e[1])>20.0 || _surface_item(cn) || (cn.len>=9 && cn[0:9]=="Island / ") { continue }
-      e[1]=float(e[1])+depth t[1]=float(t[1])+depth
-   }
-   for list_name in ["exhibits","rigs"] {
-      for item in r[list_name] { def p=item["position"] p[1]=float(p[1])+depth }
-   }
-}
-
-;; The way down from the meadow: a frame at x 6, a 26 degree ramp to a
-;; lobby at x 30..36 that opens north into the museum hall and east into
-;; the training hall. Open to the sky above x 14, roofed below it.
-fn _entrance(dict r,f64 depth) {
-   ;; The way down is a ladder: a 2 m hatch in the arrival plaza drops
-   ;; through the museum hall's first ceiling bay (x -4..-2, z -11.1..-9.1)
-   ;; onto its floor. The ladder hangs on a slim column along the shaft's
-   ;; west side, its face looking east (engine/world/ropes.ny ladders).
-   ;; The hatch sits at meadow level: the ground over the halls is -0.93.
-   def f64 floor=0.1+depth,top= -0.93
-   def f64 hx0= -4.0,hx1= -2.0,hz0= -11.1,hz1= -9.1
-   ;; Open the soffit and drop the glow panel over the hatch bay.
-   mut list keep=[]
-   for o in r["objects"] {
-      def str nm=to_str(o["name"])
-      if nm=="Museum hall / Soffit" { continue }
-      if nm=="Museum hall / Panel" || nm=="Museum hall / Beam" {
-         ;; The ceiling grid follows the hall size, so the hatch need not sit
-         ;; in one bay: drop glow panels over it and cut beams around it.
-         def p=o["translation"],s=o["scale"]
-         def f64 px=float(p[0]),pz=float(p[2]),hw=float(s[0])*0.5,hd=float(s[2])*0.5
-         def f64 m=0.3
-         def bool hit=px+hw>hx0-m && px-hw<hx1+m && pz+hd>hz0-m && pz-hd<hz1+m
-         if hit && nm=="Museum hall / Panel" { continue }
-         if hit {
-            def bool along_x=hw>hd
-            def f64 c=along_x ? px : pz,h=along_x ? hw : hd
-            def f64 a0=c-h,a1=c+h
-            def f64 g0=along_x ? hx0-m : hz0-m,g1=along_x ? hx1+m : hz1+m
-            for seg in [[a0,g0],[g1,a1]] {
-               def f64 s0=float(seg[0]),s1=float(seg[1])
-               if s1-s0<0.3 { continue }
-               def piece=dict_clone(o)
-               piece["translation"]=along_x ? [(s0+s1)*0.5,p[1],pz] : [px,p[1],(s0+s1)*0.5]
-               piece["scale"]=along_x ? [s1-s0,s[1],s[2]] : [s[0],s[1],s1-s0]
-               keep=keep.append(piece)
-            }
-            continue
-         }
-      }
-      keep=keep.append(o)
-   }
-   r["objects"]=keep
-   def f64 sy=10.9+depth
-   def list hb=_hall()
-   def f64 ax0=float(hb[0])-0.2,ax1=float(hb[1])+0.2,az0=float(hb[2])-0.2,az1=float(hb[3])+0.2
-   for piece in [[ax0,hx0,az0,az1],[hx1,ax1,az0,az1],[hx0,hx1,az0,hz0],[hx0,hx1,hz1,az1]] {
-      def f64 a0=float(piece[0]),a1=float(piece[1]),b0=float(piece[2]),b1=float(piece[3])
-      _place(r,"Museum hall / Soffit","box","bunker_ceiling / under",[(a0+a1)*0.5,sy,(b0+b1)*0.5],[a1-a0,0.6,b1-b0],[],true)
-   }
-   ;; Shaft lining from the beams' underside (they hang 0.9 m below the
-   ;; soffit) up to 3 cm under the meadow, so the ground covers its top and
-   ;; the opening reads as one clean well with no rim.
-   def f64 ly0=sy-1.2,ly1=top-0.03
-   def f64 lc=(ly0+ly1)*0.5,lh=ly1-ly0
-   _place(r,"Entrance / Shaft","box","bunker_ceiling / under",[hx0-0.1,lc,(hz0+hz1)*0.5],[0.2,lh,hz1-hz0+0.4],[],true)
-   _place(r,"Entrance / Shaft","box","bunker_ceiling / under",[hx1+0.1,lc,(hz0+hz1)*0.5],[0.2,lh,hz1-hz0+0.4],[],true)
-   _place(r,"Entrance / Shaft","box","bunker_ceiling / under",[(hx0+hx1)*0.5,lc,hz0-0.1],[hx1-hx0,lh,0.2],[],true)
-   _place(r,"Entrance / Shaft","box","bunker_ceiling / under",[(hx0+hx1)*0.5,lc,hz1+0.1],[hx1-hx0,lh,0.2],[],true)
-   _place(r,"Entrance / Shaft light","box","bunker_light",[hx1+0.005,ly0+0.4,(hz0+hz1)*0.5],[0.02,0.06,1.6])
-   ;; Column and ladder, floor to plaza; the rails stand 0.85 m proud of
-   ;; the hatch as hand holds.
-   def f64 cx=hx0+0.12
-   _place(r,"Entrance / Ladder column","bevel","concrete / under",[cx-0.08,(floor+top)*0.5,(hz0+hz1)*0.5],[0.24,top-floor,0.7],[],true)
-   def f64 tall=top-floor+0.85
-   r["geometry"]["Entrance / Ladder"]=ladder.mesh(tall,0.48,0.3,0.4)
-   _place(r,"Entrance / Ladder","Entrance / Ladder","bronze / under",[cx+0.14,floor,(hz0+hz1)*0.5],[1.0,1.0,1.0],[0.0,0.70710678,0.0,0.70710678])
-   ;; A lamp over the ladder's foot so the way up reads from the hall.
-   mut list all=r["lights"]
-   all=all.append({"name":"Entrance / Ladder lamp","type":"point","color":[1.0,0.90,0.76],
-         "translation":[-1.5,floor+3.2,-10.1],"intensity":60.0,"range":10.0})
-   r["lights"]=all
-   ;; No plaza and no collar (user, 2026-12-24): the hatch is a bare 2 m
-   ;; opening in the meadow. The ground meets the shaft lining at its top
-   ;; (isle.glsl plots and entrancePad keep grass just off the edge), and
-   ;; isle.glsl rampCut opens the terrain over the shaft. Play starts north
-   ;; of it facing the hatch; the park sign stands west of the path, the
-   ;; bronze sculpture east of it. Collision is four invisible blocks round
-   ;; the opening (the island mesh leaves out the cells under them).
-   for piece in [[-5.0,hx0,-13.0,-8.9],[hx1,-1.0,-13.0,-8.9],[hx0,hx1,-13.0,hz0],[hx0,hx1,hz1,-8.9]] {
-      def f64 a0=float(piece[0]),a1=float(piece[1]),b0=float(piece[2]),b1=float(piece[3])
-      _place(r,"Entrance / Ground block","box","ghost",[(a0+a1)*0.5,top-0.14,(b0+b1)*0.5],[a1-a0,0.3,b1-b0],[],true)
-   }
-   ;; No railing: the hatch reads as a clean opening in the meadow.
-   def f64 lift=top-0.1
-   for o in r["objects"] {
-      def str nm=to_str(o["name"])
-      if nm.len>8 && nm[0:8]=="Prism / " {
-         def p=o["translation"]
-         def f64 sink=0.0
-         if nm=="Prism / Sculpture base" { o["material"]="mineral" }
-         o["translation"]=[float(p[0])-26.9,float(p[1])+lift+sink,float(p[2])-54.15]
-      } elif nm=="Park / Museum marker" || nm=="Sign / Nytrix Museum" || nm=="Sign / Sculpture Park" {
-         ;; Turned to face north, toward the visitor walking to the hatch.
-         def p=o["translation"]
-         def f64 front=nm=="Park / Museum marker" ? 0.0 : -0.072
-         o["translation"]=[-6.3,float(p[1])+lift,-15.0+front]
-         o["rotation"]=[0.0,1.0,0.0,0.0]
-      }
-   }
-   for cam in r["cameras"] {
-      def str nm=to_str(cam["name"])
-      if nm=="Museum Entry" { cam["eye"]=[-3.0,1.0,-20.0] cam["target"]=[-3.0,-0.8,-10.1] }
-      elif nm=="Garden / Meadow" { cam["eye"]=[-2.0,0.9,-19.5] cam["target"]=[1.0,0.4,-14.0] }
-   }
-}
-
 fn _island(dict r) {
-   ;; Recess the dark footing below the cut limestone.
-   ;; Contiguous slabs meet edge to edge, with no overlapping top faces.
    r["geometry"]["ridge"]=island.mesh()
    _place(r,"Landscape / Meadow","ridge","meadow",[0.0,0.0,0.0],[1.0,1.0,1.0])
-   for block in [[0,32,54,48],[0,1,34,14],[-33,32,12,28],[29,32,4,14],[29,42,4,6],[34,36.5,6,17]] {
-      def f64 x=float(block[0]),z=float(block[1]),w=float(block[2]),d=float(block[3])
-      _place(r,"Island / Footing","box","mineral",[x,-0.68,z],[w-0.58,0.6,d-0.58])
-      _place(r,"Island / limestone","box","stone",[x,-0.27,z],[w,0.42,d],[],true)
-   }
-   _slab(r,"Foundation","floor",0.0,0.0,34.0,12.0)
-   _slab(r,"East concourse","walkway",0.0,7.0,34.0,2.0)
-   _slab(r,"Central promenade","walkway",0.0,32.0,50.0,8.0)
-   _slab(r,"Forms / terrace","floor",-26.0,32.0,2.0,48.0)
-   ;; The compact hall lays one foundation under the court too (seamless).
-   if !_compact() { _slab(r,"Range / terrace","floor",-33.0,32.0,12.0,28.0) }
-   ;; The compact box ends at x 27.4: the old landing would straddle its wall.
-   if !_compact() { _slab(r,"Arrival / landing","floor",28.0,35.0,6.0,20.0) }
-   for side in [-1,1] {
-      def f64 k=float(side)
-      for z in [18.0,46.0] {
-         _slab(r,"Crossing","walkway",11.0*k,float(z),4.0,20.0)
-         _slab(r,"Park / Concrete terrace","floor",19.0*k,float(z),12.0,20.0)
-      }
-      ;; The compact hall lays one plain floor: no bronze guide lines.
-      if !_compact() { _place(r,"Inset guide","box","bronze",[0.0,0.102,32.0+3.86*k],[49.94,0.004,0.025]) }
-      _slab(r,"Park / Concrete terrace","floor",0.0,32.0+14.0*k,18.0,20.0)
-   }
-   ;; Parkour practice lives in the training hall only; the museum floor stays clear.
-   ;; No bronze arcs (user, 2026-12-24): the meadow stays bare round the hatch.
-   ;; No park marker: the hatch alone marks the way down.
 }
 
 ;; +Z points towards the visitor in both rows. Rotate a complete study,
@@ -894,7 +619,7 @@ fn _wing(dict r,int bay,f64 pitch,f64 aisle) {
       _place(local,key+" / Fin","box","concrete",[2.76*float(k),1.76,-13.72],[0.25,3.36,1.39],
          [0.0,0.0,0.042*float(k),0.999118],true)
    }
-   _label(local,to_str(ids[bay])+"  "+to_str(titles[bay]),[0.0,2.61,-14.353],0.284)
+   _label(local,to_str(ids[bay])+"  "+to_str(titles[bay]),[0.0,2.61,-14.353],0.284,false,5.0)
    labs.populate(local,bay,aisle)
    _view(r,key,_world([4.13,6.25,1.07],side,x),_world([0.0,1.15,-7.76],side,x),51.0)
    for cam in local["cameras"] {
@@ -992,7 +717,7 @@ fn _workshop(dict r) {
       } elif i==1 {
          _place(r,name+" / Stage","cylinder","stone",[x,0.18,0.0],[2.65,0.16,2.65],[],true)
          def list stations=r["rigs"]
-         r["rigs"]=stations.append({"variant":"motion","position":[x,0.26,0.0]})
+         r["rigs"]=stations.append({"variant":"motion","position":[x,0.26,0.0],"exhibit":true})
       }
    }
    _place(r,"Silhouette / Backdrop","box","walkway",[13.84,1.66,3.0],[0.22,3.12,5.0],[],true)
@@ -1000,23 +725,29 @@ fn _workshop(dict r) {
    _place(r,"Silhouette / Vessel","flask","brushed",[12.0,0.26,3.0],[3.17,3.17,3.17])
    _lightwell(r)
    _calibration(r)
-   chamber.populate(r,0.10,true)
+   contact_bay.populate(r,0.10,true)
 }
 
 fn _collision_pair(dict r) {
    ;; The same sphere falls on a closed convex pyramid and a hollow bowl.
    def g=r["geometry"]
+   ;; Use the fine sphere only for the two balls viewed at arm's length.
+   ;; Keep the radius in node scale for both authored and simulated motion.
+   g["contact_ball"]=mesh.sphere(64,32)
+   r["materials"]["glaze"]=_surface("Dynamics / sea glass",[0.055,0.205,0.244,1.0],0.34,0.09)
+   r["materials"]["enamel"]=_surface("Dynamics / saffron",[0.93,0.315,0.044,1.0],0.28,0.06)
    g["pyramid"]=mesh.revolve([[0,0],[0.93,0],[0,0.66]],4)
    g["receiver"]=mesh.revolve([[0,0],[0.68,0],[0.80,0.075],[0.90,0.34],[0.94,0.47],
-         [0.96,0.49],[0.91,0.50],[0.86,0.45],[0.74,0.27],[0.57,0.13],[0.36,0.085],[0,0.085]],64,true)
+         [0.945,0.485],[0.939,0.498],[0.925,0.504],[0.908,0.501],[0.89,0.488],
+         [0.86,0.45],[0.74,0.27],[0.65,0.178],[0.57,0.13],[0.46,0.096],[0.36,0.085],[0,0.085]],96,true)
    for i in range(2) {
       def f64 z=24.55+3.44*float(i)
       def str key=i==0 ? "Convex" : "Concave"
       _place(r,key+" / Base","bevel","stone",[-30.67,0.19,z],[2.52,0.18,2.8],[],true)
-      _place(r,key+" / Profile",i==0 ? "pyramid" : "receiver",i==0 ? "bronze" : "mineral",
+      _place(r,key+" / Profile",i==0 ? "pyramid" : "receiver",i==0 ? "bronze" : "glaze",
          [-30.67,0.28,z],[1,1,1])
       def list objects=r["objects"]
-      r["objects"]=objects.append(_object(key+" / Contact sphere","sphere","wall",
+      r["objects"]=objects.append(_object(key+" / Contact sphere","contact_ball","enamel",
             [-30.67,1.82,z+(i==0 ? -0.30 : 0.0)],[0.4,0.4,0.4],
             {"physics":{"mode":1,"shape":"sphere","mass":0.65,"friction":0.62,"bounce":0.025}}))
    }
@@ -1065,12 +796,14 @@ fn _cascade(dict r) {
    ;; are animated scenery (kinetics.ny), so they do not collide: a static
    ;; collider kept standing where the tiles had fallen.
    if !_compact() { _place(r,"Cascade / Shelf","bevel","mineral",[-31.12,0.28,39.18],[1.78,0.36,5.03],[],true) }
+   ;; One shared metric mesh. Its bounds match the pivots in kinetics.
+   r["geometry"]["cascade_tile"]=mesh.chamfer_box(0.58,1.08,0.10,0.009)
    def f64 ty=_compact() ? 0.64 : 1.0
    for i in range(10) {
       mut dict ex={"test":"edgePivot","delaySeconds":0.50+float(i)*0.14}
-      if _compact() { ex["collide"]=false }
-      def tile=_object("Cascade / Tile "+to_str(i+1),"box",i==0 || i==9 ? "copper" : i%2==0 ? "wall" : "mineral",
-         [-31.12,ty,37.42+0.30*float(i)],[0.58,1.08,0.10],ex)
+      ex["collide"]=false
+      def tile=_object("Cascade / Tile "+to_str(i+1),"cascade_tile",i==0 || i==9 ? "enamel" : i%2==0 ? "wall" : "glaze",
+         [-31.12,ty,37.42+0.30*float(i)],[1,1,1],ex)
       def list items=r["objects"]
       r["objects"]=items.append(tile)
    }
@@ -1207,7 +940,10 @@ fn _compact_hall(dict r) {
          continue
       }
       if _starts(nm,"Wing A / ") || _starts(nm,"Wing C / ") || _starts(nm,"Wing E / ") {
-         if _starts(nm[6:nm.len]," / Wall") || _starts(nm[6:nm.len]," / Fin") || _starts(nm[6:nm.len]," / Hood") || _starts(nm[6:nm.len]," / Slot") { continue }
+         if _starts(nm[6:nm.len]," / Fin") || _starts(nm[6:nm.len]," / Hood") || _starts(nm[6:nm.len]," / Slot") { continue }
+         ;; The frieze hung on the hall's north wall; with the halls gone the
+         ;; wing keeps a full-height screen right behind it.
+         if _starts(nm[6:nm.len]," / Wall") { o["translation"]=[x,1.99,z1+0.115] o["scale"]=[float(sc[0]),3.98,float(sc[2])] keep=keep.append(o) continue }
          if _starts(nm[6:nm.len]," / Frieze") { o["translation"]=[x,3.62,z1-0.03] keep=keep.append(o) continue }
       }
       ;; North-row wings keep their display wall (shelves hang on it) but lose
@@ -1280,34 +1016,6 @@ fn _compact_hall(dict r) {
       if light.contains("rotation") { def q=light["rotation"] light["rotation"]=[q[2],q[3],0.0-float(q[0]),0.0-float(q[1])] }
    }
    _cube(r)
-   _coves(r)
-   _route(r)
-   _rooms(r)
-}
-
-;; The compact hall in rooms: the workshop court (z < 1), the B/D/F gallery
-;; (z 1..24.1) and the A/C/E gallery (z > 24.1). The rooms are open plan
-;; from wall to wall: no partition screens, so the route lanes (x 0, +/-11,
-;; +/-23.4) and sight lines run clear and the ceiling grid reads across
-;; every room. The room names hang over the ladder axis on a white board on
-;; two rods from the soffit, named on both faces.
-fn _partition(dict r,f64 z,str south,str north) {
-   def f64 sy=4.8
-   _place(r,"Museum hall / Room sign","bevel","white",[0.0,sy,z],[7.4,0.72,0.08])
-   _place(r,"Museum hall / Room sign / Edge","box","dark",[0.0,sy-0.38,z],[7.4,0.04,0.09])
-   for x in [-3.1,3.1] {
-      _place(r,"Museum hall / Room sign / Rod","cylinder","chrome",[float(x),(sy+0.36+10.6)*0.5,z],[0.03,10.6-sy-0.36,0.03])
-   }
-   _label(r,north,[0.0,sy-0.13,z-0.052],0.30,true)
-   _label(r,south,[0.0,sy-0.13,z+0.052],0.30)
-}
-
-fn _rooms(dict r) {
-   if cmn.env_falsey("NY_MUSEUM_ROOMS") { return }
-   _partition(r,1.0,"Workshop","Texture   Microstructure   Kinetics")
-   ;; Read facing +z the wings run B D F (A C E) from left to right, facing
-   ;; -z the other way round.
-   _partition(r,24.1,"Kinetics   Microstructure   Texture","Surface   Optics   Spectrum")
 }
 
 fn _rect_minus(list a,list h) list {
@@ -1323,121 +1031,15 @@ fn _rect_minus(list a,list h) list {
    out
 }
 
-fn _slab_rect(dict o) list {
-   def p=o["translation"]
-   def sc=o["scale"]
-   def f64 x=float(p[0]),z=float(p[2]),w=float(sc[0])*0.5,d=float(sc[2])*0.5
-   [x-w,x+w,z-d,z+d]
-}
-
-fn _floor_slab(dict o) bool {
-   if to_str(o["primitive"])!="box" { return false }
-   def p=o["translation"]
-   def sc=o["scale"]
-   abs(float(p[1]))<0.01 && abs(float(sc[1])-0.2)<0.01 && float(p[0])<27.3
-}
-
-;; One dark route lane: the light floor under it is cut away (no two slabs
-;; share a plane, so nothing flickers) and the parts already dark are
-;; skipped.
-fn _lane(dict r,list rect) {
-   mut list pieces=[rect]
-   mut list keep=[]
-   for o in r["objects"] {
-      def str nm=to_str(o["name"])
-      if !_floor_slab(o) { keep=keep.append(o) continue }
-      def list b=_slab_rect(o)
-      if nm=="Crossing" || nm=="East concourse" || nm=="Central promenade" {
-         mut list next=[]
-         for q in pieces { for e in _rect_minus(q,b) { next=next.append(e) } }
-         pieces=next
-         keep=keep.append(o)
-         continue
-      }
-      if to_str(o["material"])!="floor" { keep=keep.append(o) continue }
-      def list rest=_rect_minus(b,rect)
-      if rest.len==1 && float(rest[0][0])==float(b[0]) && float(rest[0][1])==float(b[1]) && float(rest[0][2])==float(b[2]) && float(rest[0][3])==float(b[3]) { keep=keep.append(o) continue }
-      def f64 y=float(o["translation"][1])
-      for e in rest {
-         def piece=dict_clone(o)
-         piece["translation"]=[(float(e[0])+float(e[1]))*0.5,y,(float(e[2])+float(e[3]))*0.5]
-         piece["scale"]=[float(e[1])-float(e[0]),0.2,float(e[3])-float(e[2])]
-         keep=keep.append(piece)
-      }
-   }
-   r["objects"]=keep
-   for e in pieces {
-      _slab(r,"Crossing","walkway",(float(e[0])+float(e[1]))*0.5,(float(e[2])+float(e[3]))*0.5,float(e[1])-float(e[0]),float(e[3])-float(e[2]))
-   }
-}
-
-;; The compact hall's route grid: lanes on a 2 m module that reach every
-;; exhibit group. Rows run along z -6 (north court), the concourse (z -1)
-;; and the promenade (z 24); columns along the west statues (x -23.4), the
-;; crossings (x +/-11) and the arcade (x 23.4). A spur meets the ladder,
-;; another the north-court portal to the training hall, a third the loop
-;; door at z 26.
-fn _route(dict r) {
-   if !_compact() { return }
-   for rect in [[-4.0,-2.0,-11.1,-7.0],[-17.0,22.4,-7.0,-5.0],[-12.0,-10.0,-5.0,-2.0],[10.0,12.0,-5.0,-2.0],
-      [22.4,24.4,-11.0,41.0],[24.4,27.2,-11.0,-9.0],[-24.4,-22.4,0.0,41.0],[24.4,27.2,25.0,27.0]] {
-      _lane(r,rect)
-   }
-}
-
-;; A concave quarter-round that fills a 90 degree room corner: radius `rad`,
-;; `tall` high from y 0, the walls along +x and +z from the origin, the face
-;; looking into the room. UVs run in metres (arc length, height) / 2.4.
-fn _cove_mesh(f64 rad,f64 tall) dict {
-   def int seg=8
-   mut list p=[],n=[],uv=[],ix=[]
-   for i in range(seg+1) {
-      def f64 t=1.5707963268*float(i)/float(seg)
-      def f64 c=cos(t),s=sin(t)
-      def f64 x=rad-rad*c,z=rad-rad*s
-      for y in [0.0,tall] {
-         p=p.append(x).append(y).append(z)
-         n=n.append(c).append(0.0).append(s)
-         uv=uv.append(rad*t/2.4).append(-y/2.4)
-      }
-   }
-   for i in range(seg) {
-      def int a=2*i,b=2*i+1,c2=2*i+2,d=2*i+3
-      ix=ix.append(a).append(c2).append(b).append(b).append(c2).append(d)
-   }
-   {"positions":p,"normals":n,"indices":ix,"uv":uv,"min":[0.0,0.0,0.0],"max":[rad,tall,rad]}
-}
-
-;; Rounded vertical corners in the compact box: a 0.45 m cove in each, floor
-;; to soffit, in the wall finish.
-fn _coves(dict r) {
-   def f64 rad=0.45,y0=0.1,y1=10.6
-   r["geometry"]["Museum hall / Cove"]=_cove_mesh(rad,y1-y0)
-   ;; The calibration chart ran into the north-east corner: slide it clear.
-   for o in r["objects"] {
-      def str nm=to_str(o["name"])
-      def p=o["translation"]
-      if (nm=="Calibration / Frame" || _starts(nm,"Patch ")) && float(p[0])>24.0 && float(p[2])< -12.4 { p[0]=float(p[0])-0.35 }
-   }
-   for cam in r["cameras"] {
-      if to_str(cam["name"])=="Reflectance chart" { cam["eye"][0]=float(cam["eye"][0])-0.35 cam["target"][0]=float(cam["target"][0])-0.35 }
-   }
-   def f64 x0= -27.0,x1=27.19,z0= -13.0,z1=float(_hall()[3])
-   ;; The strip behind the arcade along the east wall had no finish slab
-   ;; (the old arrival landing covered part of it): one light terrace.
-   _slab(r,"Arcade / terrace","floor",26.2,0.5*z1,2.38,z1)
-   def f64 h=0.70710678
-   for c in [[x0,z0,0.0,1.0],[x1,z0,-h,h],[x1,z1,1.0,0.0],[x0,z1,h,h]] {
-      _place(r,"Museum hall / Cove","Museum hall / Cove","concrete",[float(c[0]),y0,float(c[1])],[1.0,1.0,1.0],[0.0,float(c[2]),0.0,float(c[3])],true)
-   }
-}
-
-;; Pieces that only backed a display that now hangs on a real wall.
+;; Pieces that only backed a display that now hangs on a real wall. The
+;; open lab has no hall walls, so the workshop backdrops (under the
+;; Surface / Motion / Contacts lintels and signs), the sample wall, the
+;; silhouette screen and the statue bays' reveal slabs (under the west
+;; cornices) stay: without them those pieces float.
 fn _backing(str nm,f64 x) bool {
-   for k in ["Surface / Backdrop","Motion / Backdrop","Contacts / Backdrop","Sample wall","Silhouette / Backdrop",
-      "Calibration / Back","Range / Legend wall","Range / Upper reveal"] { if nm==k { return true } }
-   ;; The statue bays' reveal slab stood 0.2 m off the west wall.
-   x< -26.0 && nm.len>9 && nm[nm.len-9:nm.len]==" / Reveal"
+   _=x
+   for k in ["Calibration / Back","Range / Legend wall","Range / Upper reveal"] { if nm==k { return true } }
+   false
 }
 
 ;; Where a hall piece goes in stage two: [dx, dz, turn] where turn 1 means
@@ -1473,7 +1075,7 @@ fn _cube_place(list p,list rule,bool probe=false) list {
 
 fn _cube_piece(str nm,f64 x,f64 y,f64 z) bool {
    x<27.3 && x> -44.0 && z> -14.0 && z<62.0 && y> -1.5 && y<9.0 && !_starts(nm,"Museum hall /") && !_starts(nm,"Entrance /") &&
-   !_surface_item(nm) && !_course_item(nm)
+   !_surface_item(nm) && !_starts(nm,"Course /") && !_starts(nm,"Spring /")
 }
 
 fn _cube(dict r) {
@@ -1575,31 +1177,131 @@ fn create(dict options={}) dict {
       "lights":[{"name":"Sun / south west","type":"directional","color":[1.0,0.945,0.84],"intensity":3.4,
             "rotation":[-0.46194,-0.331414,-0.191342,0.800103]}]}
    if options.get("lab",false) {
+      _halls(r,spacing,aisle,pedestal,model_size,pitch)
       _lab(r)
+      _finish(r,options)
       return r
    }
-   if options.get("chamber",false) {
-      r["chamber"]=true
-      r["rigs"]=[{"variant":"motion","position":[0.0,0.0,0.0]}]
-      _place(r,"Foundation","box","floor",[0.0,-0.17,0.1],[28.0,0.34,11.0],[],true)
-      _place(r,"Fixture / Wall","box","mineral",[10.35,1.96,-1.89],[6.45,3.92,0.22],[],true)
-      chamber.populate(r,0.0)
-      _view(r,"Contacts",[10.42,2.0,4.96],[10.35,1.25,-0.65],43.0)
-      _view(r,"Traversal",[-10.8,2.4,6.0],[-11.0,0.6,0.0],53.0)
-      _view(r,"Motion Lab",[0.36,1.36,3.1],[0.0,1.17,0.0],43.0)
-      return r
+   ;; The terrain scene: the island and its meadow, nothing built on it.
+   ;; Play starts where the hatch path used to, looking south over it.
+   ;; A playable island still needs a walker. Terrain has no exhibit rig.
+   r["terrain"]=true
+   r["rigs"]=[{"variant":"motion","position":[-3.0,0.0,-20.0]}]
+   _island(r)
+   _view(r,"Terrain Entry",[-3.0,1.0,-20.0],[-3.0,-0.8,-10.1],54.0)
+   _view(r,"Island / Beach",[-58.0,1.6,62.0],[-80.0,-1.6,86.0],62.0)
+   _view(r,"Island / Shoreline",[62.0,3.0,70.0],[20.0,1.0,86.0],62.0)
+   _view(r,"Island / Course",[25.0,7.5,58.0],[11.0,2.0,88.0],64.0)
+   _view(r,"Island / Air",[95.0,62.0,150.0],[0.0,0.0,22.0],52.0)
+   _finish(r,options)
+   r
+}
+
+;; The test halls, unburied on the lab floor: the museum hall (rendering,
+;; materials and physics exhibits) and, through its east portals, the
+;; training wing (_training_wing).
+;; What the open plan drops from the old hall builders: their architecture
+;; (loggia, skylight frames, footings) and the patchwork of floor slabs the
+;; exhibits stood on; the zone pads (_plaza) replace the floors.
+fn _hall_leftover(dict o) bool {
+   def str nm=to_str(o["name"])
+   for pre in ["Museum hall /","Bunker /","Course hall /","Island /","Loggia /","Gallery / Skylight",
+      "Yard / Footing","Yard / limestone","Range / Footing","Range / limestone","Proving / Footing","Proving / limestone",
+      "Crossing","Foundation","East concourse","Central promenade","Park / Concrete terrace","Arcade / terrace",
+      "Forms / terrace","Range / terrace","Arrival / landing","Inset guide","Route lane"] {
+      if _starts(nm,pre) { return true }
    }
+   false
+}
+
+fn _wayfinding(dict r) {
+   ;; Both faces read in the direction of approach. Keep the signs on
+   ;; the shoulders of the lanes, outside the takeoff and landing areas.
+   for mark in plan.markers() {
+      def row=plan.zone(to_str(mark[0]))
+      def str code=mark[1],label=row[1],ink=mark[4]
+      def f64 x=float(mark[2]),z=float(mark[3])
+      def f64 base=bool(row[3]) || mark[0]=="range" || mark[0]=="yard" || mark[0]=="proving" ? plan.PAD_TOP : 0.0
+      def f64 y=base+1.50
+      _place(r,"Plaza / Marker "+code,"box","dark",[x,y,z],[4.4,1.24,0.12],[],true)
+      for side in [-1.0,1.0] {
+         _place(r,"Plaza / Leg","box","kit_b",[x+1.91*float(side),base+0.44,z],[0.12,0.88,0.12],[],true)
+         _label(r,label,[x+0.40*float(side),y-0.115,z+0.068*float(side)],0.26,float(side)<0.0,3.18)
+         _label(r,code,[x-1.74*float(side),y-0.14,z+0.068*float(side)],0.31,float(side)<0.0)
+         _place(r,"Calibration / Marker divider","box",ink,[x-1.35*float(side),y,z+0.067*float(side)],[0.034,0.74,0.01])
+      }
+      _place(r,"Calibration / Marker cap","box",ink,[x,y+0.66,z],[4.4,0.08,0.13])
+   }
+}
+
+;; Pads, approach lanes and kerbs share the same boundaries as the
+;; station map. Open a gate wherever a walkway meets a raised pad.
+fn _kerb(dict r,list strip) {
+   mut list parts=[strip]
+   for w in plan.paths() {
+      mut list next=[]
+      for q in parts { next=next.extend(_rect_minus(q,w)) }
+      parts=next
+   }
+   ;; Sunk 5 cm: at floor level the bevelled foot showed a line of floor.
+   for q in parts {
+      def f64 x0=float(q[0]),x1=float(q[1]),z0=float(q[2]),z1=float(q[3])
+      _place(r,"Plaza / Kerb","box","dark",[(x0+x1)*0.5,0.06,(z0+z1)*0.5],[x1-x0,0.22,z1-z0],[],true)
+   }
+}
+
+fn _plaza(dict r) {
+   def f64 top=plan.PAD_TOP
+   for z in plan.zones() {
+      def list b=z[2]
+      def f64 x0=float(b[0]),x1=float(b[1]),z0=float(b[2]),z1=float(b[3])
+      def f64 cx=(x0+x1)*0.5,cz=(z0+z1)*0.5,w=x1-x0,d=z1-z0
+      def str label=to_str(z[1])
+      if bool(z[3]) {
+         _place(r,"Plaza / "+label+" / Pad","box","floor",[cx,top-0.1,cz],[w,0.2,d],[],true)
+         for edge in [z0-0.06,z1+0.06] { _kerb(r,[x0-0.12,x1+0.12,edge-0.06,edge+0.06]) }
+         for edge in [x0-0.06,x1+0.06] { _kerb(r,[edge-0.06,edge+0.06,z0,z1]) }
+      }
+   }
+   _view(r,"Lab / Plan",[33.0,131.0,-17.0],[33.0,0.0,-17.5],60.0)
+}
+
+;; Partition the floor instead of laying a 15 mm decal over it. At a
+;; 40 mm near plane the two depths already quantise together at 124 m.
+;; Each tile owns its top face and its collision surface, including every
+;; crossing. Keep the edges square so the partition cannot open a seam.
+fn _floor_tiles(list ways) list {
+   mut list floor=[[-480.0,480.0,-480.0,480.0]],walk=[]
+   for w in ways {
+      mut list next=[]
+      for q in floor {
+         def f64 x0=max(float(q[0]),float(w[0])),x1=min(float(q[1]),float(w[1]))
+         def f64 z0=max(float(q[2]),float(w[2])),z1=min(float(q[3]),float(w[3]))
+         if x0<x1 && z0<z1 { walk=walk.append([x0,x1,z0,z1]) }
+         next=next.extend(_rect_minus(q,w))
+      }
+      floor=next
+   }
+   [floor,walk]
+}
+
+fn _lab_floor(dict r) {
+   def tiles=_floor_tiles(plan.paths())
+   for i in range(2) {
+      for q in tiles[i] {
+         def f64 x0=float(q[0]),x1=float(q[1]),z0=float(q[2]),z1=float(q[3])
+         _place(r,i==0 ? "Lab / Floor" : "Plaza / Walk","box",i==0 ? "white" : "dark",
+            [(x0+x1)*0.5,-0.17,(z0+z1)*0.5],[x1-x0,0.34,z1-z0])
+      }
+   }
+}
+
+fn _halls(dict r,f64 spacing,f64 aisle,f64 pedestal,f64 model_size,f64 pitch) {
    _view(r,"Museum Overlook",[58.0,51.5,57.0],[-2.2,0.5,27.0],50.0)
-   _view(r,"Museum Entry",[24.65,2.2,32.0],[-18.0,1.39,32.0],54.0)
+   _view(r,"Museum hall / Entry",[24.65,2.2,32.0],[-18.0,1.39,32.0],54.0)
    _view(r,"Museum / East concourse",[-12.0,2.2,6.7],[0.3,1.25,1.7],56.0)
    _view(r,"Museum / Materials laboratory",[-5.0,1.74,3.08],[-5.0,1.78,-1.55],49.0)
-   _island(r)
-   _workyard(r)
-   _proving(r)
-   _firing(r)
-   _yard(r)
-   _bunker(r)
-   _course(r)
+   _bunker_materials(r)
    _courts(r)
    def list names=model_names()
    def list angles=[-0.85,1.3,0.24,-0.31,0.34]
@@ -1660,16 +1362,74 @@ fn create(dict options={}) dict {
    _view(r,"Garden / Meadow",[24.43,1.71,34.35],[28.2,2.54,40.5],55.0)
    _compact_hall(r)
    miniatures.populate(r)
-   _view(r,"Island / Beach",[-58.0,1.6,62.0],[-80.0,-1.6,86.0],62.0)
-   _view(r,"Island / Shoreline",[62.0,3.0,70.0],[20.0,1.0,86.0],62.0)
-   _view(r,"Island / Course",[25.0,7.5,58.0],[11.0,2.0,88.0],64.0)
-   _view(r,"Island / Air",[95.0,62.0,150.0],[0.0,0.0,22.0],52.0)
    _view(r,"Stair / Formwork",[-11.55,2.15,0.12],[-13.94,3.98,-3.15],56.0)
-   ;; The museum and the training halls lie under the meadow (island.ny
-   ;; DEPTH). Only the meadow and the coast course stay up;
-   ;; the way down is built at its true height afterwards.
-   _bury(r,-12.6)
-   _entrance(r,-12.6)
+   _training_wing(r)
+   ;; What once stood up on the meadow over the halls (sculpture, park
+   ;; sign) has no place in the lab.
+   ;; The Optics wing bench (labs.populate bay 2) is caught by the optics
+   ;; counter's turn rule (_cube_place turn 3) and lands outside the hall's
+   ;; north wall (z < -14); the counter by the contacts lab is the optics
+   ;; station, so the stray bench goes.
+   mut list keep=[]
+   for o in r["objects"] {
+      def str nm=to_str(o["name"])
+      if _surface_item(nm) { continue }
+      if _starts(nm,"Optics / ") && float(o["translation"][2])< -14.0 { continue }
+      if _hall_leftover(o) { continue }
+      ;; The workshop's samples, signs and lintels sit on the plane the hall
+      ;; wall had (z -13.0); stand the backdrops right behind them, and the
+      ;; sample wall (which stood in front of that plane) would bury the
+      ;; sample spheres.
+      if nm=="Sample wall" { continue }
+      if nm=="Surface / Backdrop" || nm=="Motion / Backdrop" || nm=="Contacts / Backdrop" {
+         def list t=o["translation"]
+         if float(t[2])< -12.0 { o["translation"]=[t[0],t[1],-13.17] }
+      }
+      if _surface_bay(nm,o["translation"]) {
+         def list t=o["translation"]
+         o["translation"]=[float(t[0])+SURFACE_DX,t[1],t[2]]
+      }
+      keep=keep.append(o)
+   }
+   r["objects"]=keep
+   for section in ["cameras","details"] {
+      for cam in r[section] {
+         if !_surface_bay("",cam["target"]) { continue }
+         def e=cam["eye"],g=cam["target"]
+         cam["eye"]=[float(e[0])+SURFACE_DX,e[1],e[2]]
+         cam["target"]=[float(g[0])+SURFACE_DX,g[1],g[2]]
+      }
+   }
+   _plaza(r)
+}
+
+;; The Surface backdrop stood across the walkway from the spawn grid
+;; (plan.paths, x -2 .. 2), so the north entry ran into its back. It moves
+;; west onto the open wall line: the walk now enters between the Surface
+;; and Motion backdrops.
+def f64 SURFACE_DX= -6.5
+
+fn _surface_bay(str nm,list t) bool {
+   def f64 x=float(t[0]),z=float(t[2])
+   if z> -12.0 || z< -13.6 || x< -2.0 || x>4.2 { return false }
+   nm=="" || nm=="Surface / Backdrop" || nm=="Surface / Lintel" || nm=="Sign / Surface" || _starts(nm,"Sample / ")
+}
+
+fn _finish(dict r,dict options) {
+   ;; Thin floor decals (pads, stripes, grid lines) authored lying on a floor
+   ;; plane (0 or the 0.1 pad top) share that plane with it and z-fight
+   ;; without reverse-Z: lift each so its bottom clears the plane by 4 mm.
+   for o in r["objects"] {
+      if to_str(o["primitive"])!="box" { continue }
+      def list sc=o["scale"]
+      def f64 h=float(sc[1])
+      if h>0.012 || float(sc[0])<0.2 && float(sc[2])<0.2 { continue }
+      def list t=o["translation"]
+      def f64 bottom=float(t[1])-h*0.5
+      for plane in [0.0,0.1] {
+         if bottom>plane-0.003 && bottom<plane+0.004 { o["translation"]=[t[0],plane+0.004+h*0.5,t[2]] }
+      }
+   }
    ;; Grid and cast-form textures read only on flat faces: concrete beams
    ;; are plain boxes, and the projected UVs are baked before the chamfer
    ;; and the merge see the pieces (both skip them, the merge keeps UVs).
@@ -1683,7 +1443,6 @@ fn create(dict options={}) dict {
    _ghost_letters(r)
    ;; museum:pieces (options.merge false) keeps every piece its own node.
    if options.get("merge",true)!=false { _merge(r) }
-   r
 }
 
 ;; Every box and stretched bevel becomes a mesh of its own size with a few
@@ -1698,8 +1457,12 @@ fn _chamfer(dict r) {
    for obj in r["objects"] {
       def str kind=to_str(obj["primitive"])
       if kind!="box" && kind!="bevel" { continue }
-      if chained.contains(to_str(obj["name"])) { continue }
+      if chained.contains(to_str(obj["name"])) || obj["name"]=="Lab / Floor" || obj["name"]=="Plaza / Walk" { continue }
       if _flat_finish(to_str(obj["material"])) { continue }
+      ;; Tagged physics fixtures (the contact bay's box stack) stay true
+      ;; boxes: the solver takes them as boxes, not chamfered hulls.
+      def ex=obj.get("extras",{})
+      if is_dict(ex) && ex.contains("test") { continue }
       def sc=obj["scale"]
       def f64 w=float(sc[0]),h=float(sc[1]),d=float(sc[2])
       def f64 low=w<h ? (w<d ? w : d) : (h<d ? h : d)
@@ -1723,7 +1486,7 @@ fn _flat_finish(str m) bool {
 ;; studies, kinetics, the range, signs the editor finds, the Loggia the
 ;; museum-native probe reads: all stay single nodes.
 fn _merge_family(str name) bool {
-   for pre in ["Museum hall /","Bunker /","Sign /","Proving /","Course hall /","Yard /","Gallery /","Entrance /","Calibration /","Island /","Field Lab /","Vault /","Silhouette /"] {
+   for pre in ["Museum hall /","Bunker /","Lab / Grid ","Lab / Floor","Plaza / Walk","Plaza / Edge","Sign /","Proving /","Course hall /","Yard /","Gallery /","Entrance /","Calibration /","Island /","Field Lab /","Vault /","Silhouette /"] {
       if name.len>=pre.len && name[0:pre.len]==pre { return true }
    }
    false
@@ -1826,32 +1589,206 @@ fn _merge(dict r) {
 ;; (every fifth line bold) around the spawn, step blocks from 0.15 to
 ;; 1.2 m, a vault wall, a 3.5 m climb wall and a 1 m reference cube. The
 ;; range systems still run on it, so their targets stand on the floor at
-;; their usual places. Built as a chamber (no exhibits), so it generates in
-;; a moment.
+;; their usual places. It sits north of the halls (_halls) on the same floor.
 fn _lab(dict r) {
-   r["chamber"]=true
+   ;; The lab holds the museum exhibits, so the author runs
+   ;; their gallery finishes (labs.finish, studies.finish).
    r["lab"]=true
-   r["rigs"]=[{"variant":"motion","position":[0.0,0.0,0.0]}]
-   _place(r,"Lab / Floor","box","white",[20.0,-0.17,10.0],[160.0,0.34,160.0],[],true)
+   ;; The test area: spawn grid, steps, move course and pool, north of the
+   ;; halls (plan.LAB_BASE_Z). Its rig joins the hall's Motion stage rig.
+   def f64 bz=plan.LAB_BASE_Z
+   def list rigs=r["rigs"]
+   r["rigs"]=rigs.append({"variant":"motion","position":[0.0,0.0,bz]})
+   ;; A flat floor 960 m across (author caps a piece under 1 km): in practice
+   ;; the lab never ends.
+   _lab_floor(r)
+   def int paint=r["objects"].len
    for i in range(41) {
       def f64 k=float(i)-20.0
       def bool bold=i%5==0
       def str ink=bold ? "grey" : "concrete"
       def f64 w=bold ? 0.035 : 0.012
-      _place(r,"Lab / Grid x","box",ink,[k,0.002,0.0],[w,0.004,40.0])
-      _place(r,"Lab / Grid z","box",ink,[0.0,0.002,k],[40.0,0.004,w])
+      ;; No coplanar faces (z-fighting flicker at range without reverse-Z):
+      ;; x lines float 8 mm over the floor, z lines 12 mm above them.
+      _place(r,"Lab / Grid x","box",ink,[k,0.010,bz+3.5],[w,0.004,33.0])
+      if k< -13.0 { continue }
+      _place(r,"Lab / Grid z","box",ink,[0.0,0.022,bz+k],[40.0,0.004,w])
    }
    ;; Axis marks: +X red, -Z (forward at yaw 0) blue.
-   _place(r,"Lab / Axis X","box","copper",[2.5,0.004,0.0],[5.0,0.006,0.06])
-   _place(r,"Lab / Axis Z","box","coat",[0.0,0.004,-2.5],[0.06,0.006,5.0])
+   _place(r,"Lab / Axis X","box","copper",[2.5,0.034,bz],[5.0,0.006,0.06])
+   _place(r,"Lab / Axis Z","box","coat",[0.0,0.034,bz-2.5],[0.06,0.006,5.0])
+   ;; These are registration marks, not tiny ledges under the feet.
+   for i in range(paint,r["objects"].len) { r["objects"][i]["extras"]={"collide":false} }
    def heights=[0.15,0.3,0.5,0.8,1.2]
    for i in range(heights.len) {
       def f64 h=float(heights[i])
-      _place(r,"Lab / Step","box","stone",[4.0+1.4*float(i),h*0.5,-4.0],[1.0,h,1.6],[],true)
+      _place(r,"Lab / Step","box","stone",[4.0+1.4*float(i),h*0.5,bz-4.0],[1.0,h,1.6],[],true)
    }
-   _place(r,"Lab / Vault","box","dark",[-4.0,0.5,-4.0],[3.0,1.0,0.3],[],true)
-   _place(r,"Lab / Climb wall","box","concrete",[0.0,1.75,-9.0],[6.0,3.5,0.4],[],true)
-   _place(r,"Lab / Cube","box","grey",[-4.0,0.5,3.0],[1.0,1.0,1.0],[],true)
-   _view(r,"Lab Entry",[0.0,1.7,5.0],[0.0,1.2,0.0],60.0)
-   _view(r,"Lab / Overview",[12.0,9.0,12.0],[0.0,0.5,-2.0],55.0)
+   _place(r,"Lab / Vault","box","dark",[-4.0,0.5,bz-4.0],[3.0,1.0,0.3],[],true)
+   _place(r,"Lab / Climb wall","box","kit_b",[0.0,1.75,bz-9.0],[6.0,3.5,0.4],[],true)
+   _place(r,"Lab / Cube","box","grey",[-4.0,0.5,bz+3.0],[1.0,1.0,1.0],[],true)
+   _lab_course(r)
+   _entry_marks(r,bz,heights)
+   _wayfinding(r)
+   _lab_pool(r)
+   _lab_sand(r)
+   _lab_stair(r)
+   _view(r,"Lab Entry",[0.0,1.7,bz+5.0],[0.0,1.2,bz],60.0)
+   _view(r,"Lab / Overview",[12.0,9.0,bz+12.0],[0.0,0.5,bz-2.0],55.0)
+   _view(r,"Lab / Move course",[0.5,14.0,bz-4.0],[0.5,0.5,bz-28.0],62.0)
+   _view(r,"Lab / Pool",[20.0,5.5,bz+12.0],[28.0,1.5,bz],55.0)
+   _view(r,"Lab / Halls",[60.0,40.0,-30.0],[30.0,0.0,10.0],60.0)
+   _view(r,"Lab / Stair",[plan.STAIR_X-3.5,1.7,plan.STAIR_Z+5.5],[plan.STAIR_X,0.6,plan.STAIR_Z+0.5],55.0)
+}
+
+fn _entry_marks(dict r,f64 bz,list heights) {
+   ;; All marks face the approach (+Z). Keep paint out of the collision
+   ;; tree, especially along lips used by the vault and mantle probes.
+   def int first=r["objects"].len
+   def f64 z=bz-8.79
+   _label(r,"CLIMB",[0.0,1.56,z],0.57,false,3.35)
+   _label(r,"350 CM",[0.0,1.02,z],0.22)
+   _place(r,"Calibration / Climb lip","box","kit_climb",[0.0,3.39,z],[5.91,0.13,0.012])
+   for side in [-1.0,1.0] {
+      for level in [2.50,2.80] {
+         _place(r,"Calibration / Ascent","box","kit_climb",[0.197*float(side),level,z],
+            [0.52,0.10,0.012],[0.0,0.0,-0.34202014*float(side),0.93969262])
+      }
+      for i in range(1,7) {
+         def f64 w=i%2==0 ? 0.39 : 0.18
+         _place(r,"Calibration / Half metre","box","kit_climb",[(2.94-w*0.5)*float(side),0.5*float(i),z],[w,0.045,0.012])
+      }
+   }
+   _place(r,"Calibration / Vault lip","box","kit_vault",[-4.0,0.89,bz-3.84],[2.91,0.085,0.012])
+   _label(r,"VAULT",[-4.0,0.35,bz-3.84],0.26)
+   for i in range(heights.len) {
+      def f64 h=float(heights[i])
+      _place(r,"Calibration / Step edge","box","kit_run",[4.0+1.4*float(i),h-0.058,bz-3.19],[0.93,0.053,0.012])
+   }
+   for i in range(first,r["objects"].len) { r["objects"][i]["extras"]={"collide":false} }
+}
+
+;; The move course: the park's yard and proving stations the body checks
+;; need (stairs, long wall run, lookout ladder and zipline, rope swing,
+;; poles, hook rail), at their park positions plus plan.MOVES_DX/DZ on a
+;; 0.1 m slab, so they stand at the park's design heights (floor 0.1) and
+;; engine/world/ropes.ny moves its fixtures by the same offset. A park
+;; spawn (x, y, z) is (x-58, y+12.6, z-57) here.
+fn _lab_course(dict r) {
+   _kit_materials(r)
+   def f64 dx=plan.MOVES_DX,dz=plan.MOVES_DZ
+   _place(r,"Lab / Course slab","box","stone",[58.5+dx,0.05,-11.5+dz],[39.0,0.1,31.0],[],true)
+   ;; Stairs: 12 risers of 0.17 m and 0.30 m treads to a 2.04 m landing,
+   ;; and back down, a stepped rail between the flights.
+   _stairs(r,"Lab / Stairs up",59.0+dx,-11.0+dz,-1.0,1.6,12,0.17,0.30)
+   _block(r,"Lab / Stair landing",60.0+dx,-15.6+dz,4.0,2.0,2.04)
+   _stairs(r,"Lab / Stairs down",61.0+dx,-11.0+dz,-1.0,1.6,12,0.17,0.30)
+   for i in range(12) {
+      def f64 h=0.17*float(i+1)+0.9,z=-11.0-0.30*(float(i)+0.5)
+      _place(r,"Lab / Stair rail","box",i%2==0 ? "kit_b" : "kit_a",[60.0+dx,0.1+h*0.5,z+dz],[0.4,h,0.30],[],true)
+   }
+   _label(r,"Stairs",[60.0+dx,0.12,-10.3+dz],0.26)
+   ;; Long wall run: 11 m of teal-banded wall between two decks.
+   for x in [41.0,56.0] { _block(r,"Lab / Run deck",x+dx,-21.5+dz,2.0,2.4,1.6,"kit_rose") }
+   _kit_wall(r,"Lab / Run wall",48.5+dx,-22.9+dz,11.0,4.2,true,0)
+   _run_band(r,"Lab / Run wall",48.5+dx,-22.9+dz,11.0,true,[])
+   _place(r,"Lab / Run pad","box","pad_rose",[48.5+dx,0.104,-21.5+dz],[11.0,0.008,2.4])
+   _label(r,"Wall run",[48.5+dx,0.12,-20.0+dz],0.3)
+   ;; Lookout with its east ladder, and the zipline from its roof mast.
+   _block(r,"Lab / Lookout",68.0+dx,-17.0+dz,2.4,2.4,4.5,"kit_clay")
+   r["geometry"]["Lab / Ladder"]=ladder.mesh(5.5,0.48,0.3,0.4)
+   _place(r,"Lab / Ladder","Lab / Ladder","wood",[69.26+dx,0.1,-17.0+dz],[1.0,1.0,1.0],[0.0,0.70710678,0.0,0.70710678])
+   _place(r,"Lab / Zip mast","box","dark",[69.0+dx,0.1+4.5+1.1,-17.5+dz],[0.16,2.2,0.16],[],true)
+   _place(r,"Lab / Zip arm","box","dark",[69.0+dx,0.1+4.5+2.12,-17.5+dz],[0.5,0.12,0.12],[],true)
+   _place(r,"Lab / Zip post","box","dark",[45.6+dx,0.1+1.51,-17.95+dz],[0.2,3.02,0.2],[],true)
+   _place(r,"Lab / Zip post arm","box","dark",[45.6+dx,3.05,-17.74+dz],[0.12,0.12,0.48],[],true)
+   _label(r,"Ladder  Zipline",[68.0+dx,0.12,-15.2+dz],0.24)
+   ;; Rope swing: two decks 9 m apart, the ropes from a gantry between.
+   for x in [67.6,76.4] { _block(r,"Lab / Rope deck",x+dx,-6.0+dz,2.4,2.4,1.6,"kit_sky") }
+   _gantry(r,69.4+dx,74.6+dx,-6.0+dz,7.1)
+   _place(r,"Lab / Rope pad","box","pad_sky",[72.0+dx,0.104,-6.0+dz],[12.0,0.008,3.6])
+   _label(r,"Rope swing",[72.0+dx,0.12,-9.0+dz],0.3)
+   ;; Poles: three 6 m posts 2.8 m apart off a 1.6 m deck.
+   _block(r,"Lab / Pole deck",42.5+dx,-6.0+dz,1.6,1.6,1.6,"kit_rose")
+   for x in [45.0,47.8,50.6] {
+      _place(r,"Lab / Pole","cylinder","chrome",[x+dx,3.1,-6.0+dz],[0.1,6.0,0.1],[],true)
+      _place(r,"Lab / Pole cap","cylinder","bronze",[x+dx,6.12,-6.0+dz],[0.16,0.05,0.16])
+   }
+   _place(r,"Lab / Pole pad","box","pad_rose",[47.0+dx,0.104,-6.0+dz],[10.6,0.008,3.0])
+   _label(r,"Poles",[44.0+dx,0.12,-3.8+dz],0.3)
+   _roll_bars(r,54.0+dx,-9.6+dz)
+   _hook_gantry(r)
+}
+
+;; Roll under: a lane running -z from (x, z) under three cross bars, their
+;; undersides 1.15, 0.90 and 0.80 m above the slab. A crouch (1.08 m)
+;; clears the first; only a roll (0.76 m, controller ROLL_H) the others.
+;; The last is a 1.4 m deep roof, so a roll that ends under it lies prone.
+fn _roll_bars(dict r,f64 x,f64 z) {
+   def list bars=[[1.15,1.6,0.16],[0.90,3.2,0.16],[0.80,4.8,1.4]]
+   for bar in bars {
+      def f64 h=float(bar[0]),bz=z-float(bar[1]),deep=float(bar[2])
+      for sx in [-1.6,1.6] { _place(r,"Lab / Roll post","box","dark",[x+sx,0.1+h*0.5,bz],[0.12,h,deep],[],true) }
+      _place(r,"Lab / Roll bar","box",h<0.85 ? "kit_rose" : "kit_sky",[x,0.1+h+0.06,bz],[3.32,0.12,deep],[],true)
+   }
+   _place(r,"Lab / Roll pad","box","pad_sky",[x,0.104,z-3.6],[3.0,0.008,7.2])
+   _label(r,"Roll under",[x-1.2,0.12,z+0.4],0.26)
+}
+
+;; Grapple swings: a beam 10.8 m up across x on posts 9 m apart, over the
+;; west half of the spawn grid (plan.HOOK_X/Z), so a swing along z under
+;; its middle meets nothing taller than the sand bed (pose checks aim
+;; NY_HOOK=-14,10.8,-36 at it).
+fn _hook_gantry(dict r) {
+   def f64 x=plan.HOOK_X,z=plan.HOOK_Z,top=10.8
+   for sx in [-4.5,4.5] { _place(r,"Lab / Hook post","box","dark",[x+sx,top*0.5,z],[0.3,top,0.3],[],true) }
+   _place(r,"Lab / Hook beam","box","bronze",[x,top+0.15,z],[9.3,0.3,0.3],[],true)
+   _place(r,"Lab / Hook pad","box","pad_sky",[x,0.002,z+4.0],[3.0,0.004,14.0])
+   _label(r,"Hook",[x-2.2,0.022,z+9.0],0.3)
+}
+
+;; The swim tank east of the spawn: 0.3 m walls 2.6 m high on a 0.1 m deck
+;; around an 8 by 10 m basin, water at plan.LAB_POOL_LEVEL (museum/game.ny
+;; _lab_water), and steps up the south side to the rim.
+fn _lab_pool(dict r) {
+   def f64 x=plan.LAB_POOL_X,z=plan.LAB_POOL_Z,hx=plan.LAB_POOL_HX,hz=plan.LAB_POOL_HZ
+   ;; Double sided: a swimmer inside the volume sees its surface and sides.
+   r["materials"]["lab_water"]={"name":"Lab / Water","alphaMode":"BLEND","doubleSided":true,"pbrMetallicRoughness":{
+         "baseColorFactor":[0.12,0.40,0.55,0.30],"roughnessFactor":0.06,"metallicFactor":0.0}}
+   _place(r,"Lab / Pool deck","box","stone",[x,0.05,z+2.4],[2.0*hx+0.6,0.1,2.0*hz+5.4],[],true)
+   for sx in [-1.0,1.0] { _block(r,"Lab / Pool wall",x+sx*(hx+0.15),z,0.3,2.0*hz+0.6,2.6,"kit_sky") }
+   for sz in [-1.0,1.0] { _block(r,"Lab / Pool wall",x,z+sz*(hz+0.15),2.0*hx,0.3,2.6,"kit_sky") }
+   _stairs(r,"Lab / Pool steps",x,z+hz+0.3+15.0*0.30,-1.0,1.6,15,0.17,0.30)
+   ;; The water fills the basin and is drawn only: the body passes through
+   ;; it (collide off), or the swimmer walked on the water (2026-12-25).
+   def f64 level=plan.LAB_POOL_LEVEL
+   ;; Its underside stays 1 cm above the deck (top 0.1 m): coplanar, the two
+   ;; fought over the basin floor.
+   _place(r,"Lab / Water","box","lab_water",[x,0.5*(level+0.11),z],[2.0*hx-0.02,level-0.11,2.0*hz-0.02])
+   r["objects"][r["objects"].len-1]["extras"]={"collide":false}
+   _label(r,"Pool",[x-2.2,0.12,z+hz+1.2],0.3)
+}
+
+;; The sand bed on the west half of the spawn grid: a 10 m square raised to
+;; the pad height (plan.PAD_TOP, the granular tray's floor, sandpit.ny) with
+;; a dark kerb, north of the grapple pad.
+;; The calibrated stair for drop and IK measurements (plan.STAIR_X/Z),
+;; from the former Physics Chamber: six 0.15 m risers whose tread centres
+;; are 0.4 m apart, onto a 0.9 m landing. Honed stone keeps every edge
+;; square (no chamfer), so the treads measure true to the nosing.
+fn _lab_stair(dict r) {
+   def f64 x=plan.STAIR_X,z=plan.STAIR_Z
+   for i in range(6) {
+      def f64 h=0.15*float(i+1)
+      _place(r,"Lab / Stair step "+to_str(i+1),"box","mineral",[x,h*0.5,z+2.2-0.4*float(i)],[1.6,h,0.4],[],true)
+   }
+   _place(r,"Lab / Stair landing","box","mineral",[x,0.45,z-0.7],[1.6,0.9,1.4],[],true)
+}
+
+fn _lab_sand(dict r) {
+   def f64 x=plan.SAND_X,z=plan.SAND_Z,h=5.0,top=plan.PAD_TOP
+   _place(r,"Lab / Sand bed","box","pad_sand",[x,top-0.1,z],[2.0*h,0.2,2.0*h],[],true)
+   for sz in [-1.0,1.0] { _place(r,"Lab / Sand kerb","box","dark",[x,0.08,z+sz*(h+0.06)],[2.0*h+0.24,0.18,0.12],[],true) }
+   for sx in [-1.0,1.0] { _place(r,"Lab / Sand kerb","box","dark",[x+sx*(h+0.06),0.08,z],[0.12,0.18,2.0*h],[],true) }
+   _label(r,"Sand",[x-2.2,0.022,z+h+1.6],0.3)
 }

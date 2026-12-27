@@ -1885,14 +1885,21 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
   return true;
 }
 
-static void licm_clear_affine_address_markers(nyr_func_t *f) {
+static bool licm_clear_affine_address_markers(nyr_func_t *f) {
+  bool cleared = false;
   for (size_t i = 0; i < f->len; ++i)
-    if (f->data[i].op == NYIR_ADD_I64 || f->data[i].op == NYIR_SUB_I64 ||
-        f->data[i].op == NYIR_SHL_I64)
+    if ((f->data[i].op == NYIR_ADD_I64 || f->data[i].op == NYIR_SUB_I64 ||
+         f->data[i].op == NYIR_SHL_I64) &&
+        (f->data[i].flags & NYIR_INST_F_AFFINE_ADDR_BASE)) {
       f->data[i].flags &= ~NYIR_INST_F_AFFINE_ADDR_BASE;
+      cleared = true;
+    }
+  return cleared;
 }
 
-bool nyr_licm(nyr_func_t *f) {
+bool nyr_licm_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len < 4 || f->next_value <= 0)
     return true;
   bool has_loop_branches = false;
@@ -1903,7 +1910,9 @@ bool nyr_licm(nyr_func_t *f) {
     }
   }
   if (!has_loop_branches) {
-    licm_clear_affine_address_markers(f);
+    bool c = licm_clear_affine_address_markers(f);
+    if (any_change)
+      *any_change = c;
     return true;
   }
   int64_t cur_label = -1;
@@ -1918,22 +1927,40 @@ bool nyr_licm(nyr_func_t *f) {
     }
   }
   if (!has_backedge_hint) {
-    licm_clear_affine_address_markers(f);
+    bool c = licm_clear_affine_address_markers(f);
+    if (any_change)
+      *any_change = c;
     return true;
   }
+  bool total_changed = false;
   for (int iter = 0; iter < 16; ++iter) {
     bool changed = false;
     if (!licm_hoist_one(f, &changed)) {
       licm_clear_affine_address_markers(f);
+      if (any_change)
+        *any_change = true;
       return false;
     }
+    if (changed)
+      total_changed = true;
     if (!changed) {
-      licm_clear_affine_address_markers(f);
+      if (licm_clear_affine_address_markers(f))
+        total_changed = true;
+      if (any_change)
+        *any_change = total_changed;
       return true;
     }
   }
-  licm_clear_affine_address_markers(f);
+  if (licm_clear_affine_address_markers(f))
+    total_changed = true;
+  if (any_change)
+    *any_change = total_changed;
   return true;
+}
+
+bool nyr_licm(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_licm_with_changes(f, &changed);
 }
 
 static bool licm_inv_sub_reassoc_disabled(void) {

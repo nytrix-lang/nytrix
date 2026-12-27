@@ -213,8 +213,8 @@ fn _wrap_controls(list items,f64 body_w,f64 s) list {
 fn find_rows(f64 body_w,bool replace_on,f64 scale=1.0) list {
    "Return rows of [action,label,min_width] controls. Wrap entire groups before splitting one."
    def s=max(0.5,scale)
-   def options=[["regex","Regex",62.0],["case","Case",54.0],["word","Word",54.0],["replace","Replace",80.0]]
-   def actions=replace_on ? [["prev","Prev",50.0],["next","Next",50.0],["all","All",42.0],["close","Close",58.0]] : [["prev","Prev",50.0],["next","Next",50.0],["close","Close",58.0]]
+   def options=[["regex","Regex",68.0],["case","Case",60.0],["word","Word",60.0],["replace","Replace",80.0]]
+   def actions=replace_on ? [["prev","Prev",50.0],["next","Next",50.0],["all","Replace all",106.0],["close","Close",58.0]] : [["prev","Prev",50.0],["next","Next",50.0],["close","Close",58.0]]
    ;; extend mutates its first argument. Measure the combined row without
    ;; modifying either source group, as both are needed if wrapping.
    mut f64 need=float(options.len+actions.len-1)*6.0*s
@@ -229,7 +229,7 @@ fn find_layout(f64 sw,f64 sh,f64 status_h,bool replace_on,f64 scale=1.0,f64 slid
    def s=max(0.5,scale)
    def w=min(780.0*s,max(0.0,sw-16.0))
    def rows=find_rows(max(1.0,w-16.0*s),replace_on,s)
-   def h=(replace_on ? 56.0 : 36.0)*s+float(rows.len)*28.0*s
+   def h=(replace_on ? 72.0 : 42.0)*s+float(rows.len)*28.0*s
    def avail=max(0.0,sh-status_h)
    fit_rect(sw*0.5-w*0.5,avail-h-8.0,w,h,sw,avail,8.0,slide)
 }

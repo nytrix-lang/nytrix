@@ -1,0 +1,23 @@
+shape platform_count_provider {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+;; Fixture for qualified-enum-parameter.nshape: an enum another module names.
+module platform.shade (Tone, dark, level)
+use core
+
+enum Tone { Light, Dark(int amount) }
+
+fn dark(int amount) Tone { Tone.Dark(amount) }
+
+fn level(Tone tone) int {
+   match tone {
+      Tone.Light -> 0
+      Tone.Dark(amount) -> amount
+   }
+}
+NY
+}

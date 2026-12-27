@@ -988,6 +988,23 @@ static bool regalloc_verify_mode(const nyr_mach_func_t *mach,
    */
   if (valid && alloc->segment_len > 1)
     qsort(spans, alloc->segment_len, sizeof(*spans), cmp_verify_span_vreg);
+  size_t *vreg_offsets = alloc->vreg_offsets;
+  bool owns_vreg_offsets = false;
+  if (!vreg_offsets) {
+    if (valid && mach->vreg_len) {
+      vreg_offsets = malloc((mach->vreg_len + 1) * sizeof(*vreg_offsets));
+      if (vreg_offsets) {
+        owns_vreg_offsets = true;
+        size_t si = 0;
+        for (size_t v = 0; v < mach->vreg_len; ++v) {
+          vreg_offsets[v] = si;
+          while (si < alloc->segment_len && spans[si].vreg == v)
+            ++si;
+        }
+        vreg_offsets[mach->vreg_len] = si;
+      }
+    }
+  }
   if (valid) {
     for (size_t i = 0; i < alloc->segment_len;) {
       size_t end = i + 1;
@@ -1075,10 +1092,12 @@ static bool regalloc_verify_mode(const nyr_mach_func_t *mach,
           size_t source_pc =
               (size_t)source->first_inst + source->inst_count - 1;
           size_t target_pc = target->first_inst;
+          size_t f_lo = vreg_offsets ? vreg_offsets[span->vreg] : 0;
+          size_t f_hi = vreg_offsets ? vreg_offsets[span->vreg + 1] : alloc->segment_len;
           const regalloc_verify_span_t *from = verify_segment_at(
-              spans, alloc->segment_len, span->vreg, (uint32_t)pred, source_pc);
+              spans + f_lo, f_hi - f_lo, span->vreg, (uint32_t)pred, source_pc);
           const regalloc_verify_span_t *to = verify_segment_at(
-              spans, alloc->segment_len, span->vreg, span->block, target_pc);
+              spans + f_lo, f_hi - f_lo, span->vreg, span->block, target_pc);
           if (!from || !to || from->color != span->color ||
               to->color != span->color) {
             if (debug)
@@ -1119,8 +1138,10 @@ static bool regalloc_verify_mode(const nyr_mach_func_t *mach,
           valid = false;
           break;
         }
+        size_t s_lo = (vreg_offsets && source_vreg < mach->vreg_len) ? vreg_offsets[source_vreg] : 0;
+        size_t s_hi = (vreg_offsets && source_vreg < mach->vreg_len) ? vreg_offsets[source_vreg + 1] : alloc->segment_len;
         const regalloc_verify_span_t *from = verify_segment_at(
-            spans, alloc->segment_len, source_vreg, span->block, span->start);
+            spans + s_lo, s_hi - s_lo, source_vreg, span->block, span->start);
         if (!from) {
           if (debug)
             fprintf(
@@ -1155,8 +1176,10 @@ static bool regalloc_verify_mode(const nyr_mach_func_t *mach,
           valid = false;
           break;
         }
+        size_t u_lo = vreg_offsets ? vreg_offsets[vreg] : 0;
+        size_t u_hi = vreg_offsets ? vreg_offsets[vreg + 1] : alloc->segment_len;
         if (is_alloc_type(mach->vreg_types[vreg], reg_class) &&
-            !verify_use_has_segment(spans, alloc->segment_len, vreg,
+            !verify_use_has_segment(spans + u_lo, u_hi - u_lo, vreg,
                                     (uint32_t)bi, pc)) {
           if (debug)
             fprintf(
@@ -1169,6 +1192,8 @@ static bool regalloc_verify_mode(const nyr_mach_func_t *mach,
       }
     }
   }
+  if (owns_vreg_offsets)
+    free(vreg_offsets);
   free(spans);
   return valid;
 }
@@ -2059,17 +2084,16 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
         }
     }
     for (size_t j = 0; j < active_n;) {
-      if (active[j].end < s->start)
+      if (active[j].end < s->start) {
         active_remove(active, &active_n, j);
-      else
+      } else {
+        if (active[j].color >= 0 && (size_t)active[j].color < a->color_count) {
+          if (use_color_mask)
+            used_mask |= UINT64_C(1) << active[j].color;
+          else
+            used[active[j].color] = true;
+        }
         ++j;
-    }
-    for (size_t j = 0; j < active_n; ++j) {
-      if (active[j].color >= 0 && (size_t)active[j].color < a->color_count) {
-        if (use_color_mask)
-          used_mask |= UINT64_C(1) << active[j].color;
-        else
-          used[active[j].color] = true;
       }
     }
     if (use_color_mask)
@@ -5291,8 +5315,6 @@ static bool nyr_mach_regalloc_build_class_mode_once(
   free(loop_depth);
   if (a.segment_len > 1)
     qsort(a.segments, a.segment_len, sizeof(*a.segments), cmp_seg_vreg);
-  if (!regalloc_verify_mode(mach, &a, reg_class, allow_rhs_tie))
-    goto fail;
   a.vreg_offsets = calloc(nv + 1, sizeof(*a.vreg_offsets));
   if (!a.vreg_offsets)
     goto fail;
@@ -5303,6 +5325,8 @@ static bool nyr_mach_regalloc_build_class_mode_once(
       ++si;
   }
   a.vreg_offsets[nv] = si;
+  if (!regalloc_verify_mode(mach, &a, reg_class, allow_rhs_tie))
+    goto fail;
 
   if (ny_dbg_is_enabled(NY_DBG_REGALLOC)) {
     size_t home_total = 0, home_reported = 0;

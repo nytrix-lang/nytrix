@@ -7,6 +7,7 @@
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include <errno.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -106,11 +107,21 @@ static void dump_statement(FILE *out,const nyr_poly_region_t *r) {
   }
   fputs("]}",out);
 }
+static bool poly_dump_enabled_cached(void) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    const char *enabled = getenv("NYTRIX_POLY_DUMP");
+    v = (enabled && !strcmp(enabled, "1")) ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v != 0;
+}
+
 void nyr_poly_dump_model_chain(const nyr_func_t *f,const nyr_poly_region_t *r,
                          const nyr_poly_region_t *second,const nyr_poly_region_t *third,nyr_poly_schedule_t s,
                          unsigned lanes,nyr_poly_vector_mode_t vector_mode,bool candidate) {
-  const char *enabled=getenv("NYTRIX_POLY_DUMP");
-  if (!enabled||strcmp(enabled,"1")) return;
+  if (!poly_dump_enabled_cached()) return;
   unsigned dims=nyr_poly_dims(r);
   fprintf(stderr,"NYR_POLY_%s {\"version\":1,\"key\":\"%016" PRIx64
           "\",\"dimensions\":%u,\"axes\":[",candidate?"CANDIDATE":"MODEL",
@@ -141,8 +152,7 @@ void nyr_poly_dump_model(const nyr_func_t *f,const nyr_poly_region_t *r,
 void nyr_poly_dump_placement(const nyr_func_t *f,const nyr_poly_region_t *a,
                             const nyr_poly_region_t *b,const nyr_poly_region_t *c,
                             int root,int root2,const char *mode) {
-  const char *enabled=getenv("NYTRIX_POLY_DUMP");
-  if (root<0||!b||!enabled||strcmp(enabled,"1")) return;
+  if (root<0||!b||!poly_dump_enabled_cached()) return;
   fprintf(stderr,"NYR_POLY_PLACEMENT {\"version\":1,\"mode\":\"%s\",\"keys\":[\"%016" PRIx64
           "\",\"%016" PRIx64 "\"",mode,nyr_poly_model_key(f,a),nyr_poly_model_key(f,b));
   if (c) fprintf(stderr,",\"%016" PRIx64 "\"",nyr_poly_model_key(f,c));

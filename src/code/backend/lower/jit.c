@@ -1061,8 +1061,7 @@ static void nyr_native_jit_cache_save(
 /*
  * The same relocation path handles newly encoded and cached code. The
  * serialized image contains symbols and bytes, never process addresses.
- */
-/*
+ *
  * In-process hot swap of native images (the dynamic linking trick, done by
  * the JIT's own linker). The first image the program runs is recorded: every
  * function and every module state cell (an 8-byte data symbol named after
@@ -1093,8 +1092,10 @@ static size_t g_nyr_hot_cap, g_nyr_hot_count;
 static bool g_nyr_hot_linking;
 static uintptr_t g_nyr_hot_near;
 static char g_nyr_hot_error[512];
-/* Text extents of every linked image: a page that also holds the image's
- * writable data must stay writable after a patch. */
+/*
+ * Text extents of every linked image: a page that also holds the image's
+ * writable data must stay writable after a patch.
+ */
 static struct { uintptr_t start, end; } g_nyr_hot_text[64];
 static size_t g_nyr_hot_text_count;
 
@@ -1105,7 +1106,9 @@ static int nyr_hot_page_prot(uintptr_t page) {
       return page + 4096 > g_nyr_hot_text[i].end
                  ? PROT_READ | PROT_WRITE | PROT_EXEC
                  : PROT_READ | PROT_EXEC;
-  /* Past every text range: the image's writable data. */
+  /*
+   * Past every text range: the image's writable data.
+   */
   return PROT_READ | PROT_WRITE;
 }
 static size_t g_nyr_hot_patched;
@@ -1175,7 +1178,9 @@ const char *nyr_hot_error(void) { return g_nyr_hot_error; }
 
 size_t nyr_hot_patched(void) { return g_nyr_hot_patched; }
 
-/* The live address of a state cell a reloaded image must share, or NULL. */
+/*
+ * The live address of a state cell a reloaded image must share, or NULL.
+ */
 static void *nyr_hot_state_cell(const char *name, size_t size) {
   if (!g_nyr_hot_linking || !nyr_hot_is_state(name, size))
     return NULL;
@@ -1183,8 +1188,10 @@ static void *nyr_hot_state_cell(const char *name, size_t size) {
   return sym && sym->is_data ? (void *)sym->addr : NULL;
 }
 
-/* A mapping within PC32 reach of the live image, so new code reaches the
- * live state cells with the same rip-relative accesses. */
+/*
+ * A mapping within PC32 reach of the live image, so new code reaches the
+ * live state cells with the same rip-relative accesses.
+ */
 static void *nyr_hot_alloc_near(size_t size) {
   uintptr_t live = g_nyr_hot_near;
   size_t step = (size_t)64 << 20;
@@ -1217,8 +1224,10 @@ static bool nyr_hot_write_jump(uintptr_t from, uintptr_t to) {
   unsigned char jump[5] = {0xe9};
   memcpy(jump + 1, &disp, 4);
   if ((from & 7u) <= 3u) {
-    /* One aligned 8-byte store: a thread entering the function sees the old
-     * or the new instruction, never half of each. */
+    /*
+     * One aligned 8-byte store: a thread entering the function sees the old
+     * or the new instruction, never half of each.
+     */
     uint64_t *word = (uint64_t *)(from & ~(uintptr_t)7u);
     uint64_t value = __atomic_load_n(word, __ATOMIC_RELAXED);
     memcpy((unsigned char *)&value + (from & 7u), jump, 5);
@@ -1233,8 +1242,10 @@ static bool nyr_hot_write_jump(uintptr_t from, uintptr_t to) {
   return true;
 }
 
-/* Called once an image is linked: record the program's first image, or
- * check and patch the live one toward a reloaded image. */
+/*
+ * Called once an image is linked: record the program's first image, or
+ * check and patch the live one toward a reloaded image.
+ */
 static bool nyr_hot_after_materialize(const nyr_x64_obj_symbol_def_t *defs,
                                       size_t def_count, unsigned char *memory,
                                       size_t text_size,
@@ -1267,8 +1278,10 @@ static bool nyr_hot_after_materialize(const nyr_x64_obj_symbol_def_t *defs,
     g_nyr_hot_near = (uintptr_t)memory;
     return true;
   }
-  /* A state cell the live program never had would read as zero: its module
-   * initialiser has not run. Refuse instead of running on a broken value. */
+  /*
+   * A state cell the live program never had would read as zero: its module
+   * initialiser has not run. Refuse instead of running on a broken value.
+   */
   for (size_t i = 0; i < def_count; ++i) {
     if (!defs[i].is_data || !nyr_hot_is_state(defs[i].name, defs[i].size))
       continue;
@@ -1298,7 +1311,9 @@ static bool nyr_hot_after_materialize(const nyr_x64_obj_symbol_def_t *defs,
       continue;
     }
     if (sym->size < 5) {
-      /* Too short to hold a jump: callers keep the old body. */
+      /*
+       * Too short to hold a jump: callers keep the old body.
+       */
       sym->addr = now;
       sym->size = (uint32_t)defs[i].size;
       continue;
@@ -1312,7 +1327,9 @@ static bool nyr_hot_after_materialize(const nyr_x64_obj_symbol_def_t *defs,
       sym->entry_cap = cap;
     }
     sym->entries[sym->entry_count++] = sym->addr;
-    /* Every earlier version jumps straight to the newest, no chains. */
+    /*
+     * Every earlier version jumps straight to the newest, no chains.
+     */
     for (uint32_t k = 0; k < sym->entry_count; ++k)
       patched += nyr_hot_write_jump(sym->entries[k], now) ? 1u : 0u;
     sym->addr = now;
@@ -1323,10 +1340,12 @@ static bool nyr_hot_after_materialize(const nyr_x64_obj_symbol_def_t *defs,
   return true;
 }
 
-/* Link a compiled image (`path`.obj, as the JIT cache writes it) into the
+/*
+ * Link a compiled image (`path`.obj, as the JIT cache writes it) into the
  * running program. False leaves the program untouched; nyr_hot_error says
  * why. The new image's memory is never released: old frames may still run
- * old code, and old code jumps here. */
+ * old code, and old code jumps here.
+ */
 bool nyr_hot_swap(const char *path,
                   const nyr_runtime_services_t *runtime_services) {
   g_nyr_hot_error[0] = '\0';
@@ -1569,7 +1588,9 @@ static bool nyr_native_jit_materialize_x64(
   free(memo);
 
   int entry_index = nyr_x64_obj_def_index(defs, def_count, "rt_main");
-  /* A hot image may hold part of a program: it has no entry of its own. */
+  /*
+   * A hot image may hold part of a program: it has no entry of its own.
+   */
   bool partial_ok = false;
 #if !defined(_WIN32) && defined(__x86_64__)
   partial_ok = g_nyr_hot_linking && entry_index < 0;
@@ -1750,7 +1771,9 @@ bool nyr_jit_cache_load(const char *path, bool before_parse,
   if (!g_nyr_hot_linking) {
     const char *emit = getenv("NYTRIX_HOT_EMIT");
     if (emit && *emit) {
-      /* A hot rebuild child found the image already compiled. */
+      /*
+       * A hot rebuild child found the image already compiled.
+       */
       char target[4200];
       snprintf(target, sizeof(target), "%s.obj", emit);
       bool copied = false;
@@ -2164,7 +2187,9 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
     defs[i].is_data = nyr_native_jit_def_is_data(defs[i].name);
   const char *hot_emit_path = getenv("NYTRIX_HOT_EMIT");
   const char *hot_only_modules = getenv("NYTRIX_HOT_ONLY");
-  /* A partial live-reload image is not the program: never cache it. */
+  /*
+   * A partial live-reload image is not the program: never cache it.
+   */
   bool hot_partial_image = hot_emit_path && *hot_emit_path &&
                            hot_only_modules && *hot_only_modules;
   if (!hot_partial_image)
@@ -2173,8 +2198,10 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
                               diag_len, diag_meta_hash);
 #if !defined(_WIN32) && defined(__x86_64__)
   {
-    /* A hot rebuild child (backend/lower/hot.c): hand the image to the
-     * running program and stop before running anything. */
+    /*
+     * A hot rebuild child (backend/lower/hot.c): hand the image to the
+     * running program and stop before running anything.
+     */
     const char *emit = hot_emit_path;
     if (emit && *emit) {
       /*
@@ -2228,7 +2255,9 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
                          strcmp(name, "rt_main") != 0) ||
                         (hot_partial_image && lambda);
           if (rename && strlen(name) + strlen(suffix) < sizeof(defs[i].name)) {
-            /* Mark: renamed below with the relocations that use it. */
+            /*
+             * Mark: renamed below with the relocations that use it.
+             */
             defs[i].name[sizeof(defs[i].name) - 1] = '\1';
             ++renamed;
           }
@@ -2237,7 +2266,9 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
           ++kept;
         }
         def_count = kept;
-        /* Reuse the table for the renamed names. */
+        /*
+         * Reuse the table for the renamed names.
+         */
         memset(refs, 0, ref_cap * sizeof(*refs));
         size_t ren_cap = 64;
         while (ren_cap < renamed * 2 + 2)

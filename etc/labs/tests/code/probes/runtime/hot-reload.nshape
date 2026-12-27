@@ -3,7 +3,7 @@ shape hot_watch_and_live_shaders {
   generator "regression"
   features ["hot", "live", "shaders", "watch"]
   template ny-test-case
-  flags_matrix "--native-only"
+  flags_matrix "--native-only --hot"
   expect compile_and_run
   expect_stdout "HOT-SHADERS-OK"
   source ny <<'NY'
@@ -40,7 +40,7 @@ assert(!hot.any_changed(wids), "hot.any_changed clears dirty flag")
 def str cwd = os.shell("pwd", false, true)
 def str ny_bin = os.env("NYTRIX_HOT_NY")
 def str rel_compiler = (ny_bin.len > 0 && os.file_exists(ny_bin)) ? ny_bin :
-   (os.file_exists("build/neon/ny-full") ? "build/neon/ny-full" : "build/release/ny-full")
+   (os.file_exists("build/release/ny-full") ? "build/release/ny-full" : "build/neon/ny-full")
 def str compiler = (rel_compiler.len > 0 && load8(rel_compiler, 0) == 47) ? rel_compiler : (cwd + "/" + rel_compiler)
 def str probe = dir + "/live_probe.ny"
 os.file_write(probe,
@@ -50,6 +50,8 @@ os.file_write(probe,
    "use core.os.render.viewer.engine.live as live\n" +
    "def str sh = \"" + sh + "\"\n" +
    "mut int hits = 0\n" +
+   "mut int waits = 0\n" +
+   "live.set_render_wait(fn() { waits += 1 })\n" +
    "live.on_shaders(fn() { hits += 1 })\n" +
    "live.frame(0)\n" +
    "assert(live.shader_reloads() == 0, \"no reload before edit\")\n" +
@@ -62,13 +64,14 @@ os.file_write(probe,
    "   tries += 1\n" +
    "}\n" +
    "assert(live.shader_reloads() == 1, \"live.frame detected edited shader\")\n" +
+   "assert(waits == 1, \"render worker drained exactly once\")\n" +
    "assert(hits == 1, \"live.on_shaders hook fired once\")\n" +
    "assert(live.last().len > 0, \"live.last populated\")\n" +
    "live.frame(0)\n" +
    "assert(live.shader_reloads() == 1, \"shader reload fires once per save\")\n" +
    "print(\"LIVE-SHADERS-SUB-OK\")\n")
-def str clean_env = "env -u NYTRIX_HOT_EMIT -u NYTRIX_HOT_ONLY -u NYTRIX_MONO_IMPERATIVE -u NYTRIX_MONO_LIST_ARGS -u NYTRIX_EFFECT_REQUIRE_KNOWN -u NYTRIX_ALIAS_REQUIRE_KNOWN -u NYTRIX_RAW_INT_EXPR_FAST -u NYTRIX_RAW_INT_EXPR_FAST_OPS -u NYTRIX_PROVEN_INT_MOD_FAST -u NYTRIX_PROVEN_INT_BRANCH_FAST -u NYTRIX_PRINT_PROVEN_INT_FAST -u NYTRIX_PRINT_PROVEN_STR_FAST -u NYTRIX_SIMPLE_RAW_INT_CALL_FAST -u NYTRIX_STD_BUILTIN_OPS -u NYTRIX_OWNERSHIP -u NYTRIX_OWNERSHIP_STRICT -u NYTRIX_OWNERSHIP_CLEANUP -u NYTRIX_GC -u NYTRIX_RC_GC -u NYTRIX_ZERO_INIT -u NYTRIX_HEAP_POLICY "
-def str out = os.shell("cd " + dir + " && NY_UI_SHADER_DIR=" + dir + " NY_LIVE=1 " + clean_env + compiler + " -O0 -o " + dir + "/live_probe.bin " + probe + " 2>&1 && NY_UI_SHADER_DIR=" + dir + " NY_LIVE=1 " + dir + "/live_probe.bin 2>&1", false)
+def str clean_env = "env -u NYTRIX_HOT_OFF -u NYTRIX_HOT_EMIT -u NYTRIX_HOT_ONLY -u NYTRIX_MONO_IMPERATIVE -u NYTRIX_MONO_LIST_ARGS -u NYTRIX_EFFECT_REQUIRE_KNOWN -u NYTRIX_ALIAS_REQUIRE_KNOWN -u NYTRIX_RAW_INT_EXPR_FAST -u NYTRIX_RAW_INT_EXPR_FAST_OPS -u NYTRIX_PROVEN_INT_MOD_FAST -u NYTRIX_PROVEN_INT_BRANCH_FAST -u NYTRIX_PRINT_PROVEN_INT_FAST -u NYTRIX_PRINT_PROVEN_STR_FAST -u NYTRIX_SIMPLE_RAW_INT_CALL_FAST -u NYTRIX_STD_BUILTIN_OPS -u NYTRIX_OWNERSHIP -u NYTRIX_OWNERSHIP_STRICT -u NYTRIX_OWNERSHIP_CLEANUP -u NYTRIX_GC -u NYTRIX_RC_GC -u NYTRIX_ZERO_INIT -u NYTRIX_HEAP_POLICY "
+def str out = os.shell("cd " + dir + " && NY_UI_SHADER_DIR=" + dir + " NY_HOT=1 NY_LIVE=1 " + clean_env + compiler + " --hot -O0 -o " + dir + "/live_probe.bin " + probe + " 2>&1 && NY_UI_SHADER_DIR=" + dir + " NY_HOT=1 NY_LIVE=1 " + dir + "/live_probe.bin 2>&1", false)
 os.shell("rm -rf " + dir)
 assert(str.find(out, "LIVE-SHADERS-SUB-OK") >= 0, "live shader probe failed:\n" + out)
 print("HOT-SHADERS-OK")
@@ -87,13 +90,20 @@ shape hot_reload_scene_key_closure {
 use core
 use core.os.render.viewer.museum.session as session
 use core.os.render.viewer.engine.assets.museum as mroute
+use core.os.render.viewer.engine.live as live
+
+def str terrain_key=live.generator_key("terrain")
+def str foliage_key=live.generator_key("foliage")
+assert(terrain_key.len>100 && foliage_key.len>100,"scene adapter and geometry source hashes")
+assert(terrain_key==live.generator_key("terrain") && foliage_key!=terrain_key,"stable and distinct recipes")
+assert(live.generator_key("unrelated")=="","skip ordinary scene sources")
 
 ;; Verify the generator use-closure digest is formed for cached hall scenes
 ;; and reacts to scene spec / live_ground inputs.
 def str k1 = session.cache_key(mroute.park, true)
 def str k2 = session.cache_key(mroute.park, true)
 def str k3 = session.cache_key(mroute.park, false)
-def str k4 = session.cache_key(mroute.chamber, true)
+def str k4 = session.cache_key(mroute.lab, true)
 assert(k1.len > 16, "museum park cache_key is non-empty")
 assert(k1 == k2, "museum park cache_key is deterministic")
 assert(k1 != k3, "cache_key changes when live_ground toggles")
@@ -107,7 +117,7 @@ shape hot_reload_aot_partial_multimodule {
   generator "regression"
   features ["hot", "aot", "partial", "licm", "state"]
   template ny-test-case
-  flags_matrix "--native-only"
+  flags_matrix "--native-only --hot"
   expect compile_and_run
   expect_stdout "HOT-RELOAD-AOT-OK"
   source ny <<'NY'
@@ -121,7 +131,7 @@ os.shell("rm -rf " + dir + " && mkdir -p " + dir + "/mod_a")
 def str cwd = os.shell("pwd", false, true)
 def str ny_bin = os.env("NYTRIX_HOT_NY")
 def str rel_compiler = (ny_bin.len > 0 && os.file_exists(ny_bin)) ? ny_bin :
-   (os.file_exists("build/neon/ny-full") ? "build/neon/ny-full" : "build/release/ny-full")
+   (os.file_exists("build/release/ny-full") ? "build/release/ny-full" : "build/neon/ny-full")
 def str compiler = (rel_compiler.len > 0 && load8(rel_compiler, 0) == 47) ? rel_compiler : (cwd + "/" + rel_compiler)
 
 os.file_write(dir + "/mod_a.ny",
@@ -161,6 +171,8 @@ def str main_src =
    "   }\n" +
    "   0\n" +
    "}\n" +
+   "def int prewatch = hot.watch(dir + \"/mod_a.ny\")\n" +
+   "assert(prewatch >= 0, \"data watch before compiler arm\")\n" +
    "assert(hot.active(), \"hot reload must be active\")\n" +
    "assert(ma.get_val() == 111, \"initial get_val\")\n" +
    "assert(ms.sub_val() == 10, \"initial sub_val\")\n" +
@@ -232,14 +244,14 @@ def str main_src =
    "print(\"HOT-RELOAD-AOT-OK\")\n"
 os.file_write(dir + "/main.ny", main_src)
 
-def str clean_env = "env -u NYTRIX_HOT_EMIT -u NYTRIX_HOT_ONLY -u NYTRIX_MONO_IMPERATIVE -u NYTRIX_MONO_LIST_ARGS -u NYTRIX_EFFECT_REQUIRE_KNOWN -u NYTRIX_ALIAS_REQUIRE_KNOWN -u NYTRIX_RAW_INT_EXPR_FAST -u NYTRIX_RAW_INT_EXPR_FAST_OPS -u NYTRIX_PROVEN_INT_MOD_FAST -u NYTRIX_PROVEN_INT_BRANCH_FAST -u NYTRIX_PRINT_PROVEN_INT_FAST -u NYTRIX_PRINT_PROVEN_STR_FAST -u NYTRIX_SIMPLE_RAW_INT_CALL_FAST -u NYTRIX_STD_BUILTIN_OPS -u NYTRIX_OWNERSHIP -u NYTRIX_OWNERSHIP_STRICT -u NYTRIX_OWNERSHIP_CLEANUP -u NYTRIX_GC -u NYTRIX_RC_GC -u NYTRIX_ZERO_INIT -u NYTRIX_HEAP_POLICY "
-def str build_cmd = "cd " + dir + " && NYTRIX_AOT_CACHE=0 NYTRIX_JIT_CACHE=0 " + clean_env + compiler + " -O2 -o " + dir + "/app.bin " + dir + "/main.ny"
+def str clean_env = "env -u NYTRIX_HOT_OFF -u NYTRIX_HOT_EMIT -u NYTRIX_HOT_ONLY -u NYTRIX_MONO_IMPERATIVE -u NYTRIX_MONO_LIST_ARGS -u NYTRIX_EFFECT_REQUIRE_KNOWN -u NYTRIX_ALIAS_REQUIRE_KNOWN -u NYTRIX_RAW_INT_EXPR_FAST -u NYTRIX_RAW_INT_EXPR_FAST_OPS -u NYTRIX_PROVEN_INT_MOD_FAST -u NYTRIX_PROVEN_INT_BRANCH_FAST -u NYTRIX_PRINT_PROVEN_INT_FAST -u NYTRIX_PRINT_PROVEN_STR_FAST -u NYTRIX_SIMPLE_RAW_INT_CALL_FAST -u NYTRIX_STD_BUILTIN_OPS -u NYTRIX_OWNERSHIP -u NYTRIX_OWNERSHIP_STRICT -u NYTRIX_OWNERSHIP_CLEANUP -u NYTRIX_GC -u NYTRIX_RC_GC -u NYTRIX_ZERO_INIT -u NYTRIX_HEAP_POLICY "
+def str build_cmd = "cd " + dir + " && NYTRIX_AOT_CACHE=0 NYTRIX_JIT_CACHE=0 " + clean_env + "NY_HOT=1 " + compiler + " --hot -O2 -o " + dir + "/app.bin " + dir + "/main.ny"
 def str build_out = os.shell(build_cmd + " 2>&1", false)
 assert(os.file_exists(dir + "/app.bin"), "AOT app.bin built: " + build_out)
 assert(os.file_exists(dir + "/app.bin.hotdeps"), "AOT app.bin.hotdeps persisted for first-edit partial reload")
 
-def str argv_enc = compiler + "\x1f-O2\x1f" + dir + "/main.ny"
-def str run_cmd = "cd " + dir + " && " + clean_env + "NYTRIX_HOT_ROOT=" + dir + " NYTRIX_HOT_NY=" + compiler + " NYTRIX_HOT_ARGV='" + argv_enc + "' " + dir + "/app.bin 2>&1"
+def str argv_enc = compiler + "\x1f--hot\x1f-O2\x1f" + dir + "/main.ny"
+def str run_cmd = "cd " + dir + " && " + clean_env + "NY_HOT=1 NYTRIX_HOT_ROOT=" + dir + " NYTRIX_HOT_NY=" + compiler + " NYTRIX_HOT_ARGV='" + argv_enc + "' " + dir + "/app.bin 2>&1"
 def str run_out = os.shell(run_cmd, false)
 os.shell("rm -rf " + dir)
 assert(str.find(run_out, "HOT-RELOAD-AOT-OK") >= 0, "AOT hot-reload E2E failed:\n" + run_out)

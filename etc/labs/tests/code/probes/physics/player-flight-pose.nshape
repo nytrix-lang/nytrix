@@ -25,6 +25,7 @@ use core.math.physics.trace as trace
 use core.math.physics.world as worlds
 use core.os.render.viewer.engine.world.physics as physics
 use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.engine.world.island as island
 use core.os.render.viewer.engine.world.loose as loose
 use core.os.render.viewer.museum.session as session
 use core.os.render.viewer.engine.assets.museum as route
@@ -112,9 +113,9 @@ fn same_pose(dict binding,dict data,dict p3,dict p1) {
 }
 
 fn practice_launch() {
-   ;; Use the published Museum scene and its actual collision/training
-   ;; adapter. Its player joints are remapped into a much larger node list.
-   def dict data=session.load(route.park)
+   ;; The lab owns the practice course and its remapped player rig.
+   island.set_halls(true)
+   def dict data=session.load(route.lab)
    assert(!data.contains("error"),"merged Museum scene loads")
    def dict group=gltf.gltf_to_mesh_group_indexed(data,0,0)
    def dict state=worlds.build(data,group["parts"],false,{})
@@ -185,6 +186,33 @@ for setting in [[0.0,0.0,0.0],[35.0,-40.0,35.0]] {
    same_pose(binding,data,third[2],first[2])
    assert(distance(third[3],first[3])<0.000001,"both cameras use the flight chest weapon origin")
    for k in range(4) { assert(distance(b3["grip"][k],b1["grip"][k])<0.000001,"fitted receiver and wrists share one flight frame") }
+}
+;; The hold is one rigid shape in the glider's own frame: a loop or an
+;; inverted pass never swings the gun or the arms across the lens.
+fn flight_marks(list flown,dict data) list {
+   def dict binding=flown[0],b=flown[1],pose=flown[2]
+   def list g=b["glide_q"],back=[-float(g[0]),-float(g[1]),-float(g[2]),float(g[3])]
+   def spine=bones.bone_chain(pose,data["gltf"]["nodes"],binding["ids"],binding["arm"],[1,2,3])
+   def list axes=b["grip"]
+   mut list marks=[qrotate(back,vec.vsub(axes[0],spine[0][2])),qrotate(back,axes[2]),qrotate(back,axes[3])]
+   for arm in [[1,2,3,4,5,6,7],[1,2,3,8,9,10,11]] {
+      def chain=bones.bone_chain(pose,data["gltf"]["nodes"],binding["ids"],binding["arm"],arm)
+      for k in [5,6] { marks=marks.append(qrotate(back,vec.vsub(chain[0][k],spine[0][2]))) }
+   }
+   marks
+}
+for first in [true,false] {
+   def list still=flight_marks(armed_sample(data,weapon,tree,first,0.0,0.0,0.0),data)
+   for turn in [[0.0,60.0,0.0],[0.0,85.0,0.0],[40.0,-80.0,0.0],[0.0,0.0,90.0],[0.0,0.0,180.0],[25.0,70.0,180.0]] {
+      def list now=flight_marks(armed_sample(data,weapon,tree,first,turn[0],turn[1],turn[2]),data)
+      for k in range(still.len) {
+         ;; The muzzle sags up to 0.048 rad with climb speed, by design.
+         ;; An elbow may ease a little around a hand that stays put.
+         def f64 slack=k==1 || k==2 ? 0.055 : (k==3 || k==5 ? 0.05 : 0.03)
+         if distance(now[k],still[k])>=slack { print("mark",k,"turn",turn,"was",still[k],"now",now[k]) }
+         assert(distance(now[k],still[k])<slack,"the hold and both arms turn with the glider")
+      }
+   }
 }
 for active in [true,false] {
    for w in [0.25,0.5,0.75] {

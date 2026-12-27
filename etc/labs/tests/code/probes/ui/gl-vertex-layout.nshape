@@ -22,3 +22,45 @@ free(vertices)
 print("GL-VERTEX-LAYOUT-OK")
 SOURCE
 }
+
+shape gl-software-sampling {
+  ci windows-skip
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "render", "opengl", "sampling"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect_stdout "GL-SAMPLING-OK"
+  source ny <<'NY'
+use core
+use core.os.render.backend.gl.state as gl
+use core.os.render.backend.gl.texture as tex
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_GL_SOFTWARE_DRAW"),cstr("1"),1)==0 && gl._soft_enabled(),"software renderer")
+def win={"w":8,"h":8}
+assert(gl.init(win) && gl.begin_frame(win,8,8),"frame")
+assert(gl.clear(1.0,0.0,0.0,1.0) && gl.clear(0.0,0.0,0.0,0.0),"clear transparent")
+assert(load32(gl._soft_buf,0)==0,"clear replaces every channel")
+def ptr px=zalloc(8)
+store32(px,0xff0000ff,0)
+store32(px,0xffff0000,4)
+def linear=tex.create_texture_ex(2,1,px,37,1,10497,10497)
+def nearest=tex.create_texture_ex(2,1,px,37,0,10497,10497)
+def mirror=tex.create_texture_ex(2,1,px,37,0,33648,10497)
+assert(linear>0 && nearest>0 && mirror>0,"textures")
+assert(gl._soft_sample_tex(nearest,-0.1,0.0)==0xffff0000,"negative repeat")
+assert(gl._soft_sample_tex(nearest,1.1,0.0)==0xff0000ff,"positive repeat")
+assert(gl._soft_sample_tex(mirror,1.1,0.0)==0xffff0000,"mirror")
+assert(gl._soft_sample_tex(linear,0.25,0.5)==0xff0000ff,"texel center")
+def seam=gl._soft_sample_tex(linear,0.0,0.5)
+assert((seam & 255)>=127 && ((seam >> 16) & 255)>=127,"linear seam on one-row texture")
+def cube=tex.create_cubemap(1,[px,px,px,px,px,px])
+assert(cube>0 && !tex.update_texture_rect(cube,0,0,1,1,px),"reject 2D cube update")
+assert(tex.destroy_texture(cube),"destroy cubemap")
+assert(!tex.destroy_texture(cube),"reject stale handle")
+free(px)
+assert(gl.shutdown(),"release")
+print("GL-SAMPLING-OK")
+NY
+}

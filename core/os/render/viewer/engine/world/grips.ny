@@ -1,6 +1,6 @@
 ;; Hand holds for carried tools, solved from the meshes and kept on disk.
 ;; Drop in another weapon or another humanoid and the hands follow.
-module core.os.render.viewer.engine.world.grips(load,load_holds,hold_specs,solve)
+module core.os.render.viewer.engine.world.grips(load,hold_specs,solve)
 use core
 use core.common as cmn
 use core.os (file_read,file_write,file_exists)
@@ -16,7 +16,7 @@ use core.tbuf (i32buf_load,i32buf_store)
 use core.os.render.viewer.engine.world.service as service
 
 ;; Raise when the solver changes its answers.
-def int EDITION=8
+def int EDITION=28
 
 ;; Callers ask again every few frames: keep sizes and answers in memory.
 ;; Reading both GLBs whole to size them was 70 MB of garbage in 40 s idle.
@@ -48,26 +48,37 @@ fn _wrist(list nodes,str name) int {
    -1
 }
 
-;; `pivot` is the receiver origin in the mesh and `sign` +1 when it faces -Z.
-fn load(str tool,str rig,dict data,list pivot,f64 sign) dict {
-   def str key="grip-"+path.basename(tool)+"-"+to_str(_size(tool))+"-"+to_str(_size(rig))+"-"+to_str(EDITION)+".json"
-   def known=_recall(key)
-   if is_dict(known) { return known }
-   _keep(key,_load(key,tool,rig,data,pivot,sign))
+fn _cached(str file) dict {
+   if !file_exists(file) { return {} }
+   match file_read(file) {
+      ok(text) -> {
+         def saved=json.json_decode(text)
+         if is_dict(saved) && saved.contains("contacts") { return saved }
+      }
+      err(e) -> { _=e }
+   }
+   {}
 }
 
-fn _load(str key,str tool,str rig,dict data,list pivot,f64 sign) dict {
+;; Both hands on `tool`, solved from its spec (`hold_specs`, or read from
+;; its silhouette when it has none) and cached on disk by the tool, the
+;; rig, EDITION and the spec, so retuning one weapon re-solves only it.
+;; `pivot` is the receiver origin in the mesh and `sign` +1 when it faces -Z.
+fn load(str tool,str rig,dict data,list pivot,f64 sign) dict {
+   def spec=hold_specs(path.basename(tool))
+   def str key="grip-"+path.basename(tool)+"-"+to_str(_size(tool))+"-"+to_str(_size(rig))+"-"+to_str(EDITION)+"-"+to_str(hashing.fnv1a(json.json_encode([spec,pivot,sign])))+".json"
+   def known=_recall(key)
+   if is_dict(known) { return known }
+   _keep(key,_load(key,tool,rig,data,pivot,sign,spec))
+}
+
+fn _spec_or_silhouette(ptr tree,dict s,dict spec) dict { spec.len>0 ? spec : grasp.silhouette_spec(tree,geometry.bounds(s)) }
+
+fn _load(str key,str tool,str rig,dict data,list pivot,f64 sign,dict spec) dict {
    def str file=path.join(path.cache_dir(),key)
    ;; Every model is solved on first use and cached; nothing ships prebaked.
-   if file_exists(file) {
-      match file_read(file) {
-         ok(text) -> {
-            def saved=json.json_decode(text)
-            if is_dict(saved) && saved.contains("contacts") { return saved }
-         }
-         err(e) -> { _=e }
-      }
-   }
+   def saved=_cached(file)
+   if saved.len>0 { return saved }
    def body=gltf.load_gltf_file(rig)
    if !is_dict(body) || !body.contains("gltf") { return {} }
    def nodes=body["gltf"]["nodes"]
@@ -83,22 +94,17 @@ fn _load(str key,str tool,str rig,dict data,list pivot,f64 sign) dict {
          f64buf_store(p,i*3+2,sign*(f64buf_load(p,i*3+2)-float(pivot[2])))
       }
       def ptr tree=geometry.collide(s)
-      def g=grasp.trigger_hold(right,left,tree,geometry.bounds(s),cmn.env_truthy("NY_GRIP_TRACE"))
-      if g.contains("right") && cmn.env_truthy("NY_GRIP_TRACE") {
-         print("[grip]",path.basename(tool),"right clips",grasp.clips(right,tree,g["right"]),"left clips",grasp.clips(left,tree,g["left"]))
-         for side in ["right","left"] { for i in range(g[side]["bends"].len) { print("[grip]",side,"digit",i,"bend",g[side]["bends"][i]) } }
-      }
-      if g.contains("right") {
-         mut list contacts=[]
-         for side in [["left",1.0],["right",-1.0]] {
-            def h=g[side[0]]
-            def f64 k=float(side[1])
-            ;; Receiver axes are right, up, forward.
-            contacts=contacts.extend(_receiver(h["position"])).extend(_receiver(grasp.turn(h["rotation"],[k*0.082,-0.081,0.067])))
+      def bool trace=cmn.env_truthy("NY_GRIP_TRACE")
+      def spec_in=_spec_or_silhouette(tree,s,spec)
+      if spec_in.len>0 {
+         def g=grasp.spec_hold(right,left,tree,spec_in,trace)
+         if trace {
+            print("[grip]",path.basename(tool),"right clips",grasp.clips(right,tree,g["right"]),"left clips",grasp.clips(left,tree,g["left"]))
+            for side in ["right","left"] { print("[grip]",side,"at",g[side]["position"],"turn",g[side]["rotation"]) for i in range(g[side]["bends"].len) { print("[grip]",side,"digit",i,"bend",g[side]["bends"][i]) } }
          }
-         for side in [["left",-1.0],["right",1.0]] { contacts=contacts.extend(_receiver(grasp.turn(g[side[0]]["rotation"],[float(side[1])*0.038,-0.008,0.052]))) }
-         out={"contacts":contacts,"left":g["left"]["joints"],"right":g["right"]["joints"]}
-         _magazine(out,data,s,left)
+         out=_contacts(g)
+         ;; Guns carry a magazine to change: hold its spare too.
+         if spec_in.contains("grip") { _magazine(out,data,s,left) }
          _=file_write(file,json.json_encode(out))
       }
       tri.destroy(tree)
@@ -110,81 +116,60 @@ fn _load(str key,str tool,str rig,dict data,list pivot,f64 sign) dict {
    out
 }
 
-;; Both hands from explicit holds, for tools without a trigger guard (a
-;; sword handle). `specs` maps "right" and "left" to
-;; [at, edge, fingers, wrap] in tool space (x right, y up, working end -Z):
-;; the palm point, the little-to-index line and the open-finger direction.
-;; The fingers close on the mesh as for the guns; cached the same way.
-fn load_holds(str tool,str rig,dict data,dict specs) dict {
-   ;; Keyed by a hash of the specs: their length alone let two specs of the
-   ;; same size (a changed angle) read back each other's cached hold.
-   def str key="grip-"+path.basename(tool)+"-"+to_str(_size(tool))+"-"+to_str(_size(rig))+"-h"+to_str(EDITION)+"-"+to_str(hashing.fnv1a(json.json_encode(specs)))+".json"
-   def known=_recall(key)
-   if is_dict(known) { return known }
-   _keep(key,_load_holds(key,tool,rig,data,specs))
+;; The solved hold as the receiver-space contacts the arm IK reads (wrist,
+;; palm and knuckle-line points per hand; receiver axes are right, up,
+;; forward) plus each hand's finger joints.
+fn _contacts(dict g) dict {
+   mut list contacts=[]
+   for side in [["left",1.0],["right",-1.0]] {
+      def h=g[side[0]]
+      contacts=contacts.extend(_receiver(h["position"])).extend(_receiver(grasp.turn(h["rotation"],[float(side[1])*0.082,-0.081,0.067])))
+   }
+   for side in [["left",-1.0],["right",1.0]] { contacts=contacts.extend(_receiver(grasp.turn(g[side[0]]["rotation"],[float(side[1])*0.038,-0.008,0.052]))) }
+   {"contacts":contacts,"left":g["left"]["joints"],"right":g["right"]["joints"],
+      "trigger":g["right"].get("trigger",[])}
 }
 
-fn _load_holds(str key,str tool,str rig,dict data,dict specs) dict {
-   def str file=path.join(path.cache_dir(),key)
-   if file_exists(file) {
-      match file_read(file) {
-         ok(text) -> {
-            def saved=json.json_decode(text)
-            if is_dict(saved) && saved.contains("contacts") { return saved }
-         }
-         err(e) -> { _=e }
-      }
-   }
-   def body=gltf.load_gltf_file(rig)
-   if !is_dict(body) || !body.contains("gltf") { return {} }
-   def nodes=body["gltf"]["nodes"]
-   def int a=_wrist(nodes,"Hand.R"),b=_wrist(nodes,"Hand.L")
-   def right=a<0 ? {} : grasp.hand(nodes,a),left=b<0 ? {} : grasp.hand(nodes,b)
-   mut dict out={}
-   if right.len>0 && left.len>0 {
-      def s=geometry.soup(data)
-      def ptr tree=geometry.collide(s)
-      def r=specs["right"],l=specs["left"]
-      def one=grasp.hold(right,tree,r[0],r[1],r[2],[],[],float(r[3]))
-      def two=grasp.hold(left,tree,l[0],l[1],l[2],one["spheres"],[],float(l[3]))
-      def g={"right":one,"left":two}
-      if cmn.env_truthy("NY_GRIP_TRACE") { print("[grip]",path.basename(tool),"right clips",grasp.clips(right,tree,one),"left clips",grasp.clips(left,tree,two)) }
-      mut list contacts=[]
-      for side in [["left",1.0],["right",-1.0]] {
-         def h=g[side[0]]
-         contacts=contacts.extend(_receiver(h["position"])).extend(_receiver(grasp.turn(h["rotation"],[float(side[1])*0.082,-0.081,0.067])))
-      }
-      for side in [["left",-1.0],["right",1.0]] { contacts=contacts.extend(_receiver(grasp.turn(g[side[0]]["rotation"],[float(side[1])*0.038,-0.008,0.052]))) }
-      out={"contacts":contacts,"left":two["joints"],"right":one["joints"]}
-      _=file_write(file,json.json_encode(out))
-      tri.destroy(tree)
-      geometry.release(s)
-   }
-   grasp.release(right) grasp.release(left)
-   gltf.gltf_free_data(body)
-   _=__heap_collect(0)
-   out
-}
+;; One hold spec per weapon and tool, by model file name, in the format
+;; grasp `spec_hold` documents. Gun trigger points and handle slants were
+;; measured from each mesh's silhouette (grasp `anchors`) and are kept here
+;; so each weapon is tuned on its own. A model missing here is read from
+;; its silhouette.
+fn hold_specs(str file) dict { _specs().get(file,{}) }
 
-;; Explicit hold specs by model file name, for tools without a trigger
-;; guard: [at, edge, fingers, wrap] per hand in tool space.
-fn hold_specs(str file) dict {
-   if file=="Katana.glb" {
-      ;; Two hands on the handle, right behind the guard, left at the pommel.
-      ;; The handle runs diagonally across each palm (little finger root to
-      ;; index), so the hand's long axis carries on from the forearm, 45
-      ;; degrees toward the blade, instead of standing square to the handle.
-      def edge=[0.0,0.0,-1.0],fingers=[0.0,-0.7071,-0.7071]
-      ;; The pommel hand turns the other way, 45 degrees back toward the
-      ;; pommel: at +45 its wrist folded 105 degrees (median) through every
-      ;; guard. Pose matrix at -45: katana Hand.L WRIST 141 -> 47 frames,
-      ;; katana_down TORSO 73 -> 23. NY_KAT_LEFT_DEG overrides (-60..90).
-      def int deg=cmn.env_int_clamped("NY_KAT_LEFT_DEG",-45,-60,90)
-      def f64 a=float(deg)*0.017453292519943295
-      def left_fingers=[0.0,-cos(a),-sin(a)]
-      return {"right":[[0.0,0.0,0.075],edge,fingers,0.0],"left":[[0.0,0.0,0.235],edge,left_fingers,0.0]}
-   }
-   {}
+fn _specs() dict {
+   ;; Whole-hand poses. Thumbs lie along the left side of every gun: over the
+   ;; grip for the firing hand, along the handguard for the support hand. On
+   ;; the pistol both wrists sit low behind the backstrap and slant up into
+   ;; the grip, the support fingers layered over the firing ones. Solved one
+   ;; hand at a time, every thumb had ended bent back at its limit.
+   def pistol_right={"at":[0.0031,-0.0862,0.1387],"turn":[0.3825,0.6937,0.6098,-0.0230],
+      "bends":[[5.5,0.3,17.3],[-13.5,12.6,7.7],[27.2,40.3,9.6],[18.6,39.1,-1.7],[17.0,26.9,-9.3]]}
+   def pistol_left={"at":[-0.0230,-0.1008,0.1300],"turn":[0.7028,-0.5777,-0.3991,0.1146],
+      "bends":[[-6.7,0.4,0.4],[25.3,12.5,-12.7],[30.9,10.7,-8.2],[28.6,5.0,-1.8],[29.1,1.5,7.4]]}
+   def ak_right={"at":[0.0167,-0.1031,0.1366],"turn":[0.4778,0.6918,0.5401,-0.0382],
+      "bends":[[14.8,1.2,16.8],[-14.9,-0.1,-2.2],[25.2,46.6,2.2],[22.0,36.8,-5.5],[20.4,24.1,-4.8]]}
+   def ak_left={"at":[-0.0451,-0.0185,-0.1834],"turn":[0.7836,-0.5564,-0.2272,0.1577],
+      "bends":[[11.7,0.5,9.0],[-3.5,18.0,-14.1],[23.4,14.4,-3.4],[35.6,2.2,3.4],[53.1,40.1,-4.3]]}
+   def relay_right={"at":[0.0169,-0.0919,0.1497],"turn":[0.4932,0.7082,0.5051,-0.0078],
+      "bends":[[10.6,2.8,11.4],[-14.8,2.2,-5.9],[31.9,37.4,2.9],[28.8,32.7,-0.3],[34.2,15.6,-12.1]]}
+   def relay_left={"at":[-0.0525,-0.0029,-0.1082],"turn":[0.7698,-0.5808,-0.2506,0.0860],
+      "bends":[[-5.5,5.0,-13.1],[-14.8,18.3,-16.2],[17.4,10.6,-2.0],[29.1,5.6,4.8],[46.0,1.6,15.9]]}
+   def fal_right={"at":[0.0230,-0.0869,0.1038],"turn":[0.4909,0.7395,0.4606,0.0016],
+      "bends":[[20.4,0.0,12.4],[-15.0,19.5,-6.4],[32.9,35.9,5.4],[28.6,30.6,-3.0],[39.1,6.2,-3.6]]}
+   def fal_left={"at":[-0.0547,-0.0147,-0.2047],"turn":[0.8011,-0.5566,-0.2024,0.0860],
+      "bends":[[1.7,0.0,-0.8],[-14.8,4.1,-12.6],[11.9,10.6,-0.7],[24.5,4.6,3.2],[42.5,42.7,7.6]]}
+   def blade_right={"at":[0.0300,0.0536,0.1035],"turn":[0.5197,0.7993,-0.0144,0.3014],
+      "bends":[[7.3,5.6,-1.7],[18.0,53.0,0.0],[47.0,47.0,0.0],[44.0,35.0,0.0],[28.0,41.0,0.0]]}
+   def blade_left={"at":[-0.0324,0.0547,0.2182],"turn":[-0.5184,0.8002,-0.0502,-0.2975],
+      "bends":[[4.0,3.4,6.4],[31.0,53.0,0.0],[45.0,47.0,0.0],[44.0,35.0,0.0],[25.0,41.0,0.0]]}
+   ;; The blade's guard is at z=0 and its pommel at 0.26 m; 119 mm between
+   ;; the hands lets both wrists follow a full turn of the blade.
+   {"Mk23.glb":{"grip":{"trigger":[0.0,-0.02949,0.01748],"slant":-0.371},"right":{"key":"trigger","pose":pistol_right},"left":{"key":"cup","pose":pistol_left}},
+      "Ak12.glb":{"grip":{"trigger":[0.0,-0.045,0.005],"slant":-0.31},"right":{"key":"trigger","pose":ak_right},"left":{"key":"guard","pose":ak_left}},
+      "Mk18.glb":{"grip":{"trigger":[0.0,-0.04234,0.01530],"slant":-0.6625},"right":{"key":"trigger","pose":relay_right},"left":{"key":"guard","pose":relay_left}},
+      "FAL.glb":{"grip":{"trigger":[0.0,-0.05268,-0.02098],"slant":-0.4004},"right":{"key":"trigger","pose":fal_right},"left":{"key":"guard","pose":fal_left}},
+      "Katana.glb":{"right":{"key":"palm","pose":blade_right},"left":{"key":"palm","pose":blade_left}}}
 }
 
 ;; Solve both hands on a tool without caching, for previews: returns
@@ -200,16 +185,8 @@ fn solve(str tool,str rig,dict data) dict {
    def right=grasp.hand(nodes,a),left=grasp.hand(nodes,b)
    def s=geometry.soup(data)
    def ptr tree=geometry.collide(s)
-   def specs=hold_specs(path.basename(tool))
-   mut dict g={}
-   if specs.len>0 {
-      def r=specs["right"],l=specs["left"]
-      def one=grasp.hold(right,tree,r[0],r[1],r[2],[],[],float(r[3]))
-      def two=grasp.hold(left,tree,l[0],l[1],l[2],one["spheres"],[],float(l[3]))
-      g={"right":one,"left":two}
-   } else {
-      g=grasp.trigger_hold(right,left,tree,geometry.bounds(s),false)
-   }
+   def spec_in=_spec_or_silhouette(tree,s,hold_specs(path.basename(tool)))
+   def g=spec_in.len>0 ? grasp.spec_hold(right,left,tree,spec_in,cmn.env_truthy("NY_GRIP_TRACE")) : {}
    tri.destroy(tree)
    {"grip":g,"right":right,"left":left,"soup":s,"body":body}
 }

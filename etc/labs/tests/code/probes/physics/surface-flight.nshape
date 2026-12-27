@@ -10,7 +10,7 @@ shape surface-flight {
   expect_message "SURFACE-FLIGHT-OK"
   source ny <<'NY'
 use core
-use core.math (abs)
+use core.math (abs,sin,cos)
 use core.math.physics.controller as controller
 use core.math.physics.glider as glider
 use core.math.physics.bvh as tri
@@ -91,6 +91,39 @@ for i in range(55) { controller.advance(neutral,q,sea,{"water_level":0.0,"key_ct
 assert(float(neutral["water_depth"])>2.0 && float(neutral["breath"])<1.0,"diving submerges the eye")
 for i in range(90) { tick(neutral,q,sea,true,0.016) }
 assert(float(neutral["water_depth"])<1.5 && neutral["breath"]==1.0,"held jump still returns a diver to the surface")
+;; Free flight: no key held keeps any bank, upside down included, and a
+;; held S or a steady mouse pull goes over the top without a jump.
+fn high_flyer(f64 roll) dict {
+   def b=controller.spawn(0.0,300.0,0.0,0.0)
+   b["wings"]=true
+   glider.takeoff(b)
+   b["vz"]= -20.0
+   b["glide_q"]=[0.0,0.0,-sin(roll*0.5),cos(roll*0.5)]
+   b
+}
+for roll in [0.0,0.6,-1.4,3.0] {
+   def b=high_flyer(float(roll))
+   for i in range(240) { glider.fly(b,q,sea,{"yaw":b["yaw"],"pitch":b["pitch"]},0.0166666667) }
+   assert(b.get("gliding",false) && abs(abs(float(b["glide_roll"]))-abs(float(roll)))<0.25,"wings hold their bank")
+}
+for keyed in [true,false] {
+   def b=high_flyer(0.0)
+   mut bool inverted=false
+   mut f64 last=1.0
+   for i in range(420) {
+      def input={"yaw":b["yaw"],"pitch":float(b["pitch"])+(keyed ? 0.0 : 1.6)}
+      if keyed { input["key_s"]=true }
+      glider.fly(b,q,sea,input,0.0166666667)
+      def f64 up=float(glider.up_of(b)[1])
+      assert(abs(up-last)<0.08,"the horizon turns smoothly through a loop")
+      last=up
+      if up< -0.9 { inverted=true }
+   }
+   assert(inverted,"a loop passes through inverted flight")
+   ;; What the view shows is exactly where the nose points.
+   glider.land(b)
+   assert(abs(float(b["pitch"]))<=85.0,"folding hands back a walking pitch")
+}
 tri.destroy(covered) tri.destroy(sea)
 print("SURFACE-FLIGHT-OK")
 NY

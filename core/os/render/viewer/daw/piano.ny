@@ -14,6 +14,27 @@ use core.os.render.viewer.daw.clips as clips
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.window.consts as key
 
+;; The note editor also lives in the Arrangement's docked editor. There it
+;; owns the keyboard only after a click inside it (clips get it back on a
+;; clip click); pointer events are routed by its own hit rectangle.
+fn _docked(dict s) bool {
+   s.get("studio",false) && int(s.get("tab",0))==4 && !s.get("session_mode",false) &&
+   s.get("detail_open",true) && int(s.get("detail_mode",0))==0 && s.get("piano_rect",[]).len==8
+}
+
+fn _editing(dict s,int typ,any data) bool {
+   if int(s.get("tab",0))==1 { return true }
+   if !_docked(s) { return false }
+   if typ==key.EVENT_KEY_PRESSED || typ==key.EVENT_KEY_RELEASED { return s.get("notes_focus",false) }
+   if typ==key.EVENT_MOUSE_BUTTON_PRESSED && is_dict(data) {
+      def list r=s["piano_rect"],k=s.get("piano_keys_rect",[])
+      def f64 x=float(data.get("x",-1)),y=float(data.get("y",-1))
+      def f64 left=k.len==4 ? float(k[0]) : float(r[0])
+      s["notes_focus"]=x>=left && y>=float(r[1])-30.0 && x<float(r[0])+float(r[2]) && y<float(r[1])+float(r[3])+90.0
+   }
+   true
+}
+
 fn _poly_mode(dict s) bool { s.get("studio",false) || s.get("session_mode",false) }
 
 fn _context(dict s) list {
@@ -122,7 +143,10 @@ fn _key(dict s,dict data) bool {
 
 fn event(dict s,int typ,any data) bool {
    if typ==key.EVENT_FOCUS_OUT || typ==key.EVENT_WINDOW_RESIZED || typ==key.EVENT_SCALE_UPDATED { cancel(s) return false }
-   if int(s.get("tab",0))!=1 || s.get("browse",false) { cancel(s) return false }
+   if s.get("browse",false) || !_editing(s,typ,data) {
+      if int(s.get("tab",0))!=1 && !_docked(s) { cancel(s) }
+      return false
+   }
    if !is_dict(data) { return false }
    if _poly_mode(s) {
       def list ctx=_context(s)
@@ -204,8 +228,8 @@ fn _nav(dict s,list ctx,f64 scale,int span,int first,int high) int {
    def bool detail=s.get("piano_detail",false)
    def int count=int(ctx[2])
    def int buttons=span<count ? 6 : 4
-   def f64 bw=min(78.0*scale,(w-gap*float(buttons-1))/float(buttons))
-   def bool label=bw>=76.0*scale && w>=560.0*scale
+   def f64 bw=min(100.0*scale,(w-gap*float(buttons-1))/float(buttons))
+   def bool label=bw>=96.0*scale && w>=560.0*scale
    def bool context=w-float(buttons)*(bw+gap)>=165.0*scale
    mut list widths=[]
    for i in range(buttons) { widths=widths.append(bw) }
@@ -216,7 +240,7 @@ fn _nav(dict s,list ctx,f64 scale,int span,int first,int high) int {
    if down { pitch-=12 s["piano_fit"]=false s["piano_reveal"]=false gui.clear_focus() }
    def bool up=label ? actions.button("piano_oct_up","arrow_up","Octave","Raise visible octave (Page Up or scroll)",bw,h) : actions.icon("piano_oct_up","arrow_up","Raise octave","Raise visible octave (Page Up or scroll)",bw,h)
    if up { pitch+=12 s["piano_fit"]=false s["piano_reveal"]=false gui.clear_focus() }
-   def bool fit=label ? actions.button("piano_fit","frame_selection","Fit pitches","Fit occupied pitch range",bw,h) : actions.icon("piano_fit","frame_selection","Fit pitches","Fit occupied pitch range",bw,h)
+   def bool fit=label ? actions.button("piano_fit","frame_selection","Fit","Fit occupied pitch range",bw,h) : actions.icon("piano_fit","frame_selection","Fit pitches","Fit occupied pitch range",bw,h)
    if fit { s["piano_fit"]=true gui.clear_focus() }
    def bool zoom=label ? actions.button("piano_zoom",detail ? "zoom_out" : "zoom_in",detail ? "Fit time" : "Detail",detail ? "Show as much of the loop as fits" : "Zoom into fewer steps",bw,h,detail) : actions.icon("piano_zoom",detail ? "zoom_out" : "zoom_in",detail ? "Fit time" : "Detail",detail ? "Show as much of the loop as fits" : "Zoom into fewer steps",bw,h,detail)
    if zoom { s["piano_detail"]=!detail gui.clear_focus() }
@@ -393,8 +417,8 @@ fn _draw_poly(dict s,f64 scale) {
    def list bounds=poly.pitch_bounds(notes,int(s.get("note",60)))
    def str outside=(int(bounds[1])>high ? " ↑" : "")+(int(bounds[0])<high-rows+1 ? " ↓" : "")
    def int tool=int(s.get("poly_tool",0))
-   def str hint=tool==1 ? "Drag to select · Shift adds" : (tool==2 ? "Click to erase" : "Draw / move · Drag end to resize")
-   if w>=660.0*scale { gui.text_colored(range_text+"  ·  "+hint+"  ·  Scroll pitches"+(outside!="" ? " ("+outside+" hidden)" : "")+" · Right click erases","text_dim") }
+   def str hint=tool==1 ? "Drag to select · Shift/Ctrl adds · Ctrl+drag copies" : (tool==2 ? "Click to erase" : "Drag to move · Drag end to resize · Ctrl+drag copies")
+   if w>=660.0*scale { gui.text_colored(range_text+"  ·  "+hint+"  ·  Scroll pitches"+(outside!="" ? " ("+outside+" hidden)" : "")+" · Right-click erases","text_dim") }
    elif w>=380.0*scale { gui.text_colored(range_text+"  ·  "+hint+outside,"text_dim") }
    else { gui.text_colored(range_text+outside,"text_dim") }
 }

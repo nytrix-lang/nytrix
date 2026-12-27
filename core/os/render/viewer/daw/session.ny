@@ -1,5 +1,5 @@
 ;; Persistent song data stays separate from window state and driver handles.
-module core.os.render.viewer.daw.session(create,close,load,save,save_as,export_mix,export_song,drop,edit,history,playback,launch,scene,jump,perform,release_keys,panic_midi,route_ump,reset_ump,capture,key_note,flush,startup_audio,set_insert_parameter,set_effect_track,save_insert,insert_slots,read_insert_parameters,open_insert_editor,edit_insert_automation,saved_slots,load_rack,enable_saved_insert,remember_insert,forget_insert,update,select_bar,select_track,select_clip,active_clip,step_count,set_step,clip_action,bar_action,timeline_view,timeline_zoom,timeline_scroll,cell,changed,enable_session,enable_arrangement,selected_clip,playing_clip,queued_clip,session_bpm,set_session_bpm,set_notes,edit_note,convert_legacy_note,delete_legacy_note,set_clip_block,import_soundfont,select_soundfont,soundfont_presets,soundfont_info,validate_soundfont,set_patch,soundfont_midi)
+module core.os.render.viewer.daw.session(create,close,load,save,save_as,export_mix,export_song,drop,edit,history,playback,launch,scene,jump,perform,release_keys,panic_midi,route_ump,reset_ump,capture,key_note,flush,startup_audio,set_insert_parameter,set_effect_track,save_insert,insert_slots,read_insert_parameters,open_insert_editor,edit_insert_automation,saved_slots,load_rack,enable_saved_insert,remember_insert,forget_insert,update,select_bar,select_track,select_clip,active_clip,step_count,set_step,clip_action,bar_action,duplicate_bars,timeline_view,timeline_zoom,timeline_scroll,cell,changed,enable_session,enable_arrangement,selected_clip,playing_clip,queued_clip,session_bpm,set_session_bpm,set_notes,edit_note,convert_legacy_note,delete_legacy_note,set_clip_block,import_soundfont,select_soundfont,soundfont_presets,soundfont_info,validate_soundfont,set_patch,soundfont_midi)
 use core
 use core.str as str
 use core.math.parse.data.json (json_try_decode)
@@ -730,7 +730,7 @@ fn clip_action(dict s,int lane,int clip,str op,int source_lane=-1,int source_cli
    def list before=tl.clip_block(track,clip)
    if before.len!=3 { return false }
    if op=="copy" {
-      s["clip_board"]=before
+      s["clip_board"]=before s["clip_boards"]=[]
       s["message"]="Copied clip"
       return true
    }
@@ -749,7 +749,7 @@ fn clip_action(dict s,int lane,int clip,str op,int source_lane=-1,int source_cli
       s["message"]="No complete clip to paste"
       return false
    }
-   if op=="cut" { s["clip_board"]=before }
+   if op=="cut" { s["clip_board"]=before s["clip_boards"]=[] }
    _=select_clip(s,lane,clip)
    s["message"]=op=="cut" ? "Cut clip" : (op=="clear" ? "Cleared clip" : (op=="duplicate" ? "Duplicated clip" : "Pasted clip"))
    true
@@ -793,6 +793,37 @@ fn bar_action(dict s,int bar,str op) bool {
    select_bar(s,op=="append" ? next.len-1 : (op=="duplicate" ? bar+1 : _clamp(bar,0,next.len-1)))
    edit(s)
    s["message"]=op=="delete" ? "Removed bar" : (op=="duplicate" ? "Duplicated bar (linked pattern)" : "Added bar")
+   true
+}
+
+fn duplicate_bars(dict s,int first,int last) bool {
+   "Insert linked copies of bars first..last right after last, keeping meter, tempo and markers."
+   if s.get("session_mode",false) { return false }
+   def doc=s["doc"]
+   def bars=doc["bars"]
+   def markers=doc["markers"]
+   if first<0 || last<first || last>=bars.len { return false }
+   if first==last { return bar_action(s,first,"duplicate") }
+   def int n=last-first+1
+   if bars.len+n>tl.BARS { s["message"]="Arrangement is full" return false }
+   mut list next=[]
+   mut list labels=[]
+   for i in range(bars.len) {
+      next=next.append(bars[i])
+      labels=labels.append(markers[i])
+      if i==last {
+         for j in range(first,last+1) {
+            def b=bars[j]
+            next=next.append([b[0],b[1],b[2],b[3]])
+            labels=labels.append(markers[j])
+         }
+      }
+   }
+   def int bar=int(s["bar"])
+   doc["bars"]=next doc["markers"]=labels
+   select_bar(s,bar>=first && bar<=last ? bar+n : last+1)
+   edit(s)
+   s["message"]="Duplicated "+to_str(n)+" bars (linked patterns)"
    true
 }
 

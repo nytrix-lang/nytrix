@@ -1,0 +1,87 @@
+shape museum_held_pose {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "HELD-POSE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os.render as gfx
+use core.os.render.viewer.engine.world.attachments as attach
+use core.os.render.viewer.engine.world.mannequin as mannequin
+use core.os.render.viewer.engine.world.rangeview as rv
+use core.os.render.viewer.engine.world.service as service
+use core.os.render.viewer.engine.world.training as training
+use core.os.render.viewer.geometry.vector as vec
+
+_=gfx.set_backend_type(gfx.BACKEND_MOCK)
+def group=rv._load(19)
+def rig=mannequin.meshes(group)
+assert(rig.len==15,"all rigid groups are bound")
+mut int triangles=0
+for mesh in rig { triangles+=int(mesh["index_count"])/3 }
+assert(triangles==16544,"ALS triangles survive the split")
+assert(mannequin.meshes({"parts":[]}).len==0,"absent asset uses procedural geometry")
+_=gfx.mesh_group_destroy(group)
+
+;; The same receiver transform feeds the sights and both hands.
+def d={"origin":[0.0,0.0,0.0],"forward":[0.0,0.0,-1.0],"right":[1.0,0.0,0.0]}
+def b={"aim":1.0,"optic":1.0,"stride":0.7,"phase":0.19,"land":0.3,"pitch":0.0,
+   "lean":0.6,"vy":0.0,"crouch":0.4,"reach":0.48,"roll":0.0,"mantle":0.0}
+for slot in [0,1,2,3,attach.SMG] {
+   for option in attach.options("Optic") {
+      if !attach.fit(d,slot,"Optic",option["name"]) { continue }
+      for reach in [0.42,0.48,0.54] {
+         b["reach"]=reach
+         def pose=training._receiver(d,b,slot,true,false)
+         def centre=vec.vmad(vec.vmad(pose[0],pose[1],attach.bore_side(slot)),pose[2],attach.sight_height(d,slot))
+         assert(abs(float(centre[0]))<0.00001 && abs(float(centre[1]))<0.00001,"axis stays on view through lean and landing")
+         if attach.optic_kind(d,slot)>=2 {
+            def eye=vec.vmad(centre,pose[3],attach.OCULAR_AHEAD+attach.scope_ahead(slot))
+            assert(abs(float(eye[2])+attach.EYE_RELIEF)<0.00001,"eye relief follows the optic")
+         }
+      }
+   }
+}
+
+;; A dry reload can be interrupted with the well empty. On resumption
+;; neither the receiver nor the fingers should jump to the mid-cycle pose.
+def rest=[-0.04,-0.05,0.09,0.0,0.0,1.0,1.0,0.0,0.0]
+def grab=[-0.03,-0.13,0.0,0.0,1.0,0.0,1.0,0.0,0.0]
+def pouch=[-0.25,-0.42,-0.20]
+def weapon={"rounds":0,"capacity":24,"hold":{"mag":grab},"anatomy":{"axis":[0.0,1.0,0.0],
+   "half":[0.03,0.08,0.02],"latch":1,"pull":true,"centre":[0.0,-0.10,0.0],"latch_at":[0.0,0.02,0.0]}}
+def first=service.begin(weapon,1)
+_=service.advance(first,weapon,rest,pouch,0.47)
+service.cancel(weapon,first)
+assert(weapon.get("bare",false),"discarded magazine stays out")
+def job=service.begin(weapon,1)
+def start=service.advance(job,weapon,rest,pouch,0.0)
+assert(float(start["work"])==0.0 && float(start["grip"])==1.0,"restart from the current hold")
+mut int inserted=0
+mut int closed=0
+mut bool complete=false
+for i in range(240) {
+   def frame=service.advance(job,weapon,rest,pouch,1.0/90.0)
+   for cue in job["cues"] {
+      if cue=="in" { inserted+=1 }
+      if cue=="bolt" { closed+=1 }
+      assert(cue!="spill","no second empty magazine")
+   }
+   if job["shown"] && !job["in"] {
+      def p=service.place(job["mag"],grab)
+      for k in range(3) { assert(abs(float(p[k])-float(frame["hand"][k]))<0.00001,"spare stays with hand") }
+   }
+   if frame["done"] {
+      complete=true
+      assert(float(frame["work"])==0.0 && float(frame["grip"])==1.0,"settled grip")
+      break
+   }
+}
+assert(complete && inserted==1 && closed==1 && int(weapon["rounds"])==24,"one insertion and one bolt release")
+print("HELD-POSE-OK")
+NY
+}

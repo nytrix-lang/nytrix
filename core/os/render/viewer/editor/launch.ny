@@ -8,6 +8,8 @@ use core.math (max, min)
 use core.os.args as cli
 use core.os.fs as fs
 use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.engine.world.terrain as terrain
+use core.os.render.viewer.engine.world.foliage as foliage
 use core.os.render.window.consts as key
 use core.os.render as gfx
 use core.os.render.viewer.diagnostics.dump as ui_dump
@@ -21,28 +23,42 @@ fn scene_request(list argv) dict {
    }
    def switches=["-gl","--gl","-opengl","--opengl","-vk","--vk","-vulkan","--vulkan",
       "-webgl","--webgl","-mock","--mock","-cpu","--cpu","-auto","--auto",
-      "-v","--verbose","-vv","--engine","--studio","--empty","--"]
+      "-v","--verbose","-vv","--engine","--museum","--museum-lab","--museum-terrain","--museum-park","--studio","--empty","--hot","-hot","--no-hot","--"]
    mut file=""
+   mut recipe=""
    mut documents=["editor"]
+   def modes=["--museum","--museum-lab","--museum-terrain","--museum-park","--studio","--empty"]
+   mut int mode_count=0
    mut i=1
    while i<argv.len {
       mut arg=to_str(argv[i])
       i+=1
+      if modes.contains(arg) {
+         ;; Two scene modes at once are a scripted request for the engine.
+         mode_count+=1
+         if mode_count>1 { return {} }
+      }
       if switches.contains(arg) { continue }
       if arg=="load" || arg=="--gltf" || arg=="-gltf" {
+         def bool load_scene=arg=="load"
          arg=to_str(argv.get(i,""))
          i+=1
+         if load_scene && (terrain.seed_from_name(arg)>=0 || foliage.seed_from_name(arg)>=0) {
+            if file!="" || recipe!="" { return {} }
+            recipe=arg
+            continue
+         }
          ;; A catalog name needs the engine's model resolver.
          if !finder.scene_file(arg) || !fs.is_file(arg) { return {} }
       }
       if str.startswith(arg,"-") || str.find(arg,";")>=0 { return {} }
       if finder.scene_file(arg) {
-         if file!="" { return {} }
+         if file!="" || recipe!="" { return {} }
          file=arg
       } elif !fs.is_file(arg) { return {} }
       documents=documents.append(arg)
    }
-   {"file":file,"documents":documents}
+   {"file":file,"documents":documents,"recipe":recipe}
 }
 
 fn _editor_color(str code, str text) str {
@@ -63,12 +79,17 @@ fn print_help() any {
    print(_editor_color("1;33", "Usage"))
    print("  ./make ny etc/labs/editor.ny " + _editor_color("36", "[options]") + " " + _editor_color("90", "[file-or-folder]") )
    print("")
-   _editor_help_line("--engine", "enter the Museum as the player (shoulder view). F1 editor, F2 noclip, V first person")
+   _editor_help_line("--engine", "enter the lab as the player (shoulder view). F1 editor, F2 noclip, V first person")
+   _editor_help_line("--engine --museum-lab", "walk the rendering gallery and physics courses")
+   _editor_help_line("--engine --museum-terrain", "walk the island and meadow")
    _editor_help_line("--engine MODEL.glb [FILE ...]", "open Scene with a model and companion documents")
+   _editor_help_line("--hot", "reload saved code and shaders between frames")
+   _editor_help_line("--engine load terrain:42:alpine", "preview a seeded landscape, then use Scene > Terrain")
    _editor_help_line("--engine --empty", "open Scene without the default demo")
    _editor_help_line("Ctrl+Shift+G", "open the active glTF model or resume Scene, press again to return")
    _editor_help_line("--engine [options]", "scene viewport and inspector, use --engine --help for scene options")
    _editor_help_line("--input / Alt+X Input settings", "open the keyboard, mouse and gamepad tool; Esc returns to editor")
+   _editor_help_line("--studio [FILE.nydaw]", "open Studio in this window · Ctrl+Shift+U switches back")
    _editor_help_line("--audio [FILE|DIRECTORY]", "open the lightweight sound player and audio asset browser")
    _editor_help_line("ny core/os/render/viewer/daw/app.ny -- [OPTIONS]", "open Studio or render offline in a separate application")
    _editor_help_line("--browse [DIRECTORY] / browse-files", "open the editor with its Files sidebar focused")
@@ -76,8 +97,8 @@ fn print_help() any {
    _editor_help_line("Alt+X file-manager", "expand the same browser across the window")
    _editor_help_line("Alt+X system-processes / system-performance / system-network / disk-usage", "open diagnostic detail without closing editor buffers")
    _editor_help_line("Ctrl+Shift+M", "switch focus between Files and the editor")
-   _editor_help_line("--source / --preview", "start in source-only or full preview; compatible buffers default to live split")
-   _editor_help_line("Ctrl+Shift+V", "toggle source and live split preview; toolbar selects all three modes")
+   _editor_help_line("--source / --split / --preview", "Markdown opens in full live preview, fragment shaders in split")
+   _editor_help_line("Ctrl+Shift+V", "toggle source and live preview, toolbar selects all three modes")
    _editor_help_line("GLSL Preview", "open a .frag with mainImage(out vec4 color, in vec2 pixel) for live preview")
    _editor_help_line("Preview inputs", "iTime, iResolution, iControls.xy and iChannel0 from an open image tab")
    _editor_help_line("view FILE", "preview an image, text or binary file in the editor")
@@ -171,7 +192,10 @@ fn startup_config() dict {
 
 fn configure_renderer() {
    ui_dump.apply_verbose_argv()
-   if common.env_truthy("NY_UI_HEADLESS") { gfx.set_backend_type(gfx.BACKEND_MOCK) }
+   ;; Preserve deterministic mock replay. Explicit offscreen captures use
+   ;; the requested renderer, including font and icon atlases.
+   def capture=common.env_truthy("NY_UI_HEADLESS_GUI") && common.env_truthy("NYTRIX_AUTO_DUMP") && !common.env_truthy("NYTRIX_UI_REPLAY")
+   if common.env_truthy("NY_UI_HEADLESS") && !capture { gfx.set_backend_type(gfx.BACKEND_MOCK) }
    else {
       gfx.apply_backend_env()
       gfx.apply_backend_argv()
@@ -186,6 +210,7 @@ fn _editor_probe(str name) bool {
 
 fn probe_flags() dict {
    {
+      "STUDIO": _editor_probe("STUDIO"),
       "SCENE": _editor_probe("SCENE"),
       "INPUT": _editor_probe("INPUT"),
       "CONTEXT": _editor_probe("CONTEXT"),

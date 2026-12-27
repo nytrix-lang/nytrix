@@ -34,7 +34,8 @@ fn set_sun_blocked(bool on) bool { sun_blocked = on  on }
 mut f64 azimuth = -38.66
 mut f64 elevation = 47.55
 mut f64 intensity = 2.25
-mut f64 sun_diameter = 0.0
+def f64 NATURAL_SUN = 0.53
+mut f64 sun_diameter = NATURAL_SUN
 mut f64 red = 1.0
 mut f64 green = 0.94
 mut f64 blue = 0.855
@@ -47,7 +48,7 @@ fn studio(bool enabled) {
    def sm=common.env_lower("NY_UI_SHADOW_MODE")
    if sm=="single" { shadow_mode=0 }
    elif sm=="vsm" { shadow_mode=2 }
-   sun_diameter = 0.0
+   sun_diameter = enabled ? NATURAL_SUN : 0.0
    indirect = enabled ? 0.45 : 0.0
    radius = 0.22
    contact = enabled ? 1.35 : 0.0
@@ -60,16 +61,20 @@ fn studio(bool enabled) {
 }
 
 fn game_look() {
-   "The play preset (default on capable GPUs): cascaded sun shadows, AO, surfel GI, PBR Neutral tones, soft bloom; no reflections."
+   "Play uses cascaded sun shadows, AO, screen-space GI, PBR Neutral tones and soft bloom."
    reflections = false
    shadows = true
+   sun_diameter = NATURAL_SUN
    shadow_mode = 1
    def sm=common.env_lower("NY_UI_SHADOW_MODE")
    if sm=="single" { shadow_mode=0 }
    elif sm=="vsm" { shadow_mode=2 }
-   contact = 1.0
+   ;; Limit screen contacts to nearby surfaces. Wider searches pick up
+   ;; unrelated silhouettes across the gaps between narrow exhibits.
+   radius = 0.15
+   contact = 0.85
    if common.env_lower("NY_GAME_AO")=="0" { contact=0.0 }
-   ;; Surfel GI is on: +0.3 ms on the park view (9.6 -> 9.9 ms).
+   ;; Gain for screen-space bounce. The surfel pass has its own NY_UI_GIBS switch.
    indirect = 0.45
    def gi=common.env_lower("NY_GAME_GI")
    if gi=="0" || gi=="off" { indirect=0.0 }

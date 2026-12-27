@@ -1,0 +1,51 @@
+shape lab_timeline {
+  family "physics"
+  generator "regression"
+  features [physics replay]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "ROLLOVER-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.storage as st
+use core.math.physics.world as world
+use core.math.physics.bvh (write_f,read_f)
+use core.os.render.viewer.engine.world.suite as suite
+def ptr w=st.create(2)
+def dict state={}
+state["world"]=w
+;; Use the real checkpoint boundary without spending 15,000 ticks on the
+;; solver. Check that wrapping reuses the same physical arenas.
+mut ptr first=0
+mut int filled=0
+for i in range(1,501) {
+   write_f(w,3,float(i*suite.EVERY))
+   suite.remember(state)
+   if i==1 { first=state["timeline"]["shots"][0] }
+   if i==120 { filled=int(__runtime_alloc_count()) }
+}
+assert(int(__runtime_alloc_count())==filled,"no more snapshot allocations after filling the ring")
+assert(state["timeline"]["shots"].len==120,"one minute retained")
+assert(__ffi_untag_ptr(first)==__ffi_untag_ptr(state["timeline"]["shots"][0]),"reuse oldest allocation")
+for i in range(1,120) {
+   _=suite.scrub(state,-1)
+   assert(int(read_f(w,3))==(500-i)*suite.EVERY,"back through wrap")
+}
+_=suite.scrub(state,-1)
+assert(int(read_f(w,3))==381*suite.EVERY && suite.held(state),"oldest held")
+for i in range(382,501) {
+   _=suite.scrub(state,1)
+   assert(int(read_f(w,3))==i*suite.EVERY,"forward through wrap")
+}
+assert(suite.scrub(state,1)=="Live" && !suite.held(state),"return to live")
+def ptr other=st.create(3)
+state["world"]=other
+assert(suite.scrub(state,-1)=="No checkpoints yet","a new world cannot restore old snapshots")
+suite.remember(state)
+assert(state["timeline"]["shots"].len==1,"source replacement releases the old ring")
+st.destroy(w)
+world.release(state)
+print("ROLLOVER-OK")
+NY
+}

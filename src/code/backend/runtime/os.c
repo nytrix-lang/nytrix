@@ -2260,7 +2260,9 @@ int64_t rt_poll_key(void) {
   return rt_tag_v(key);
 }
 
-/* A path argument as a C string, or NULL when the value is not one. */
+/*
+ * A path argument as a C string, or NULL when the value is not one.
+ */
 const char *rt_os_path_text(int64_t path) {
   if (!path || !rt_os_path_is_string(path))
     return NULL;
@@ -4868,9 +4870,39 @@ static void *rt_thread_trampoline(void *p) {
   return (void *)(uintptr_t)res;
 }
 
+/*
+ * Worker threads get an explicit stack. With attr NULL glibc sizes it from
+ * RLIMIT_STACK, which is 2 MiB when the limit is unlimited (as under some
+ * test harnesses and shells): deep -O0 JIT frames, such as the file
+ * browser's folder scan, overflowed that. NYTRIX_THREAD_STACK_MB overrides
+ * the 16 MiB default (clamped to 1..1024).
+ */
+static size_t rt_thread_stack_bytes(void) {
+  static size_t cached;
+  if (cached)
+    return cached;
+  size_t mb = 16;
+  const char *env = getenv("NYTRIX_THREAD_STACK_MB");
+  if (env && *env) {
+    long v = strtol(env, NULL, 10);
+    if (v >= 1 && v <= 1024)
+      mb = (size_t)v;
+  }
+  cached = mb << 20;
+  return cached;
+}
+
 static int rt_thread_start(pthread_t *tid, rt_thread_arg *ta) {
   atomic_fetch_add_explicit(&g_rt_live_threads, 1, memory_order_acq_rel);
-  int r = pthread_create(tid, NULL, rt_thread_trampoline, ta);
+  pthread_attr_t attr;
+  int r;
+  if (pthread_attr_init(&attr) == 0) {
+    (void)pthread_attr_setstacksize(&attr, rt_thread_stack_bytes());
+    r = pthread_create(tid, &attr, rt_thread_trampoline, ta);
+    pthread_attr_destroy(&attr);
+  } else {
+    r = pthread_create(tid, NULL, rt_thread_trampoline, ta);
+  }
   if (r)
     atomic_fetch_sub_explicit(&g_rt_live_threads, 1, memory_order_release);
   return r;

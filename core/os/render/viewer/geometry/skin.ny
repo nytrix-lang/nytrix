@@ -128,8 +128,9 @@ fn _weighted(ptr mats,ptr ids,ptr ws,int side,int offset,f64 sum) f64 {
    result/sum
 }
 
-fn deform(ptr p,ptr out) bool {
-   "Deform positions, normals and tangent directions; all UV, color and material words are copied unchanged."
+fn deform(ptr p,ptr out,bool scene=false) bool {
+   "Deform positions, normals and tangent directions; all UV, color and material words are copied unchanged.
+   scene follows meshlet.skin.mesh.glsl for loaded glTF skins: authored tangents and their sign stay static."
    if !p || !out { return false }
    if !dirty(p) { return true }
    def int count=vertex_count(p)
@@ -168,7 +169,7 @@ fn deform(ptr p,ptr out) bool {
          ;; Match glTF's weighted linear normal transform; normalize only
          ;; nonzero directions, preserving degenerate authored normals.
          mut int off=24
-         while off<=36 {
+         while off<=(scene ? 24 : 36) {
             def f64 nx=load32_f32(src,base+off)
             def f64 ny=load32_f32(src,base+off+4)
             def f64 nz=load32_f32(src,base+off+8)
@@ -184,7 +185,7 @@ fn deform(ptr p,ptr out) bool {
             off+=12
          }
          def f64 det=a*(e*ii-f*h)-b*(d*ii-f*g)+c*(d*h-e*g)
-         if det<0.0 { store32_f32(out,-load32_f32(src,base+48),base+48) }
+         if det<0.0 && !scene { store32_f32(out,-load32_f32(src,base+48),base+48) }
       }
       v+=1
    }

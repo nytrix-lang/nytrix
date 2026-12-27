@@ -1176,16 +1176,18 @@ if !native {
 
 ;; Complex excluded examples are still real dedicated pages with their
 ;; original data and ownership (the Overview must not disable them globally).
+;; frame() calls gui.end_frame(), which publishes regions into *_prev and
+;; clears *_next. Inspect the completed frame rather than the pending list.
 route(st,"lists")
-assert(node("demo_rows#row0").len>0 && owners(gui._scroll_regions_next)>0,"dedicated list keeps nested scrolling")
+assert(node("demo_rows#row0").len>0 && owners(gui._scroll_regions_prev)>0,"dedicated list keeps nested scrolling")
 route(st,"plot")
-assert(node("plotDemoKind").len>0 && owners(gui._wheel_regions_next)>0,"dedicated plot keeps wheel canvas")
+assert(node("plotDemoKind").len>0 && owners(gui._wheel_regions_prev)>0,"dedicated plot keeps wheel canvas")
 route(st,"plot3d")
-assert(node("plot3dDemo/canvas").len>0 && owners(gui._wheel_regions_next)>0,"dedicated 3D plot keeps wheel canvas")
+assert(node("plot3dDemo/canvas").len>0 && owners(gui._wheel_regions_prev)>0,"dedicated 3D plot keeps wheel canvas")
 route(st,"texture")
 def dict tex=st["showcase"]["examples"]["texture"],source=tex["demo_source"]
 def int handle=int(source["tex"])
-assert(bool(tex["demo_upload_attempted"]) && (native ? handle>0 : handle<0) && owners(gui._wheel_regions_next)>0,"dedicated texture keeps prepared source and wheel canvas")
+assert(bool(tex["demo_upload_attempted"]) && (native ? handle>0 : handle<0) && owners(gui._wheel_regions_prev)>0,"dedicated texture keeps prepared source and wheel canvas")
 route(st,"neural")
 assert(bool(st["showcase"]["examples"]["neural"].get("demoInitialized",false)) && node("neural/tensor").len>0,"dedicated neural keeps real model and controls")
 route(st,"everything")

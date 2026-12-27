@@ -1,0 +1,58 @@
+shape gl-lit-parity-source {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  expect compile_and_run
+  expect_message "GL-LIT-PARITY-OK"
+  source ny <<'NY'
+;; GL/Vulkan lit parity, CPU only: the OpenGL lit shader (compat.frag.glsl)
+;; and its sky share display.glsl's exposure/tone curve and carry the same
+;; BRDF, sky fill and light falloff terms as lit.frag. Pixel-level parity is
+;; checked by the side-by-side harness (build/agentplay/glvk/harness).
+use core
+use core.str as text
+use core.os (file_read)
+use core.os.path as path
+
+fn _read(str name) str {
+   match file_read(path.resolve_repo_asset("etc/assets/shaders/"+name)) {
+      ok(s) -> { return s }
+      err(code) -> { assert(false,name+" readable "+to_str(code)) }
+   }
+   ""
+}
+fn _flat(str s) str { replace(replace(replace(replace(s," ",""),"\n",""),"\t",""),"\r","") }
+
+def str compat=_read("compat.frag.glsl"),lit=_read("lit.frag.glsl"),display=_read("display.glsl"),sky=_read("sky.frag.glsl"),screen=_read("glscreen.glsl")
+def str c=_flat(compat),l=_flat(lit)
+;; One display transform: the GL compat profile includes display.glsl without its scene block.
+assert(text.str_contains(compat,"#define NY_GL_COMPAT 1") && text.str_contains(compat,"#include \"display.glsl\""),"compat includes display.glsl")
+assert(text.str_contains(display,"#ifndef NY_GL_COMPAT") && text.str_contains(display,"NY_DISPLAY_PARAMS.y"),"display.glsl guarded for GL")
+assert(text.str_contains(c,"displayTransform(color)") && !text.str_contains(c,"h/(1.0+h/0.32)"),"compat grades through displayTransform")
+assert(text.str_contains(sky,"#define NY_GL_COMPAT 1") && text.str_contains(_flat(sky),"outColor=vec4(displayEncode(skyFlags.x>0.5?heavens(ray):atmosphere(ray),gl_FragCoord.xy),1.);"),"GL sky uses displayEncode")
+;; The GL sky runs the Vulkan heavens() (ray-marched clouds, sun disc, moon) from the same key light.
+def str skyf=_flat(sky)
+assert(text.str_contains(skyf,"#defineSKY_KEYskyKey") && text.str_contains(skyf,"#defineSKY_KEYscene.sun") && text.str_contains(skyf,"vec3sun=skySun(SKY_KEY),moon=skyMoon(SKY_KEY);"),"one heavens() for both backends")
+assert(text.str_contains(screen,"exp2(NY_DISPLAY_PARAMS.y)"),"bounce capture inverts the same exposure")
+;; Same lobes and constants in both shaders (whitespace ignored).
+mut int terms=0
+for t in ["constvec4c0=vec4(-1.0,-0.0275,-0.572,0.022);","constvec4c1=vec4(1.0,0.0425,1.04,-0.04);",
+      "exp2(-9.28*NoV)","max(vec2(-1.04,1.04)*a004+r.zw,vec2(0.0))",
+      "mix(vec3(0.10,0.09,0.08),mix(vec3(0.62,0.68,0.76),vec3(0.78,0.86,0.98),up),smoothstep(0.35,0.60,up))",
+      "vec3(-0.40,0.82,0.42)","vec3(1.0,0.98,0.95)",
+      "vec3(lum)*vec3(1.08,1.0,0.88),0.55","*vec3(0.40,0.35,0.27)*(0.45*(0.5-0.5*N.y)+0.13)*0.3183",
+      "vec3(0.34,0.31,0.26)","smoothstep(0.0,0.35,-R.y)","max(levels-5.0,0.0)"] {
+   if t=="max(levels-5.0,0.0)" {
+      assert(text.str_contains(l,t) && text.str_contains(c,"max(envLevels.x-5.0,0.0)"),"diffuse env mip "+t)
+   } else {
+      assert(text.str_contains(l,t),"lit.frag has "+t)
+      assert(text.str_contains(c,t),"compat.frag has "+t)
+   }
+   terms+=1
+}
+;; Energy compensation and the KHR_lights_punctual range window.
+assert(text.str_contains(l,"vec3(1.0)+s.F0*(1.0/max(ab.x+ab.y,1e-3)-1.0)") && text.str_contains(c,"vec3(1.0)+F0*(1.0/max(ab.x+ab.y,1e-3)-1.0)"),"energy compensation")
+assert(text.str_contains(c,"atten=1.0/d2;") && text.str_contains(c,"atten*=sat1(1.0-r*r);"),"point falloff as lit.frag")
+print("GL-LIT-PARITY-OK",terms)
+NY
+}

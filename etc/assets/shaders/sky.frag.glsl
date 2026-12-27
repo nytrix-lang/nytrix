@@ -1,14 +1,27 @@
 #version 450
 #ifdef NY_COMPAT_SKY
-uniform vec4 camera;
+uniform vec3 rayBase,rayRight,rayUp; // the view ray over the screen
 uniform vec4 daylight;
 uniform vec4 windCover;
 in vec2 screen;
 out vec4 outColor;
-const vec3 OVERCAST_RADIANCE=vec3(.49,.57,.60);
+// display.glsl transform as Vulkan: daylight.w = exposure stops, windCover.z = tone curve.
+#define NY_GL_COMPAT 1
+#define NY_DISPLAY_PARAMS vec4(0.0,daylight.w,windCover.z,0.0)
+#include "display.glsl"
 #define weather windCover.xy
 #define SUN_VECTOR daylight.xyz
-#define CLOUD_OVERRIDE 0.0
+// The Vulkan heavens() as is: scene key (direction, -2-f day clock),
+// cloud noise, overcast override (gl/inspect.ny draw_sky).
+uniform vec4 skyKey;
+uniform vec2 skyFlags;
+uniform sampler2D cloudNoise;
+#define SKY_KEY skyKey
+#define CLOUD_OVERRIDE skyFlags.y
+#define CLOUD_NOISE cloudNoise
+const float PI = 3.141592653589793 ;
+#include "air.glsl"
+#include "clouds.glsl"
 #else
 #extension GL_GOOGLE_include_directive : require
 #include "display.glsl"
@@ -44,6 +57,7 @@ layout(location=2) flat in vec2 weather;
 layout(location=3) flat in float waterDepth;
 layout(location=4) flat in uint moonTexIndex;
 #define SUN_VECTOR scene.sun.xyz
+#define SKY_KEY scene.sun
 #define CLOUD_OVERRIDE scene.sunColor.w
 #define CLOUD_NOISE texSamplers[nonuniformEXT(vTexIndex & 0xffffu)]
 #include "air.glsl"
@@ -163,17 +177,20 @@ vec3 atmosphere(vec3 ray) {
    }
    return sky;
 }
-#ifndef NY_COMPAT_SKY
 // Actual near-side geography from NASA's LROC CGI Moon Kit, area-filtered
 // into a small linear material map. See the images/moon.ny header for provenance.
 // North is +map.y and lunar east is +map.x; no synthetic crater overlay.
 float moonAlbedo(vec2 map,float pixel){
+#ifdef NY_COMPAT_SKY
+   return .60;
+#else
    if(moonTexIndex>=1024u) return .60;
    vec2 uv=clamp(vec2(.5+map.x/PI,.5-map.y/PI),vec2(0),vec2(1));
    // Explicit footprint avoids implicit derivatives inside the lunar limb.
    float lod=log2(max(pixel*(256./PI),1.));
    float value=textureLod(texSamplers[nonuniformEXT(moonTexIndex)],uv,lod).r;
    return .42+.30*value;
+#endif
 }
 vec3 moonSurface(vec3 normal,vec2 map,vec3 sun,float pixel,float terminatorWidth){
    float incidence=dot(normal,sun),lit=max(incidence,0.);
@@ -187,7 +204,7 @@ vec3 moonSurface(vec3 normal,vec2 map,vec3 sun,float pixel,float terminatorWidth
    return albedo*(.45*diffuse+vec3(.70,.76,.86)*earthshine);
 }
 vec3 heavens(vec3 ray){
-   vec3 sun=skySun(scene.sun),moon=skyMoon(scene.sun);
+   vec3 sun=skySun(SKY_KEY),moon=skyMoon(SKY_KEY);
    float cover=clamp(max(weather.y,CLOUD_OVERRIDE),0.,1.),storm=smoothstep(.55,1.,cover);
    vec3 sky=skyRadiance(ray,sun,cover);
    float mu=dot(ray,sun);
@@ -232,15 +249,11 @@ vec3 heavens(vec3 ray){
    vec4 heap_=clouds(ray,sun,cover,weather.x,grain);
    return sky*heap_.a+heap_.rgb;
 }
-#endif
 #ifdef NY_COMPAT_SKY
 void main(){
-   vec3 forward=vec3(sin(camera.x)*cos(camera.y),sin(camera.y),-cos(camera.x)*cos(camera.y));
-   vec3 right=vec3(cos(camera.x),0.,sin(camera.x));
-   vec3 ray=normalize(forward+camera.z*(right*screen.x*camera.w+cross(right,forward)*screen.y));
-   vec3 c=max(atmosphere(ray)*daylight.w,vec3(0));
-   c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
-   outColor=vec4(pow(c,vec3(1./2.2)),1.);
+   vec3 ray=normalize(rayBase+rayRight*screen.x+rayUp*screen.y);
+   // As Vulkan: the ray-marched heavens when the cloud noise is bound.
+   outColor=vec4(displayEncode(skyFlags.x>0.5 ? heavens(ray) : atmosphere(ray),gl_FragCoord.xy),1.);
 }
 #else
 vec3 skyViewRay(vec3 ray){
@@ -257,7 +270,7 @@ vec3 skyViewRay(vec3 ray){
 void main(){
    if((vTexIndex & 0x20000u)!=0u){
       vec3 ray=skyViewRay(normalize(vDir));
-      outColor=vec4(linearToSrgb(displayTransform((vTexIndex & 0xffffu)<1024u ? heavens(ray) : atmosphere(ray))),1.0);
+      outColor=vec4(displayEncode((vTexIndex & 0xffffu)<1024u ? heavens(ray) : atmosphere(ray),gl_FragCoord.xy),1.0);
       return;
    }
    uint skyIndex = vTexIndex & 0xffffu ;
@@ -269,6 +282,6 @@ void main(){
    vec3 radiance = scene.sunColor.w>0.5 ? OVERCAST_RADIANCE
                   : ((vTexIndex & 0x10000u) != 0u ? sampled : srgbToLinear(sampled)) ;
    vec3 sky = displayTransform(radiance) ;
-   outColor = vec4(linearToSrgb(sky), 1.0) ;
+   outColor = vec4(ditherSrgb8(linearToSrgb(sky), gl_FragCoord.xy), 1.0) ;
 }
 #endif

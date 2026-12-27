@@ -99,6 +99,13 @@ after the first call. Objects that predate it, objects made by other threads,
 and memory the program obtained with `malloc` are never freed by the
 collector.
 
+Set `NYTRIX_WARN_WORKER_ALLOC=1` when compiling native code to enable
+`W2103`. It reports an allocation reachable from a worker or flags an
+unresolved worker, dynamic callback or foreign call whose allocation
+behavior is unknown. A worker stack can keep the recording thread's
+objects alive during a scan. Registering that stack does not enroll the
+worker's allocations in the recording thread's collection lists.
+
 How reachability is decided: conservatively. Any aligned word in writable
 memory that holds an address inside a recorded object keeps it alive, whether
 the word is the address itself, the address carried as a tagged integer, or

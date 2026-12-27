@@ -39,11 +39,13 @@ fn run_probe(str expected) dict {
 }
 def first = run_probe("pass")
 assert(first["code"] == 0 && !str_contains(to_str(first["stdout"]), " cache ") && str_contains(to_str(first["stdout"]), "1 total"), "first invocation executes")
-def hit = run_probe("fail")
+def hit = run_probe("pass")
 assert(hit["code"] == 0 && str_contains(to_str(hit["stdout"]), " cache "), "unchanged artifact reuses the established cached verdict: " + to_str(hit["stdout"]))
 assert(is_ok(file_write(worker,"other_artifact")), "change only artifact bytes, preserving its size")
+def recompiled = run_probe("pass")
+assert(recompiled["code"] == 0 && !str_contains(to_str(recompiled["stdout"]), " cache "), "changing only worker bytes invalidates the verdict")
 def changed = run_probe("fail")
-assert(changed["code"] != 0 && !str_contains(to_str(changed["stdout"]), " cache "), "artifact content invalidates cached verdict and executes the failing probe")
+assert(changed["code"] != 0 && !str_contains(to_str(changed["stdout"]), " cache "), "a changed environment cannot reuse the passing verdict")
 print("FMT_WORKER_CACHE_KEY_OK")
 NY
 }

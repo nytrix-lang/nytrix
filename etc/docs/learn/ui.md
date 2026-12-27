@@ -24,17 +24,22 @@ The repository has focused programs under [`etc/labs/`](../../labs/):
   keyboard, pointer and gamepad monitor. It is not a sidebar tab.
   Tab switches device view; Esc, Ctrl+Shift+M or **Editor** returns to the
   same buffer. `editor.ny --input` opens the tool directly.
-- Markdown and compatible fragment shaders open in live split view. Use the
-  source, split, or preview icons in the tab bar to choose a view for the
-  current buffer. `--source` and `--preview` select the initial view.
-  Click Markdown preview text to edit its source line in place; click a
-  checkbox to toggle it and Ctrl+Z to undo. Ctrl+Shift+V toggles source and
-  split view. Fenced code uses the editor highlighter (`ny` or `nytrix` for
-  Nytrix examples). Local Markdown images resolve relative to the document;
-  remote images retain their alternate text without network requests. The
-  preview recognizes nested emphasis, indented lists, wiki-link labels and
-  local wiki-image embeds. Paste browser content to convert supported HTML
-  into editable Markdown.
+- Markdown opens in full live preview. Fragment shaders open in split view.
+  Use the tab bar or `--source`, `--split` and `--preview` to choose a view.
+  Each buffer keeps its view. **Ctrl+Shift+V** switches between source and
+  the default preview.
+- In Markdown, drag across rendered lines or Shift-click to extend a
+  selection. Double-click selects a word and triple-click selects the source
+  line. **Ctrl+C** copies visible text, with tabs between table cells.
+  Switch to source to copy the markup. Edits and cuts use the corresponding
+  source range, which can include hidden delimiters. Click and type to edit
+  the current line inline. **Esc** returns it to rendered text. Checkboxes
+  toggle directly and **Ctrl+Z** undoes a change.
+- Fenced code uses the editor highlighter (`ny` or `nytrix` for Nytrix).
+  Local images resolve relative to the document. Remote images retain their
+  alternate text without network requests. The preview recognizes nested
+  emphasis, indented lists, wiki-link labels and local wiki-image embeds.
+  Paste browser content to convert supported HTML into editable Markdown.
 - In the Quick Look audio preview, use **In**, **Out** and **Gain** to choose a clip.
   On Linux x86-64 and AArch64, **Export WAV** writes the selected clip with
   the same gain and edge fades as playback. It saves a new file beside
@@ -153,12 +158,15 @@ The repository has focused programs under [`etc/labs/`](../../labs/):
     analyze the current folder; right-click a folder to analyze that folder.
     Drive capacities, mounted filesystems and device activity share the same
     view. Select a result and choose Open in Files to return to its folder.
-    Escape or F9 returns to the previous browser.
+    Ctrl+F focuses the storage filter. Escape clears a search first.
+    Press F9 or Escape with an empty filter to return to the folder.
   - **Display** combines monitor layout, framebuffer statistics, pointer
     coordinates, renderer diagnostics and window controls.
   - **System** on Linux has four directly accessible sections: Processes
     (F1), Performance (F2), Network (F4) and Info (F10). Performance includes
     CPU, memory, graphics, sensors and pressure; Network includes connections.
+    Ctrl+F searches processes or connections. Escape clears the filter.
+    Expand the CPU chart for per-core activity on large systems.
     F5 refreshes and F8 pauses sampling. F3 and F9 open Storage in Files.
   - **Launch** with `ny etc/labs/editor.ny -- view FILE` for Quick Look,
     `-- display` for display diagnostics, `-- storage DIRECTORY` for disk
@@ -352,6 +360,17 @@ state for OpenGL and Vulkan. Compare primitives, batches, glyph runs, colors,
 resize, and startup/cleanup. Exact pixels can differ with antialiasing,
 rasterization, and driver coverage.
 
+For a single-sample comparison, set `NY_UI_MSAA=1` for both runs.
+The hosted editor normally uses four samples and switches to one for depth
+of field, TAA or FXAA. On Linux, `NY_GL_CAPTURE_TRACE=1` logs the actual
+sample count and whether OpenGL resolves the back buffer before reading it.
+Use `NY_GL_RESOLVE=0` to compare a driver's direct readback.
+
+Call `request_frame_capture()` before ending the frame. The first call to
+`read_framebuffer()` or `snapshot(path)` takes the saved frame. Vulkan may
+need another frame to complete the transfer. When reading pixels yourself,
+free the returned data after use.
+
 Reduce discrepancies to one drawing API; retain the backend, image, log, frame
 count, and exit status. Shared contracts live in
 [`core/os/render/mod.ny`](../../../core/os/render/mod.ny); backend implementations
@@ -421,6 +440,20 @@ probe. Never capture or reuse the user's desktop session for these checks.
 
 ## Native code editor
 
+For repeated native builds on Unix with LLVM, use a configured build
+directory and build just the applications you need. These optional targets
+use `ny-full` directly and do not require a separate `core.bc` build.
+
+```bash
+cmake --build build/release --target ny-editor ny-daw -j 1
+build/release/apps/ny-editor --studio
+build/release/apps/ny-daw
+```
+
+With Ninja, each target tracks its own imported Ny modules. Adding or removing
+a module refreshes both dependency sets. Other generators track all core
+sources. Build the targets one at a time to limit peak memory.
+
 Run `./make ny etc/labs/editor.ny -- core/alloc.ny` from the repository root.
 Right-click the code, a project entry, an outline symbol or a terminal to see
 commands for that area. **Shift+F10** and the **Menu** key open the code menu.
@@ -429,6 +462,10 @@ Use **Up** and **Down** to move one command, **Page Up** and **Page Down** to
 move one visible page, or **Home** and **End** to jump to either end. **Enter**
 runs the highlighted command and **Esc** dismisses the menu. In a short window,
 the wheel scrolls the open menu while the code and terminal stay in place.
+
+In the command palette, **Ctrl+Backspace** removes the preceding word
+and **Ctrl+U** clears the search. Use **Tab** and **Shift+Tab** to move
+between matches without leaving the search field.
 
 For a rendering check, open a Nytrix file and a C file. Look for the two
 different file symbols, the underline on the active tab and the solid background
@@ -475,14 +512,35 @@ standalone entrypoint for an independent terminal.
 
 ## Audio workstation
 
-Launch [`daw.ny`](../../../core/os/render/viewer/daw/app.ny) as its own application, with an
-empty project or a saved `.nydaw` project. The Editor's Audio workspace is a
-sound player and asset browser; the DAW owns song editing and rendering. The
-render commands work without opening a window or an audio device.
-Opening a `.nydaw` file in the Editor launches the DAW in a separate window.
-The legacy Editor `--daw` option forwards its arguments to the separate
-application. Set `NY_DAW_EXECUTABLE` if the Editor should launch a particular
-compiled DAW executable instead of running the repository source.
+Open **Studio** with **Ctrl+Shift+U**, the sound icon, a `.nydaw` file
+or `editor.ny --studio [Song.nydaw]`. The shortcut returns to Code in the
+same window. Leaving Studio stops playback and releases audio and MIDI
+devices. The current song, selection and undo history stay in memory.
+Save a changed song before opening another. **Save All** includes Studio.
+From the audio player, **Use on track** sends the selected sample to the
+current Studio instrument.
+
+The Studio header links to Files, Scene, Player and Input. Narrow windows
+group these destinations under **Switch**. If the Arrangement has too little
+height for a docked piano roll, open **Notes** for the full editor.
+
+Press **Ctrl+K** or choose **Guide** (**?** in a narrow window) to find
+a task. Try `arp chords`, `cutoff` or `midi input`. Use **↑** and **↓** to
+read the steps, **Page Up** and **Page Down** to move through results,
+**Enter** to open the destination and **Esc** to go back.
+The finder keeps the selected track. Switching between Session and
+Arrangement stops playback. Opening the guide releases held notes.
+
+To inspect a control, hover over it and press **Ctrl+K**. The first result
+shows the control under the pointer when the toolkit exposes it. **On
+screen** (**Here** in a narrow window) lists the available controls from
+that view. Choose **Focus** to return to a control without activating it.
+The status bar also shows hints as you move the pointer over controls.
+
+The [standalone DAW](../../../core/os/render/viewer/daw/app.ny) also runs
+directly. The legacy Editor `--daw` option launches that application and
+forwards its arguments. `NY_DAW_EXECUTABLE` selects a compiled executable
+for this option. Render commands work without a window or an audio device.
 
 ```sh
 build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny
@@ -504,6 +562,30 @@ Open **Notes → Generate → Arpeggiate** to transform the selected clip. **Cho
 
 In **Arrangement**, use **Ctrl+Left/Right** to select a bar and **Ctrl+Up/Down** to select a track. The wide transport shows a miniature score for the selected track. In Session it switches to track selection without launching clips. Click a pitch in the step editor to open Notes, or click a pad to toggle that pitch at the start of a step. **First row** changes which pitches are shown. **Velocity** applies to new notes. Shared banks show how many bars will change. Use **Actions → Make independent bar** before editing a variation. In the piano roll, the wide toolbar transposes a selection by one semitone or one octave.
 
+Select a track with **Alt+1** through **Alt+6**. In **Instrument → Panel**,
+the Kit pads audition kick, snare and hi-hat at the chosen velocity. With
+recording armed and playback running, these hits follow the live keyboard
+recording path. **Pluck**, **Keys**, **Pad** and **Swell** set all four
+amplitude stages in one undoable edit. Drag the peak horizontally for attack.
+Drag either end of the sustain plateau vertically for level and horizontally
+for decay or release. **Open filter** raises cutoff and
+clears drive and available resonance. The track output controls share gain,
+pan, mute, solo, delay send and destination with Mixer.
+
+In a small window, choose **Wave**, **Amp**, **Tone**, **Mod**, **FX** or
+**Out** to work on one part of the sound. Open **Graph → Signal** to follow
+the signal from Note input to Routing. Select a stage to edit its parameters
+and use **Flow** to return. The cyan curve previews the oscillator before
+effects, orange shows amplitude and green shows the filter response. The
+purple motion preview lets you inspect a modulation source before adding a
+route.
+
+Short windows start with the on-screen piano folded away. **Piano** opens
+the keys below the controls or takes over the panel when space is tight.
+Press it again to return. The computer keyboard and **Z** / **X** octave
+shortcuts still work with the piano hidden. When the transport shows a
+single **BPM** button, click it to check the play position or change tempo and swing.
+
 Open **Instrument → Panel → Sound** on a pitched instrument (Sub through Bell). Choose a waveform for oscillator A or keep the original instrument. Add oscillator B, tune it up or down by up to 36 semitones, and use **Crossfade**, **Ring multiply** or **Clipped sum**. The four tuning buttons set the octave below, unison, fifth or octave above. Use **Mix LFO**, **Vibrato** or **Pulse motion** to open a modulation route. Selecting the same source and destination again opens its existing cable. Both pulse oscillators share the width control. The graph and panel edit the same instrument.
 
 Open **Instrument → Graph → Grid** to build a per-note patch. Start with **Shimmer** or **FM bell**, or select a source and add a module. Select a module to choose its inputs. On a wide screen you can also drag a source card onto an input selector. The six sources are the complete voice, raw A, layer B, amplitude envelope, velocity and a pitch-tracking sine. Enable oscillator B before using its output. Each of the eight slots can take earlier outputs, so one signal can feed several branches. The final module feeds the voice processing chain. Removing a module reconnects its consumers to input A. Removing all modules restores direct sound. External instruments and SoundFont use their own voice engines.
@@ -520,13 +602,24 @@ build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --render Ate
 
 Try **Fifth horizon**, **Glass mallet**, **Folded reed** or **Slow orbit** in **Presets** to hear layering, ring modulation, folding or grains. The 20 factory voices use built-in sources. A saved preset can include sample references. Older projects open with oscillator B off.
 
-Open **Instrument → Panel → FX** and choose Track, Per voice or Delay send. An empty strip offers four starter chains. Click a processor to append it to the current strip. The 39 processors include high-pass, band-pass and notch filters, tilt EQ, wavefolding, auto wah, rotary stereo and octave doubling. Each card exposes the wet mix, bypass, processing order and a link to routing. Half-time, beat repeat and rhythmic gate use the song clock and are available on mixer strips.
+### Devices and drag controls
 
-For a reproducible view, set `NY_DAW_TRACK=1` through `6` and start the demo with `NY_DAW_VIEW=arrange`, `session`, `piano`, `tracker`, `steps`, `instrument`, `envelope`, `motion`, `fx`, `mixer` or `generate`.
+Press **Ctrl+J** or choose **Devices** (**FX** on small screens) to edit the current track while composing. In short windows the rack fills the workspace. Press **Esc** to return. Set `NY_DAW_DEVICES=1` to open it at startup. **Graph** opens the routing view for the selected processor. **Instrument → Panel → FX** edits the same chains.
+
+- Choose **Track**, **Voice** or **Send**. Click one of 39 starter chains across five banks on an empty strip, or choose **Add effect** and search by name, category or parameter. The library filters out incompatible processors.
+- Drag a result onto a card to insert before it, or onto **+ Effect** to append. Drag cards to reorder them or Ctrl+drag to duplicate a card. Drop on Output to move a device to the end. The colored bar shows the wet mix. Each strip holds up to four processors.
+- Drop a card or starter chain on a track number or a track header in Arrangement, Session or Mixer to copy it to the matching strip. The original stays in place. A whole chain needs an empty destination. **Edit** also offers copy, paste and move commands.
+- In Arrangement or Session, drag a selection to move it. Hold Ctrl or Alt to copy it. Bars that use the same pattern share the edit. The pointer shows the number of linked bars. **Esc** cancels a drag and **Ctrl+Z** undoes a drop.
+
+The 58 processors include granular pitch layers, a chord resonator, ensemble, diode fuzz and automatic panning. Ping pong, reverse echo, beat pump, step filter, half-time, beat repeat, Shaper and rhythmic gate follow the song clock and require a serial mixer strip.
+
+For a reproducible view, set `NY_DAW_TRACK=1` through `6` and start the demo with `NY_DAW_VIEW=guide`, `arrange`, `session`, `piano`, `tracker`, `steps`, `instrument`, `envelope`, `motion`, `fx`, `mixer` or `generate`.
 
 ```sh
 NY_DAW_VIEW=fx NY_DAW_TRACK=3 build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --demo --no-startup-sound
 ```
+
+Drag the generator preview onto the timeline or launcher to place the phrase. Press **Ctrl+K** to search the studio guide for controls and shortcuts. To choose the starting layout, set `NY_DAW_DETAIL` to `generate`, `devices`, `mixer` or `hidden` and `NY_DAW_BROWSER` to `effects`, `chains` or `hidden`.
 
 Use **Ctrl+O** to browse projects and samples. **Ctrl+L** edits the path, **Ctrl+F** focuses the filter, and **Alt+Left** returns to the previous folder. Drop a sample on a track or use Load selected. The project references local sample files by absolute path. **Ctrl+S** saves, **Ctrl+Z** undoes and **Ctrl+Y** redoes. Save changes before switching songs. The default name is `Untitled.nydaw`. The app refuses to overwrite an unopened project.
 

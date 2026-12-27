@@ -1,0 +1,63 @@
+shape museum_optics {
+  family "runtime-ui"
+  generator "embedded"
+  features [attachments]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "OPTICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os.render.viewer.engine.world.attachments as a
+use core.os.render.viewer.engine.game as g
+use core.os.render.viewer.engine.world.training as tr
+use core.os.render.viewer.geometry.vector as vec
+mut dict d={}
+;; Scopes sit with their ring clamps (0.0381984 in Scope.glb) on the rail top
+;; and the eye on the tube axis (0.078 in the model).
+assert(abs(a.scope_lift(1)-(0.053-0.0381984))<1e-9,"Mk18 scope on its rail")
+assert(abs(a.scope_lift(3)-(0.049-0.0381984))<1e-9,"FAL scope on the cover rail")
+assert(a.optic_kind(d,3)==3,"Ridge carries the 5x scope")
+assert(abs(a.sight_height(d,3)-(0.078+a.scope_lift(3)))<1e-9,"scope ADS on the tube axis")
+;; Reflex windows: the Holo is centred on the bore, the Mini on its lens.
+assert(a.fit(d,1,"Optic","Holo"),"Holo fits the Relay")
+assert(abs(a.optic_side(d,1)+0.0017)<1e-9,"Holo window over the bore")
+assert(abs(a.sight_height(d,1)-(0.053+0.037))<1e-9,"Holo sight line")
+assert(a.fit(d,0,"Optic","Mini reflex"),"Mini fits the pistol")
+assert(abs(a.sight_height(d,0)-(0.031+0.031))<1e-9,"Mini sight line")
+assert(!a.fit(d,0,"Optic","5x scope"),"no scope on the pistol")
+def view={"eye":[0.0,0.0,0.0],"origin":[0.0,0.0,0.0],"forward":[0.0,0.0,-1.0],"right":[1.0,0.0,0.0]}
+def body={"first_person":true,"aim":1.0,"optic":1.0,"stride":0.4,"phase":0.24,"land":0.0,"pitch":0.0,
+   "lean":0.8,"vy":0.0,"crouch":0.4,"reach":0.48,"roll":0.0,"mantle":0.0}
+for name in ["Holo","2.8x scope","5x scope"] {
+   assert(a.fit(view,1,"Optic",name),"Relay accepts optic")
+   for recoil in [0.0,0.6] {
+      view["travel"]=recoil
+      def axes=tr._receiver(view,body,1,true,false)
+      def ray=tr._sight_ray(view,body,axes,1)
+      def crown=tr.muzzle(axes,1,true)
+      def lens=name=="Holo" ? tr._on(axes,[float(a.optic_point(1)[0])+a.optic_side(view,1)+0.0017,0.090,0.020]) : tr.objective(axes,1)
+      assert(abs(vec.vdot(vec.vsub(lens,crown),axes[1]))<1e-6,"mount centred over measured bore")
+      if recoil==0.0 { assert(abs(float(lens[0]))<1e-6 && abs(float(lens[1]))<1e-6,"ADS lens centred") }
+      assert(vec.vdot(ray[1],axes[3])>0.999999,"reticle follows live barrel")
+      if name!="Holo" { assert(ray[0]==lens,"target query starts at PIP objective") }
+      for distance in [0.8,12.0,47.9,500.0] {
+         def target=vec.vmad(ray[0],ray[1],float(distance))
+         def shot=tr._converge(crown,target,axes[3])
+         def miss=vec.vcross(shot,vec.vsub(target,crown))
+         assert(vec.vdot(miss,miss)<1e-12,"muzzle converges on reticle")
+      }
+   }
+}
+;; Rail devices hang flush under the frame or handguard.
+assert(abs(float(a.mount_point(0)[1])+0.0026)<1e-9 && abs(float(a.mount_point(1)[1])+0.0012)<1e-9,"rail mounts flush")
+;; The engine's picture-in-picture flag is off outside the scope pass.
+assert(!g.in_subview(),"no subview by default")
+g.set_subview(true)
+assert(g.in_subview(),"subview on")
+g.set_subview(false)
+assert(g.subview({}).len==0,"no game: no subview")
+print("OPTICS-OK")
+NY
+}

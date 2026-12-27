@@ -43,7 +43,7 @@ fn tool_layout(f64 sw,f64 sh) list {
    def f64 gap=min(6.0,max(0.0,(sw-2.0*p)*0.025))
    def f64 width=max(0.0,sw-2.0*p)
    def f64 w=max(0.0,(width-2.0*gap)/3.0)
-   def f64 y=min(p+58.0,max(0.0,sh-30.0))
+   def f64 y=min(p+66.0,max(0.0,sh-30.0))
    def f64 h=min(28.0,max(0.0,sh-y))
    [[p,y,w,h],[p+w+gap,y,w,h],[p+2.0*(w+gap),y,w,h],
       [p,y+h+6.0,width,max(0.0,min(28.0,sh-y-h-6.0))]]
@@ -118,10 +118,10 @@ fn pad_info(any pad_state, list rows, int jid) dict {
 
 fn _draw_waiting(any font_body, f64 sw, f64 sh, f64 pad) int {
    def w = max(0.0,min(sw - pad * 2.0, 440.0))
-   def h = min(96.0,max(0.0,sh-pad*2.0-128.0))
+   def h = min(96.0,max(0.0,sh-pad*2.0-136.0))
    if w<44.0 || h<60.0 { return 0 }
    def x = sw * 0.5 - w * 0.5
-   def y = max(pad+128.0,sh * 0.5 - h * 0.5)
+   def y = max(pad+136.0,sh * 0.5 - h * 0.5)
    widgets.panel(font_body, x, y, w, h, "GAMEPAD", widgets.C_ACCENT)
    render.draw_text(font_body, viewer.fit_text("Connect a controller to see its inputs.", w - 36.0), x + 18.0, y + 52.0, widgets.C_TEXT)
    0
@@ -150,7 +150,7 @@ fn draw_gamepad(any font_title, any font_body, any pad_state, list rows, int jid
       return _draw_waiting(font_body, sw, sh, pad)
    }
    _header(font_title, font_body, "Input: gamepad", _gamepad_header(pad_state, rows, jid), fps, sw, pad)
-   def top = pad + 128.0
+   def top = pad + 136.0
    def f64 inner=max(0.0,sw-2.0*pad)
    def bool wide=inner>=660.0
    def f64 height=max(0.0,sh-top-pad)
@@ -201,7 +201,7 @@ fn _keyboard_header(str label, any code) str {
    def key = label + "|" + to_str(code)
    if key != _key_header_key {
       _key_header_key = key
-      _key_header_detail = "Last key: " + label + " (" + to_str(code) + ")"
+      _key_header_detail = int(code ?? 0)==0 ? "Press any key" : "Last key: " + label + " (" + to_str(code) + ")"
    }
    _key_header_detail
 }

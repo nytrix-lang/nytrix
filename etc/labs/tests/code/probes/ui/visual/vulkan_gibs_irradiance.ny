@@ -7,6 +7,8 @@ use core.os.render as gfx
 use core.os.render.viewer.geometry.matrix as mat
 use core.os.render.backend.vk.renderer as vr
 use core.os.render.backend.vk.lighting.gibs as gibs
+use core.os.render.backend.vk.state as vks
+use core.os.render.backend.vk.vulkan as vk
 
 def int W=160,H=128
 def list ID=mat.mat4_identity()
@@ -57,8 +59,8 @@ fn frame(dict emitter,bool use_gibs) dict {
    gfx.request_frame_capture()
    assert(gfx.end_frame(),"submit")
    def fb=gfx.read_framebuffer()
-   assert(is_dict(fb),"real framebuffer")
-   def ptr data=fb["data"]
+   assert(is_dict(fb)&&int(fb.get("width",0))==W&&int(fb.get("height",0))==H,"real framebuffer")
+   def ptr data=gfx._snapshot_data_ptr(fb.get("data",0))
    assert(data,"pixel readback")
    mut int r=0,b=0,g=0
    mut int hash=2166136261
@@ -76,6 +78,14 @@ fn frame(dict emitter,bool use_gibs) dict {
    {"hash":hash,"r":r,"g":g,"b":b}
 }
 
+;; Software drivers can take longer than the readback fence timeout to
+;; compile the first material pipeline. Keep this outside the pixel oracle.
+assert(gfx.begin_frame_clear(0xff000000),"warm material pipeline")
+gfx.set_view_proj(VP,true)
+gfx.set_cam_pos(0.0,0.0,0.0)
+scene(red)
+assert(gfx.end_frame(),"submit warmup")
+_=vk.device_wait_idle(vks._device)
 def base=frame(red,false)
 def a=frame(red,true)
 def stats=gibs.snapshot(true)

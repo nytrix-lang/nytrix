@@ -565,7 +565,7 @@ fn velocity(dict s,dict track,int clip,int first,int number,f64 gutter,f64 unit,
    def bool mode=s.get("session_mode",false)
    def list extra=mode ? tl.note_events(track,clip) : []
    if gutter>=30.0*scale {
-      gui.paint_text(x+4.0*scale,y+4.0*scale,gutter>=57.0*scale ? "Velocity" : "Vel",gui.theme_color("text_dim"),true)
+      gui.paint_text(x+4.0*scale,y+4.0*scale,gui.menu_label_width("Velocity")<=gutter-8.0*scale ? "Velocity" : "Vel",gui.theme_color("text_dim"),true)
       gui.paint_text(x+4.0*scale,y+20.0*scale,"100%",gui.theme_color("text_faint"),true)
       gui.paint_text(x+4.0*scale,y+height-16.0*scale,"0%",gui.theme_color("text_faint"),true)
    }

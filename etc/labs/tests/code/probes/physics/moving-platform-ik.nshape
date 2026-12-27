@@ -22,7 +22,7 @@ use core.os.render.viewer.museum.session as session
 use core.math.physics.sdf as sdf
 use core.math.physics.bvh as tri
 use core.math.physics.collider as collider
-mut park=session.load(museum.chamber)
+mut park=session.load(museum.lab)
 park["scene_index"]=museum.embedded_scene
 def parts=gltf.gltf_to_mesh_group_indexed(park,0,0).get("parts",[])
 def fields=sdf.cache()

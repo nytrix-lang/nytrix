@@ -114,9 +114,12 @@ static int find_alloc_root(const nyr_func_t *f, const int *defs, int v) {
   return find_alloc_root_depth(f, defs, v, 0);
 }
 
-bool nyr_dead_store_elim(nyr_func_t *f) {
+bool nyr_dead_store_elim_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0)
     return true;
+  bool rewrote = false;
   bool trace = ny_dbg_is_enabled(NY_DBG_HEURISTIC);
   size_t local_candidates = 0;
   size_t same_block_removed = 0;
@@ -201,6 +204,7 @@ bool nyr_dead_store_elim(nyr_func_t *f) {
       if (trace)
         same_block_removed++;
       nyr_inst_discard(in);
+      rewrote = true;
     }
     pending_epoch[slot] = epoch;
   }
@@ -218,6 +222,7 @@ bool nyr_dead_store_elim(nyr_func_t *f) {
         if (trace)
           cfg_removed++;
         nyr_inst_discard(in);
+        rewrote = true;
       }
     }
     nyr_cfg_free(&cfg);
@@ -356,6 +361,7 @@ bool nyr_dead_store_elim(nyr_func_t *f) {
             if (trace)
               dead_allocation_removed++;
             nyr_inst_discard(in);
+            rewrote = true;
           }
         }
       }
@@ -375,5 +381,12 @@ bool nyr_dead_store_elim(nyr_func_t *f) {
         "dead-unescaped=%zu",
         local_candidates, same_block_removed, cfg_removed, escaped_barriers,
         allocation_candidates, dead_allocation_removed);
+  if (any_change)
+    *any_change = rewrote;
   return true;
+}
+
+bool nyr_dead_store_elim(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_dead_store_elim_with_changes(f, &changed);
 }

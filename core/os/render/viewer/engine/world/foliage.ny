@@ -42,7 +42,7 @@ fn create_scene(int seed) dict {
    ;; the procedural vertex stream; parts_model_baked remains false so the
    ;; regular per-scene fit transform is applied exactly once at draw time.
    {"scene_name":"Foliage #"+to_str(seed),
-      "gltf_path":"foliage:"+to_str(seed),
+      "gltf_path":"foliage:"+to_str(seed),"procedural_spec":"foliage:"+to_str(seed),
       ;; Minimal catalog metadata keeps standard scene/editor controls enabled;
       ;; there is no external glTF file or glTF material owner to release.
       "gltf_data":{"scene_index":0,"gltf":{"scene":0,

@@ -83,7 +83,7 @@ fn populate(dict r) {
       def f64 z=i%2==0 ? 50.63 : 52.38
       def str key=names[i]
       _piece(r,key+" / Panel","box","mineral",[x,1.57,z-0.413],[3.66,2.94,0.069],true)
-      _piece(r,key+" / Base","bevel","wall",[x,0.54,z],[3.66,0.88,0.87],true)
+      _piece(r,key+" / Base","bevel","wall",[x,0.54,z],[3.64,0.88,0.87],true)
       _piece(r,key+" / Edge","box","dark",[x,0.97,z],[3.68,0.04,0.91])
       def str sign="Legend / "+captions[i]
       r["geometry"][sign]=lettering.sign(captions[i])

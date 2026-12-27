@@ -8,13 +8,21 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state (_device,_graphics_queue,_graphics_family_index,_current_frame,_current_frame_cb,_frame_open)
 use core.common as common
 
-extern "" {
-   fn vkCreateQueryPool(ptr dev,ptr ci,ptr al,ptr out) i32
-   fn vkDestroyQueryPool(ptr dev,?handle pool,ptr al)
-   fn vkCmdResetQueryPool(ptr cb,?handle pool,u32 first,u32 count)
-   fn vkCmdWriteTimestamp(ptr cb,u32 stage,?handle pool,u32 query)
-   fn vkGetQueryPoolResults(ptr dev,?handle pool,u32 first,u32 count,u64 size,ptr data,u64 stride,u32 flags) i32
-}
+#if comptime { os() != "web" } {
+   extern "" {
+      fn vkCreateQueryPool(ptr dev,ptr ci,ptr al,ptr out) i32
+      fn vkDestroyQueryPool(ptr dev,?handle pool,ptr al)
+      fn vkCmdResetQueryPool(ptr cb,?handle pool,u32 first,u32 count)
+      fn vkCmdWriteTimestamp(ptr cb,u32 stage,?handle pool,u32 query)
+      fn vkGetQueryPoolResults(ptr dev,?handle pool,u32 first,u32 count,u64 size,ptr data,u64 stride,u32 flags) i32
+   }
+} #else {
+   fn vkCreateQueryPool(any _dev, any _ci, any _al, any _out) i32 { 0 }
+   fn vkDestroyQueryPool(any _dev, any _pool, any _al) {}
+   fn vkCmdResetQueryPool(any _cb, any _pool, any _first, any _count) {}
+   fn vkCmdWriteTimestamp(any _cb, any _stage, any _pool, any _query) {}
+   fn vkGetQueryPoolResults(any _dev, any _pool, any _first, any _count, any _size, any _data, any _stride, any _flags) i32 { 0 }
+} #endif
 
 ;; Lane layout: queue, pool, slots, family/index/bits/family queue count,
 ;; slot count, submission count, graphics dependency count, two sharing
@@ -42,8 +50,8 @@ def SLOT_BYTES=64
 ;; Query indices 0/1 are the existing frame begin/end. 2..7 are
 ;; optional ordered stage-boundary timestamps, with a recorded-bit mask.
 ;; Keep the old result and state offsets intact.
-def GRAPHICS_QUERY_BYTES=96
-def GRAPHICS_MARK_COUNT=6
+def GRAPHICS_QUERY_BYTES=144
+def GRAPHICS_MARK_COUNT=12
 
 fn _queue_info(ptr ci,int family,int count,ptr priorities) {
    store32(ci,VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0)
@@ -420,7 +428,7 @@ fn graphics_begin(any cb,int slot) {
    if !q { return }
    store32(p,1,24) store32(p,0,28)
    _async_graphics_sequence+=1
-   store64_i(p,_async_graphics_sequence,80)
+   store64_i(p,_async_graphics_sequence,128)
    vkCmdResetQueryPool(cb,q,0,_async_graphics_stages ? 2+GRAPHICS_MARK_COUNT : 2)
    vkCmdWriteTimestamp(cb,1,q,0)
 }
@@ -453,7 +461,7 @@ fn graphics_collect(int slot) {
    def f64 ns=_interval_ns(start,finish,_async_graphics_timestamp_bits)
    _last_graphics_ms=ns/1000000.0
    if _async_graphics_log {
-      def int sequence=load64_i(p,80)
+      def int sequence=load64_i(p,128)
       print("[gpu:frame]",sequence,slot,ns)
       if _async_graphics_stages {
          def int mask=load32(p,28)

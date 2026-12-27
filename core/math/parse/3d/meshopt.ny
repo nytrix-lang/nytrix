@@ -1554,7 +1554,6 @@ fn select_cut_f32(ptr p,any vp,any model,f64 width,f64 height,f64 budget) int {
 ;; triangles. Kept vertices are original ones, so the part's vertex buffer
 ;; and every attribute stay valid; only a new index list is produced.
 ;; Linear time per try; the grid is binary searched for the target count.
-
 fn _cell_ids(ptr src,int vcnt,int stride,ptr cells,f64 lx,f64 ly,f64 lz,f64 inv,int g) {
    mut int v=0
    def int gm=g-1
@@ -1670,8 +1669,8 @@ fn simplify_sloppy(ptr src,int vcnt,int stride,ptr input,int icnt,bool wide,int 
       def ptr q=ptr_add(quad,s*80)
       def f64 x=load32_f32(src,v*stride),y=load32_f32(src,v*stride+4),z=load32_f32(src,v*stride+8)
       def f64 e=load64_f64(q,0)*x*x+2.0*load64_f64(q,8)*x*y+2.0*load64_f64(q,16)*x*z+2.0*load64_f64(q,24)*x+
-         load64_f64(q,32)*y*y+2.0*load64_f64(q,40)*y*z+2.0*load64_f64(q,48)*y+
-         load64_f64(q,56)*z*z+2.0*load64_f64(q,64)*z+load64_f64(q,72)
+      load64_f64(q,32)*y*y+2.0*load64_f64(q,40)*y*z+2.0*load64_f64(q,48)*y+
+      load64_f64(q,56)*z*z+2.0*load64_f64(q,64)*z+load64_f64(q,72)
       if load64(pick,s*16)<0 || e<load64_f64(pick,s*16+8) { store64(pick,v,s*16) store64_f64(pick,e,s*16+8) }
       v+=1
    }

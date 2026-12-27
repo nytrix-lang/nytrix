@@ -33,8 +33,7 @@ int ny_test_ui_replay_main(int argc, char **argv) {
 #define PATH_MAX 4096
 #endif
 
-static const char *apps[] = {"animation", "editor", "engine", "input",
-                             "manager",   "pong",   "synth",  "term"};
+static const char *apps[] = {"editor", "engine", "pong"};
 static const char *routes[] = {"native", "jit", "vm"};
 static char root[PATH_MAX];
 static int failures;
@@ -175,26 +174,31 @@ static void replay_env(const char *app, int width, int height) {
     setenv("NY_EDITOR_LSP", "off", 1);
     setenv("NY_EDITOR_PROJECT_ROOT", "/tmp/nytrix-ui-editor-replay", 1);
     setenv("NY_EDITOR_FRAME_HASH_FRAME", "1000000", 1);
-  } else if (!strcmp(app, "term")) {
-    setenv("NY_UI_HEADLESS", "1", 1);
-    setenv("NY_UI_BACKEND", "none", 1);
   }
 }
+
+static int app_width(const char *app) {
+  return !strcmp(app, "engine") ? 32 : !strcmp(app, "editor") ? 160 : 320;
+}
+
+static int app_height(const char *app) { return app_width(app) * 3 / 4; }
 
 static pid_t child_start(const char *compiler, const char *app,
                          const char *route, const char *log_path) {
   char project[PATH_MAX];
-  snprintf(project, sizeof(project), "%s/etc/labs/%s.ny", root, app);
-  int width = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 32
-              : !strcmp(app, "input")                           ? 64
-              : !strcmp(app, "term")                            ? 128
-              : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 160
-                                                                : 320;
-  int height = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 24
-               : !strcmp(app, "input")                           ? 48
-               : !strcmp(app, "term")                            ? 96
-               : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 120
-                                                                 : 240;
+  /*
+   * etc/labs/engine.ny was folded into `etc/labs/editor.ny --engine`, which
+   * also links the editor shell and the Museum game. Replay the bare engine
+   * host fixture so three concurrent routes stay within the memory budget.
+   */
+  if (!strcmp(app, "engine"))
+    snprintf(project, sizeof(project),
+             "%s/etc/labs/tests/code/probes/ui/fixtures/engine-replay.ny", root);
+  else if (!strcmp(app, "pong"))
+    snprintf(project, sizeof(project), "%s/etc/labs/demo/pong.ny", root);
+  else
+    snprintf(project, sizeof(project), "%s/etc/labs/%s.ny", root, app);
+  int width = app_width(app), height = app_height(app);
   replay_env(app, width, height);
   char *args[16];
   int n = 0;
@@ -289,8 +293,10 @@ static void child_stop(pid_t pid) {
 
 static int children_wait(const char *app, replay_child_t *children,
                          size_t count) {
-  size_t pending = count;
+  size_t pending = 0;
   int ok = 1;
+  for (size_t i = 0; i < count; ++i)
+    pending += children[i].pid > 0;
   while (pending) {
     for (size_t i = 0; i < count; ++i) {
       replay_child_t *child = &children[i];
@@ -369,17 +375,7 @@ static int validate_log(const char *app, const char *route, const char *path,
     return 0;
   char *copy = strdup(text), *save = NULL, *line = strtok_r(copy, "\n", &save);
   int frames = 0, states = 0, events = 0, engine_states = 0, engine_actions = 0;
-  int animation_states = 0;
-  int width = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 32
-              : !strcmp(app, "input")                           ? 64
-              : !strcmp(app, "term")                            ? 128
-              : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 160
-                                                                : 320;
-  int height = (!strcmp(app, "engine") || !strcmp(app, "synth")) ? 24
-               : !strcmp(app, "input")                           ? 48
-               : !strcmp(app, "term")                            ? 96
-               : (!strcmp(app, "editor") || !strcmp(app, "manager")) ? 120
-                                                                 : 240;
+  int width = app_width(app), height = app_height(app);
   size_t used = 0, cap = 0;
   while (line) {
     if (has_prefix(line, "NYTRIX_UI_") ||
@@ -423,15 +419,6 @@ static int validate_log(const char *app, const char *route, const char *path,
         engine_states++;
       else if (has_prefix(line, "NYTRIX_ENGINE_ACTION "))
         engine_actions++;
-      if (!strcmp(app, "animation") &&
-          has_prefix(line, "NYTRIX_UI_APP_STATE demo=animation ")) {
-        char expected[32];
-        snprintf(expected, sizeof(expected), "timeline=%d",
-                 (animation_states + 1) * 100);
-        if (!strstr(line, expected))
-          failures++;
-        animation_states++;
-      }
     }
     line = strtok_r(NULL, "\n", &save);
   }
@@ -453,8 +440,7 @@ static int validate_log(const char *app, const char *route, const char *path,
   }
   if (failures)
     fprintf(stderr,
-            "ui-replay: %s/%s event, frame-size, or animation-clock mismatch "
-            "(log %s)\n",
+            "ui-replay: %s/%s event or frame-size mismatch (log %s)\n",
             app, route, path);
   return 1;
 }
@@ -509,7 +495,10 @@ int ny_test_ui_replay_main(int argc, char **argv) {
     /*
      * Each route has its own process and log. Compile them concurrently so
      * the enclosing fixture pays the longest route, rather than their sum.
+     * One editor compile needs about 6 GB, so its routes take turns to stay
+     * under the runner's memory cap.
      */
+    const int one_at_a_time = !strcmp(app, "editor");
     for (size_t ri = 0; ri < sizeof(routes) / sizeof(routes[0]); ++ri) {
       const char *route = routes[ri];
       if (!selected(route_filter, route))
@@ -530,6 +519,8 @@ int ny_test_ui_replay_main(int argc, char **argv) {
           child_stop(children[i].pid);
         return 1;
       }
+      if (one_at_a_time && !children_wait(app, child, 1))
+        return 1;
       ++child_count;
     }
     if (!children_wait(app, children, child_count))

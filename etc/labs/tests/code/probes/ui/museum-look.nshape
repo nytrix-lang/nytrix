@@ -1,0 +1,90 @@
+shape museum_saved_look {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "MUSEUM-LOOK-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os (file_remove,file_read)
+use core.os.path as path
+use core.os.render.viewer.shared.sessionfile as sessionfile
+use core.os.render.viewer.engine.ui.pausemenu as menu
+use core.os.render.viewer.engine.ui.options as options
+use core.os.render.viewer.engine.runtime as runtime
+use core.os.render.viewer.engine.state
+use core.os.render.viewer.engine.world.physics as physics
+use core.os.render.viewer.scene.camera as camera
+use core.os.render.window.consts as key
+use core.mem (cstr)
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+
+def file=path.temp_dir()+"/ny-look-"+to_str(ticks())+".txt"
+assert(sessionfile.write_text(file,"look=2\n"),"initial settings")
+def saved="look=1\nfov=80.0079\nvolume=0.65\nrumble=1\ninvert=0\nfps=0\n"
+assert(sessionfile.write_text(file,saved),"replace settings")
+mut str text=""
+match file_read(file) {
+   ok(body) -> { text=to_str(body) }
+   err(_) -> { panic("cannot read settings") }
+}
+assert(text==saved,"read settings from disk")
+;; Stdlib `mut f64 x = -1.0` globals read 0.0 before their initializer ran,
+;; so the old look code latched a zero base sensitivity on load.
+assert(runtime._pad_back== -1.0 && runtime._cam_fov_target== -1.0,"negative startup defaults")
+runtime._setup_camera()
+def f64 base=_sens
+assert(base>0.0,"nonzero starting sensitivity")
+;; The game's own startup path: the saved options file on first play frame.
+assert(setenv(cstr("NY_SAVE"),cstr("1"),1)==0 && setenv(cstr("NY_OPTIONS_FILE"),cstr(file),1)==0,"use the saved options")
+runtime._pause_load_once()
+_=file_remove(file)
+assert(_sens==base && runtime._play_sensitivity(_sens)>0.0,"loading saved options keeps look alive")
+_=menu.parse_options(text)
+runtime._options_apply()
+fn check_look(f64 base,f64 multiplier) {
+   def gain=runtime._play_sensitivity(_sens)
+   assert(_sens==base && abs(gain-base*multiplier)<0.00001,"look setting applied exactly once")
+   def sim=camera.simulate_frame_state({"dt":0.016,"cursor_lock":true,"editor_navigation":true,"dx":20.0,"dy":-5.0,"sens":gain})
+   assert(sim["look_applied"] && sim["yaw"]>0.1 && sim["pitch"]>0.1,"mouse turns camera on both axes")
+}
+check_look(base,1.0)
+_=menu.parse_options("look=1.5\nfps=0")
+runtime._options_apply()
+check_look(base,1.5)
+_=menu.parse_options("opt.look=1.5\n")
+runtime._options_apply()
+check_look(base,1.5)
+def damaged=menu.parse_options("look=NaN\nlook=0\nlook=1e999999999\nlook=1x\nfov=inf\nvolume=0\nrumble=0\nfps=?\n")
+assert(damaged.len==2 && damaged["rumble"]==0.0 && damaged["volume"]==0.0,"reject bad fields and preserve mute")
+runtime._options_apply()
+check_look(base,1.5)
+assert(options.value("invert")==0.0 && options.value("fps")==0.0,"unrelated settings stay unchanged")
+assert(runtime._play_sensitivity(0.0)>0.0,"recover from a stale zero base")
+def startup={"spawn_yaw":[-95.0,30],"spawn_pitch":-8.0}
+def resting={}
+physics._spawn_view(startup,resting)
+assert(resting["yaw"]== -95.0 && resting["pitch"]== -8.0,"initial station view")
+def moved={"yaw":-75.0,"pitch":-1.0,"look_applied":true}
+physics._spawn_view(startup,moved)
+moved["look_applied"]=false
+physics._spawn_view(startup,moved)
+assert(moved["yaw"]== -75.0 && moved["pitch"]== -1.0,"station yields to the first look event")
+menu.open(true)
+_=menu.press(key.KEY_END)
+_=menu.press(key.KEY_UP)
+assert(menu.press(key.KEY_ENTER)[0]=="code","hosted code shortcut")
+_=menu.press(key.KEY_UP)
+assert(menu.press(key.KEY_ENTER)[0]=="studio","open scene tools")
+menu.close()
+menu.open(false)
+_=menu.press(key.KEY_END)
+_=menu.press(key.KEY_UP)
+assert(menu.press(key.KEY_ENTER)[0]=="studio","standalone hides code action")
+print("MUSEUM-LOOK-OK")
+NY
+}

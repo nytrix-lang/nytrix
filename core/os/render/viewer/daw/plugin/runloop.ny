@@ -7,7 +7,7 @@ use core.os.ffi as ffi
 use core.os.sound.daw.plugin.descriptor (native_method)
 
 #linux {
-   extern "" { fn _poll(ptr fds,u64 count,i32 timeout) i32 as "poll" }
+   extern "" { fn _runloop_poll(ptr fds,u64 count,i32 timeout) i32 as "poll" }
 } #endif
 def int handler_capacity=32
 def int registration_base=96
@@ -105,7 +105,7 @@ fn _readable(ptr entry) bool {
       def ptr fd=ptr_add(entry,24)
       store32(fd,load32(entry,12),0)
       store16(fd,1,4) store16(fd,0,6)
-      _poll(fd,1,0)>0 && (load16(fd,6)&25)!=0
+      _runloop_poll(fd,1,0)>0 && (load16(fd,6)&25)!=0
    } #else { false } #endif
 }
 

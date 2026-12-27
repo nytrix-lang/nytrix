@@ -11,9 +11,12 @@
  */
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 bool nyr_slp_vectorize(nyr_func_t *f);
+static _Thread_local bool memcombine_last_ran_slp = false;
+bool nyr_memcombine_last_ran_slp(void) { return memcombine_last_ran_slp; }
 
 static bool memcombine_scalar_mem(nyr_op_t op) {
   return op == NYIR_LOAD_I64 || op == NYIR_STORE_I64;
@@ -75,8 +78,21 @@ static bool memcombine_candidate(const nyr_func_t *f) {
   return false;
 }
 
-bool nyr_memcombine(nyr_func_t *f) {
+bool nyr_slp_vectorize_with_changes(nyr_func_t *f, bool *any_change);
+
+bool nyr_memcombine_with_changes(nyr_func_t *f, bool *any_change) {
+  memcombine_last_ran_slp = false;
+  if (any_change)
+    *any_change = false;
   if (!memcombine_candidate(f))
     return true;
+  memcombine_last_ran_slp = true;
+  if (any_change)
+    *any_change = true;
   return nyr_slp_vectorize(f);
+}
+
+bool nyr_memcombine(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_memcombine_with_changes(f, &changed);
 }

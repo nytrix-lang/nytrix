@@ -1,0 +1,121 @@
+shape zipline {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "ZIPLINE-OK"
+  source ny <<'NY'
+;; Zipline ride: grab from a deck and from under the cable, push-off and
+;; gravity speed, a smooth pull-in (no camera snap), jump-off and end
+;; release with momentum, and the hands on the trolley bar.
+use core
+use core.math (abs,sqrt)
+use core.os.path as path
+use core.math.parse.3d.gltf.load as gltf
+use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.player.locomotion as bones
+use core.os.render.viewer.geometry.vector as geo
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+
+def q=trace.query(),world=tri.create(4)
+;; Ground at 0 and a 4 x 4 deck at 5.5 under the top of the cable.
+tri.add(world,-60.0,0.0,-20.0,-60.0,0.0,20.0,20.0,0.0,20.0)
+tri.add(world,-60.0,0.0,-20.0,20.0,0.0,20.0,20.0,0.0,-20.0)
+tri.add(world,-2.0,5.5,-2.0,-2.0,5.5,2.0,2.0,5.5,2.0)
+tri.add(world,-2.0,5.5,-2.0,2.0,5.5,2.0,2.0,5.5,-2.0)
+tri.build(world)
+def cable=[0.0,7.5,0.0,-30.0,2.2,0.0]
+def f64 dt=1.0/60.0
+
+
+
+
+;; 1. From the deck: jump with Space held, the hands take the cable.
+mut b=controller.spawn(-0.6,5.68,0.0,270.0)
+mut dict input={"yaw":270.0,"zips":[cable]}
+for s in range(30) { controller.advance(b,q,world,input,dt) }
+assert(b["ground"],"stands on the deck")
+input["key_space"]=true
+mut int grab_frame= -1
+mut f64 top=0.0,max_step=0.0
+mut list last=[]
+for i in range(400) {
+   controller.advance(b,q,world,input,dt)
+   if i==20 { input["key_space"]=false }
+   def eye=[float(b["x"]),float(b["y"])+1.4,float(b["z"])]
+   if last.len==3 && b.get("on_zip",false) {
+      def d=geo.vsub(eye,last)
+      def f64 v=float(b.get("zip_v",0.0))
+      max_step=tri.high(max_step,sqrt(geo.vdot(d,d))-v*dt)
+   }
+   last=eye
+   if grab_frame<0 && b.get("on_zip",false) { grab_frame=i }
+   if b.get("on_zip",false) { top=tri.high(top,float(b["zip_v"])) }
+   if grab_frame>=0 && !b.get("on_zip",false) { break }
+}
+print("[zip] grab frame",grab_frame,"ride s",float(b.get("zip_time",0.0)),"top speed",top,"exit v",sqrt(float(b["vx"])*float(b["vx"])+float(b["vz"])*float(b["vz"])),"x",b["x"],"step",max_step)
+assert(grab_frame>=0 && grab_frame<12,"jumping at the cable grabs it at once")
+assert(top>8.5 && top<16.01,"the ride gets fast but stays under the cap")
+assert(max_step<0.05,"the pull-in under the bar never snaps the body")
+assert(float(b["x"])< -28.0,"rides to the end")
+assert(-float(b["vx"])>4.0,"the end lets go with the ride's speed")
+for s in range(90) { controller.advance(b,q,world,input,dt) }
+assert(b["ground"] && !b.get("on_zip",false),"lands past the end")
+
+;; 2. From under the cable: a plain jump reaches up and is pulled in.
+b=controller.spawn(-20.0,0.18,0.0,270.0)
+input={"yaw":270.0,"zips":[cable]}
+for s in range(20) { controller.advance(b,q,world,input,dt) }
+input["key_space"]=true
+mut bool took=false
+for i in range(60) {
+   controller.advance(b,q,world,input,dt)
+   if b.get("on_zip",false) { took=true break }
+}
+assert(took,"a jump under the cable takes it")
+;; 3. Jump off: release Space, press again: up and still going.
+input["key_space"]=false
+for s in range(12) { controller.advance(b,q,world,input,dt) }
+assert(b.get("on_zip",false),"letting go of Space keeps riding")
+def f64 along= -float(b["vx"])
+input["key_space"]=true
+for s in range(2) { controller.advance(b,q,world,input,dt) }
+assert(!b.get("on_zip",false) && float(b["vy"])>2.5 && -float(b["vx"])>along*0.9,"a fresh Space jumps off with the ride's speed")
+for s in range(30) { controller.advance(b,q,world,input,dt) }
+assert(!b.get("on_zip",false),"no instant regrab after a jump-off")
+
+;; 4. The pose: both hands on the bar.
+def data=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+def binding=gait.player_binding(data["gltf"])
+def nodes=data["gltf"]["nodes"],ids=binding["ids"],arm=binding["arm"]
+b=controller.spawn(-0.6,5.68,0.0,270.0)
+b["eye_height"]=binding["eye_height"] b["hip_height"]=binding["hip_height"]
+input={"yaw":270.0,"zips":[cable],"key_space":true}
+for s in range(30) { controller.advance(b,q,world,input,dt) }
+assert(b.get("on_zip",false),"riding for the pose")
+mut f64 worst=0.0
+for k in range(4) {
+   controller.advance(b,q,world,input,dt)
+   def pose=gait.player_pose(binding,b,data)
+   def f64 t=float(b["zip_t"])
+   for j in [5,9] {
+      def chain=bones.bone_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
+      def wrist=chain[0][6]
+      def f64 side=j==9 ? 1.0 : -1.0
+      ;; Across to the right of a rider going -x is -z... (dx=-30: ax=-dz/h=0, az=dx/h=-1).
+      def target=[-30.0*t,7.5-5.3*t-0.13-0.045,-side*0.15]
+      def d=geo.vsub(wrist,target)
+      worst=tri.high(worst,sqrt(geo.vdot(d,d)))
+   }
+}
+print("[zip] worst wrist miss",worst)
+assert(worst<0.04,"both hands hold the bar")
+print("ZIPLINE-OK")
+NY
+}

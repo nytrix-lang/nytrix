@@ -1,0 +1,38 @@
+shape qualified_module_global_attached_name {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "globals", "attached", "name-collision"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "QUALIFIED-MODULE-GLOBAL-ATTACHED-OK"
+  source ny <<'NY'
+module qz(first,keys,inside) {
+   use core
+   def int first=129
+   def int keys=first+4
+   fn inside() int { first+keys }
+}
+use core
+use qz as z
+
+;; Names shared with `core.any.first`, `core.any.keys`, and the ordinary
+;; collection properties must still resolve to the module's integer cells.
+assert(z.inside()==262,"module's own globals")
+def int first_value=z.first
+def int key_value=z.keys
+assert(first_value==129 && key_value==133,"qualified scalar globals")
+fn read() int { z.first+z.keys }
+assert(read()==262,"qualified scalar globals inside function")
+
+;; The same spellings on actual containers retain attached method dispatch.
+assert([9,8,7].first==9,"list first property")
+assert({"one":1}.keys==["one"],"dict keys property")
+fn shadow() bool {
+   def dict z={"first":31,"keys":[41,42]}
+   z.first==31 && z.keys==[41,42]
+}
+assert(shadow(),"lexical receiver shadows module alias")
+print("QUALIFIED-MODULE-GLOBAL-ATTACHED-OK")
+NY
+}

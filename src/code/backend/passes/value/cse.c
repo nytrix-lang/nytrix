@@ -8,6 +8,7 @@
 #include "base/parallel.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -318,6 +319,7 @@ typedef struct {
   const int *defs;
   int *representatives;
   size_t value_len;
+  _Atomic int *changed;
 } cse_parallel_ctx_t;
 
 /*
@@ -365,17 +367,22 @@ static int cse_resolve_value(const int *defs, const int *representatives,
   return value;
 }
 
-static void cse_rewrite_operand(const int *defs, const int *representatives,
+static bool cse_rewrite_operand(const int *defs, const int *representatives,
                                 const nyr_func_t *f, size_t value_len,
                                 size_t begin, size_t end, int *operand) {
-  if (operand && *operand >= 0)
-    *operand = cse_resolve_value(defs, representatives, f, value_len, begin,
-                                 end, *operand);
+  if (operand && *operand >= 0) {
+    int prev = *operand;
+    int next = cse_resolve_value(defs, representatives, f, value_len, begin,
+                                 end, prev);
+    *operand = next;
+    return next != prev;
+  }
+  return false;
 }
 
 static bool cse_run_range(nyr_func_t *f, size_t begin, size_t end,
                           const int *defs, int *representatives,
-                          size_t value_len) {
+                          size_t value_len, _Atomic int *any_change) {
   size_t len = end > begin ? end - begin : 0;
   if (!len)
     return true;
@@ -392,6 +399,7 @@ static bool cse_run_range(nyr_func_t *f, size_t begin, size_t end,
       return true;
   }
   cse_clear(table, cap);
+  bool changed = false;
   for (size_t i = begin; i < end; ++i) {
     nyr_inst_t *in = &f->data[i];
     if (in->dst < 0)
@@ -399,21 +407,21 @@ static bool cse_run_range(nyr_func_t *f, size_t begin, size_t end,
     if (!cse_is_foldable(in)) {
       continue;
     }
-    cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                        &in->a);
-    cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                        &in->b);
-    cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                        &in->c);
-    cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                        &in->d);
-    cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                        &in->e);
-    cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                        &in->f);
+    changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                   end, &in->a);
+    changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                   end, &in->b);
+    changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                   end, &in->c);
+    changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                   end, &in->d);
+    changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                   end, &in->e);
+    changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                   end, &in->f);
     for (size_t k = 0; k < in->extra_args_len; ++k)
-      cse_rewrite_operand(defs, representatives, f, value_len, begin, end,
-                          &in->extra_args[k]);
+      changed |= cse_rewrite_operand(defs, representatives, f, value_len, begin,
+                                     end, &in->extra_args[k]);
     int existing = -1;
     if (cse_lookup(table, in, cap, &existing)) {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
@@ -423,6 +431,7 @@ static bool cse_run_range(nyr_func_t *f, size_t begin, size_t end,
                                i, nyr_op_name(in->op), in->dst, existing);
       nir_make_copy(in, existing);
       representatives[in->dst] = existing;
+      changed = true;
     } else {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event("cse",
@@ -432,6 +441,8 @@ static bool cse_run_range(nyr_func_t *f, size_t begin, size_t end,
       cse_insert(table, in, cap, in->dst);
     }
   }
+  if (changed && any_change)
+    atomic_store_explicit(any_change, 1, memory_order_relaxed);
   if (table != stack_table)
     free(table);
   return true;
@@ -440,7 +451,8 @@ static bool cse_run_range(nyr_func_t *f, size_t begin, size_t end,
 static bool cse_parallel_task(size_t index, void *opaque) {
   cse_parallel_ctx_t *ctx = (cse_parallel_ctx_t *)opaque;
   return cse_run_range(ctx->f, ctx->ranges[index].begin, ctx->ranges[index].end,
-                       ctx->defs, ctx->representatives, ctx->value_len);
+                       ctx->defs, ctx->representatives, ctx->value_len,
+                       ctx->changed);
 }
 
 /*
@@ -463,7 +475,7 @@ static inline void cse_const_rewrite(int *operand, const int *replace,
     *operand = replace[*operand];
 }
 
-static void cse_unify_constants(nyr_func_t *f) {
+static void cse_unify_constants(nyr_func_t *f, bool *any_change) {
   size_t value_len = (size_t)f->next_value;
   size_t literals = 0;
   for (size_t i = 0; i < f->len; ++i) {
@@ -547,6 +559,8 @@ static void cse_unify_constants(nyr_func_t *f) {
       for (size_t k = 0; k < in->phi_incoming_len; ++k)
         cse_const_rewrite(&in->phi_incoming[k].value, replace, value_len);
     }
+    if (any_change)
+      *any_change = true;
   }
   free(table);
   free(replace);
@@ -587,7 +601,7 @@ static int cse_reassoc_root(const nyr_func_t *f, const int *defs, int v) {
   return v;
 }
 
-static bool cse_address_reassociate(nyr_func_t *f) {
+static bool cse_address_reassociate(nyr_func_t *f, bool *any_change) {
   static int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_ADDR_REASSOC");
@@ -645,6 +659,8 @@ static bool cse_address_reassociate(nyr_func_t *f) {
         continue;
       in->a = found;
       in->b = c;
+      if (any_change)
+        *any_change = true;
       break;
     }
   }
@@ -729,7 +745,7 @@ typedef struct {
   int next;
 } cse_gvn_entry_t;
 
-static void cse_dominator_pure_gvn(nyr_func_t *f) {
+static void cse_dominator_pure_gvn(nyr_func_t *f, bool *any_change) {
   if (!f || f->len < 4 || f->next_value <= 0 || f->len > 65536)
     return;
   size_t value_len = (size_t)f->next_value;
@@ -883,6 +899,8 @@ static void cse_dominator_pure_gvn(nyr_func_t *f) {
       for (size_t k = 0; k < in->phi_incoming_len; ++k)
         cse_const_rewrite(&in->phi_incoming[k].value, replace, value_len);
     }
+    if (any_change)
+      *any_change = true;
   }
   free(buckets);
   free(table);
@@ -891,13 +909,18 @@ static void cse_dominator_pure_gvn(nyr_func_t *f) {
   nyr_cfg_free(&cfg);
 }
 
-bool nyr_cse(nyr_func_t *f) {
+bool nyr_cse_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0 || f->len == 0)
     return true;
-  if (f->untagged_values || cse_all_values_proven_raw(f))
+  bool rewrote = false;
+  if (f->untagged_values || cse_all_values_proven_raw(f)) {
     nyr_bits_simplify(f);
-  cse_unify_constants(f);
-  cse_dominator_pure_gvn(f);
+    rewrote = true;
+  }
+  cse_unify_constants(f, &rewrote);
+  cse_dominator_pure_gvn(f, &rewrote);
   size_t value_len = (size_t)f->next_value;
   if (value_len > SIZE_MAX / (2 * sizeof(int)))
     return false;
@@ -948,10 +971,22 @@ bool nyr_cse(nyr_func_t *f) {
       ranges[count++] = (cse_range_t){begin, i};
     begin = i + 1;
   }
-  cse_parallel_ctx_t ctx = {f, ranges, defs, representatives, value_len};
+  _Atomic int par_changed = 0;
+  cse_parallel_ctx_t ctx = {f, ranges, defs, representatives, value_len,
+                            &par_changed};
   bool ok = ny_parallel_for(count, f->len, cse_parallel_task, &ctx);
+  if (atomic_load_explicit(&par_changed, memory_order_relaxed))
+    rewrote = true;
   free(ranges);
   if (value_maps != value_maps_stack)
     free(value_maps);
-  return ok && cse_address_reassociate(f);
+  ok = ok && cse_address_reassociate(f, &rewrote);
+  if (any_change)
+    *any_change = rewrote;
+  return ok;
+}
+
+bool nyr_cse(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_cse_with_changes(f, &changed);
 }

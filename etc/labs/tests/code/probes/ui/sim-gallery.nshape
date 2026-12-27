@@ -7,24 +7,63 @@ shape sim_gallery {
   expect compile_and_run
   expect_message "SIM-GALLERY-OK"
   source ny <<'NY'
-;; The simulation gallery: the active ragdoll stands on its own muscles,
-;; falls to a hard shove and gets back up; the physics blade swings into
-;; the bag and moves it; the fighters and stands draw; the SDF morph's
-;; field is a closed surface that polygonizes and changes with time.
+;; The ragdoll balances, falls to a hard shove and gets back up.
+;; All three figures keep their arms on their stands. The SDF morph
+;; produces a closed surface that changes with time.
 use core
+use core.math (abs)
+use core.os.render as gfx
+use core.os.render.viewer.engine.world.solid as solid
 use core.os.render.viewer.engine.world.gallery as gallery
 use core.os.render.viewer.engine.world.blobs as blobs
+use core.os.render.viewer.engine.world.island as island
+
+;; The gallery lives in the lab scene only.
+island.set_halls(true)
+
+;; Sample three combos including each role swap and each recovery.
+fn distance2(list a,list b,f64 dy=0.0) f64 {
+   def f64 x=float(a[0])-float(b[0]),y=float(a[1])-float(b[1])-dy,z=float(a[2])-float(b[2])
+   x*x+y*y+z*z
+}
+mut list previous=gallery.bout_pose(0.0)
+for tick in range(1,1081) {
+   def pair=gallery.bout_pose(float(tick)/60.0)
+   for i in range(2) {
+      def pose=pair[i]
+      for side in ["l","r"] {
+         def wrist=pose["h"+side],elbow=pose["e"+side],knee=pose["k"+side],foot=pose["f"+side]
+         assert(abs(distance2(pose["sh"+side],elbow)-0.29*0.29)<0.0001,"upper arm length")
+         assert(abs(distance2(elbow,wrist)-0.27*0.27)<0.0001,"forearm length")
+         assert(abs(distance2(knee,foot,13.47*0.38/35.4)-0.44*0.44)<0.0001,"shin reaches ankle")
+         assert(foot[1]>=0.1599,"shoe above mat")
+         assert(distance2(previous[i]["h"+side],wrist)<0.01,"continuous hand motion")
+      }
+      assert(distance2(previous[i]["pelvis"],pose["pelvis"])<0.0025,"continuous weight transfer")
+   }
+   previous=pair
+}
 
 def dict d={}
 def dict state={}
 ;; The walker stands in the south room, out of the way.
-def dict b={"x":10.0,"y":-12.4,"z":33.0,"vx":0.0,"vz":0.0}
-def list eye=[10.0,-10.8,33.0]
+def dict b={"x":10.0,"y":0.1,"z":33.0,"vx":0.0,"vz":0.0}
+def list eye=[10.0,1.7,33.0]
 def list ahead=[0.0,0.0,-1.0]
 for i in range(180) { gallery.update(state,d,b,eye,ahead,1.0/60.0) }
 def g=d["gallery"]
 assert(int(g["mode"])==0,"standing after 3 s")
 assert(int(g["falls"])==0,"it does not fall on its own")
+;; Look only at the empty space between the figures and the origin.
+;; A wrist accidentally replaced by a unit head axis draws a long
+;; forearm through this volume, even with the whole stand out of view.
+_=gfx.set_view_proj(gfx.mat4_ortho(-25.0,25.0,-5.0,5.0,-11.0,0.0),true)
+assert(gfx.world_box_visible(-4.0,1.0,10.0,0.2,0.2,0.2),"near volume visible")
+assert(!gfx.world_box_visible(-5.65,1.0,26.9,1.5,2.0,1.5),"stand outside view")
+def int empty=solid.mark()
+gallery.draw(d)
+assert(solid.mark()==empty,"no limb stretches from a stand to the origin")
+_=gfx.set_view_proj(gfx.mat4_identity())
 ;; A small push: it stays up (a recovery step at most).
 gallery.hit(d,int(g["figure"][1]),[0.0,0.0,1.0],12.0)
 for i in range(120) { gallery.update(state,d,b,eye,ahead,1.0/60.0) }
@@ -40,8 +79,28 @@ for i in range(900) {
 }
 assert(down,"a hard shove knocks it down")
 assert(rose,"and it gets back up")
-assert(int(g["hits"])>0,"the blade hits the bag")
+assert(int(g["hits"])==2,"both impacts registered")
 assert(gallery.parts(d).len>=8,"stands draw")
+;; Off-centre hits can drive both elbows across the spine. Rendered
+;; segment lengths must stay constant even during the limp phase.
+for shot in [[1,140.0,0.0,1.0],[8,60.0,1.0,0.0],[2,100.0,0.6,0.8],[5,68.0,-1.0,0.0],[10,70.0,-0.6,0.8]] {
+   gallery.hit(d,int(g["figure"][int(shot[0])]),[shot[2],0.0,shot[3]],float(shot[1]))
+   for tick in range(420) {
+      gallery.update(state,d,b,eye,ahead,1.0/60.0)
+      def pose=gallery.ragdoll_pose(g)
+      assert(abs(distance2(pose["shl"],pose["shr"])-0.36*0.36)<0.00001,"shoulders stay apart")
+      assert(abs(distance2(pose["hipl"],pose["hipr"])-0.20*0.20)<0.00001,"hips stay apart")
+      for side in ["l","r"] {
+         def elbow=pose["e"+side],knee=pose["k"+side]
+         assert(abs(distance2(pose["pelvis"],pose["sh"+side])-0.46*0.46-0.18*0.18)<0.00001,"rigid torso")
+         assert(abs(distance2(pose["sh"+side],elbow)-0.34*0.34)<0.00001,"rigid upper arm")
+         assert(abs(distance2(elbow,pose["h"+side])-0.251*0.251)<0.00001,"rigid forearm")
+         assert(abs(distance2(pose["hip"+side],knee)-0.435*0.435)<0.00001,"rigid thigh")
+         assert(abs(distance2(knee,pose["f"+side],13.47*0.36/35.4)-0.38*0.38)<0.00001,"rigid shin")
+      }
+   }
+}
+assert(int(g["hits"])==7,"all five follow-up hits registered")
 ;; SDF morph: inside at the core, outside at the cube's edge, a surface
 ;; of some thousands of faces, and the paint blends between balls.
 assert(float(blobs.field(0.0,0.0,0.0,0.0)[0])<0.0,"the core is inside")
@@ -52,6 +111,6 @@ blobs.draw(0.0,0.0,0.0,4.0)
 def int t1=blobs.triangles_last()
 assert(t0>1000 && t1>1000,"the field polygonizes")
 assert(t0!=t1,"and morphs with time")
-print("SIM-GALLERY-OK","falls",g["falls"],"bag hits",g["hits"],"sdf faces",t0,t1)
+print("SIM-GALLERY-OK","falls",g["falls"],"impacts",g["hits"],"sdf faces",t0,t1)
 NY
 }

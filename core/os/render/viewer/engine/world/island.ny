@@ -1,8 +1,9 @@
 ;; Shape of the island and what stands on it, for collision, footsteps and
 ;; camera work. etc/assets/shaders/isle.glsl draws the same surface: both use
 ;; one integer hash, so a boulder on screen is a boulder underfoot.
-module core.os.render.viewer.engine.world.island(far_mask,props,props_rows,lattice_row,lattice_column,sea,water,DEPTH,COURSE_DX,COURSE_DZ,LAB_DX,LAB_DZ,plots,bunker,outside,massif,coast,ground,surface,tree,tree_base,trunk,boulder,mesh)
+module core.os.render.viewer.engine.world.island(shore,far_mask,props,props_rows,lattice_row,lattice_column,sea,water,DEPTH,COURSE_DX,COURSE_DZ,LAB_DX,LAB_DZ,LAB_BASE_Z,MOVES_DX,MOVES_DZ,LAB_POOL_X,LAB_POOL_Z,LAB_POOL_HX,LAB_POOL_HZ,LAB_POOL_LEVEL,halls,set_halls,plots,bunker,outside,massif,coast,ground,surface,tree,tree_base,trunk,boulder,mesh)
 use core
+use core.os.render.viewer.engine.world.plan as plan
 use core.math (sin,cos,sqrt,abs,exp)
 
 def f64 sea= -2.35
@@ -10,22 +11,6 @@ def f64 _cell=8.0
 def f64 _west= -184.0
 def f64 _north= -84.0
 def int _columns=34
-
-;; Museum, practice deck, hill course and proving ground: [centre x, centre z,
-;; half width, half depth].
-;; Filled on first use: a module-level list literal was left empty on the
-;; AOT route, which made every point "outside" and sank the collision
-;; ground to the sea bed (-15 m) under the drawn grass.
-mut list _plots=[]
-
-fn _plot_list() list {
-   if !is_list(_plots) || _plots.len==0 {
-      ;; Only the bare ladder hatch (x -4..-2, z -11.1..-9.1) is built on
-      ;; the meadow (isle.glsl plots, which adds 0.15 m).
-      _plots=[[-3.0,-10.1,1.0,1.0]]
-   }
-   _plots
-}
 
 fn _hash(int x,int z,int salt) f64 {
    mut int h=((x&0xffffffff)*0x27d4eb2d+(z&0xffffffff)*0x165667b1+salt*0x9e3779b9)&0xffffffff
@@ -69,18 +54,25 @@ fn _box(f64 x,f64 z,f64 cx,f64 cz,f64 hx,f64 hz) f64 {
 }
 
 fn plots(f64 x,f64 z) f64 {
-   "Distance to the nearest built plot, the bunker left out; negative inside."
-   mut f64 best=1000000.0
-   for p in _plot_list() {
-      def f64 d=_box(x,z,float(p[0]),float(p[1]),float(p[2]),float(p[3]))+0.15
-      if d<best { best=d }
-   }
-   best
+   "No plots remain on the meadow. Keep the public distance query allocation-free."
+   1000000.0
 }
 
 ;; The training bunker sits this far under the meadow (design.ny _bunker,
 ;; isle.glsl hall/bunker). Engine positions inside it add DEPTH to y.
 def f64 DEPTH= -12.6
+
+;; The halls (the museum hall with its rendering and physics exhibits,
+;; and the training wing: yard, proving ground, firing range, field lab,
+;; climbing course, vault) are built only in the lab (museum:lab), on its
+;; floor at y 0: nothing is buried any more, and the terrain scene
+;; (museum:park) is the island alone. Hall modules spawn nothing while
+;; this is off; the play hook sets it when the scene becomes active.
+mut bool _halls=false
+
+fn set_halls(bool on) { _halls=on }
+
+fn halls() bool { _halls }
 
 ;; The climbing course was laid out over the beach (x -1..17, z 55..122);
 ;; it now runs in its own hall east of the training hall, moved by this much.
@@ -92,6 +84,16 @@ def f64 COURSE_DZ= -90.0
 def f64 LAB_DX=43.0
 def f64 LAB_DZ= -9.0
 
+;; Public aliases for existing station scripts. The lab plan owns the dimensions.
+def f64 LAB_BASE_Z=plan.LAB_BASE_Z
+def f64 MOVES_DX=plan.MOVES_DX
+def f64 MOVES_DZ=plan.MOVES_DZ
+def f64 LAB_POOL_X=plan.LAB_POOL_X
+def f64 LAB_POOL_Z=plan.LAB_POOL_Z
+def f64 LAB_POOL_HX=plan.LAB_POOL_HX
+def f64 LAB_POOL_HZ=plan.LAB_POOL_HZ
+def f64 LAB_POOL_LEVEL=plan.LAB_POOL_LEVEL
+
 fn bunker(f64 x,f64 z) f64 {
    "Distance to the buried halls (museum, training, course)."
    def f64 a=_box(x,z,-4.0,21.5,40.0,36.5),b=_box(x,z,59.0,1.0,23.0,38.0)
@@ -102,8 +104,7 @@ fn bunker(f64 x,f64 z) f64 {
 }
 
 fn water(f64 x,f64 y,f64 z) f64 {
-   "Water level over a point: the sea, or none inside the dry bunker."
-   if y< -1.0 && bunker(x,z)<0.5 { return -100000.0 }
+   "The island has no buried rooms. The lab tank is a separate surface."
    sea
 }
 
@@ -139,8 +140,7 @@ fn _coast_island(f64 x,f64 z,f64 o,f64 m) f64 {
 
 fn _wobble(f64 x,f64 z) f64 { 6.0*sin(x*0.047+0.8)*cos(z*0.039+0.3)+3.5*sin(x*0.093-z*0.071) }
 
-;; One terrain, island and continents alike (isle.glsl): beyond 0.9 km a
-;; continent field supplies the island's own hill and coast fields.
+;; Blend from the home island to its three neighbours (isle.glsl).
 fn far_mask(f64 x,f64 z) f64 {
    "0 within 330 m of the island's centre, 1 beyond 560 m: how much is the open world."
    def f64 dx=x+30.0,dz=z-10.0
@@ -162,14 +162,11 @@ fn _far_inland(f64 x,f64 z) f64 {
 
 fn _far_coast(f64 x,f64 z,f64 t) f64 { 50.0-300.0*t+30.0*(_lattice(x*0.017,z*0.017,78)-0.5) }
 
-fn _far_hill(f64 t) f64 { _step(1.0,2.4,t) }
-
 fn _far_woods(f64 x,f64 z) f64 { 0.12+0.88*_step(0.32,0.60,_lattice(x*0.0021,z*0.0021,79)) }
 
 fn massif(f64 x,f64 z) f64 {
-   "Hill mask: 1 at a hill's heart, 0 at its foot; the continents' uplands too."
-   def f64 m=_massif_island(x,z),f=far_mask(x,z)
-   f<=0.0 ? m : m+(_far_hill(_far_inland(x,z))-m)*f
+   "Only the home island has a massif. Its support is inside the near field."
+   _massif_island(x,z)
 }
 
 fn coast(f64 x,f64 z,f64 o,f64 m) f64 {
@@ -184,11 +181,13 @@ fn _shape(f64 x,f64 z,int octaves) f64 {
    def f64 o=outside(x,z),d=o>0.0 ? o : 0.0,mi=_massif_island(x,z)
    mut f64 e=_coast_island(x,z,o,mi)
    def f64 f=far_mask(x,z)
-   mut f64 t=0.0,mf=0.0
    if f>0.0 {
-      t=_far_inland(x,z) mf=f*_far_hill(t)
+      def f64 t=_far_inland(x,z)
       e+=(_far_coast(x,z,t)+_wobble(x,z)-e)*f
    }
+   ;; Beyond the outer shelf even the highest bar is below the bed
+   ;; clamp. Inside the beach there is no need to evaluate shelf waves.
+   if e>=242.0 { return -15.0 }
    def f64 swell=0.34*sin(x*0.071+1.3)*cos(z*0.063)+0.16*sin(x*0.19-z*0.13)
    def f64 rise=1.5+1.3*sin(x*0.061+0.4)*cos(z*0.053-1.1)
    mut f64 land= -0.93+swell*_step(3.0,26.0,d)+rise*_step(10.0,30.0,d)
@@ -205,36 +204,30 @@ fn _shape(f64 x,f64 z,int octaves) f64 {
    }
    if mi>0.0 { land+=mi*(5.0+66.0*mi*_ridge(x,z,octaves)) }
    if f>0.0 {
-      ;; Plains and terraces inland, then foothills and mountain chains.
+      ;; The largest island radius is 150 * 1.22. The inland field
+      ;; never reaches the old continental mountain threshold (0.8).
       def f64 inland=f*(1.0-_step(-130.0,25.0,e))
       if inland>0.0 { land+=inland*(3.0+9.0*_lattice(x*0.004,z*0.004,76)+4.0*_lattice(x*0.013,z*0.013,77)) }
-      if mf>0.0 { land+=mf*(5.0+22.0*mf*_ridge(x,z,octaves)) }
-      def f64 mount=f*_step(0.8,2.4,t)
-      if mount>0.0 {
-         mut f64 r=0.0,b=1.0,s=0.0,mx=x*0.0018,mz=z*0.0018
-         for i in range(octaves) {
-            def f64 n=1.0-abs(_lattice(mx,mz,80+i)*2.0-1.0)
-            r+=b*n*n s+=b b*=0.5
-            def f64 nx=1.6*mx-1.2*mz
-            mz=1.2*mx+1.6*mz mx=nx
-         }
-         land+=mount*mount*(25.0+270.0*r/s)
-      }
    }
-   ;; Match isle.glsl. A gently sloping beach gives way to a deeper
-   ;; channel, with submerged ridges instead of a uniform flat floor.
-   def f64 shelf=_step(52.0,85.0,e)
-   def f64 relief=sin(x*0.085+z*0.041)*cos(z*0.071-x*0.025)
-   def f64 bar=_step(56.0,65.0,e)*(1.0-_step(65.0,74.0,e))
-   def f64 slope= -1.2-0.07*(e-44.0)-shelf*(6.4-1.6*relief)+bar*(0.58+0.4*relief)
-   def f64 bed=slope> -15.0 ? slope : -15.0
-   mut f64 h=land+(bed-land)*_step(30.0,47.0,e)
+   mut f64 h=land
+   if e>30.0 {
+      mut f64 slope= -1.2-0.07*(e-44.0)
+      if e>52.0 {
+         def f64 shelf=_step(52.0,85.0,e)
+         def f64 relief=sin(x*0.085+z*0.041)*cos(z*0.071-x*0.025)
+         def f64 bar=_step(56.0,65.0,e)*(1.0-_step(65.0,74.0,e))
+         slope=slope-shelf*(6.4-1.6*relief)+bar*(0.58+0.4*relief)
+      }
+      def f64 bed=slope> -15.0 ? slope : -15.0
+      h=land+(bed-land)*_step(30.0,47.0,e)
+   }
    ;; Match isle.glsl: actual low dunes under the sand shading, fading out
    ;; at the grassy margin and the surf line so physics stays in sync.
    def f64 dune=_step(23.0,33.0,e)*(1.0-_step(47.0,55.0,e))
-   h+=dune*(0.72*(_lattice(x*0.095,z*0.095,44)-0.5)+0.22*(_lattice(x*0.24,z*0.24,45)-0.5))
+   if dune>0.0 { h+=dune*(0.72*(_lattice(x*0.095,z*0.095,44)-0.5)+0.22*(_lattice(x*0.24,z*0.24,45)-0.5)) }
    ;; Match isle.glsl: the ground under the climbing course (x -1..17,
    ;; z 55..122) never rises above the deck floor.
+   if h<= -0.95 || x<= -6.0 || x>=22.0 || z<=50.0 || z>=127.0 { return h }
    def f64 qx=abs(x-8.0)-9.0,qz=abs(z-88.5)-33.5
    def f64 ox=qx>0.0 ? qx : 0.0,oz=qz>0.0 ? qz : 0.0
    mut f64 inner=qx>qz ? qx : qz
@@ -513,7 +506,8 @@ fn mesh() dict {
    ;; 7 s to build, against centimetres of difference underfoot.
    def int wide=186,deep=137
    def f64 pace=2.0,south= -109.0
-   mut list p=[],n=[],ix=[],h=[]
+   def int count=(wide+1)*(deep+1)
+   mut list p=list(count*3),n=list(count*3),ix=list(wide*deep*6),h=list(count)
    for j in range(deep+1) { for i in range(wide+1) { h=h.append(ground(-186.0+float(i)*pace,south+float(j)*pace)) } }
    def int row=wide+1
    for j in range(deep+1) { for i in range(wide+1) {
@@ -521,12 +515,10 @@ fn mesh() dict {
          def f64 u=(float(h[a])-float(h[b]))/(2.0*pace),v=(float(h[c])-float(h[d]))/(2.0*pace),inv=1.0/sqrt(1.0+u*u+v*v)
          p=p.append(-186.0+float(i)*pace).append(float(h[j*row+i])).append(south+float(j)*pace)
          n=n.append(u*inv).append(inv).append(v*inv)
-         ;; The entrance's ground blocks replace the cells round the hatch.
-         def f64 cx= -186.0+(float(i)+0.5)*pace,cz=south+(float(j)+0.5)*pace
-         if i<wide && j<deep && !(cx> -4.5 && cx< -1.5 && cz> -12.5 && cz< -8.5) {
+         if i<wide && j<deep {
             def int s=j*row+i
             ;; Divers can reach the entire bed.
-            ix=ix.extend([s,s+row,s+1,s+1,s+row,s+row+1])
+            ix=ix.append(s).append(s+row).append(s+1).append(s+1).append(s+row).append(s+row+1)
          }
       } }
    for j in range(26) { for i in range(_columns) {
@@ -546,4 +538,16 @@ fn mesh() dict {
          }
       } }
    {"positions":p,"normals":n,"indices":ix}
+}
+
+fn shore(f64 x,f64 z) list {
+   "Local coast value and unit direction toward open water."
+   mut f64 best=-1e9,bx=0.0,bz=1.0
+   for k in range(8) {
+      def f64 a=float(k)*0.785398,sx=x+25.0*cos(a),sz=z+25.0*sin(a)
+      def f64 mm=massif(sx,sz)
+      def f64 ee=coast(sx,sz,outside(sx,sz),mm)
+      if ee>best { best=ee bx=cos(a) bz=sin(a) }
+   }
+   [coast(x,z,outside(x,z),massif(x,z)),bx,bz]
 }

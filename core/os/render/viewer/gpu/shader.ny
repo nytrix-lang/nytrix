@@ -20,7 +20,6 @@ def SHADER_BACKEND_VK450 = "vkglsl450"
 def SHADER_BACKEND_GL120 = "glsl120"
 def SHADER_BACKEND_GL330 = "glsl330"
 def SHADER_BACKEND_GLES300 = "glsl300es"
-
 mut str _stage_cache_path = ""
 mut str _stage_cache_val = ""
 

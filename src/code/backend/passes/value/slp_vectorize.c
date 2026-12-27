@@ -1560,7 +1560,9 @@ static bool slp_has_store_pair(const nyr_func_t *f) {
   return false;
 }
 
-bool nyr_slp_vectorize(nyr_func_t *f) {
+bool nyr_slp_vectorize_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len < 4 || f->next_value <= 0 ||
       (!slp_has_store_pair(f) &&
        (slp_reduce_quad_disabled() || !slp_has_add_quad_cand(f))))
@@ -1818,5 +1820,12 @@ bool nyr_slp_vectorize(nyr_func_t *f) {
     return true;
   }
   nyr_func_replace(f, &work);
+  if (any_change)
+    *any_change = true;
   return true;
+}
+
+bool nyr_slp_vectorize(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_slp_vectorize_with_changes(f, &changed);
 }

@@ -22,9 +22,12 @@ mut list _doors=[]
 
 fn all() list {
    "Every door as [face, centre, width, floor y, height, slide sign, along x, lock]."
+   ;; Range keypad, vault and unlocked range exit. Lab only.
+   if !island.halls() { return [] }
    if _doors.len==0 {
-      _doors=[[66.17,31.5,1.12,0.1+island.DEPTH,2.1,1.0,0.0,2.0],
-         [11.83,91.55,1.12,0.1+island.DEPTH,2.1,1.0,1.0,1.0]]
+      _doors=[[66.17,31.5,1.12,0.1,2.2,1.0,0.0,2.0],
+         [11.83,91.55,1.12,0.1,2.2,1.0,1.0,1.0],
+         [43.67,31.5,1.12,0.1,2.2,1.0,0.0,0.0]]
    }
    _doors
 }
@@ -36,8 +39,11 @@ fn update(dict d,dict b,f64 dt) {
    ;; One "told" flag per door: with a shared flag the far door cleared it
    ;; every frame, so the near one re-announced (and rattled) each frame.
    if !is_list(d.get("door_told",0)) { mut list t=[] for x in doors { t=t.append(false) } d["door_told"]=t }
-   def list open=d["door_open"]
-   def list told=d["door_told"]
+   mut list open=d["door_open"]
+   mut list told=d["door_told"]
+   while open.len<doors.len { open=open.append(0.0) }
+   while told.len<doors.len { told=told.append(false) }
+   d["door_open"]=open d["door_told"]=told
    def f64 bx=float(b["x"]),bz=float(b["z"])
    d["keypad_near"]= -1
    mut int i=0
@@ -50,7 +56,7 @@ fn update(dict d,dict b,f64 dt) {
          near=false
          ;; Say it once per approach, not every frame.
          if !told[i] {
-            d["post_msg"]="Locked. The vault key is in a crate with a gold strap"
+            d["post_msg"]="Locked. The vault key is in the gold-lidded crate by the climb lane"
             d["post_msg_time"]=2.2
             told[i]=true
             d["door_rattles"]=int(d.get("door_rattles",0))+1
@@ -112,7 +118,7 @@ fn block(dict d,dict b) {
    }
 }
 
-fn ray(dict d,list start,list dir,f64 limit) list {
+fn ray(dict d,list start,list dir,f64 limit,f64 radius=0.0) list {
    "The nearest panel face along a ray before `limit`: [distance, outward normal], or [limit, []]."
    mut f64 best=limit
    mut list normal=[]
@@ -124,7 +130,7 @@ fn ray(dict d,list start,list dir,f64 limit) list {
       mut f64 side=1.0
       mut bool miss=false
       for k in range(3) {
-         def f64 o=float(start[k])-float(c[k]),v=float(dir[k]),h=float(half[k])
+         def f64 o=float(start[k])-float(c[k]),v=float(dir[k]),h=float(half[k])+radius
          if abs(v)<1e-9 {
             if abs(o)>h { miss=true }
          } else {

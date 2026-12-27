@@ -26,7 +26,10 @@ for spec in [route.mannequin,route.servo] {
    assert(!lab.contains("error"),"generated lab loaded")
    def authored=shots.catalog(lab)
    assert(authored.get("views").len==(spec==route.mannequin ? 5 : 7) && authored.get("initial")>=0,"native rig viewpoints")
-   assert(lab.get("gltf").get("skins")[0].get("joints").len==22,"complete mannequin skin")
+   ;; Motion now uses the full Player.glb controller skeleton; the separate
+   ;; procedural Servo scene still uses the original 22-joint Prism rig.
+   def int expected_joints=spec==route.mannequin ? 52 : 22
+   assert(lab.get("gltf").get("skins")[0].get("joints").len==expected_joints,"complete authored rig skin")
    def list views=authored.get("views",[])
    for view in views {
    def lens = view.get("camera")

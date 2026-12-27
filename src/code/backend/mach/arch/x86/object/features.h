@@ -136,10 +136,21 @@ static bool mach_configure_function_features(nyr_x64_mach_enc_t *e) {
   e->uses_ymm = false;
   e->vex = e->target && (e->target->caps & NY_NATIVE_CAP_MACH_AVX) &&
            !getenv("NYTRIX_NO_VEX_SSE");
-  for (size_t i = 0; mach->vreg_types && i < mach->vreg_len && !e->uses_ymm;
-       ++i)
-    e->uses_ymm = mach->vreg_types[i] == NYR_MACH_TYPE_V256_I64 ||
+  size_t vec_vreg_count = 0;
+  for (size_t i = 0; mach->vreg_types && i < mach->vreg_len; ++i) {
+    bool is_ymm = mach->vreg_types[i] == NYR_MACH_TYPE_V256_I64 ||
                   mach->vreg_types[i] == NYR_MACH_TYPE_V256_F64;
+    if (is_ymm)
+      e->uses_ymm = true;
+    if (is_ymm || mach->vreg_types[i] == NYR_MACH_TYPE_V128_I64 ||
+        mach->vreg_types[i] == NYR_MACH_TYPE_V128_F64)
+      ++vec_vreg_count;
+  }
+  if (e->vec_fast_path && e->uses_ymm && e->fp_fast_path && e->target &&
+      e->target->abi == NY_NATIVE_ABI_SYSV &&
+      (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) &&
+      vec_vreg_count >= 6 && !getenv("NYTRIX_NO_SHARED_XMM4_7"))
+    e->fp_color_limit = 4;
   if (e->vec_fast_path && e->target && e->target->abi == NY_NATIVE_ABI_SYSV &&
       (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) &&
       !mach_scalar_float_types_present(mach))

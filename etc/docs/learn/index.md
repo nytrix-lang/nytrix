@@ -38,6 +38,7 @@ Next:
 ## Application guides
 
 - [Networking](networking.md), [UI](ui.md), [Rendering](rendering.md),
+  [Navigation](navigation.md),
   and [browser and WebAssembly](browser.md).
 - [Recipes](start.md#recipes) for short task-oriented patterns.
 

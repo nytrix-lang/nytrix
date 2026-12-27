@@ -38,7 +38,8 @@ fn bind(ptr w,dict data,int skin= -1,f64 x=0.0,f64 y=0.0,f64 z=0.0,dict start_po
    if joints.len<2 || arena.body_count(w)+2>arena.capacity(w) { return 0 }
    def radians=(180.0-heading)*0.017453292519943295
    def axis_x,axis_z=angle_cos(radians),-angle_sin(radians)
-   def matrices=gltf.gltf_rebuild_animated_mats(data,start_pose)
+   ;; The bind pose shares the asset's cached rest matrices (read only here).
+   def matrices=gltf.gltf_rebuild_animated_mats(data,start_pose.len==0 ? {"__nodes":[]} : start_pose)
    def start=arena.body_count(w)
    mut list ids=[],levels=[]
    for idx in range(nodes.len) {
@@ -71,8 +72,9 @@ fn bind(ptr w,dict data,int skin= -1,f64 x=0.0,f64 y=0.0,f64 z=0.0,dict start_po
          ids[i]=h levels[i]=level
          ik.bind(w,name,h)
          write_f(w,a+34,2.0) write_f(w,a+35,65533.0)
-         ;; Linear damping in inverse seconds for the articulated particles.
-         write_f(w,a+45,1.9)
+         ;; Dissipate low-amplitude swinging of passive limbs on steps.
+         ;; 2.2/s gives a velocity half-life of about 0.32 s.
+         write_f(w,a+45,2.2)
          write_f(w,a+41,float(i))
          write_f(w,a+42,float(mat[12])) write_f(w,a+43,float(mat[13])) write_f(w,a+44,float(mat[14]))
          if parent>0 {

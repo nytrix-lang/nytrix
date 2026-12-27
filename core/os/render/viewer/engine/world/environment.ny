@@ -26,7 +26,9 @@ fn _load_skybox(any visible=true, any source="") bool {
 
 fn _load_fast_generated_skybox(any visible=true) bool {
    _finish_sky_prefetch()
-   load_skybox(bool(visible), "generated")
+   ;; A fallback sky is part of normal interactive rendering. Routing it
+   ;; through the explicit sky command latched proof mode on every load.
+   ensure_generated_skybox(bool(visible))
 }
 
 fn _ensure_visible_skybox_ready() bool {

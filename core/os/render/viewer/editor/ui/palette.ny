@@ -31,6 +31,7 @@ fn state() any {
 ;; stayed closed the second time it was opened.
 ;; Opens the command palette.
 fn open(any st) any {
+   st["command_cache"] = nil
    st["open"] = true
    st["query"] = ""
    st["index"] = 0
@@ -84,15 +85,7 @@ fn scroll(any st) int { int(st.get("scroll", 0)) }
 
 fn visible(any st) int { max(1, int(st.get("visible", 12))) }
 
-fn _cfg(any st) dict { st.get("cfg", cmd.config()) }
-
-fn _blob(any row) str {
-   def title = str.lower(to_str(row.get(0, "")))
-   def id = str.lower(to_str(row.get(1, "")))
-   def key = str.lower(to_str(row.get(2, "")))
-   def tag = str.lower(to_str(row.get(4, "")))
-   title + " " + id + " " + key + " " + tag + " " + str.lower(to_str(row.get(3,"")))
-}
+fn _cfg(any st) dict { st.contains("cfg") ? st["cfg"] : cmd.config() }
 
 fn _fuzzy(str q, str s) bool {
    if q.len <= 0 { return true }
@@ -112,66 +105,88 @@ fn _match_level(str q, any row) int {
    def key = str.lower(to_str(row.get(2, "")))
    def tag = str.lower(to_str(row.get(4, "")))
    if str.startswith(title, q) || str.startswith(id, q) || str.startswith(key, q) { return 0 }
-   if str.str_contains(title, q) || str.str_contains(id, q) || str.str_contains(key, q) || str.str_contains(tag, q) ||
-   str.str_contains(str.lower(to_str(row.get(3,""))),q) { return 1 }
-   _fuzzy(q, _blob(row)) ? 2 : -1
+   def detail = str.lower(to_str(row.get(3, "")))
+   if str.str_contains(title,q) || str.str_contains(id,q) || str.str_contains(key,q) ||
+   str.str_contains(tag,q) || str.str_contains(detail,q) { return 1 }
+   _fuzzy(q,title+" "+id+" "+key+" "+tag+" "+detail) ? 2 : -1
 }
 
-fn _append_level(list out, list rows, str q, int level, int limit, any seen=nil) list {
-   mut i = 0
-   while i < rows.len && out.len < limit {
-      def row = rows.get(i)
-      if _match_level(q, row) == level {
-         ;; A command has multiple keyboard aliases, not multiple palette
-         ;; entries. Search every alias, then display each action only once.
-         def id = to_str(row.get(1, ""))
-         if is_dict(seen) && id.len > 0 {
-            if !seen.contains(id) {
-               seen[id] = true
-               out = out.append(row)
+;; Score once. Resolve command aliases in rank order so a direct shortcut
+;; always wins over a fuzzy match earlier in the registry.
+fn _rank(list rows,str q,bool commands_only,int limit) list {
+   if limit<=0 { return [] }
+   mut prefix=[]
+   mut contains=[]
+   mut fuzzy=[]
+   for row in rows {
+      def level=_match_level(q,row)
+      if level==0 { prefix=prefix.append(row) }
+      elif level==1 { contains=contains.append(row) }
+      elif level==2 { fuzzy=fuzzy.append(row) }
+   }
+   mut out=[]
+   def seen=dict(128)
+   for group in [prefix,contains,fuzzy] {
+      for row in group {
+         if commands_only {
+            def id=to_str(row.get(1,""))
+            if id!="" {
+               if seen.contains(id) { continue }
+               seen[id]=true
             }
-         } else { out = out.append(row) }
+         }
+         out=out.append(row)
+         if out.len>=limit { return out }
       }
-      i += 1
    }
    out
 }
 
-;; Returns the result of the `matches` operation.
 fn matches(str query, int limit=1000000) list {
-   def q = str.lower(str.strip(query))
-   def rows = cmd.enabled(cmd.config())
-   mut out = []
-   def seen = dict(128)
-   out = _append_level(out, rows, q, 0, limit, seen)
-   out = _append_level(out, rows, q, 1, limit, seen)
-   out = _append_level(out, rows, q, 2, limit, seen)
+   _rank(cmd.enabled(cmd.config()),str.lower(str.strip(query)),true,limit)
+}
+
+fn _limited(list rows,int limit) list {
+   if rows.len<=limit { return rows }
+   mut out=[]
+   mut int i=0
+   while i<limit {
+      out=out.append(rows.get(i))
+      i+=1
+   }
    out
 }
 
-;; Returns the result of the `state_matches` operation.
-fn state_matches(any st, int limit=1000000) list {
-   ;; Chosen with if/else: a `cond ? list : list` conditional read the item
-   ;; list shifted by one row, so RET in the buffer picker ran the wrong row.
-   mut any rows = st.get("items", [])
-   if items_mode(st).len <= 0 || !is_list(rows) { rows = cmd.enabled(_cfg(st)) }
-   mut out = []
-   if bool(st.get("results_ranked", false)) {
-      if rows.len <= limit { return rows }
-      mut i = 0
-      while i < limit {
-         out = out.append(rows.get(i))
-         i += 1
-      }
-      return out
+fn _same_filters(dict cfg,dict snapshot) bool {
+   if cfg.len!=snapshot.len { return false }
+   for key in cfg.keys() {
+      if !snapshot.contains(key) || snapshot[key]!=cfg[key] { return false }
    }
-   def q = str.lower(str.strip(query(st)))
-   mut any seen = nil
-   if items_mode(st).len == 0 { seen = dict(128) }
-   out = _append_level(out, rows, q, 0, limit, seen)
-   out = _append_level(out, rows, q, 1, limit, seen)
-   out = _append_level(out, rows, q, 2, limit, seen)
-   out
+   true
+}
+
+fn state_matches(any st, int limit=1000000) list {
+   "Return ranked rows for the current query, shared by drawing, scrolling and selection."
+   if limit<=0 { return [] }
+   def q=str.lower(str.strip(query(st)))
+   if items_mode(st).len>0 {
+      def rows=st.get("items",[])
+      if bool(st.get("results_ranked",false)) || q=="" { return _limited(rows,limit) }
+      return _rank(rows,q,false,limit)
+   }
+   ;; The registry replaces its row list on rebind. Filter switches can
+   ;; change in place, so retain their values separately from the live map.
+   def cfg=_cfg(st)
+   def source=cmd.all_commands()
+   def cache=st.get("command_cache")
+   if is_dict(cache) && cache["query"]==q && cache["source"]==source && _same_filters(cfg,cache["filters"]) {
+      return _limited(cache["rows"],limit)
+   }
+   def snapshot=dict(16)
+   for key in cfg.keys() { snapshot[key]=cfg[key] }
+   def ranked=_rank(cmd.enabled(cfg),q,true,source.len)
+   st["command_cache"]={"query":q,"source":source,"filters":snapshot,"rows":ranked}
+   _limited(ranked,limit)
 }
 
 fn _clamp_scroll(int pos, int total, int view) int {
@@ -241,17 +256,26 @@ fn selected(any st) list {
 ;; tells whether Enter asked to apply the selection.
 fn handle_key(any st, any data) any {
    mut picked = false
-   def opts = state_matches(st)
    def mods = int(data.get("mods", data.get("mod", 0)))
    def ctrl = (mods & (key.MOD_CONTROL | key.MOD_SUPER | key.MOD_META)) != 0
    if window.event_key_is(data, key.KEY_ESCAPE) { st = dismiss(st) }
    elif window.event_key_is(data, key.KEY_ENTER) { picked = true }
-   elif window.event_key_is(data, key.KEY_BACKSPACE) {
+   elif ctrl && window.event_key_is(data,key.KEY_U) {
+      st["query"]=""
+      st["index"]=0
+      st["scroll"]=0
+   } elif window.event_key_is(data, key.KEY_BACKSPACE) {
       def q = query(st)
       if q.len > 0 {
          ;; A query is UTF-8. Never leave a partial trailing character.
          def any shorter = to_str(str.utf8_slice(q, 0, max(0,str.utf8_len(q)-1)))
-         st["query"] = shorter
+         if ctrl {
+            ;; ASCII separators cannot occur inside a UTF-8 code point.
+            mut int end=q.len
+            while end>0 && load8(q,end-1)==32 { end-=1 }
+            while end>0 && load8(q,end-1)!=32 { end-=1 }
+            st["query"]=to_str(str.str_slice(q,0,end))
+         } else { st["query"] = shorter }
       }
       st["index"] = 0
       st["scroll"] = 0
@@ -262,7 +286,7 @@ fn handle_key(any st, any data) any {
       elif window.event_key_is(data, key.KEY_PAGE_UP) { st = set_index(st, index(st) - visible(st)) }
       elif window.event_key_is(data, key.KEY_PAGE_DOWN) { st = set_index(st, index(st) + visible(st)) }
       elif window.event_key_is(data, key.KEY_HOME) { st = set_index(st, 0) }
-      elif window.event_key_is(data, key.KEY_END) { st = set_index(st, opts.len - 1) }
+      elif window.event_key_is(data, key.KEY_END) { st = set_index(st, state_matches(st).len - 1) }
    }
    ;; The state itself is returned, carrying the outcome in "choose". Nesting
    ;; it in a result dict lost it: the caller read the nested state back as a

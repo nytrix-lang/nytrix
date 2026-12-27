@@ -8,7 +8,7 @@ use core.math (sqrt,abs)
 use core.math.physics.bvh (low,high,read_f,write_f)
 use core.math.physics.trace as cast
 use core.common as cmn
-use core.os.render.viewer.geometry.quaternion (qslerp,qmul,qinverse)
+use core.os.render.viewer.geometry.quaternion (qslerp,qmul,qinverse,qaxes)
 
 def int LIMIT=48
 
@@ -59,25 +59,7 @@ fn _without(list items,int gone) list {
 }
 
 ;; Rotation whose columns are the three unit axes of a right-handed frame.
-fn quat(list x,list y,list z) list {
-   def f64 a=float(x[0]),b=float(y[1]),c=float(z[2])
-   mut list q=[]
-   if a+b+c>0.0 {
-      def f64 s=sqrt(a+b+c+1.0)*2.0
-      q=[(float(y[2])-float(z[1]))/s,(float(z[0])-float(x[2]))/s,(float(x[1])-float(y[0]))/s,0.25*s]
-   } elif a>b && a>c {
-      def f64 s=sqrt(1.0+a-b-c)*2.0
-      q=[0.25*s,(float(x[1])+float(y[0]))/s,(float(z[0])+float(x[2]))/s,(float(y[2])-float(z[1]))/s]
-   } elif b>c {
-      def f64 s=sqrt(1.0+b-a-c)*2.0
-      q=[(float(x[1])+float(y[0]))/s,0.25*s,(float(y[2])+float(z[1]))/s,(float(z[0])-float(x[2]))/s]
-   } else {
-      def f64 s=sqrt(1.0+c-a-b)*2.0
-      q=[(float(z[0])+float(x[2]))/s,(float(y[2])+float(z[1]))/s,0.25*s,(float(x[1])-float(y[0]))/s]
-   }
-   def f64 n=1.0/sqrt(float(q[0])*float(q[0])+float(q[1])*float(q[1])+float(q[2])*float(q[2])+float(q[3])*float(q[3]))
-   [float(q[0])*n,float(q[1])*n,float(q[2])*n,float(q[3])*n]
-}
+fn quat(list x,list y,list z) list { qaxes(x,y,z) }
 
 fn _slot(ptr m,int id) int {
    for i in range(LIMIT) { if int(read_f(m,i*WIDE+ID))==id { return i*WIDE } }
@@ -145,7 +127,7 @@ fn toss(dict set,str kind,list p,list q,list half,f64 mass,list v,list spin,f64 
    }
    write_f(m,a+ID,float(id))
    def now=_state(m,a)
-   set["items"]=items.append({"id":id,"kind":kind,"half":h,"keep":keep,"age":0.0,"last":now,"now":now})
+   set["items"]=items.append({"id":id,"kind":kind,"half":h,"mass":mass,"keep":keep,"age":0.0,"last":now,"now":now})
    id
 }
 
@@ -225,7 +207,16 @@ fn walker(dict set,f64 x,f64 y,f64 z,f64 vx,f64 vy,f64 vz,f64 height) {
 
 fn _find(dict set,int id) int {
    def items=set["items"]
-   for i in range(items.len) { if int(items[i]["id"])==id { return i } }
+   ;; Toss appends monotonically increasing IDs and take preserves order.
+   ;; Most permanent props still occupy their original slot.
+   if id>0 && id<=items.len && int(items[id-1]["id"])==id { return id-1 }
+   mut int first=0,end=items.len
+   while first<end {
+      def int mid=(first+end)/2
+      def int current=int(items[mid]["id"])
+      if current==id { return mid }
+      if current<id { first=mid+1 } else { end=mid }
+   }
    -1
 }
 
@@ -244,6 +235,20 @@ fn frame(dict set,int id) list {
    def int i=_find(set,id)
    if i<0 { return [] }
    def item=set["items"][i],a=item["last"],b=item["now"]
+   ;; A body at rest keeps one pose list. Callers only read it.
+   def rest=item.get("rest",0)
+   mut bool still=true
+   for k in range(7) { if float(a[k])!=float(b[k]) { still=false break } }
+   if still && is_list(rest) {
+      def p=rest[0],q=rest[1]
+      if float(p[0])==float(b[0]) && float(p[1])==float(b[1]) && float(p[2])==float(b[2]) &&
+      float(q[0])==float(b[3]) && float(q[1])==float(b[4]) && float(q[2])==float(b[5]) && float(q[3])==float(b[6]) { return rest }
+   }
+   if still {
+      def pose=[[float(b[0]),float(b[1]),float(b[2])],[float(b[3]),float(b[4]),float(b[5]),float(b[6])]]
+      item["rest"]=pose
+      return pose
+   }
    def f64 t=low(1.0,float(set["tick"])/H)
    [[float(a[0])+(float(b[0])-float(a[0]))*t,float(a[1])+(float(b[1])-float(a[1]))*t,float(a[2])+(float(b[2])-float(a[2]))*t],
       qslerp([a[3],a[4],a[5],a[6]],[b[3],b[4],b[5],b[6]],t)]
@@ -522,6 +527,26 @@ fn _near(ptr m,int a,list walk) bool {
    moving>0.01 && x*x+z*z<r*r
 }
 
+;; Water (set["water"] = [x0, x1, z0, z1, level]): Archimedes on the part
+;; under the level, measured upright by the half height, and a drag that
+;; grows with it. A crate lighter than water floats, a heavier one sinks
+;; slowly (core/math/physics/buoyancy.ny is the stage-solver twin).
+fn _float(ptr m,int a,list water) {
+   def f64 x=read_f(m,a),y=read_f(m,a+1),z=read_f(m,a+2)
+   if x<float(water[0]) || x>float(water[1]) || z<float(water[2]) || z>float(water[3]) { return }
+   def f64 hx=read_f(m,a+HALF),hy=read_f(m,a+HALF+1),hz=read_f(m,a+HALF+2)
+   def f64 f=low(1.0,high(0.0,(float(water[4])-(y-hy))/(2.0*hy)))
+   if f<=0.0 { return }
+   ;; Lift per unit mass: rho V f g / m, with 1/m the item's inverse mass.
+   def f64 lift=1000.0*8.0*hx*hy*hz*f*9.81*read_f(m,a+IM)
+   def f64 keep=1.0-low(0.9,2.0*f*H)
+   write_f(m,a+V,read_f(m,a+V)*keep)
+   write_f(m,a+V+1,(read_f(m,a+V+1)+lift*H)*keep)
+   write_f(m,a+V+2,read_f(m,a+V+2)*keep)
+   for k in range(3) { write_f(m,a+W+k,read_f(m,a+W+k)*keep) }
+   write_f(m,a+REST,0.0)
+}
+
 fn update(dict set,f64 dt) {
    def ptr m=set["world"]
    set["knocks"]=[]
@@ -530,6 +555,7 @@ fn update(dict set,f64 dt) {
    def ptr q=set["query"]
    def ptr tree=set["tree"]
    def walk=set["walk"]
+   def list water=set.get("water",[])
    mut f64 t=float(set["tick"])+low(dt,0.1)
    def int count=items.len
    for i in range(count) { write_f(m,SLOTS+i,float(_slot(m,int(items[i]["id"])))) }
@@ -542,6 +568,7 @@ fn update(dict set,f64 dt) {
          if read_f(m,a+REST)>0.0 && !_near(m,a,walk) { item["last"]=item["now"] continue }
          ;; Gravity first, so the pushes between items hold it back.
          write_f(m,a+V+1,read_f(m,a+V+1)-9.81*H)
+         if water.len==5 { _float(m,a,water) }
          ;; Fresh items (magazines leaving the gun together) ignore each
          ;; other briefly, but not something already at rest.
          mut int near=0

@@ -409,13 +409,13 @@ fn _take_segment() list {
       if rect_packet && !rect_in_arena { free(rect_packet) }
       return []
    }
-   ;; Keep the flag numeric. A mixed bool/integer packet can collapse
-   ;; single-record counts into false on the native path.
+   ;; Keep all three flags numeric. In a mixed boolean/integer literal
+   ;; native builds can decode an odd count as a tagged value (167 -> 83).
    def int shaped = _shape_mode
    _count, _tex_count = 0, 0
    _last_rect_valid = false
    _shape_mode = 0
-   [rect_packet, rect_count, tex_packet, tex_count, shaped, rect_in_arena, tex_in_arena]
+   [rect_packet, rect_count, tex_packet, tex_count, shaped, rect_in_arena ? 1 : 0, tex_in_arena ? 1 : 0]
 }
 
 @effects(all)

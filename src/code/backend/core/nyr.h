@@ -18,9 +18,23 @@ bool nyr_if_convert_with_changes(nyr_func_t *f, bool *changed);
 bool nyr_dce_with_changes(nyr_func_t *f, bool *changed);
 bool nyr_compact_with_changes(nyr_func_t *f, bool *changed);
 bool nyr_copy_prop_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_const_fold_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_peephole_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_sccp_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_licm_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_cse_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_dead_store_elim_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_static_array_fold_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_tbuf_promote_alloca_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_tbuf_private_object_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_iv_elim_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_compact_if_sparse_with_changes(nyr_func_t *f, bool *changed);
+bool nyr_redundant_load_elim_with_changes(nyr_func_t *f, bool *changed);
 bool nyr_prune_phis(nyr_func_t *f);
 /* Borrow only topology for the current instruction layout. */
 bool nyr_prune_phis_with_cfg(nyr_func_t *f, const nyr_cfg_t *cfg);
+bool nyr_prune_phis_with_cfg_changes(nyr_func_t *f, const nyr_cfg_t *cfg,
+                                     bool *changed);
 bool nyr_temp_recycle(nyr_func_t *f);
 typedef struct nyr_local_free_ctx nyr_local_free_ctx_t;
 /* par, when given, runs task(0..n-1, arg) concurrently and returns false

@@ -1,0 +1,21 @@
+shape function_value_name_clash_table {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules", "function-value"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+module nameclash.table (table, held, stored)
+use core
+use nameclash.provider as other
+
+;; The provider has private globals `_frame` and `_start`. The functions here
+;; must still be stored as callables, or their arguments arrive shifted.
+fn _frame(any a, any b, any c, any d) any { [a, b, c, d] }
+fn _start(any a, any b) any { [a, b] }
+
+fn table() dict { {"frame": _frame, "start": _start} }
+fn held() list { [_start, 0] }
+fn stored() dict { mut dict set = {} set["start"] = _start set }
+NY
+}

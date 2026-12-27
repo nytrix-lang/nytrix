@@ -5,6 +5,7 @@
 module core.os.render.viewer.engine.world.pickups(spots,update,draw,hazards,checkpoints,recall,pose,HEALTH)
 use core
 use core.os.render.viewer.engine.world.island as island
+use core.os.render as gfx
 use core.math (sqrt,sin,cos,abs)
 use core.math.physics.bvh (low,high)
 use core.os.render.viewer.engine.world.solid as solid
@@ -36,13 +37,14 @@ mut list _spots=[]
 
 fn spots() list {
    "Every pickup as [kind, x, floor y, z]."
-   if _spots.len==0 {
-      ;; All are in the buried halls, DEPTH under the meadow.
-      def f64 d=island.DEPTH
-      _spots=[[HEALTH,76.4,0.1+d,16.4],[SHIELD,76.4,0.1+d,34.6],
-         [HEALTH,47.0,1.7+d,-14.5],[SPEED,41.0,1.7+d,-21.5],[SHIELD,60.0,2.14+d,-15.6],
-         [SPEED,66.0,0.1+d,-12.0],[HEALTH,72.0,7.2+d,-6.0],[POWER,75.2,0.1+d,21.5],[JUMP,62.0,0.1+d,-12.0],[ARMOUR,64.0,0.1+d,-12.0],
-         [HEALTH,-4.0,0.1+d,30.0],[SHIELD,-4.0,0.1+d,34.0]]
+   _fresh()
+   if _spots.len==0 && island.halls() {
+      ;; In the halls, on the lab floor: the training wing and two in the
+      ;; museum hall. The terrain scene has none.
+      _spots=[[HEALTH,76.4,0.1,16.4],[SHIELD,76.4,0.1,34.6],
+         [HEALTH,47.0,1.7,-14.5],[SPEED,41.0,1.7,-21.5],[SHIELD,60.0,2.14,-15.6],
+         [SPEED,66.0,0.1,-12.0],[HEALTH,72.0,7.2,-6.0],[POWER,75.2,0.1,21.5],[JUMP,62.0,0.1,-12.0],[ARMOUR,64.0,0.1,-12.0],
+         [HEALTH,-4.0,0.1,30.0],[SHIELD,-4.0,0.1,34.0]]
    }
    _spots
 }
@@ -51,9 +53,20 @@ fn spots() list {
 ;; makes it current; J (or holding Y on a pad) returns there.
 mut list _flags=[]
 
+;; island.halls() when the lists were built: a scene change rebuilds them.
+mut bool _built_halls=false
+
+fn _fresh() {
+   if _built_halls!=island.halls() { _built_halls=island.halls() _spots=[] _flags=[] }
+}
+
 fn checkpoints() list {
    "Every checkpoint as [x, floor y, z, yaw]."
-   if _flags.len==0 { _flags=[[-7.8,-0.85,-20.0,180.0],[77.2,0.1+island.DEPTH,25.5,-90.0],[70.0,0.1+island.DEPTH,-12.0,-90.0]] }
+   _fresh()
+   if _flags.len==0 {
+      ;; The terrain's at its start; the lab's at the range and the yard.
+      _flags=island.halls() ? [[77.2,0.1,25.5,-90.0],[70.0,0.1,-12.0,-90.0]] : [[-7.8,-0.85,-20.0,180.0]]
+   }
    _flags
 }
 
@@ -86,11 +99,12 @@ mut list _hot=[]
 
 fn hazards() list {
    "Floor areas that burn while stood on."
+   ;; All on the proving ground (training wing): lab only.
+   if !island.halls() { return [] }
    if _hot.len==0 {
-      def f64 d=island.DEPTH
-      _hot=[[43.0,54.0,-22.7,-20.3,0.11+d,0.30,BURN],
-         [57.5,60.5,-24.3,-22.3,0.11+d,0.50,SHOCK],
-         [61.0,63.6,-24.3,-22.3,0.11+d,0.0,TAR]]
+      _hot=[[43.0,54.0,-22.7,-20.3,0.11,0.30,BURN],
+         [57.5,60.5,-24.3,-22.3,0.11,0.50,SHOCK],
+         [61.0,63.6,-24.3,-22.3,0.11,0.0,TAR]]
    }
    _hot
 }
@@ -216,6 +230,7 @@ fn _hazard_floors(f64 now) {
       def int kind=int(h[6])
       if kind==BURN { continue }
       def f64 x0=float(h[0]),x1=float(h[1]),z0=float(h[2]),z1=float(h[3]),y=float(h[4])+0.004
+      if !gfx.world_box_visible((x0+x1)*0.5,y,(z0+z1)*0.5,(x1-x0)*0.5+0.15,0.02,(z1-z0)*0.5+0.15) { continue }
       if kind==SHOCK {
          _floor(x0,x1,z0,z1,y,[0.20,0.22,0.26,1.0])
          def f64 phase=now-SHOCK_CYCLE*float(int(now/SHOCK_CYCLE))
@@ -264,6 +279,7 @@ fn draw(dict d,f64 now,bool model_health=false) {
       ;; first checkpoint (the spawn) does not put a pole in the player.
       def f64 yaw=float(c[3])*0.017453292519943295
       def f64 x=float(c[0])+cos(yaw)*1.6,y=float(c[1]),z=float(c[2])+sin(yaw)*1.6
+      if !gfx.world_box_visible(x,y+1.0,z,1.0,1.5,1.0) { k+=1 continue }
       def bool on=int(d.get("checkpoint",-1))==k
       solid.line([x,y,z],[x,y+2.1,z],[0.16,0.17,0.19,1.0],0.05)
       mut f64 top=y+1.15
@@ -277,8 +293,9 @@ fn draw(dict d,f64 now,bool model_health=false) {
    mut int i=0
    while i<all.len {
       def int kind=int(all[i][0])
+      if model_health && kind==HEALTH { i+=1 continue }
       def at=pose(d,i,now)
-      if at.len==5 && !(model_health && kind==HEALTH) {
+      if at.len==5 && gfx.world_box_visible(float(at[0]),float(at[1]),float(at[2]),0.4,0.4,0.4) {
          _gem(float(at[0]),float(at[1]),float(at[2]),0.16*float(at[3]),float(at[4]),_tint(kind))
       }
       i+=1

@@ -91,11 +91,22 @@ int ny_convert_buffer(const NyConvertOptions *options, const char *src,
   if (!options || !src || !result)
     return 2;
   ny_convert_result_init(result);
+#ifndef NY_FMT_SYNTAX_ONLY
   const char *path = options->source_path ? options->source_path : "<input>";
+#endif
   int rc = 2;
   if (options->lang == NY_CONVERT_LANG_C) {
     switch (options->target) {
     case NY_CONVERT_TARGET_NYR:
+#ifdef NY_FMT_SYNTAX_ONLY
+      snprintf(result->diagnostic, sizeof(result->diagnostic),
+               "C to NYR conversion requires a build with the NYC frontend");
+      break;
+    case NY_CONVERT_TARGET_NY:
+      cny_sb_add(&result->text, ";; C syntax converter -> Ny\nuse core\n\n");
+      rc = cny_convert(src, len, &result->text);
+      break;
+#else
       rc = cny_convert_nyc_nyr(src, len, path, &result->text,
                                result->diagnostic, sizeof(result->diagnostic));
       break;
@@ -103,6 +114,7 @@ int ny_convert_buffer(const NyConvertOptions *options, const char *src,
       rc = cny_convert_nyc_ny(src, len, path, &result->text,
                               result->diagnostic, sizeof(result->diagnostic));
       break;
+#endif
     case NY_CONVERT_TARGET_AUTO:
     case NY_CONVERT_TARGET_RAW:
       rc = cny_convert(src, len, &result->text);

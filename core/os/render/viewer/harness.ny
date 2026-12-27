@@ -142,9 +142,9 @@ fn drive(ptr d, int win, int pid, list steps, str shot_prefix, str marks) str {
 }
 
 fn run(str tag, str dir, list cmd, str drive_path, dict opts={}) int {
-   "Launches `cmd` with its log at DIR/TAG.txt, waits for opts.waitfor (default \"presented Museum\"), focuses the Nytrix window, replays the drive and stops the app. Returns 0 on success."
+   "Launches `cmd` with its log at DIR/TAG.txt, waits for opts.waitfor (default \"] presented \", any scene shown), focuses the Nytrix window, replays the drive and stops the app. Returns 0 on success."
    def str log = dir + "/" + tag + ".txt"
-   def str waitfor = opts.get("waitfor", "presented Museum")
+   def str waitfor = opts.get("waitfor", "] presented ")
    def str title = opts.get("title", "Nytrix")
    def str marks = opts.get("marks", dir + "/marks.txt")
    def int settle = int(opts.get("settle_ms", 800))
@@ -163,7 +163,7 @@ fn run(str tag, str dir, list cmd, str drive_path, dict opts={}) int {
    if !d { print("no X display") stop(pid) return 1 }
    mut int win = 0
    mut int tries = 0
-   while win == 0 && tries < 50 { win = xt.find_window(d, title) if win == 0 { msleep(100) } tries += 1 }
+   while win == 0 && tries < 200 { win = xt.find_window(d, title) if win == 0 { msleep(100) } tries += 1 }
    if win == 0 { print("no window titled", title) xt.close(d) stop(pid) return 1 }
    xt.focus(d, win)
    msleep(settle)
@@ -268,7 +268,7 @@ fn pace_report(str text, str label) str {
    mut bool go = false
    for line in cstr.split(text, "\n") {
       def str l = to_str(line)
-      if !go && cstr.find(l, "presented Museum") >= 0 { go = true }
+      if !go && cstr.find(l, "] presented ") >= 0 { go = true }
       if go && cstr.startswith(l, "[pace]") {
          def list f = cstr.split_words(l)
          if f.len >= 3 {

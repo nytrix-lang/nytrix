@@ -26,6 +26,8 @@ use core.math.physics.sdf as sdf
 use core.common as cmn
 use core.os.render.viewer.engine.world.solid as solid
 use core.str (atoi)
+use core.os.render as gfx
+use core.os.render.viewer.shared (store_vertex64_typed)
 use core.os.render.viewer.engine.world.island as island
 
 ;; Body record offsets (storage.ny): xyz 0, velocity 3, inverse mass 6,
@@ -33,6 +35,7 @@ use core.os.render.viewer.engine.world.island as island
 ;; inverse inertia 27, start xyz 42 (world.attach).
 def f64 PULL=9.81
 def f64 CAP=0.06
+
 ;; Console: panel tilt toward the visitor, button pitch across it.
 def f64 TILT=0.62
 def f64 PITCH=0.12
@@ -42,25 +45,27 @@ def f64 REACH=2.2
 ;; the panel's height above that, "yaw" the way it faces (degrees, 90 faces
 ;; +x); the exhibit's centre and radius find its bodies.
 fn _spec() list {
-   def f64 y=0.1+island.DEPTH
+   ;; The consoles stand in the museum hall: lab only.
+   if !island.halls() { return [] }
+   def f64 y=0.1
    ;; Convex base's east edge (top 0.28 m), facing the aisle.
    [{"name":"Contact pair","p":[-17.86,y+0.28,-8.75],"rise":0.62,"yaw":90.0,"centre":[-19.0,-8.1],"radius":2.4,"tones":[[0.80,0.80,0.78,1.0]],
-       "props":[{"key":"gravity","name":"Gravity","values":[1.0,0.5,0.2,0.0,2.0],"labels":["1x","0.5x","0.2x","off","2x"]},
-          {"key":"wind","name":"Wind","values":[0.0,0.6,1.6,-0.6,-1.6],"labels":["calm","light east","strong east","light west","strong west"]}]},
-    ;; On the first incline's end stop (1.12 m), where the sliders arrive.
-    {"name":"Friction incline","p":[-11.86,y+1.12,-8.05],"rise":0.05,"yaw":90.0,"centre":[-15.3,-7.0],"radius":1.9,"tones":[[0.78,0.45,0.25,1.0],[0.62,0.61,0.58,1.0]],
-       "props":[{"key":"friction","name":"Friction","values":[-1.0,0.0,0.15,0.4,1.0],"labels":["as built","ice","low","medium","rubber"]},
-          {"key":"mass","name":"Mass","values":[1.0,0.25,4.0],"labels":["1x","0.25x","4x"]}]},
-    ;; The counter's front edge (0.82 m) beside the three balls.
-    {"name":"Rebound gauges","p":[-16.15,y+0.82,15.95],"rise":0.05,"yaw":180.0,"centre":[-16.9,15.3],"radius":1.4,"tones":[[0.40,0.42,0.55,1.0],[0.82,0.30,0.22,1.0],[0.86,0.88,0.90,1.0]],
-       "props":[{"key":"bounce","name":"Restitution","values":[-1.0,0.0,0.5,0.8,0.97],"labels":["as built","dead","0.5","0.8","0.97"]},
-          {"key":"time","name":"Time","values":[1.0,0.5,0.25],"labels":["1x","0.5x","0.25x"]}]},
-    ;; The workshop's contact bay: on its own stand at the bay's open west
-    ;; corner, facing the aisle. Its red button drops everything again.
-    {"name":"Contacts","p":[13.25,y,-9.45],"rise":0.95,"yaw":180.0,"centre":[16.6,-11.7],"radius":3.1,
-       "paint":"contacts","reset":"Drop","reset_hint":"Drop  rings onto the peg, balls into the vessel, the stack rebuilt",
-       "tones":[[0.86,0.86,0.84,1.0],[0.72,0.50,0.26,1.0],[0.84,0.84,0.82,1.0],[0.78,0.42,0.24,1.0]],
-       "props":[{"key":"gravity","name":"Gravity","values":[1.0,0.5,0.2,2.0],"labels":["1x","0.5x","0.2x","2x"]}]}]
+         "props":[{"key":"gravity","name":"Gravity","values":[1.0,0.5,0.2,0.0,2.0],"labels":["1x","0.5x","0.2x","off","2x"]},
+            {"key":"wind","name":"Wind","values":[0.0,0.6,1.6,-0.6,-1.6],"labels":["calm","light east","strong east","light west","strong west"]}]},
+      ;; On the first incline's end stop (1.12 m), where the sliders arrive.
+      {"name":"Friction incline","p":[-11.86,y+1.12,-8.05],"rise":0.05,"yaw":90.0,"centre":[-15.3,-7.0],"radius":1.9,"tones":[[0.78,0.45,0.25,1.0],[0.62,0.61,0.58,1.0]],
+         "props":[{"key":"friction","name":"Friction","values":[-1.0,0.0,0.15,0.4,1.0],"labels":["as built","ice","low","medium","rubber"]},
+            {"key":"mass","name":"Mass","values":[1.0,0.25,4.0],"labels":["1x","0.25x","4x"]}]},
+      ;; The counter's front edge (0.82 m) beside the three balls.
+      {"name":"Rebound gauges","p":[-16.15,y+0.82,15.95],"rise":0.05,"yaw":180.0,"centre":[-16.9,15.3],"radius":1.4,"tones":[[0.40,0.42,0.55,1.0],[0.82,0.30,0.22,1.0],[0.86,0.88,0.90,1.0]],
+         "props":[{"key":"bounce","name":"Restitution","values":[-1.0,0.0,0.5,0.8,0.97],"labels":["as built","dead","0.5","0.8","0.97"]},
+            {"key":"time","name":"Time","values":[1.0,0.5,0.25],"labels":["1x","0.5x","0.25x"]}]},
+      ;; The workshop's contact bay: on its own stand at the bay's open west
+      ;; corner, facing the aisle. Its red button drops everything again.
+      {"name":"Contacts","p":[13.25,y,-9.45],"rise":0.95,"yaw":180.0,"centre":[16.6,-11.7],"radius":3.1,
+         "paint":"contacts","reset":"Drop","reset_hint":"Drop  rings onto the peg, balls into the vessel, the stack rebuilt",
+         "tones":[[0.86,0.86,0.84,1.0],[0.72,0.50,0.26,1.0],[0.84,0.84,0.82,1.0],[0.78,0.42,0.24,1.0]],
+         "props":[{"key":"gravity","name":"Gravity","values":[1.0,0.5,0.2,2.0],"labels":["1x","0.5x","0.2x","2x"]}]}]
 }
 
 fn posts(dict d) list {
@@ -97,8 +102,8 @@ fn _frame(dict s) list {
 fn _on(list fr,f64 across,f64 lift,f64 along) list {
    def r=fr[0],n=fr[1],up=fr[2],c=fr[3]
    [float(c[0])+float(r[0])*across+float(n[0])*lift+float(up[0])*along,
-    float(c[1])+float(r[1])*across+float(n[1])*lift+float(up[1])*along,
-    float(c[2])+float(r[2])*across+float(n[2])*lift+float(up[2])*along]
+      float(c[1])+float(r[1])*across+float(n[1])*lift+float(up[1])*along,
+      float(c[2])+float(r[2])*across+float(n[2])*lift+float(up[2])*along]
 }
 
 fn _across(dict s,int k) f64 { (float(k)-float(s["props"].len)*0.5)*PITCH }
@@ -124,8 +129,8 @@ fn _bodies(dict s,ptr w) list {
             if dx*dx+dz*dz<rr*rr {
                if read_f(w,a+6)>0.0 {
                   out=out.append([a,read_f(w,a+12),read_f(w,a+13),read_f(w,a+6),
-                     [read_f(w,a+23),read_f(w,a+24),read_f(w,a+25),read_f(w,a+26)],
-                     [read_f(w,a+27),read_f(w,a+28),read_f(w,a+29)]])
+                        [read_f(w,a+23),read_f(w,a+24),read_f(w,a+25),read_f(w,a+26)],
+                        [read_f(w,a+27),read_f(w,a+28),read_f(w,a+29)]])
                } elif read_f(w,a+11)==2.0 {
                   ;; A kinematic body (the contact bay's vessel): not in the
                   ;; static tree the walker meets, so the walker meets it here.
@@ -147,6 +152,8 @@ fn _bodies(dict s,ptr w) list {
       mut list at=[]
       for p in s["props"] { at=at.append(0) }
       s["at"]=at
+      s["frame"]= -1
+      _refresh_forces(s)
    }
    s["bodies"]
 }
@@ -158,6 +165,12 @@ fn _value(dict s,str key) f64 {
       i+=1
    }
    key=="gravity" || key=="mass" || key=="time" ? 1.0 : (key=="wind" ? 0.0 : -1.0)
+}
+
+;; Resolve named settings when the post changes. The update loop only
+;; needs the three numeric values, including defaults for absent buttons.
+fn _refresh_forces(dict s) {
+   s["forces"]=[_value(s,"gravity"),_value(s,"wind"),_value(s,"time")]
 }
 
 ;; Write the current settings onto the bodies (friction, bounce, mass).
@@ -200,9 +213,11 @@ fn press(dict d,dict state,int post,int k) {
    if float(s["press"][k])>0.0 { return }
    s["press"][k]=0.25
    def ptr w=state.get("world",0)
+   if w { _=_bodies(s,w) }
    if k<s["props"].len {
       def p=s["props"][k]
       s["at"][k]=(int(s["at"][k])+1)%p["values"].len
+      _refresh_forces(s)
       d["notice"]=to_str(p["name"])+"  "+to_str(p["labels"][int(s["at"][k])]) d["notice_time"]=1.4
       if w { _apply(s,w) }
       if to_str(p["key"])=="time" { state["time_scale"]=_value(s,"time") }
@@ -227,6 +242,10 @@ fn ray(dict d,list start,list dir,f64 limit) list {
    mut f64 best=limit
    mut int i=0
    for s in posts(d) {
+      ;; Only a post within reach can be hit (its panel is under 2 m across).
+      def p=s["p"]
+      def f64 px=float(p[0])-float(start[0]),py=float(p[1])+float(s["rise"])-float(start[1]),pz=float(p[2])-float(start[2])
+      if px*px+py*py+pz*pz>(limit+2.0)*(limit+2.0) { i+=1 continue }
       for k in range(s["props"].len+1) {
          def c=_button(s,k)
          def f64 ox=float(start[0])-float(c[0]),oy=float(start[1])-float(c[1]),oz=float(start[2])-float(c[2])
@@ -348,19 +367,21 @@ mut ptr _near=0
 fn _touch(list all,ptr w,dict b) {
    def f64 foot=float(b["y"])-0.18
    if !_near { _near=malloc(16*8) }
-   if !_near { return }
+   mut f64 px=float(b["x"]),pz=float(b["z"])
    for s in all {
-      for bb in _bodies(s,w) {
+      def bodies=_bodies(s,w)
+      if !_near { continue }
+      for bb in bodies {
          def int a=int(bb[0])
          def f64 im=read_f(w,a+6)
          if im<=0.0 { continue }
-         def f64 px=float(b["x"]),pz=float(b["z"])
          _contact(w,a,_near,px,pz,foot)
          def f64 pen=read_f(_near,12)
          if pen<=0.0 { continue }
          def f64 nx=read_f(_near,13),nz=read_f(_near,14)
          def f64 mb=1.0/im
-         b["x"]=px+nx*pen b["z"]=pz+nz*pen
+         px+=nx*pen pz+=nz*pen
+         b["x"]=px b["z"]=pz
          ;; Exchange the closing speed along the normal.
          def f64 vx=float(b.get("vx",0.0)),vz=float(b.get("vz",0.0))
          def f64 bvx=read_f(w,a+3),bvz=read_f(w,a+5)
@@ -376,14 +397,14 @@ fn _touch(list all,ptr w,dict b) {
       }
       ;; Kinematic bodies stand as walls: the walker gives way and loses
       ;; the speed into them.
-      for f in s.get("fixed",[]) {
+      for f in s["fixed"] {
          def int a=int(f)
-         def f64 px=float(b["x"]),pz=float(b["z"])
          _contact(w,a,_near,px,pz,foot)
          def f64 pen=read_f(_near,12)
          if pen<=0.0 { continue }
          def f64 nx=read_f(_near,13),nz=read_f(_near,14)
-         b["x"]=px+nx*pen b["z"]=pz+nz*pen
+         px+=nx*pen pz+=nz*pen
+         b["x"]=px b["z"]=pz
          def f64 vx=float(b.get("vx",0.0)),vz=float(b.get("vz",0.0))
          def f64 into=vx*nx+vz*nz
          if into<0.0 { b["vx"]=vx-nx*into b["vz"]=vz-nz*into }
@@ -403,7 +424,8 @@ fn update(dict state,dict d,dict b,list eye,list forward,f64 dt) {
    }
    ;; Capture aid: NY_CONTROLS_PRESS="post:button,..." presses those
    ;; buttons in order on the 300th update. Default off.
-   if int(d.get("control_ticks",0))==300 {
+   def int ticks_before=int(d.get("control_ticks",0))
+   if ticks_before==300 {
       def str aid=cmn.env_trim("NY_CONTROLS_PRESS")
       if aid.len>0 {
          for item in aid.split(",") {
@@ -415,24 +437,34 @@ fn update(dict state,dict d,dict b,list eye,list forward,f64 dt) {
          }
       }
    }
-   for k in d.get("control_queue",[]) { press(d,state,int(k[0]),int(k[1])) }
-   d["control_queue"]=[]
+   def queue=d.get("control_queue",0)
+   if is_list(queue) && queue.len>0 {
+      for k in queue { press(d,state,int(k[0]),int(k[1])) }
+      d["control_queue"]=[]
+   }
    d["control_hint"]=hint(d,eye,forward)
-   d["control_ticks"]=int(d.get("control_ticks",0))+1
+   d["control_ticks"]=ticks_before+1
+   def int frame=w ? int(read_f(w,3)) : 0
+   def bool trace=(ticks_before+1)%240==0 && cmn.env_truthy("NY_CONTROLS_TRACE")
    for s in all {
-      for k in range(s["press"].len) { s["press"][k]=high(0.0,float(s["press"][k])-dt) }
+      def list timers=s["press"]
+      for k in range(timers.len) {
+         def f64 left=float(timers[k])
+         if left>0.0 { timers[k]=high(0.0,left-dt) }
+      }
       if !w { continue }
-      def bodies=_bodies(s,w)
-      def int frame=int(read_f(w,3))
-      def int steps=s.get("frame",-1)==-1 || frame<int(s.get("frame",0)) ? 0 : frame-int(s["frame"])
+      ;; _touch has already bound each post to this world.
+      def bodies=s["bodies"]
+      def int prev=int(s["frame"])
+      def int steps=prev<0 || frame<prev ? 0 : frame-prev
       s["frame"]=frame
-      if cmn.env_truthy("NY_CONTROLS_TRACE") && int(d.get("control_ticks",0))%240==0 {
+      if trace {
          mut list at=[]
          for bb in bodies { def int a=int(bb[0]) at=at.append([read_f(w,a),read_f(w,a+1),read_f(w,a+2),read_f(w,a+14)]) }
          print("[controls] t",d.get("control_ticks",0),s["name"],at)
       }
-      def f64 scale=_value(s,"gravity")
-      def f64 wind=_value(s,"wind")
+      def list forces=s["forces"]
+      def f64 scale=float(forces[0]),wind=float(forces[1])
       if scale!=1.0 || wind!=0.0 {
          ;; The world pulls with 9.81; add the difference, and the wind as
          ;; an acceleration along x.
@@ -468,15 +500,16 @@ fn update(dict state,dict d,dict b,list eye,list forward,f64 dt) {
       for bb in bodies {
          def int a=int(bb[0])
          def f64 ox=read_f(w,a)-float(c[0]),oz=read_f(w,a+2)-float(c[1])
-         if ox*ox+oz*oz>fence*fence || read_f(w,a+1)<island.DEPTH-2.0 { _place(w,bb) }
+         if ox*ox+oz*oz>fence*fence || read_f(w,a+1)<-2.0 { _place(w,bb) }
       }
       ;; Slow time is for this exhibit: walking away puts it back.
-      if _value(s,"time")!=1.0 {
+      if float(forces[2])!=1.0 {
          def p=s["p"]
          def f64 dx=float(b["x"])-float(p[0]),dz=float(b["z"])-float(p[2])
          if dx*dx+dz*dz>14.0*14.0 {
             mut int i=0
             for pr in s["props"] { if to_str(pr["key"])=="time" { s["at"][i]=0 } i+=1 }
+            _refresh_forces(s)
             state["time_scale"]=1.0
             d["notice"]="Time 1x" d["notice_time"]=1.0
          }
@@ -484,7 +517,7 @@ fn update(dict state,dict d,dict b,list eye,list forward,f64 dt) {
    }
 }
 
-fn parts(dict d) list {
+fn parts(dict d,bool visible_only=false) list {
    "Boxes to draw: [centre, right, up, ahead, width, height, depth, colour]."
    mut list out=[]
    def body=[0.17,0.18,0.20,1.0]
@@ -492,9 +525,10 @@ fn parts(dict d) list {
    def lit=[0.45,0.95,0.70,1.0]
    def well=[0.08,0.08,0.09,1.0]
    for s in posts(d) {
+      def p=s["p"]
+      if visible_only && !gfx.world_box_visible(float(p[0]),float(p[1])+0.5,float(p[2]),0.5,0.8,0.5) { continue }
       def fr=_frame(s)
       def r=fr[0],n=fr[1],up=fr[2],c=fr[3]
-      def p=s["p"]
       def int count=s["props"].len+1
       def f64 wide=PITCH*float(count)+0.04
       ;; Stem from the support up to the panel, when there is a gap.
@@ -506,7 +540,7 @@ fn parts(dict d) list {
          def f64 px=float(p[0]),py=float(p[1]),pz=float(p[2])
          def fl=vec_flat(up)
          def f64 bx= -float(fl[0]),bz= -float(fl[2])
-         def bool floor=py<island.DEPTH+0.2
+         def bool floor=py<0.2
          def f64 foot=floor ? 0.03 : 0.0
          if floor {
             out=out.append([[px,py+0.015,pz],r,[0.0,1.0,0.0],fl,wide+0.12,0.03,0.30,body])
@@ -566,62 +600,47 @@ fn block(dict d,dict b) {
    }
 }
 
-fn _ball(f64 x,f64 y,f64 z,f64 r,list q,list tint,int kind=5,f64 rough=0.6) {
-   ;; A smooth, physically lit sphere of 10 rings by 18 segments. All
-   ;; scalars: this runs for every controlled ball every frame, and a list
-   ;; per vertex cost millions of allocations a minute.
+fn _ball(f64 x,f64 y,f64 z,f64 r,list tint,int kind,f64 rough) {
+   ;; Keep both sides of the seam. The authored angle stops just shy of tau.
    def int rings=10,segs=18
+   def ptr dst=solid.grid_buffer((rings+1)*(segs+1))
+   if !dst { return }
    def int c=solid.pack(tint)
-   for i in range(rings) {
-      def f64 a0=3.14159265*float(i)/float(rings),a1=3.14159265*float(i+1)/float(rings)
-      def f64 s0=sin(a0),c0=cos(a0),s1=sin(a1),c1=cos(a1)
-      for j in range(segs) {
-         def f64 b0=6.2831853*float(j)/float(segs),b1=6.2831853*float(j+1)/float(segs)
-         def f64 cb0=cos(b0),sb0=sin(b0),cb1=cos(b1),sb1=sin(b1)
-         _sv(x,y,z,r,s0*cb0,c0,s0*sb0,c,kind,rough) _sv(x,y,z,r,s1*cb0,c1,s1*sb0,c,kind,rough) _sv(x,y,z,r,s1*cb1,c1,s1*sb1,c,kind,rough)
-         _sv(x,y,z,r,s0*cb0,c0,s0*sb0,c,kind,rough) _sv(x,y,z,r,s1*cb1,c1,s1*sb1,c,kind,rough) _sv(x,y,z,r,s0*cb1,c0,s0*sb1,c,kind,rough)
+   def f64 mat=float(kind)*8.0
+   for i in range(rings+1) {
+      def f64 a=3.14159265*float(i)/float(rings)
+      def f64 s=sin(a),ny=cos(a)
+      for j in range(segs+1) {
+         def f64 b=6.2831853*float(j)/float(segs)
+         def f64 nx=s*cos(b),nz=s*sin(b)
+         store_vertex64_typed(dst,i*(segs+1)+j,x+nx*r,y+ny*r,z+nz*r,mat,rough,c,0,nx,ny,nz)
       }
    }
+   solid.emit_grid(rings+1,segs+1,-1,false)
 }
-
-;; One sphere vertex: unit direction (nx, ny, nz) scaled by r, also the normal.
-fn _sv(f64 x,f64 y,f64 z,f64 r,f64 nx,f64 ny,f64 nz,int c,int kind,f64 rough) {
-   solid.vertex_material(x+nx*r,y+ny*r,z+nz*r,nx,ny,nz,c,kind,rough)
-}
-
-;; A smooth torus: ring radius R, tube radius rr, bore along the body's z.
-;; The rotation is turned into a matrix once and kept in a raw buffer, so
-;; no vertex builds a list.
-mut ptr _rot=0
 
 fn _ring(f64 x,f64 y,f64 z,list q,f64 R,f64 rr,list tint,int kind,f64 rough) {
-   if !_rot { _rot=malloc(8*9) }
-   if !_rot { return }
-   def f64 qx=float(q[0]),qy=float(q[1]),qz=float(q[2]),qw=float(q[3])
-   write_f(_rot,0,1.0-2.0*(qy*qy+qz*qz)) write_f(_rot,1,2.0*(qx*qy-qw*qz)) write_f(_rot,2,2.0*(qx*qz+qw*qy))
-   write_f(_rot,3,2.0*(qx*qy+qw*qz)) write_f(_rot,4,1.0-2.0*(qx*qx+qz*qz)) write_f(_rot,5,2.0*(qy*qz-qw*qx))
-   write_f(_rot,6,2.0*(qx*qz-qw*qy)) write_f(_rot,7,2.0*(qy*qz+qw*qx)) write_f(_rot,8,1.0-2.0*(qx*qx+qy*qy))
    def int around=36,tube=10
+   def ptr dst=solid.grid_buffer((around+1)*(tube+1))
+   if !dst { return }
    def int c=solid.pack(tint)
-   for i in range(around) {
-      def f64 u0=6.2831853*float(i)/float(around),u1=6.2831853*float(i+1)/float(around)
-      for j in range(tube) {
-         def f64 v0=6.2831853*float(j)/float(tube),v1=6.2831853*float(j+1)/float(tube)
-         _tv(x,y,z,R,rr,u0,v0,c,kind,rough) _tv(x,y,z,R,rr,u1,v0,c,kind,rough) _tv(x,y,z,R,rr,u1,v1,c,kind,rough)
-         _tv(x,y,z,R,rr,u0,v0,c,kind,rough) _tv(x,y,z,R,rr,u1,v1,c,kind,rough) _tv(x,y,z,R,rr,u0,v1,c,kind,rough)
+   def f64 mat=float(kind)*8.0
+   def f64 qx=float(q[0]),qy=float(q[1]),qz=float(q[2]),qw=float(q[3])
+   def f64 m00=1.0-2.0*(qy*qy+qz*qz),m01=2.0*(qx*qy-qw*qz),m02=2.0*(qx*qz+qw*qy)
+   def f64 m10=2.0*(qx*qy+qw*qz),m11=1.0-2.0*(qx*qx+qz*qz),m12=2.0*(qy*qz-qw*qx)
+   def f64 m20=2.0*(qx*qz-qw*qy),m21=2.0*(qy*qz+qw*qx),m22=1.0-2.0*(qx*qx+qy*qy)
+   for i in range(around+1) {
+      def f64 u=6.2831853*float(i)/float(around)
+      def f64 kx=cos(u),ky=sin(u)
+      def f64 cx=m00*kx+m01*ky,cy=m10*kx+m11*ky,cz=m20*kx+m21*ky
+      for j in range(tube+1) {
+         def f64 v=6.2831853*float(j)/float(tube)
+         def f64 lx=cos(v)*kx,ly=cos(v)*ky,lz=sin(v)
+         def f64 nx=m00*lx+m01*ly+m02*lz,ny=m10*lx+m11*ly+m12*lz,nz=m20*lx+m21*ly+m22*lz
+         store_vertex64_typed(dst,i*(tube+1)+j,x+cx*R+nx*rr,y+cy*R+ny*rr,z+cz*R+nz*rr,mat,rough,c,0,nx,ny,nz)
       }
    }
-}
-
-fn _tv(f64 x,f64 y,f64 z,f64 R,f64 rr,f64 u,f64 v,int c,int kind,f64 rough) {
-   ;; Local normal (cos v cos u, cos v sin u, sin v), centre line (cos u, sin u, 0).
-   def f64 lx=cos(v)*cos(u),ly=cos(v)*sin(u),lz=sin(v)
-   def f64 kx=cos(u),ky=sin(u)
-   def f64 nx=read_f(_rot,0)*lx+read_f(_rot,1)*ly+read_f(_rot,2)*lz
-   def f64 ny=read_f(_rot,3)*lx+read_f(_rot,4)*ly+read_f(_rot,5)*lz
-   def f64 nz=read_f(_rot,6)*lx+read_f(_rot,7)*ly+read_f(_rot,8)*lz
-   def f64 cx=read_f(_rot,0)*kx+read_f(_rot,1)*ky,cy=read_f(_rot,3)*kx+read_f(_rot,4)*ky,cz=read_f(_rot,6)*kx+read_f(_rot,7)*ky
-   solid.vertex_material(x+cx*R+nx*rr,y+cy*R+ny*rr,z+cz*R+nz*rr,nx,ny,nz,c,kind,rough)
+   solid.emit_grid(around+1,tube+1,-1,false)
 }
 
 ;; A hull body: its own centred triangles, turned by the body's rotation.
@@ -653,39 +672,54 @@ fn _hull(ptr w,int a,f64 x,f64 y,f64 z,list q,list tint) {
 }
 
 fn bodies(dict d,dict state) {
-   "Draw the exhibit bodies the posts drive, live from the physics world. In
-   the museum walk the runtime republishes only the player's skin, so these
-   would otherwise not show where they are."
+   "Draw physics-only bodies. The live gallery publishes its glTF nodes itself."
    def ptr w=state.get("world",0)
    if !w { return }
+   ;; update_player_skin publishes the rigid transforms from dynamics.pose.
+   ;; A second, differently tessellated copy intersects that surface, leaving
+   ;; rings of diamonds on the balls and flickering patches on the sliders.
+   def bound=state.get("ids",0)
+   def bool gallery=state.get("museum_live",false) && is_dict(bound)
    for s in posts(d) {
       def tones=s["tones"]
       mut int i=0
       for bb in _bodies(s,w) {
          def int a=int(bb[0])
+         if gallery && bound.contains(int(read_f(w,a+41))) { i+=1 continue }
+         def f64 x=read_f(w,a),y=read_f(w,a+1),z=read_f(w,a+2)
+         def int shape=int(read_f(w,a+10))
+         ;; Bound the live pose, never the body's original exhibit.
+         def f64 r=shape==st.FIELD ? 0.423 : read_f(w,a+7)+read_f(w,a+8)+read_f(w,a+9)
+         if shape!=st.HULL && !gfx.world_box_visible(x,y,z,r,r,r) { i+=1 continue }
          mut list look=[tones[i%tones.len],5,0.6]
          if s.contains("paint") { look=_contact_paint(w,a) }
          i+=1
          def list tint=look[0]
          def int kind=int(look[1])
          def f64 rough=float(look[2])
-         def f64 x=read_f(w,a),y=read_f(w,a+1),z=read_f(w,a+2)
          def list q=[read_f(w,a+23),read_f(w,a+24),read_f(w,a+25),read_f(w,a+26)]
-         def int shape=int(read_f(w,a+10))
-         if shape==st.SPHERE { _ball(x,y,z,read_f(w,a+7),q,tint,kind,rough) continue }
-         if shape==st.HULL { _hull(w,a,x,y,z,q,tint) continue }
+         ;; A resting body writes the same vertices as last frame: replay them.
+         def list key=[shape,x,y,z,q,read_f(w,a+7),read_f(w,a+8),read_f(w,a+9),tint,kind,rough,load64(w,(a+33)*8)]
+         def int run=-1-a
+         if solid.replay(run,key) { continue }
+         def int started=solid.mark()
+         if shape==st.SPHERE { _ball(x,y,z,read_f(w,a+7),tint,kind,rough) }
+         elif shape==st.HULL { _hull(w,a,x,y,z,q,tint) }
          ;; The contact bay's rings are field bodies: a torus, bore along z.
-         if shape==st.FIELD { _ring(x,y,z,q,0.348,0.074,tint,kind,rough) continue }
-         def f64 qx=float(q[0]),qy=float(q[1]),qz=float(q[2]),qw=float(q[3])
-         def r=[1.0-2.0*(qy*qy+qz*qz),2.0*(qx*qy+qw*qz),2.0*(qx*qz-qw*qy)]
-         def u=[2.0*(qx*qy-qw*qz),1.0-2.0*(qx*qx+qz*qz),2.0*(qy*qz+qw*qx)]
-         def f=[2.0*(qx*qz+qw*qy),2.0*(qy*qz-qw*qx),1.0-2.0*(qx*qx+qy*qy)]
-         solid.box_material([x,y,z],r,u,f,2.0*read_f(w,a+7),2.0*read_f(w,a+8),2.0*read_f(w,a+9),tint,kind,rough)
+         elif shape==st.FIELD { _ring(x,y,z,q,0.348,0.074,tint,kind,rough) }
+         else {
+            def f64 qx=float(q[0]),qy=float(q[1]),qz=float(q[2]),qw=float(q[3])
+            def r=[1.0-2.0*(qy*qy+qz*qz),2.0*(qx*qy+qw*qz),2.0*(qx*qz-qw*qy)]
+            def u=[2.0*(qx*qy-qw*qz),1.0-2.0*(qx*qx+qz*qz),2.0*(qy*qz+qw*qx)]
+            def f=[2.0*(qx*qz+qw*qy),2.0*(qy*qz-qw*qx),1.0-2.0*(qx*qx+qy*qy)]
+            solid.box_material([x,y,z],r,u,f,2.0*read_f(w,a+7),2.0*read_f(w,a+8),2.0*read_f(w,a+9),tint,kind,rough)
+         }
+         solid.keep(run,key,started)
       }
    }
 }
 
-;; The contact bay's finishes (museum/chamber.ny, design.ny surfaces),
+;; The contact bay's finishes (museum/bay.ny, design.ny surfaces),
 ;; told apart by where each body started: [tint, material kind, roughness]
 ;; with kind 5 paint, 6 metal.
 fn _finish(str name) list {
@@ -699,7 +733,7 @@ fn _finish(str name) list {
 
 fn _contact_paint(ptr w,int a) list {
    def int shape=int(read_f(w,a+10))
-   def f64 sx=read_f(w,a+42),sy=read_f(w,a+43)-island.DEPTH,sz=read_f(w,a+44)
+   def f64 sx=read_f(w,a+42),sy=read_f(w,a+43),sz=read_f(w,a+44)
    ;; Drop balls 0, 1, 2 start 1.32, 1.58 and 1.96 m up: bronze, white, copper.
    if shape==st.SPHERE { return _finish(sy<1.45 ? "bronze" : (sy<1.8 ? "white" : "copper")) }
    ;; Rings from the wall out: cobalt, bronze, white.

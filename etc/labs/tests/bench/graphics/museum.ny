@@ -480,7 +480,8 @@ fn view_cases(list ag) list {
    if has(ag, "--extras") {
       cases = cases.append(["motion", "--museum-motion", 2, []])
       cases = cases.append(["servo", "--museum-servo", 1, []])
-      cases = cases.append(["chamber", "--museum-chamber", 1, ["--physics", "step 120"]])
+      ;; The lab's contact bay (camera 51, "Contacts") after 120 fixed steps.
+      cases = cases.append(["bay", "--museum", 51, ["--physics", "step 120"]])
       cases = cases.append(["physics", "--museum", 54, ["--physics", "step 120"]])
       cases = cases.append(["follow", "--museum", 2, ["--physics", "follow"]])
       cases = cases.append(["left", "--museum", 2, ["--physics", "left"]])
@@ -489,12 +490,16 @@ fn view_cases(list ag) list {
    }
    if has(ag, "--diagnostics") {
       for mode in ["single", "vsm", "ssao", "hbao"] { cases = cases.append([mode, "--museum", 55, ["--sun-angle", "1.5"]]) }
+      ;; Lab cameras: 51 "Contacts" (the contact bay), 38 "Motion Lab" (the
+      ;; stage rig the ragdoll binds), 92 "Lab / Stair" (calibrated stair).
       for mode in ["bvh", "colliders", "ragdoll", "play"] {
-         cases = cases.append([mode, "--museum-chamber", mode == "ragdoll" ? 3 : 1, ["--physics", mode]])
+         cases = cases.append([mode, "--museum", mode == "ragdoll" ? 38 : 51, ["--physics", mode]])
       }
-      for v in [["motion", 5], ["servo", 7], ["chamber", 3]] {
+      for v in [["motion", 5], ["servo", 7]] {
          for i in 1..int(v.get(1)) { cases = cases.append([to_str(v.get(0)) + "-" + to_str(i), "--museum-" + to_str(v.get(0)), i, []]) }
       }
+      def list bay_cams = [51, 92, 38]
+      for i in range(bay_cams.len) { cases = cases.append(["bay-" + to_str(i + 1), "--museum", int(bay_cams[i]), []]) }
    }
    cases
 }
@@ -579,7 +584,9 @@ fn main() int {
       return run_views(rest)
    }
    print("usage: museum.ny suite|views ... (see the header of this file)")
-   2
+   ;; The test runner starts this file without arguments: that run only checks
+   ;; that the runner compiles, so it is not an error. Unknown commands are.
+   cmd == "" ? 0 : 2
 }
 
 exit(main())

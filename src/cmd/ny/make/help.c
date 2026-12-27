@@ -98,7 +98,7 @@ static const MakeHelp commands[] = {
          "[Stages]\n1|Reject NUL bytes and temporary print-debugging "
          "probes.\n2|Run tidy, format, and source audits.\n3|Build required "
          "tools.\n4|Run the cold test gate with stdlib, replay, and "
-         "benchmarks.\n--no-test-suite|Skip the full fixture suite.\n"
+         "benchmarks.\n--quick|Use dependency-aware fixture selection.\n--no-test-suite|Skip the full fixture suite.\n"
          "[Environment]\nNYTRIX_CHECK_COMPACT=1|Show failing fixture rows "
          "only.\nNYTRIX_CHECK_REPORT_DIR|Select the report directory.\n"
          "[Examples]\n./make check|Run the full gate.\n./make check "
@@ -111,7 +111,7 @@ static const MakeHelp commands[] = {
          "and source issues."),
     HELP("test", "./make test [ny-test options] [patterns]",
          "Run the Nytrix test suite.",
-         "[Options]\n--cold|Disable result and execution "
+         "[Options]\n--changed|Run affected fixtures and explicit files.\n--cold|Disable result and execution "
          "caches.\n--with-bench|Append timed benchmarks.\n--with-preflight|Run "
          "auxiliary backend checks.\n--with-stdlib|Include library "
          "fixtures.\n--with-replay|Print failure replays.\n--pattern PATH|Run "

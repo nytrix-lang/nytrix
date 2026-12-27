@@ -89,7 +89,7 @@ fn gather(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 r,ptr out,in
    n
 }
 
-fn sphere_in(ptr q,ptr tree,ptr leaves,int count,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 r) bool {
+fn sphere_in(ptr q,ptr tree,ptr leaves,int count,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz,f64 r,bool scan_attached=true) bool {
    "sphere over only the leaves from gather. When the gather box holds this cast's box, the leaves tested and their order match a full walk, so the result is the same."
    write_f(q,0,x+low(dx,0.0)-r) write_f(q,3,x+high(dx,0.0)+r)
    write_f(q,1,y+low(dy,0.0)-r) write_f(q,4,y+high(dy,0.0)+r)
@@ -111,9 +111,14 @@ fn sphere_in(ptr q,ptr tree,ptr leaves,int count,f64 x,f64 y,f64 z,f64 dx,f64 dy
             round_face(q,tree,k)
             k+=triangle
          }
+         ;; A solid-start hit at time zero is already the earliest possible
+         ;; result. Later triangles cannot change its owner or normal: the
+         ;; narrowphase only replaces a hit at a strictly smaller fraction.
+         if read_f(q,6)==0.0 && read_f(q,10)>0.0 { return true }
       }
       i+=1
    }
+   if !scan_attached { return fraction(q)<1.0 }
    mut ptr at=trees.attachment(tree)
    while at { _scan(q,at,r) at=trees.attachment(at) }
    fraction(q)<1.0

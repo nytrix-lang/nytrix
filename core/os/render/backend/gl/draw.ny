@@ -6,7 +6,7 @@
 ;; - core.os.render.viewer.geometry.matrix
 ;;
 ;; OpenGL 2D and 3D primitive drawing.
-module core.os.render.backend.gl.draw(_store_line_quad, _store_rect, alpha8, ax, base_b, base_g, base_r, batch, bx, c, co, cx0, done, draw_glyph_bitmap_scaled, draw_line, draw_line_3d, draw_line_fast, draw_lines_2d_fast_ptr, draw_lines_raw, draw_points_raw, draw_quad_3d, draw_rect, draw_rect_fast, draw_rect_outline_fast, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, draw_rects_fast_ptr, draw_triangle_3d, draw_vertices, draw_vertices_indexed_raw, drew, dx, dxs, hs, hw, i, ibase, idx_ty, ix, j, last_x, len, max_batch, nl, nx, p, p2, px, px_off, pxw, rad, rec, rr, s, samples, si, steps, sum_a, sum_b, sum_g, sum_r, sx, sx0, sx1, sy, sy0, sy1, t, verts, x, x0, x1, xx, y, yy)
+module core.os.render.backend.gl.draw(draw_rounded_outline_2d, _store_line_quad, _store_rect, alpha8, ax, base_b, base_g, base_r, batch, bx, c, co, cx0, done, draw_glyph_bitmap_scaled, draw_line, draw_line_3d, draw_line_fast, draw_lines_2d_fast_ptr, draw_lines_raw, draw_points_raw, draw_quad_3d, draw_rect, draw_rect_fast, draw_rect_outline_fast, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, draw_rects_fast_ptr, draw_triangle_3d, draw_vertices, draw_vertices_indexed_raw, drew, dx, dxs, hs, hw, i, ibase, idx_ty, ix, j, last_x, len, max_batch, nl, nx, p, p2, px, px_off, pxw, rad, rec, rr, s, samples, si, steps, sum_a, sum_b, sum_g, sum_r, sx, sx0, sx1, sy, sy0, sy1, t, verts, x, x0, x1, xx, y, yy)
 use core
 use core.math
 use core.os.render.viewer.shared as render_shared
@@ -55,14 +55,14 @@ fn draw_lines_raw(any p, int line_count, f64 width=1.0, bool use_material=false)
    if !p || line_count <= 0 { return false }
    if _soft_enabled() {
       _soft_draw_lines(p, line_count, width, use_material)
-      _record_draw(line_count * 2, false, false)
+      _record_draw(line_count * 2, false, false, false)
       return true
    }
    _enable_draw_state(-1, use_material)
    _call1f("glLineWidth", max(1.0, width))
    def verts = line_count * 2
    if !_draw_immediate_vertices(p, verts, GL_LINES, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit) { return false }
-   _record_draw(verts, false, false)
+   _record_draw(verts, false, false, false)
 }
 
 fn draw_points_raw(any p, int point_count, int tex_id=-1, bool use_material=false) bool {
@@ -70,13 +70,13 @@ fn draw_points_raw(any p, int point_count, int tex_id=-1, bool use_material=fals
    if !p || point_count <= 0 { return false }
    if _soft_enabled() {
       _soft_draw_points(p, point_count, use_material)
-      _record_draw(point_count, false, false)
+      _record_draw(point_count, false, false, false)
       return true
    }
    _enable_draw_state(tex_id, use_material)
    _call1f("glPointSize", 1.0)
    if !_draw_immediate_vertices(p, point_count, GL_POINTS, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit) { return false }
-   _record_draw(point_count, false, false)
+   _record_draw(point_count, false, false, false)
 }
 
 fn draw_vertices_indexed_raw(
@@ -100,7 +100,7 @@ fn draw_vertices_indexed_raw(
       def ibase = idx_buf ? idx_buf + int(idx_offset) : idx_offset
       if !ibase { return false }
       _soft_draw_indexed(p, count, ibase, idx_count, index_type, tex_id, is_lines, width, is_points, use_material)
-      _record_draw(idx_count, false, true)
+      _record_draw(idx_count, false, true, !is_lines && !is_points)
       return true
    }
    _enable_draw_state(tex_id, use_material)
@@ -117,7 +117,7 @@ fn draw_vertices_indexed_raw(
    ;; Skip defensive unbinds of GL_ARRAY_BUFFER / GL_ELEMENT_ARRAY_BUFFER:
    ;; _bind_buffer in state.ny now caches bindings, so leaving the dynamic VBO
    ;; bound lets the next draw's _upload_dynamic_vertices short-circuit.
-   _record_draw(idx_count, false, true)
+   _record_draw(idx_count, false, true, !is_lines && !is_points)
 }
 
 fn _store_rect(ptr p, f64 x, f64 y, f64 w, f64 h, int c, f64 u1=0.0, f64 v1=0.0, f64 u2=1.0, f64 v2=1.0) bool {
@@ -171,124 +171,124 @@ fn draw_rect_fast(f64 x, f64 y, f64 w, f64 h, int color_u32) bool {
    _record_draw(6,false,false)
 }
 
-fn _store_fan_step(any p, int vi, f64 cx, f64 cy, f64 x0, f64 y0, f64 x1, f64 y1, int c) bool {
-   _store_vertex(p, vi + 0, cx, cy, 0.0, 0.0, 0.0, c)
-   _store_vertex(p, vi + 1, x0, y0, 0.0, 0.0, 0.0, c)
-   _store_vertex(p, vi + 2, x1, y1, 0.0, 0.0, 0.0, c)
-   true
+fn _begin_solid_2d(int primitive, int color) {
+   _reset_ui_draw_state()
+   _enable_draw_state(-1,false)
+   _apply_lighting(false)
+   _ny_glColor4ub(color&255,(color>>8)&255,(color>>16)&255,(color>>24)&255)
+   _ny_glBegin(primitive)
 }
 
 fn draw_rounded_rect_2d(f64 x, f64 y, f64 w, f64 h, f64 radius, int segments, f64 r, f64 g, f64 b, f64 a) bool {
-   "Batches a filled rounded rectangle with four fan corners."
-   if w <= 0.0 || h <= 0.0 { return false }
-   if radius <= 0.0 { return draw_rect(x, y, w, h, r, g, b, a) }
-   segments = max(2, int(segments))
-   def cs_count = max(2, int(segments / 4))
-   def vert_count = 18 + cs_count * 12
-   if _soft_enabled() {
-      _record_draw(vert_count, false, false)
-      return true
+   "Draw a convex fill as mirrored horizontal spans. Keep long, thin controls cheap to rasterize."
+   if w<=0.0 || h<=0.0 { return false }
+   if radius<=0.0 { return draw_rect(x,y,w,h,r,g,b,a) }
+   def int steps=max(2,int(segments/4))
+   def int count=4*(steps+1)
+   if !_soft_enabled() {
+      def f64 rr=min(radius,min(w,h)*0.5)
+      def f64 left=x+rr,right=x+w-rr,top=y+rr,bottom=y+h-rr
+      def f64 step=PI*0.5/float(steps)
+      def f64 cs=cos(step),sn=sin(step)
+      _begin_solid_2d(0x0005,render_shared.pack_rgba_u32(r,g,b,a))
+      mut f64 dx=0.0,dy=rr
+      mut int i=0
+      while i<steps {
+         _ny_glVertex3d(left-dx,top-dy,0.0)
+         _ny_glVertex3d(right+dx,top-dy,0.0)
+         def f64 next_x=dx*cs+dy*sn
+         dy=dy*cs-dx*sn
+         dx=next_x
+         i+=1
+      }
+      _ny_glVertex3d(x,top,0.0)
+      _ny_glVertex3d(x+w,top,0.0)
+      dx=rr dy=0.0 i=0
+      while i<steps {
+         _ny_glVertex3d(left-dx,bottom+dy,0.0)
+         _ny_glVertex3d(right+dx,bottom+dy,0.0)
+         def f64 next_x=dx*cs-dy*sn
+         dy=dy*cs+dx*sn
+         dx=next_x
+         i+=1
+      }
+      _ny_glVertex3d(left,y+h,0.0)
+      _ny_glVertex3d(right,y+h,0.0)
+      _ny_glEnd()
    }
-   _reset_ui_draw_state()
-   def p = _ensure_scratch(_STRIDE * vert_count)
-   if !p { return false }
-   def c = render_shared.pack_rgba_u32(r, g, b, a)
-   def fx, fy = float(x), float(y)
-   def fw, fh = float(w), float(h)
-   def rr = float(radius)
-   _store_rect(p, fx + rr, fy, fw - rr * 2.0, fh, c)
-   _store_rect(p + _STRIDE * 6, fx, fy + rr, rr, fh - rr * 2.0, c)
-   _store_rect(p + _STRIDE * 12, fx + fw - rr, fy + rr, rr, fh - rr * 2.0, c)
-   def step = (PI * 0.5) / float(cs_count)
-   def cs = cos(step)
-   def sn = sin(step)
-   mut vi = 18
-   mut cx, cy = fx + rr, fy + rr
-   mut ca0, sa0 = -1.0, 0.0
-   mut i = 0
-   while i < cs_count {
-      def ca1, sa1 = ca0 * cs - sa0 * sn, sa0 * cs + ca0 * sn
-      _store_fan_step(p, vi, cx, cy, cx + ca0 * rr, cy + sa0 * rr, cx + ca1 * rr, cy + sa1 * rr, c)
-      ca0, sa0 = ca1, sa1 vi += 3 i += 1
+   _record_strip(count)
+}
+
+fn _stroke_corner(f64 x,f64 y,f64 dx,f64 dy,f64 inner,f64 outer,f64 cs,f64 sn,int steps) {
+   def f64 end_x=-dy,end_y=dx
+   mut int i=0
+   while i<steps {
+      _ny_glVertex3d(x+inner*dx,y+inner*dy,0.0)
+      _ny_glVertex3d(x+outer*dx,y+outer*dy,0.0)
+      def f64 next_x=dx*cs-dy*sn
+      dy=dy*cs+dx*sn
+      dx=next_x
+      i+=1
    }
-   cx, cy, ca0, sa0, i = fx + fw - rr, fy + rr, 0.0, -1.0, 0
-   while i < cs_count {
-      def ca1, sa1 = ca0 * cs - sa0 * sn, sa0 * cs + ca0 * sn
-      _store_fan_step(p, vi, cx, cy, cx + ca0 * rr, cy + sa0 * rr, cx + ca1 * rr, cy + sa1 * rr, c)
-      ca0, sa0 = ca1, sa1 vi += 3 i += 1
-   }
-   cx, cy, ca0, sa0, i = fx + fw - rr, fy + fh - rr, 1.0, 0.0, 0
-   while i < cs_count {
-      def ca1, sa1 = ca0 * cs - sa0 * sn, sa0 * cs + ca0 * sn
-      _store_fan_step(p, vi, cx, cy, cx + ca0 * rr, cy + sa0 * rr, cx + ca1 * rr, cy + sa1 * rr, c)
-      ca0, sa0 = ca1, sa1 vi += 3 i += 1
-   }
-   cx, cy, ca0, sa0, i = fx + rr, fy + fh - rr, 0.0, 1.0, 0
-   while i < cs_count {
-      def ca1, sa1 = ca0 * cs - sa0 * sn, sa0 * cs + ca0 * sn
-      _store_fan_step(p, vi, cx, cy, cx + ca0 * rr, cy + sa0 * rr, cx + ca1 * rr, cy + sa1 * rr, c)
-      ca0, sa0 = ca1, sa1 vi += 3 i += 1
-   }
-   draw_vertices(p, vert_count, -1)
+   _ny_glVertex3d(x+inner*end_x,y+inner*end_y,0.0)
+   _ny_glVertex3d(x+outer*end_x,y+outer*end_y,0.0)
+}
+
+fn draw_rounded_outline_2d(f64 x,f64 y,f64 w,f64 h,f64 radius,int segments,f64 thickness,int color) bool {
+   "Submit one continuous centered stroke. Return false for the software or wide-stroke fallback."
+   if _soft_enabled() || thickness<=0.0 || thickness>2.0*radius { return false }
+   def int steps=max(2,int(segments/4))
+   def f64 step=PI*0.5/float(steps)
+   def f64 cs=cos(step),sn=sin(step)
+   def f64 inner=radius-thickness*0.5,outer=radius+thickness*0.5
+   def f64 left=x+radius,right=x+w-radius,top=y+radius,bottom=y+h-radius
+   _begin_solid_2d(0x0005,color)
+   _stroke_corner(left,top,-1.0,0.0,inner,outer,cs,sn,steps)
+   _stroke_corner(right,top,0.0,-1.0,inner,outer,cs,sn,steps)
+   _stroke_corner(right,bottom,1.0,0.0,inner,outer,cs,sn,steps)
+   _stroke_corner(left,bottom,0.0,1.0,inner,outer,cs,sn,steps)
+   _ny_glVertex3d(left-inner,top,0.0)
+   _ny_glVertex3d(left-outer,top,0.0)
+   _ny_glEnd()
+   _record_strip(8*(steps+1)+2)
 }
 
 fn draw_fan_2d(f64 cx, f64 cy, f64 rx, f64 ry, int segments, f64 start_rad, f64 span_rad, f64 r, f64 g, f64 b, f64 a) bool {
    "Draws a filled 2D fan sector with OpenGL."
-   if segments < 3 { segments = 3 }
-   if _soft_enabled() {
-      _record_draw(segments * 3, false, false)
-      return true
+   if segments<3 { segments=3 }
+   if !_soft_enabled() {
+      def f64 step=span_rad/float(segments)
+      _begin_solid_2d(0x0006,render_shared.pack_rgba_u32(r,g,b,a))
+      _ny_glVertex3d(cx,cy,0.0)
+      mut int i=0
+      while i<=segments {
+         def f64 angle=start_rad+float(i)*step
+         _ny_glVertex3d(cx+cos(angle)*rx,cy+sin(angle)*ry,0.0)
+         i+=1
+      }
+      _ny_glEnd()
    }
-   _reset_ui_draw_state()
-   def p = _ensure_scratch(_STRIDE * segments * 3)
-   if !p { return false }
-   def c = render_shared.pack_rgba_u32(r, g, b, a)
-   def fcx, fcy = float(cx), float(cy)
-   def frx, fry = float(rx), float(ry)
-   def step = float(span_rad) / float(segments)
-   mut i = 0
-   while i < segments {
-      def a0 = float(start_rad) + float(i) * step
-      def a1 = a0 + step
-      _store_fan_step(p, i * 3, fcx, fcy, fcx + cos(a0) * frx, fcy + sin(a0) * fry, fcx + cos(a1) * frx, fcy + sin(a1) * fry, c)
-      i += 1
-   }
-   draw_vertices(p, segments * 3, -1)
+   _record_strip(segments+2)
 }
 
 fn draw_ring_2d(f64 cx, f64 cy, f64 inner_r, f64 outer_r, int segments, f64 r, f64 g, f64 b, f64 a) bool {
-   "Draws a filled 2D ring with OpenGL."
-   if segments < 3 { segments = 3 }
-   if outer_r - inner_r <= 0.0 { return false }
-   if _soft_enabled() {
-      _record_draw(segments * 6, false, false)
-      return true
+   "Draws a ring with a triangle strip, sharing the two vertices at each step."
+   if segments<3 { segments=3 }
+   if outer_r<=inner_r { return false }
+   if !_soft_enabled() {
+      def f64 step=TAU/float(segments)
+      _begin_solid_2d(0x0005,render_shared.pack_rgba_u32(r,g,b,a))
+      mut int i=0
+      while i<=segments {
+         def f64 angle=float(i)*step
+         def f64 dx=cos(angle),dy=sin(angle)
+         _ny_glVertex3d(cx+dx*inner_r,cy+dy*inner_r,0.0)
+         _ny_glVertex3d(cx+dx*outer_r,cy+dy*outer_r,0.0)
+         i+=1
+      }
+      _ny_glEnd()
    }
-   _reset_ui_draw_state()
-   def p = _ensure_scratch(_STRIDE * segments * 6)
-   if !p { return false }
-   def c = render_shared.pack_rgba_u32(r, g, b, a)
-   def fcx, fcy = float(cx), float(cy)
-   def step = TAU / float(segments)
-   mut i = 0
-   while i < segments {
-      def a0 = float(i) * step
-      def a1 = a0 + step
-      def c0, s0 = cos(a0), sin(a0)
-      def c1, s1 = cos(a1), sin(a1)
-      def p0x, p0y = fcx + c0 * float(inner_r), fcy + s0 * float(inner_r)
-      def p1x, p1y = fcx + c0 * float(outer_r), fcy + s0 * float(outer_r)
-      def p2x, p2y = fcx + c1 * float(outer_r), fcy + s1 * float(outer_r)
-      def p3x, p3y = fcx + c1 * float(inner_r), fcy + s1 * float(inner_r)
-      _store_vertex(p, i * 6 + 0, p0x, p0y, 0.0, 0.0, 0.0, c)
-      _store_vertex(p, i * 6 + 1, p1x, p1y, 0.0, 0.0, 0.0, c)
-      _store_vertex(p, i * 6 + 2, p2x, p2y, 0.0, 0.0, 0.0, c)
-      _store_vertex(p, i * 6 + 3, p0x, p0y, 0.0, 0.0, 0.0, c)
-      _store_vertex(p, i * 6 + 4, p2x, p2y, 0.0, 0.0, 0.0, c)
-      _store_vertex(p, i * 6 + 5, p3x, p3y, 0.0, 0.0, 0.0, c)
-      i += 1
-   }
-   draw_vertices(p, segments * 6, -1)
+   _record_strip(2*(segments+1))
 }
 
 ;; Returns true when draw rect outline fast.
@@ -325,29 +325,29 @@ fn draw_rects_fast_ptr(ptr rects, int count, int stride=20) int {
       _record_draw(count * 6, false, false)
       return count
    }
-   def max_batch = 2048
-   mut done = 0
-   while done < count {
-      mut int batch = count - done
-      if batch > max_batch { batch = max_batch }
-      _reset_ui_draw_state()
-      def p = _ensure_scratch(batch * _STRIDE * 6)
-      if !p { return done }
-      mut j = 0
-      while j < batch {
-         def rec = rects + (done + j) * stride
-         _store_rect(
-            p + j * _STRIDE * 6,
-            load32_f32(rec, 0), load32_f32(rec, 4),
-            load32_f32(rec, 8), load32_f32(rec, 12),
-            load32(rec, 16)
-         )
-         j += 1
+   ;; Packed UI records already contain every varying needed for a solid
+   ;; quad. Avoid clearing 384 bytes of normal, tangent and UV data per cell.
+   _begin_solid_2d(0x0007,load32(rects,16))
+   mut int j=0
+   mut int last=load32(rects,16)
+   while j<count {
+      def ptr rec=rects+j*stride
+      def f64 x=load32_f32(rec,0),y=load32_f32(rec,4)
+      def f64 right=x+load32_f32(rec,8),bottom=y+load32_f32(rec,12)
+      def int color=load32(rec,16)
+      if color!=last {
+         _ny_glColor4ub(color&255,(color>>8)&255,(color>>16)&255,(color>>24)&255)
+         last=color
       }
-      draw_vertices(p, batch * 6, -1)
-      done += batch
+      _ny_glVertex3d(x,y,0.0)
+      _ny_glVertex3d(x,bottom,0.0)
+      _ny_glVertex3d(right,bottom,0.0)
+      _ny_glVertex3d(right,y,0.0)
+      j+=1
    }
-   done
+   _ny_glEnd()
+   _record_draw(count*6,false,false)
+   count
 }
 
 fn draw_lines_2d_fast_ptr(ptr lines, int count, int stride=24) int {
@@ -527,7 +527,7 @@ fn draw_line_fast(f64 x1, f64 y1, f64 x2, f64 y2, f64 thickness, int color_u32) 
          }
          i += 1
       }
-      _record_draw(2, false, false)
+      _record_draw(2, false, false, false)
       return true
    }
    def dx, dy = x2 - x1, y2 - y1
@@ -564,7 +564,7 @@ fn draw_line_3d(f64 x1, f64 y1, f64 z1, f64 x2, f64 y2, f64 z2, f64 thickness, f
       _store_vertex(p, 1, x2, y2, z2, 0.0, 0.0, c)
       def pxw = max(thickness * float(min(_soft_w, _soft_h)) * 0.18, 1.0)
       _soft_draw_line_segment(p, p + _STRIDE, pxw, false)
-      _record_draw(2, false, false)
+      _record_draw(2, false, false, false)
       return true
    }
    def dx, dy, dz = x2 - x1, y2 - y1, z2 - z1

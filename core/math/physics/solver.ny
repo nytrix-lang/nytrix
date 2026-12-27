@@ -48,6 +48,124 @@ fn _spin_speed(ptr w,int a,int row) f64 {
    read_f(w,a+20)*read_f(w,row)+read_f(w,a+21)*read_f(w,row+1)+read_f(w,a+22)*read_f(w,row+2)
 }
 
+;; Rolling contact for spheres. Other shapes carry friction torque through
+;; the patch arm (_friction_arm) and the patch moment rows (_moment). A
+;; ball's contact point lies one radius from its centre along the normal,
+;; so friction there turns it: the tangential speed includes spin x arm and the
+;; friction impulse spins it back. A sphere's inverse inertia is the same
+;; about every axis (row +27), so no rotation into body axes is needed.
+;; The normal runs from b toward a: a's arm is -n r_a, b's is +n r_b.
+fn _ball_radius(ptr w,int a) f64 {
+   ;; Rig spheres are particle proxies. Their orientation comes from
+   ;; the links, so friction must not store energy as free ball spin.
+   read_f(w,a+10)==1.0 && read_f(w,a+6)>0.0 && read_f(w,a+45)==0.0 ? read_f(w,a+7) : 0.0
+}
+
+fn _ball_spin(ptr w,int a,f64 r,f64 nx,f64 ny,f64 nz,f64 jx,f64 jy,f64 jz) {
+   ;; d omega = I^-1 (arm x J) with arm = r n (r signed per side).
+   if r==0.0 { return }
+   def f64 k=read_f(w,a+27)*r
+   write_f(w,a+20,read_f(w,a+20)+k*(ny*jz-nz*jy))
+   write_f(w,a+21,read_f(w,a+21)+k*(nz*jx-nx*jz))
+   write_f(w,a+22,read_f(w,a+22)+k*(nx*jy-ny*jx))
+}
+
+;; Rolling resistance, once a step from the warm pass: a torque of
+;; ROLL_DRAG r N against the ball's spin, so a ball on the floor slows and
+;; stops instead of rolling (or spinning tethered) for ever.
+def f64 ROLL_DRAG=0.005
+
+fn _ball_roll_drag(ptr w,int a,int other,f64 r,f64 normal) {
+   if r==0.0 || normal<=0.0 { return }
+   def f64 x,y,z=read_f(w,a+20),read_f(w,a+21),read_f(w,a+22)
+   def f64 spin=sqrt(x*x+y*y+z*z)
+   if spin<1e-12 { return }
+   ;; A sampled field has finite surface resolution. Dissipate
+   ;; low-speed spin on its facets without braking a fast roll.
+   def f64 drag=read_f(w,other+10)==arena.FIELD ? ROLL_DRAG+0.015*high(0.0,1.0-spin*r) : ROLL_DRAG
+   def f64 k=high(0.0,spin-read_f(w,a+27)*drag*r*normal)/spin
+   write_f(w,a+20,x*k) write_f(w,a+21,y*k) write_f(w,a+22,z*k)
+}
+
+;; Friction torque for non-sphere contacts. Friction acts at the same
+;; arm as the normal (the patch resultant), one row per tangent t1, t2
+;; with its own effective mass (manifold _tangent_rows). The stored
+;; impulse stays a world vector, so warm starting is unchanged.
+fn _friction_spin(ptr w,int a,int b,int j,f64 fx,f64 fy,f64 fz) {
+   def f64 t1x,t1y,t1z=read_f(w,j+46),read_f(w,j+47),read_f(w,j+48)
+   def f64 nx,ny,nz=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def f64 l1=fx*t1x+fy*t1y+fz*t1z
+   def f64 l2=fx*(ny*t1z-nz*t1y)+fy*(nz*t1x-nx*t1z)+fz*(nx*t1y-ny*t1x)
+   _spin_impulse(w,a,j+49,l1) _spin_impulse(w,b,j+55,-l1)
+   _spin_impulse(w,a,j+61,l2) _spin_impulse(w,b,j+67,-l2)
+}
+
+;; The patch moment (manifold _tangent_rows): relative spin about t1 and
+;; t2 driven to zero, each bounded by N times the patch reach across it,
+;; and spin about n bounded by the patch's torsional friction.
+fn _moment_apply(ptr w,int a,int b,int j,f64 d1,f64 d2) {
+   _spin_impulse(w,a,j+72,d1) _spin_impulse(w,b,j+75,-d1)
+   _spin_impulse(w,a,j+78,d2) _spin_impulse(w,b,j+81,-d2)
+}
+
+fn _moment(ptr w,int a,int b,int j,f64 normal,bool warm) {
+   def f64 nx,ny,nz=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def f64 t1x,t1y,t1z=read_f(w,j+46),read_f(w,j+47),read_f(w,j+48)
+   def f64 t2x,t2y,t2z=ny*t1z-nz*t1y,nz*t1x-nx*t1z,nx*t1y-ny*t1x
+   def f64 mx,my,mz=read_f(w,j+91),read_f(w,j+92),read_f(w,j+93)
+   def f64 o1=read_f(w,j+87)>0.0 ? mx*t1x+my*t1y+mz*t1z : 0.0
+   def f64 o2=read_f(w,j+88)>0.0 ? mx*t2x+my*t2y+mz*t2z : 0.0
+   def f64 o3=read_f(w,j+100)>0.0 ? read_f(w,j+102) : 0.0
+   if warm {
+      _moment_apply(w,a,b,j,o1,o2)
+      _spin_impulse(w,a,j+91,o3) _spin_impulse(w,b,j+94,-o3)
+      return
+   }
+   def f64 wx,wy,wz=read_f(w,a+20)-read_f(w,b+20),read_f(w,a+21)-read_f(w,b+21),read_f(w,a+22)-read_f(w,b+22)
+   mut f64 l1,l2=0.0,0.0
+   if read_f(w,j+87)>0.0 {
+      def f64 cap=read_f(w,j+89)*normal
+      l1=low(cap,high(-cap,o1-(wx*t1x+wy*t1y+wz*t1z)/read_f(w,j+87)))
+   }
+   if read_f(w,j+88)>0.0 {
+      def f64 cap=read_f(w,j+90)*normal
+      l2=low(cap,high(-cap,o2-(wx*t2x+wy*t2y+wz*t2z)/read_f(w,j+88)))
+   }
+   write_f(w,j+91,l1*t1x+l2*t2x) write_f(w,j+92,l1*t1y+l2*t2y) write_f(w,j+93,l1*t1z+l2*t2z)
+   _moment_apply(w,a,b,j,l1-o1,l2-o2)
+   if read_f(w,j+100)>0.0 {
+      def f64 cap=read_f(w,j+10)*read_f(w,j+101)*normal
+      def f64 l3=low(cap,high(-cap,o3-(wx*nx+wy*ny+wz*nz)/read_f(w,j+100)))
+      write_f(w,j+102,l3)
+      _spin_impulse(w,a,j+91,l3-o3) _spin_impulse(w,b,j+94,o3-l3)
+   }
+}
+
+fn _friction_arm(ptr w,int a,int b,int j,f64 normal,f64 fx,f64 fy,f64 fz) {
+   def f64 nx,ny,nz=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def f64 t1x,t1y,t1z=read_f(w,j+46),read_f(w,j+47),read_f(w,j+48)
+   def f64 t2x,t2y,t2z=ny*t1z-nz*t1y,nz*t1x-nx*t1z,nx*t1y-ny*t1x
+   def f64 x,y,z=read_f(w,a+3)-read_f(w,b+3),read_f(w,a+4)-read_f(w,b+4),read_f(w,a+5)-read_f(w,b+5)
+   def f64 s1=x*t1x+y*t1y+z*t1z+_spin_speed(w,a,j+49)-_spin_speed(w,b,j+55)
+   def f64 s2=x*t2x+y*t2y+z*t2z+_spin_speed(w,a,j+61)-_spin_speed(w,b,j+67)
+   def f64 o1=fx*t1x+fy*t1y+fz*t1z
+   def f64 o2=fx*t2x+fy*t2y+fz*t2z
+   mut f64 l1=o1-s1/read_f(w,j+73)
+   mut f64 l2=o2-s2/read_f(w,j+74)
+   def f64 length=sqrt(l1*l1+l2*l2)
+   def f64 limit=read_f(w,j+10)*normal
+   if length>limit && length>1e-14 {
+      def f64 k=0.8*limit/length
+      l1*=k l2*=k
+   }
+   def f64 u,v,t=l1*t1x+l2*t2x,l1*t1y+l2*t2y,l1*t1z+l2*t2z
+   write_f(w,j+7,u) write_f(w,j+8,v) write_f(w,j+9,t)
+   _apply(w,a,b,u-fx,v-fy,t-fz)
+   def f64 d1,d2=l1-o1,l2-o2
+   _spin_impulse(w,a,j+49,d1) _spin_impulse(w,b,j+55,-d1)
+   _spin_impulse(w,a,j+61,d2) _spin_impulse(w,b,j+67,-d2)
+}
+
 fn _solve(ptr w,int j,f64 h,bool warm,bool relax) {
    if read_f(w,j+13)>0.0 { return }
    def a,b=int(read_f(w,j)),int(read_f(w,j+1))
@@ -57,9 +175,16 @@ fn _solve(ptr w,int j,f64 h,bool warm,bool relax) {
    def old=read_f(w,j+6)
    def fx,fy,fz=read_f(w,j+7),read_f(w,j+8),read_f(w,j+9)
    def angular=read_f(w,j+44)
+   def f64 ra=_ball_radius(w,a),rb=_ball_radius(w,b)
    if warm {
       _apply(w,a,b,nx*old+fx,ny*old+fy,nz*old+fz)
       if angular>0.0 { _spin_impulse(w,a,j+32,old) _spin_impulse(w,b,j+38,-old) }
+      if read_f(w,j+73)>0.0 { _friction_spin(w,a,b,j,fx,fy,fz) _moment(w,a,b,j,old,true) }
+      if ra>0.0 || rb>0.0 {
+         _ball_spin(w,a,-ra,nx,ny,nz,fx,fy,fz) _ball_spin(w,b,rb,nx,ny,nz,-fx,-fy,-fz)
+         _ball_roll_drag(w,a,b,ra,old)
+         _ball_roll_drag(w,b,a,rb,old)
+      }
       return
    }
    def dx=read_f(w,a)-read_f(w,a+17)-read_f(w,b)+read_f(w,b+17)
@@ -84,7 +209,26 @@ fn _solve(ptr w,int j,f64 h,bool warm,bool relax) {
    def normal=high(0.0,old-(1.0-soft)*(speed+bias)/(total+angular)-soft*old)
    write_f(w,j+6,normal)
    if angular>0.0 { _spin_impulse(w,a,j+32,normal-old) _spin_impulse(w,b,j+38,old-normal) }
-   mut u,v,t=fx-(x-nx*vn)/total,fy-(y-ny*vn)/total,fz-(z-nz*vn)/total
+   if read_f(w,j+73)>0.0 {
+      _apply(w,a,b,nx*(normal-old),ny*(normal-old),nz*(normal-old))
+      _friction_arm(w,a,b,j,normal,fx,fy,fz)
+      _moment(w,a,b,j,normal,false)
+      return
+   }
+   ;; Tangential slip at the contact point, spin included for balls.
+   mut f64 sx,sy,sz=x,y,z
+   mut f64 tang=total
+   if ra>0.0 || rb>0.0 {
+      ;; omega x arm: a's arm -n ra, b's +n rb.
+      def f64 ax,ay,az=read_f(w,a+20),read_f(w,a+21),read_f(w,a+22)
+      def f64 bx,by,bz=read_f(w,b+20),read_f(w,b+21),read_f(w,b+22)
+      sx+= -ra*(ay*nz-az*ny)-rb*(by*nz-bz*ny)
+      sy+= -ra*(az*nx-ax*nz)-rb*(bz*nx-bx*nz)
+      sz+= -ra*(ax*ny-ay*nx)-rb*(bx*ny-by*nx)
+      tang+=read_f(w,a+27)*ra*ra*(ra>0.0 ? 1.0 : 0.0)+read_f(w,b+27)*rb*rb*(rb>0.0 ? 1.0 : 0.0)
+   }
+   def f64 sn=sx*nx+sy*ny+sz*nz
+   mut u,v,t=fx-(sx-nx*sn)/tang,fy-(sy-ny*sn)/tang,fz-(sz-nz*sn)/tang
    def length=sqrt(u*u+v*v+t*t)
    def limit=read_f(w,j+10)*normal
    if length>limit && length>1e-14 {
@@ -93,6 +237,10 @@ fn _solve(ptr w,int j,f64 h,bool warm,bool relax) {
    }
    write_f(w,j+7,u) write_f(w,j+8,v) write_f(w,j+9,t)
    _apply(w,a,b,nx*(normal-old)+u-fx,ny*(normal-old)+v-fy,nz*(normal-old)+t-fz)
+   if ra>0.0 || rb>0.0 {
+      _ball_spin(w,a,-ra,nx,ny,nz,u-fx,v-fy,t-fz)
+      _ball_spin(w,b,rb,nx,ny,nz,fx-u,fy-v,fz-t)
+   }
 }
 
 fn _rows(ptr w,f64 h,bool warm,bool relax) {
@@ -137,7 +285,11 @@ fn _sleep(ptr w,f64 dt) {
          def x,y,z=read_f(w,a+3),read_f(w,a+4),read_f(w,a+5)
          def u,v,t=read_f(w,a+20),read_f(w,a+21),read_f(w,a+22)
          def r=high(read_f(w,a+7),high(read_f(w,a+8),read_f(w,a+9)))
-         def slow=x*x+y*y+z*z+(u*u+v*v+t*t)*r*r<0.0004
+         ;; A hand resting on a tread can move by fractions of a mm
+         ;; as its links project. Allow up to 0.5 mm per 60 Hz tick for
+         ;; articulated particles. The entire chain must still be quiet.
+         def f64 threshold=read_f(w,a+45)>0.0 ? 0.0009 : 0.0004
+         def slow=x*x+y*y+z*z+(u*u+v*v+t*t)*r*r<threshold
          def quiet=slow ? read_f(w,a+15)+dt : 0.0
          write_f(w,a+15,quiet)
          if quiet<0.5 { write_f(w,arena.island(w,a)+38,0.0) }
@@ -213,7 +365,7 @@ fn step(ptr w,f64 dt=0.016666666666666666,int iterations=8) bool {
       }
       _rows(w,h,true,false)
       mut it=0
-      while it<iterations { constraints.solve(w,h,false) _rows(w,h,false,false) it+=1 }
+      while it<iterations { constraints.solve(w,h,false,it==0) _rows(w,h,false,false) it+=1 }
       a=arena.body(1)
       while a<end {
          if read_f(w,a+11)>0.0 && read_f(w,a+14)==0.0 &&

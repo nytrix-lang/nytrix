@@ -28,10 +28,11 @@
 #endif
 
 #include <stdarg.h>
+#include <stdatomic.h>
 
-#define NY_SMT_MAX_VARS 16
-#define NY_SMT_MAX_CONS 128
-#define NY_SMT_MAX_BRANCHES 16
+#define NY_SMT_MAX_VARS 32
+#define NY_SMT_MAX_CONS 256
+#define NY_SMT_MAX_BRANCHES 32
 #define NY_SMT_MAX_DEPTH 64
 
 /*
@@ -43,19 +44,25 @@
  */
 
 int ny_proof_debug_level(void) {
+  static _Atomic int cached_level = -1;
+  int level = atomic_load_explicit(&cached_level, memory_order_relaxed);
+  if (level >= 0)
+    return level;
   const char *v = getenv("NYTRIX_PROOF_DEBUG");
   if (!v || !*v)
     v = getenv("NY_PROOF_DEBUG");
-  if (!v || !*v)
-    return 0;
-  if (strcmp(v, "0") == 0 || strcmp(v, "false") == 0 || strcmp(v, "off") == 0 ||
-      strcmp(v, "no") == 0)
-    return 0;
-  char *end = NULL;
-  long n = strtol(v, &end, 10);
-  if (end && *end == '\0' && n >= 1 && n <= 9)
-    return (int)n;
-  return 1;
+  if (!v || !*v) {
+    level = 0;
+  } else if (strcmp(v, "0") == 0 || strcmp(v, "false") == 0 ||
+             strcmp(v, "off") == 0 || strcmp(v, "no") == 0) {
+    level = 0;
+  } else {
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    level = (end && *end == '\0' && n >= 1 && n <= 9) ? (int)n : 1;
+  }
+  atomic_store_explicit(&cached_level, level, memory_order_relaxed);
+  return level;
 }
 bool ny_proof_debug_enabled(void) { return ny_proof_debug_level() > 0; }
 
@@ -1284,8 +1291,17 @@ static bool ny_proof_z3_env(codegen_t *cg, scope *scopes, size_t depth,
    * relational-refinement fixtures. NYTRIX_PROOF_TIMEOUT_MS overrides.
    */
   {
-    const char *tmo = getenv("NYTRIX_PROOF_TIMEOUT_MS");
-    Z3_set_param_value(cfg, "timeout", tmo && *tmo ? tmo : "3000");
+    static _Atomic int tmo_ms_cached = -1;
+    int tmo_ms = atomic_load_explicit(&tmo_ms_cached, memory_order_relaxed);
+    if (tmo_ms < 0) {
+      const char *tmo = getenv("NYTRIX_PROOF_TIMEOUT_MS");
+      long parsed = (tmo && *tmo) ? strtol(tmo, NULL, 10) : 0;
+      tmo_ms = (parsed > 0 && parsed <= 600000) ? (int)parsed : 3000;
+      atomic_store_explicit(&tmo_ms_cached, tmo_ms, memory_order_relaxed);
+    }
+    char tmo_buf[16];
+    snprintf(tmo_buf, sizeof(tmo_buf), "%d", tmo_ms);
+    Z3_set_param_value(cfg, "timeout", tmo_buf);
   }
   Z3_context ctx = Z3_mk_context(cfg);
   ny_smt_z3_t z;
@@ -1337,14 +1353,30 @@ static bool ny_proof_z3_env(codegen_t *cg, scope *scopes, size_t depth,
     Z3_model m = Z3_solver_get_model(ctx, s);
     if (m) {
       Z3_model_inc_ref(ctx, m);
-      const char *name =
-          env->nvars > 0 && env->vars[0].name ? env->vars[0].name : "x";
-      int64_t ival = 0;
-      Z3_ast eval = 0;
-      if (env->nvars > 0 && z.vars[0] &&
-          Z3_model_eval(ctx, m, z.vars[0], 1, &eval))
-        Z3_get_numeral_int64(ctx, eval, &ival);
-      snprintf(cex, cex_cap, "%s=%lld", name, (long long)ival);
+      size_t off = 0;
+      cex[0] = '\0';
+      int shown = 0;
+      for (int v = 0; v < env->nvars && shown < 4 && off + 4 < cex_cap; ++v) {
+        if (!z.vars[v])
+          continue;
+        int64_t ival = 0;
+        Z3_ast eval = 0;
+        if (Z3_model_eval(ctx, m, z.vars[v], 1, &eval) &&
+            Z3_get_numeral_int64(ctx, eval, &ival)) {
+          const char *name = env->vars[v].name ? env->vars[v].name : "x";
+          int wrote = snprintf(cex + off, cex_cap - off, "%s%s=%lld",
+                               shown ? ", " : "", name, (long long)ival);
+          if (wrote <= 0 || (size_t)wrote >= cex_cap - off)
+            break;
+          off += (size_t)wrote;
+          ++shown;
+        }
+      }
+      if (shown == 0) {
+        const char *name =
+            env->nvars > 0 && env->vars[0].name ? env->vars[0].name : "x";
+        snprintf(cex, cex_cap, "%s=0", name);
+      }
       Z3_model_dec_ref(ctx, m);
     }
   }
@@ -1376,12 +1408,19 @@ static bool ny_proof_try_z3(codegen_t *cg, scope *scopes, size_t depth,
  * Dispatcher.
  */
 
-enum { NY_PROOF_SOLVER_CACHE = 256, NY_PROOF_SOLVER_CEX_CAP = 128 };
+enum {
+  NY_PROOF_SOLVER_CACHE_SETS = 256,
+  NY_PROOF_SOLVER_CACHE_WAYS = 4,
+  NY_PROOF_SOLVER_CACHE =
+      NY_PROOF_SOLVER_CACHE_SETS * NY_PROOF_SOLVER_CACHE_WAYS,
+  NY_PROOF_SOLVER_CEX_CAP = 128
+};
 
 typedef struct {
   uint64_t prop_hash;
   uint64_t ctx_hash;
   uint64_t mode_hash;
+  bool valid;
   bool result;
   bool has_cex;
   char cex[NY_PROOF_SOLVER_CEX_CAP];
@@ -1389,8 +1428,8 @@ typedef struct {
 
 static _Thread_local ny_proof_try_solverr_cache_entry_t
     ny_proof_try_solverr_cache[NY_PROOF_SOLVER_CACHE];
-static _Thread_local size_t ny_proof_try_solverr_cache_len;
-static _Thread_local size_t ny_proof_try_solverr_cache_next;
+static _Thread_local uint32_t
+    ny_proof_try_solverr_cache_rr[NY_PROOF_SOLVER_CACHE_SETS];
 
 static uint64_t ny_proof_hash_mix_u64(uint64_t h, uint64_t v) {
   h ^= v + UINT64_C(0x9e3779b97f4a7c15) + (h << 6) + (h >> 2);
@@ -1444,9 +1483,13 @@ static uint64_t ny_proof_try_solverr_context_hash(scope *scopes, size_t depth,
 static ny_proof_try_solverr_cache_entry_t *
 ny_proof_try_solverr_cache_lookup(uint64_t prop_hash, uint64_t ctx_hash,
                                   uint64_t mode_hash) {
-  for (size_t i = 0; i < ny_proof_try_solverr_cache_len; ++i) {
-    ny_proof_try_solverr_cache_entry_t *e = &ny_proof_try_solverr_cache[i];
-    if (e->prop_hash == prop_hash && e->ctx_hash == ctx_hash &&
+  size_t set = (size_t)((prop_hash ^ (ctx_hash >> 1) ^ (mode_hash << 3)) &
+                        (NY_PROOF_SOLVER_CACHE_SETS - 1u));
+  size_t base = set * NY_PROOF_SOLVER_CACHE_WAYS;
+  for (size_t w = 0; w < NY_PROOF_SOLVER_CACHE_WAYS; ++w) {
+    ny_proof_try_solverr_cache_entry_t *e =
+        &ny_proof_try_solverr_cache[base + w];
+    if (e->valid && e->prop_hash == prop_hash && e->ctx_hash == ctx_hash &&
         e->mode_hash == mode_hash)
       return e;
   }
@@ -1457,13 +1500,22 @@ static void ny_proof_try_solverr_cache_store(uint64_t prop_hash,
                                              uint64_t ctx_hash,
                                              uint64_t mode_hash, bool result,
                                              const char *cex) {
-  size_t slot = ny_proof_try_solverr_cache_len < NY_PROOF_SOLVER_CACHE
-                    ? ny_proof_try_solverr_cache_len++
-                    : ny_proof_try_solverr_cache_next++ % NY_PROOF_SOLVER_CACHE;
+  size_t set = (size_t)((prop_hash ^ (ctx_hash >> 1) ^ (mode_hash << 3)) &
+                        (NY_PROOF_SOLVER_CACHE_SETS - 1u));
+  size_t base = set * NY_PROOF_SOLVER_CACHE_WAYS;
+  size_t slot = base + (ny_proof_try_solverr_cache_rr[set]++ &
+                        (NY_PROOF_SOLVER_CACHE_WAYS - 1u));
+  for (size_t w = 0; w < NY_PROOF_SOLVER_CACHE_WAYS; ++w) {
+    if (!ny_proof_try_solverr_cache[base + w].valid) {
+      slot = base + w;
+      break;
+    }
+  }
   ny_proof_try_solverr_cache_entry_t *e = &ny_proof_try_solverr_cache[slot];
   e->prop_hash = prop_hash;
   e->ctx_hash = ctx_hash;
   e->mode_hash = mode_hash;
+  e->valid = true;
   e->result = result;
   e->has_cex = cex && *cex;
   if (e->has_cex) {

@@ -1,5 +1,5 @@
 ;; Markdown presentation and rich paste. Source lines remain the edit model.
-module core.os.render.viewer.editor.preview.markdown(from_html, spans, block, comment_row, image_destination, fence_marker, fence_closes, badge, center_rows)
+module core.os.render.viewer.editor.preview.markdown(from_html, spans, block, comment_row, image_destination, fence_marker, fence_closes, badge, center_rows, table_cells, visible_text, word_range)
 use core
 use core.str as str
 use core.encoding as encoding
@@ -266,12 +266,59 @@ fn fence_closes(str line,int open,int marker) bool {
    open!=0 && marker>=open && (marker&255)==(open&255) && str.strip(line).len==(marker>>8)
 }
 
+fn _all_digits(str s) bool {
+   if s.len==0 { return false }
+   mut int i=0
+   while i<s.len { if !str.ascii_is_digit(load8(s,i)) { return false } i+=1 }
+   true
+}
+
+fn _html_attr(str tag,str name) str {
+   "Value of attribute `name` in one HTML start tag (quoted or bare), or empty."
+   def low=str.lower(tag)
+   mut int at=0
+   while at<low.len {
+      def found=str.find_from(low,name+"=",at)
+      if found<0 { return "" }
+      def before=found>0 ? load8(low,found-1) : 32
+      at=found+name.len+1
+      if !str.ascii_is_space(before) { continue }
+      if at>=tag.len { return "" }
+      def q=load8(tag,at)
+      if q==34 || q==39 {
+         def end=str.find_from(tag,q==34 ? "\"" : "'",at+1)
+         return end<0 ? "" : str._substr(tag,at+1,end)
+      }
+      mut int end=at
+      while end<tag.len && !str.ascii_is_space(load8(tag,end)) && load8(tag,end)!=62 && load8(tag,end)!=47 { end+=1 }
+      return str._substr(tag,at,end)
+   }
+   ""
+}
+
+fn _html_image(str line) str {
+   "Markdown image text for a line that is exactly one <img ...> tag, else empty."
+   if line.len<6 || !str.startswith(str.lower(line),"<img") || !str.endswith(line,">") { return "" }
+   if !str.ascii_is_space(load8(line,4)) || str.find_from(line,">",0)!=line.len-1 { return "" }
+   def src=_html_attr(line,"src")
+   if src=="" || str.find(src,")")>=0 || str.find(src," ")>=0 { return "" }
+   mut alt=str.str_replace(str.str_replace(str.str_replace(_html_attr(line,"alt"),"[",""),"]",""),"|","")
+   ;; Obsidian-style `alt|150` carries the tag's pixel width to the preview.
+   def width=_html_attr(line,"width")
+   if width.len>0 && width.len<6 && _all_digits(width) { alt=alt+"|"+width }
+   "!["+alt+"]("+src+")"
+}
+
 fn block(str raw, bool code=false) list {
    "Classifies a source row without changing its document index."
    if code { return ["code",raw] }
    def line=str.strip(raw)
    if line.len==0 { return ["space",""] }
    if str.startswith(line,"<!--") { return ["hidden",""] }
+   ;; A standalone HTML image (README logos: `<img src="logo.svg" alt="X"
+   ;; width="150">`) previews as the image instead of its tag text.
+   def img=_html_image(line)
+   if img!="" { return ["text",img] }
    if str.startswith(line,"<") && str.endswith(line,">") && str.find_from(line,">",0)==line.len-1 {
       def tag=str.lower(str._substr(line,1,line.len-1))
       for name in ["div","section","article","center","p","details"] {
@@ -284,7 +331,14 @@ fn block(str raw, bool code=false) list {
       while n<line.len && load8(line,n)==35 { n+=1 }
       if n<=6 && n<line.len && load8(line,n)==32 { return [n==1 ? "title" : "heading",str._substr(line,n+1,line.len)] }
    }
-   if str.startswith(line,">") { return ["quote",str.strip(str._substr(line,1,line.len))] }
+   if str.startswith(line,">") {
+      def body=str.strip(str._substr(line,1,line.len))
+      ;; GitHub alerts put their kind alone on the first quoted line.
+      for name in ["Note","Tip","Important","Warning","Caution"] {
+         if str.lower(body)=="[!"+str.lower(name)+"]" { return ["quote","**"+name+"**"] }
+      }
+      return ["quote",body]
+   }
    if str.startswith(line,"- ") || str.startswith(line,"* ") || str.startswith(line,"+ ") {
       def item=str._substr(line,2,line.len)
       if str.startswith(item,"[ ] ") { return ["task",str._substr(item,4,item.len)] }
@@ -600,6 +654,97 @@ fn spans(str line) list {
    _spans(line,0)
 }
 
+fn table_cells(str line) list {
+   "Returns trimmed cells with byte offsets, keeping escaped and code-span pipes."
+   mut cells=[]
+   mut i=str.find(line,"|")+1
+   if i==0 { return cells }
+   mut start=i
+   while i<=line.len {
+      if i==line.len || load8(line,i)==124 {
+         def value=str.strip(str._substr(line,start,i))
+         if i<line.len || value!="" {
+            def at=value=="" ? start : str.find_from(line,value,start)
+            cells=cells.append([value,at])
+         }
+         start=i+1
+      } elif load8(line,i)==92 && i+1<line.len { i+=1 }
+      elif load8(line,i)==96 {
+         def end=_run_end(line,i,96)
+         def close=_delimiter_close(line,end,96,end-i)
+         if close>=end { i=close+end-i-1 } else { i=end-1 }
+      }
+      i+=1
+   }
+   cells
+}
+
+fn _clip_span(str value,int col,int a,int b) str {
+   def n=str.utf8_len(value)
+   if col>=b || col+n<=a { return "" }
+   str.utf8_slice(value,max(0,a-col),min(n,b-col))
+}
+
+fn _visible_spans(str line,str body,int base,int a,int b) str {
+   mut out=[]
+   for part in spans(body) {
+      def col=str.utf8_len(str._substr(line,0,base+int(part[2])))
+      out=out.append(_clip_span(to_str(part[0]),col,a,b))
+   }
+   str.join(out,"")
+}
+
+fn visible_text(list lines,list selection,list langs,list prefixes,int editing=-1) str {
+   "Project a source selection onto visible text, including rows outside the viewport."
+   mut out=[]
+   for li in range(int(selection[0]),min(lines.len,int(selection[2])+1)) {
+      def line=to_str(lines[li])
+      def a=li==int(selection[0]) ? int(selection[1]) : 0
+      def b=li==int(selection[2]) ? int(selection[3]) : str.utf8_len(line)
+      if li==editing || langs.get(li,"")!="" {
+         out=out.append(_clip_span(line,0,a,b))
+         continue
+      }
+      def prefix=int(prefixes.get(li,0))
+      if prefix<0 { continue }
+      def raw=str._substr(line,prefix,line.len)
+      if fence_marker(raw)!=0 { continue }
+      def row=block(raw)
+      def kind=to_str(row[0])
+      if kind=="rule" || kind=="table_rule" || kind=="hidden" { continue }
+      if kind=="table" {
+         mut cells=[]
+         for cell in table_cells(raw) {
+            def value=to_str(cell[0])
+            def start=prefix+int(cell[1])
+            def col=str.utf8_len(str._substr(line,0,start))
+            if col<b && col+str.utf8_len(value)>a {
+               cells=cells.append(_visible_spans(line,value,start,a,b))
+            }
+         }
+         out=out.append(str.join(cells,"\t"))
+      } else {
+         def body=to_str(row[1])
+         def start=body=="" ? prefix : str.find_from(line,body,prefix)
+         out=out.append(_visible_spans(line,body,max(0,start),a,b))
+      }
+   }
+   str.join(out,"\n")
+}
+
+fn _word_char(int c) bool { c>=128 || c==95 || str.ascii_is_alnum(c) }
+
+fn word_range(str line,int col) list {
+   "Expand a Unicode cursor position without including inline delimiters."
+   mut i=str.utf8_slice(line,0,col).len
+   if i>0 && (i>=line.len || !_word_char(load8(line,i))) { i-=1 }
+   if i>=line.len || !_word_char(load8(line,i)) { return [col,col] }
+   mut j=i+1
+   while i>0 && _word_char(load8(line,i-1)) { i-=1 }
+   while j<line.len && _word_char(load8(line,j)) { j+=1 }
+   [str.utf8_len(str._substr(line,0,i)),str.utf8_len(str._substr(line,0,j))]
+}
+
 #main {
    def rich=from_html("<h2>Notes</h2><p>Read <b>this</b> &amp; <a href='https://example.org'>more</a>.</p>")
    assert(rich=="## Notes\n\nRead **this** & [more](https://example.org).",rich)
@@ -618,6 +763,9 @@ fn spans(str line) list {
    assert(nested[3][0]=="a ` b" && nested[3][1]=="code" && int(nested[3][2])==17,"code run and offset")
    def alias=spans("[[folder/Note|Alias]]")[0]
    assert(alias[0]=="Alias" && alias[3]=="folder/Note" && int(alias[2])==14,"wiki alias")
+   assert(block("<img src=\"etc/assets/images/logo.svg\" alt=\"Nytrix\" width=\"150\">")[1]=="![Nytrix|150](etc/assets/images/logo.svg)","html img previews as image")
+   assert(block("<img src='a.png'/>")[1]=="![](a.png)","bare html img")
+   assert(block("<imgx src='a.png'>")[0]!="text" || block("<imgx src='a.png'>")[1]!="![](a.png)","not an img tag")
    def image_span=spans("![[local.png]]")[0]
    assert(image_span[1]=="image" && image_span[3]=="local.png","wiki embed")
    assert(from_html("<pre><code>```</code></pre>")=="````\n```\n````","safe HTML paste fence")

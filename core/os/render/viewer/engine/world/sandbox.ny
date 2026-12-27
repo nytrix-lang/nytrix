@@ -1,8 +1,10 @@
 ;; Museum tools. Anchors are stored in scene metres. Portal poses are a
 ;; surface point, outward normal and horizontal tangent. Only vertical
 ;; walls with a walkable floor and a clear capsule can take a gate.
-module core.os.render.viewer.engine.world.sandbox(place,cross,operate,stock,nearest,cone,aim,extent,ray,hit,punt_share)
+module core.os.render.viewer.engine.world.sandbox(place,cross,operate,stock,nearest,cone,aim,extent,ray,clearance,hit,punt_share)
 use core
+use core.str as str
+use core.os.render.viewer.engine.world.aperture as aperture
 use core.os.render.viewer.engine.world.island as island
 use core.math (sqrt,abs,atan2,sin,cos)
 use core.math.physics.trace as cast
@@ -14,9 +16,12 @@ use core.os.render.viewer.engine.world.attachments as attach
 use core.common as cmn
 
 fn stock(dict set) {
+   ;; Everything here is in the training wing (Field Lab, yard): lab only,
+   ;; on the lab floor.
+   if !island.halls() { return }
    _crates(set)
    for i in range(4) {
-      _=loose.toss(set,"cube",[27.8+island.LAB_DX+float(i%2)*1.6,0.44+island.DEPTH,17.0+island.LAB_DZ+float(i/2)*2.1],
+      _=loose.toss(set,"cube",[27.8+island.LAB_DX+float(i%2)*1.6,0.44,17.0+island.LAB_DZ+float(i/2)*2.1],
          [0.0,0.0,0.0,1.0],[0.29,0.29,0.29],3.2,[0.0,0.0,0.0],[0.0,0.0,0.0])
    }
    ;; More to throw around: small boxes, a tall crate, a plank and a
@@ -24,7 +29,7 @@ fn stock(dict set) {
    for spot in [[30.6,0.15,16.4,0.15,0.15,0.15],[30.95,0.15,16.95,0.13,0.11,0.16],[30.45,0.15,17.5,0.17,0.12,0.12],
       [31.2,0.15,19.0,0.22,0.40,0.22],[29.4,0.15,20.6,0.60,0.05,0.12],[29.6,0.15,15.3,0.20,0.20,0.20],[29.6,0.56,15.3,0.20,0.20,0.20]] {
       def f64 hx=float(spot[3]),hy=float(spot[4]),hz=float(spot[5])
-      _=loose.toss(set,"cube",[float(spot[0])+island.LAB_DX,float(spot[1])+island.DEPTH+hy+0.002,float(spot[2])+island.LAB_DZ],[0.0,0.0,0.0,1.0],[hx,hy,hz],
+      _=loose.toss(set,"cube",[float(spot[0])+island.LAB_DX,float(spot[1])+hy+0.002,float(spot[2])+island.LAB_DZ],[0.0,0.0,0.0,1.0],[hx,hy,hz],
          high(0.6,3.2*hx*hy*hz/(0.29*0.29*0.29)),[0.0,0.0,0.0],[0.0,0.0,0.0])
    }
 }
@@ -37,12 +42,12 @@ fn _crates(dict set) {
    ;; Plaza group, then cover round the yard point (engine/world/capture.ny)
    ;; against the floor sentry: a waist-high wall of three tall crates and
    ;; a low row of three.
-   def f64 d=island.DEPTH
+   def f64 d=0.0
    mut int k=-1
    for spot in [[31.7,16.3,0.0,0.1+d],[31.7,17.0,0.3,0.1+d],[31.7,17.7,-0.2,0.1+d],[33.35,16.65,0.1,0.1+d],
       [31.72,16.32,0.35,0.1+d+2.0*CRATE+0.003],
-      [62.0,-18.6,0.0,0.1+island.DEPTH,0.48],[62.52,-18.6,0.0,0.1+island.DEPTH,0.48],[63.04,-18.6,0.0,0.1+island.DEPTH,0.48],
-      [65.3,-17.9,1.5708,0.1+island.DEPTH],[65.3,-17.38,1.5708,0.1+island.DEPTH],[65.3,-18.42,1.5708,0.1+island.DEPTH]] {
+      [62.0,-18.6,0.0,0.1,0.48],[62.52,-18.6,0.0,0.1,0.48],[63.04,-18.6,0.0,0.1,0.48],
+      [65.3,-17.9,1.5708,0.1],[65.3,-17.38,1.5708,0.1],[65.3,-18.42,1.5708,0.1]] {
       k+=1
       ;; [x, z, yaw, floor y, half height]: the park floor is 0.1 up. The
       ;; fifth stands on the first, turned a little. The lab row keeps clear
@@ -62,27 +67,55 @@ fn _crates(dict set) {
 
 fn ray(dict set,list eye,list f,f64 reach) list {
    "The first loose body a shot meets before `reach`: [id, distance], id 0 for none. Barrels answer to their own hit test."
+   _box_ray(set,eye,f,reach,0.0,false)
+}
+
+;; Weapon clearance uses the same oriented bounds and interpolated poses
+;; as projectiles. Exclude spent magazines and small debris from the hold.
+fn clearance(dict set,list eye,list f,f64 reach,f64 radius) list {
+   _box_ray(set,eye,f,reach,radius,true)
+}
+
+fn _box_ray(dict set,list eye,list f,f64 reach,f64 radius,bool weapon) list {
+   mut list normal=[]
    mut f64 best=reach
    mut int result=0
    for item in set["items"] {
-      if item["kind"]=="barrel" { continue }
+      if weapon {
+         ;; Use the physics proxy for every substantial moving mesh,
+         ;; including unlabelled props, cubes, planks and dropped tools.
+         def str kind=to_str(item["kind"])
+         if kind=="shard" || kind=="grenade" || kind=="charge" || kind=="stun" || str.startswith(kind,"mag") { continue }
+         def now=item["now"],last=item["last"],h=item["half"]
+         ;; A sphere enclosing either orientation swept over the last tick.
+         def f64 extent=best+radius+float(h[0])+float(h[1])+float(h[2])
+         if (float(eye[0])>high(now[0],last[0])+extent || float(eye[0])<low(now[0],last[0])-extent ||
+            float(eye[2])>high(now[2],last[2])+extent || float(eye[2])<low(now[2],last[2])-extent) { continue }
+      } elif item["kind"]=="barrel" { continue }
       def id=int(item["id"]),pose=loose.frame(set,id)
       if pose.len!=2 { continue }
       def inv=qinverse(pose[1])
       def start=qrotate(inv,v.vsub(eye,pose[0])),dir=qrotate(inv,f)
-      mut f64 near=0.0,far=best
+      mut int face= -1
+      mut f64 near= -1.0e9,far=best
       for axis in range(3) {
-         def f64 h=float(item["half"][axis]),x=float(start[axis]),d=float(dir[axis])
+         def f64 h=float(item["half"][axis])+radius,x=float(start[axis]),d=float(dir[axis])
          if abs(d)<1e-6 {
             if abs(x)>h { far= -1.0 break }
          } else {
             def f64 a=(-h-x)/d,b=(h-x)/d
-            near=high(near,low(a,b)) far=low(far,high(a,b))
+            if low(a,b)>near { near=low(a,b) face=axis }
+            far=low(far,high(a,b))
          }
       }
-      if near<=far && near<best { result=id best=near }
+      if far<0.0 || near>far || near>=best || face<0 { continue }
+      result=id best=high(0.0,near)
+      if weapon {
+         def f64 side=float(dir[face])>0.0 ? -1.0 : 1.0
+         normal=qrotate(pose[1],[face==0 ? side : 0.0,face==1 ? side : 0.0,face==2 ? side : 0.0])
+      }
    }
-   [result,best]
+   weapon ? [best,normal] : [result,best]
 }
 
 fn _rand(int k) f64 { float(((k*1103515245+12345)>>8)&65535)/65535.0 }
@@ -259,8 +292,7 @@ fn _upof(list g) list {
 
 fn _map(list src,list dst,list a) list {
    "Into src becomes out of dst; side flips, the long axis carries over."
-   def f64 into= -v.vdot(a,src[1]),side=v.vdot(a,src[2]),along=v.vdot(a,_upof(src))
-   v.vadd(v.vadd(v.vscale(dst[1],into),v.vscale(dst[2],-side)),v.vscale(_upof(dst),along))
+   aperture.direction(src,dst,a)
 }
 
 fn _wallring(list g) bool { abs(float(g[1][1]))<0.5 }
@@ -296,9 +328,12 @@ fn _cross_any(dict d,dict b,dict sim,ptr q,ptr tree,int i) bool {
    if out<incoming { speed=v.vmad(speed,dst[1],incoming-out) }
    if dy>0.5 { speed=v.vmad(speed,_upof(dst),1.6) }
    def f64 yr=float(b["yaw"])*0.017453292519943
-   def look=_map(src,dst,[sin(yr),0.0,-cos(yr)])
+   def f64 pitch=float(b.get("pitch",0.0))*0.017453292519943
+   def look=_map(src,dst,[sin(yr)*cos(pitch),sin(pitch),-cos(yr)*cos(pitch)])
+   def f64 horizontal=sqrt(float(look[0])*look[0]+float(look[2])*look[2])
+   def f64 tilt=low(88.0,high(-88.0,atan2(float(look[1]),horizontal)*57.295779513))
    mut f64 yaw=float(b["yaw"])
-   if float(look[0])*float(look[0])+float(look[2])*float(look[2])>0.09 { yaw=atan2(float(look[0]),-float(look[2]))*57.295779513 }
+   if horizontal>0.0001 { yaw=atan2(float(look[0]),-float(look[2]))*57.295779513 }
    else {
       ;; The look went vertical: face out of a wall ring, or along a floor
       ;; or ceiling ring's long axis.
@@ -310,6 +345,7 @@ fn _cross_any(dict d,dict b,dict sim,ptr q,ptr tree,int i) bool {
    b["vx"]=speed[0] b["vy"]=speed[1] b["vz"]=speed[2]
    b["feet"]=float(b["feet"])+turn
    b["yaw"]=yaw sim["yaw"]=yaw sim["target_yaw"]=yaw
+   b["pitch"]=tilt sim["pitch"]=tilt sim["target_pitch"]=tilt
    b["ground"]=false b["hook"]=false b["wall"]=0.0 b["stair"]=0.0 b["stair_v"]=0.0
    d["carry"]=0 d["lock"]=0.38 d["warp"]=int(d.get("warp",0))+1
    if _gtrace() { print(f"[gate] warp {i}->{1-i} out={centre} v={speed} yaw={yaw}") }
@@ -430,8 +466,9 @@ fn cross(dict d,dict b,dict sim,ptr q,ptr tree,f64 dt) bool {
    if !d.contains("gates") { return false }
    d["lock"]=high(0.0,float(d.get("lock",0.0))-dt)
    def gates=d["gates"]
-   if gates[0].len>0 && gates[1].len>0 { _ferry(d,q,tree,dt) }
-   if float(d["lock"])>0.0 || gates[0].len==0 || gates[1].len==0 || float(b["mantle"])>0.0 ||
+   if !is_list(gates) || gates.len!=2 || !aperture.valid(gates[0]) || !aperture.valid(gates[1]) { return false }
+   _ferry(d,q,tree,dt)
+   if float(d["lock"])>0.0 || float(b["mantle"])>0.0 ||
    b.get("gliding",false) || b.get("swimming",false) || b.get("recovery",0) { return false }
    if !_wallring(gates[0]) || !_wallring(gates[1]) {
       for i in range(2) { if _cross_any(d,b,sim,q,tree,i) { return true } }
@@ -441,7 +478,7 @@ fn cross(dict d,dict b,dict sim,ptr q,ptr tree,f64 dt) bool {
       def src=gates[i],dst=gates[1-i]
       def delta=v.vsub([b["x"],float(b["y"])+0.88,b["z"]],src[0])
       def f64 gap=v.vdot(delta,src[1]),side=v.vdot(delta,src[2])
-      def vel=[b["vx"],0.0,b["vz"]]
+      def vel=[b["vx"],b["vy"],b["vz"]]
       ;; Pressed against the wall the contact has already cancelled the
       ;; inward velocity, so a move key or stick pushing into the ring
       ;; also counts, at a walking pace.
@@ -452,14 +489,14 @@ fn cross(dict d,dict b,dict sim,ptr q,ptr tree,f64 dt) bool {
          print(f"[gate] near {i} gap={gap} side={side} dy={tdy} in={incoming} v={tvx},{tvz}")
       }
       if gap<0.0 || gap>0.39 || abs(side)>0.42 || abs(float(delta[1]))>0.23 || incoming<0.05 { continue }
-      def p=v.vmad(dst[0],dst[2],-side)
+      def p=v.vmad(v.vmad(dst[0],dst[2],-side),_upof(dst),float(delta[1]))
       if !_clear(q,tree,p,dst[1]) { continue }
       def out=v.vmad(p,dst[1],0.38)
-      def speed=v.vmad(v.vscale(dst[1],incoming),dst[2],-v.vdot(vel,src[2]))
+      def speed=v.vmad(_map(src,dst,vel),dst[1],incoming+v.vdot(vel,src[1]))
       def f64 turn=atan2(float(src[1][0]),-float(src[1][2]))-atan2(-float(dst[1][0]),float(dst[1][2]))
       def f64 yaw=float(b["yaw"])-turn*57.295779513
       b["x"]=out[0] b["y"]=float(out[1])-0.88 b["z"]=out[2]
-      b["vx"]=speed[0] b["vz"]=speed[2] b["vy"]=0.0
+      b["vx"]=speed[0] b["vz"]=speed[2] b["vy"]=speed[1]
       b["feet"]=float(b["feet"])-turn*57.295779513
       b["yaw"]=yaw sim["yaw"]=yaw sim["target_yaw"]=yaw
       b["hook"]=false b["wall"]=0.0 b["stair"]=0.0 b["stair_v"]=0.0
@@ -487,7 +524,6 @@ fn punt_share(f64 charge) f64 {
 fn operate(dict d,dict b,dict sim,ptr q,ptr tree,list eye,list f,bool tap,bool secondary,f64 dt) {
    def int slot=attach.mode(d)
    def set=d["loose"]
-   d["notice_time"]=high(0.0,float(d.get("notice_time",0.0))-dt)
    if slot!=attach.GRAVITY { d["carry"]=0 }
    ;; Capture aid: NY_GATE_AIM="x,y,z,dx,dy,dz;x,y,z,dx,dy,dz" places the
    ;; blue and amber rings once, as if fired from those eyes along those

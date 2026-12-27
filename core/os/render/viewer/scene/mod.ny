@@ -20,6 +20,7 @@ module core.os.render.viewer.scene(
 )
 
 use core
+use core.os.render.viewer.scene.skin as skin_selection
 use core.os.render.viewer.shared.pool as assets
 use core.os.render.viewer.scene.identity as identities
 use core.os.render.viewer.visibility.overdraw as depth_order
@@ -43,6 +44,7 @@ use core.math.physics.world as dynamics
 use core.math.physics.ragdoll as ragdoll_pose
 use core.os.render.viewer.geometry.pose as posing
 use core.math.physics.instances as instances
+use core.math.physics.trace as cast
 use core.common as common
 use core.os.render.window (replay_frame,replay_release)
 use core.os.render.viewer.term as terminal
@@ -899,17 +901,7 @@ fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_r
          ;; Draw order can change during alpha sorting and solid skin batching.
          ;; A morph sample only replaces its own CPU vertices. Retain the
          ;; resident rigid buffers even if skin merging changed the part count.
-         mut matched = 0
-         if is_list(parts) {
-            for part in parts {
-               def source = int(part.get("morph_source", -1))
-               if source < 0 || source >= raw_parts.len { continue }
-               def raw = raw_parts.get(source)
-               if int(part.get("node_idx", -1)) != int(raw.get("node_idx", -2)) { continue }
-               def synced = render_utils.gltf_sync_drawable_part_from_raw(part, raw, false, false)
-               matched += 1
-            }
-         }
+         def int matched = render_utils.gltf_sync_morph_parts_from_raw(parts, raw_parts)
          if common.env_truthy("NY_UI_STUDIO_TRACE") { print("[studio] morph",matched,parts.len,raw_parts.len) }
          if matched == 0 {
             ;; Every part is replaced: build them fresh rather than from the
@@ -941,6 +933,22 @@ mut int _pp_skin_ns = 0
 mut int _pp_skin_calls = 0
 mut int _pp_skin_parts = 0
 
+fn _scene_skin_stream(dict part,any gltf_data,any anim_mats,any skin_mats_cache) dict {
+   ;; GPU skin first. While the last frame drew this part through the
+   ;; skinning task shader, the CPU deform is not needed; when that draw
+   ;; falls back, the CPU stream is regenerated from the next frame.
+   def bool gpu_skin=render.mesh_update_gltf_skin(part,gltf_data,anim_mats,skin_mats_cache)
+   def gm=part.get("mesh",0)
+   def bool cpu_skin=!gpu_skin || !is_dict(gm) || !(gm.get("mesh_skin_gpu_drawn",false) || gm.get("mesh_skin_cpu_twin",false))
+   if cpu_skin {
+      part = gltf.gltf_apply_skinning(part, gltf_data, anim_mats, skin_mats_cache)
+   }
+   ;; The sun's cascades and depth prepasses cannot use the task shader:
+   ;; draw_mesh deforms the CPU stream for them when this frame skipped it.
+   if is_dict(gm) && gm.get("mesh_skin_scene",false) && gm.get("mesh_skin_cpu_stale",false)==cpu_skin { gm["mesh_skin_cpu_stale"]=!cpu_skin }
+   part
+}
+
 fn _scene_apply_anim_part(dict part, any gltf_data, dict anim_mats, any vis_map, bool use_vis_map, any ptr_overrides, any skin_mats_cache, any ptr_map=0) dict {
    def node_idx = int(part.get("node_idx", -1))
    def skin_idx = int(part.get("skin_idx", -1))
@@ -960,14 +968,7 @@ fn _scene_apply_anim_part(dict part, any gltf_data, dict anim_mats, any vis_map,
    if skin_idx >= 0 {
       def pp_on = _scene_perf_test_enabled()
       def pp_t0 = pp_on ? ticks() : 0
-      ;; GPU skin first. While the last frame drew this part through the
-      ;; skinning task shader, the CPU deform is not needed; when that draw
-      ;; falls back, the CPU stream is regenerated from the next frame.
-      def bool gpu_skin=render.mesh_update_gltf_skin(part,gltf_data,anim_mats,skin_mats_cache)
-      def gm=part.get("mesh",0)
-      if !gpu_skin || !is_dict(gm) || !gm.get("mesh_skin_gpu_drawn",false) {
-         part = gltf.gltf_apply_skinning(part, gltf_data, anim_mats, skin_mats_cache)
-      }
+      part=_scene_skin_stream(part,gltf_data,anim_mats,skin_mats_cache)
       if pp_on { _pp_skin_ns += ticks() - pp_t0 _pp_skin_calls += 1 _pp_skin_verts += int(part.get("skin_vcnt", part.get("vcnt", 0))) }
       if _scene_skin_model_identity_enabled() {
          part["model"] = [
@@ -994,7 +995,7 @@ fn _scene_apply_anim_part_raw(dict part, any gltf_data, any raw_anim_mats, ptr r
    }
    if is_list(ptr_overrides) && ptr_overrides.len > 0 { part = render_utils.gltf_anim_apply_material_pointer_overrides(part, ptr_overrides, ptr_map) }
    if int(part.get("skin_idx", -1)) >= 0 {
-      part = gltf.gltf_apply_skinning(part, gltf_data, raw_anim_mats, skin_mats_cache)
+      part=_scene_skin_stream(part,gltf_data,raw_anim_mats,skin_mats_cache)
    }
    part
 }
@@ -1270,7 +1271,7 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
             si += 1
             def part0 = parts.get(i, 0)
             if is_dict(part0) {
-               def part = gltf.gltf_apply_skinning(part0, gltf_data, anim_mats, skin_mats_cache)
+               def part = _scene_skin_stream(part0,gltf_data,anim_mats,skin_mats_cache)
                if __ffi_untag_ptr(part) != __ffi_untag_ptr(part0) { parts[i] = part }
             }
          }
@@ -1283,38 +1284,8 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
             di += 1
             def part0 = parts.get(i, 0)
             if is_dict(part0) {
-               if raw_world {
-                  ;; Raw pose with visibility or non-fast reuse: apply raw
-                  ;; pointer, visibility, material pointer bucket and skinning.
-                  mut part = part0
-                  def node_idx = int(part0.get("node_idx", -1))
-                  if node_idx >= 0 {
-                     def next_raw = raw_world + node_idx * 128
-                     if to_int(part0.get("__raw_model", 0)) != next_raw { part0["__raw_model"] = next_raw }
-                     if use_vis_map {
-                        def next_vis = vis_map.get(node_idx, true) ? true : false
-                        if (part0.get("visible", true) ? true : false) != next_vis { part0["visible"] = next_vis }
-                     }
-                  }
-                  if have_ptr_overrides {
-                     def mesh = part.get("mesh", 0)
-                     mut mat_idx = int(part.get("mat_idx", int(part.get("material_idx", -1))))
-                     if mat_idx < 0 && is_dict(mesh) { mat_idx = int(mesh.get("mat_idx", int(mesh.get("material_idx", -1)))) }
-                     if mat_idx >= 0 {
-                        def bucket = is_dict(ptr_map) ? ptr_map.get(mat_idx, 0) : ptr_overrides
-                        if is_list(bucket) && bucket.len > 0 {
-                           part = render_utils.gltf_anim_apply_material_pointer_overrides(part, ptr_overrides, ptr_map)
-                        }
-                     }
-                  }
-                  if int(part.get("skin_idx", -1)) >= 0 {
-                     part = gltf.gltf_apply_skinning(part, gltf_data, anim_mats, skin_mats_cache)
-                  }
-                  if __ffi_untag_ptr(part) != __ffi_untag_ptr(part0) { parts[i] = part }
-               } else {
-                  def part = _scene_apply_anim_part(part0, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_mats_cache, ptr_map)
-                  if __ffi_untag_ptr(part) != __ffi_untag_ptr(part0) { parts[i] = part }
-               }
+               def part = _scene_apply_anim_part(part0, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_mats_cache, ptr_map)
+               if __ffi_untag_ptr(part) != __ffi_untag_ptr(part0) { parts[i] = part }
             }
          }
       }
@@ -1339,6 +1310,7 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
          mut vis_idxs = _scene_empty_sig_list
          if raw_world {
             mut sks = []
+            def skins=gltf_data.get("gltf",{}).get("skins",0)
             mut pts = []
             mut vss = []
             mut pi = 0
@@ -1352,7 +1324,7 @@ fn _scene_apply_anim_parts(dict scene, list parts, any gltf_data, dict anim_mats
                         vss = vss.append(nidx)
                      }
                   }
-                  if int(p.get("skin_idx", -1)) >= 0 { sks = sks.append(pi) }
+                  if skin_selection.needs_update(p,skins,anim_reached) { sks = sks.append(pi) }
                   if have_ptr_overrides {
                      def mesh = p.get("mesh", 0)
                      mut mat_idx = int(p.get("mat_idx", int(p.get("material_idx", -1))))
@@ -1925,6 +1897,23 @@ fn _scene_gallery_clip_node(str name) bool {
    (str.startswith(name,"Pendulum ") && str.find(name,"/")<0)
 }
 
+fn _scene_gallery_static_changes(dict state) list {
+   ;; A physics world binds its node IDs once. The empty pose records only
+   ;; mark the affected subtrees for a fresh world matrix; keep them for the
+   ;; lifetime of that world rather than boxing each ID on every frame.
+   def ids=state.get("ids",0)
+   if !is_dict(ids) { return [] }
+   def cached=state.get("__gallery_dirty_nodes",0)
+   if is_list(cached) && __ffi_untag_ptr(state.get("__gallery_dirty_source",0))==__ffi_untag_ptr(ids) &&
+   int(state.get("__gallery_dirty_count",-1))==ids.len { return cached }
+   mut list dirty=list(ids.len)
+   for idx in dict_keys(ids) { dirty=dirty.append({"node":int(idx)}) }
+   state["__gallery_dirty_nodes"]=dirty
+   state["__gallery_dirty_source"]=ids
+   state["__gallery_dirty_count"]=ids.len
+   dirty
+}
+
 fn update_player_skin(dict scene) bool {
    ;; A walking frame only changes the controller joints. Leave the rigid
    ;; draw list, light bindings and morph buffers from the full pass intact.
@@ -1935,25 +1924,45 @@ fn update_player_skin(dict scene) bool {
    scene.contains("physics_edits") || !(state.get("walk",false) || state.get("ghost",false)) { return false }
    def data=scene["gltf_data"]
    def parts=scene["parts"]
-   def overrides=gallery ? dict_clone(state["player_pose"]) : state["player_pose"]
+   mut dict overrides=state["player_pose"]
+   if gallery {
+      def base_pose=state["player_pose"]
+      def prev_ov=state.get("__gallery_overrides",0)
+      if is_dict(prev_ov) {
+         overrides=dict_clear(prev_ov)
+      } else {
+         overrides=dict(base_pose.len*2+16)
+         state["__gallery_overrides"]=overrides
+      }
+      overrides=dict_merge(overrides,base_pose)
+   }
    if !state.contains("player_parts") || __ffi_untag_ptr(state.get("player_source",0))!=__ffi_untag_ptr(parts) {
       def nodes=data["gltf"]["nodes"]
       mut list selected=[]
       if gallery {
          mut list clips=[]
+         mut list clip_steady=[]
          def animations=data["gltf"].get("animations",[])
          for i in range(animations.len) {
             def name=animations[i].get("name","")
-            if name=="Orrery / Nested transforms" || name=="Dynamics / Slide, rebound and cascade" || name=="Kinetics / Pendulum wave" { clips=clips.append(i) }
+            if name=="Orrery / Nested transforms" || name=="Dynamics / Slide, rebound and cascade" || name=="Kinetics / Pendulum wave" {
+               clips=clips.append(i)
+               clip_steady=clip_steady.append(name=="Kinetics / Pendulum wave")
+            }
+         }
+         mut dict clip_nodes=dict(nodes.len+1)
+         for ni in range(nodes.len) {
+            if _scene_gallery_clip_node(nodes[ni].get("name","")) { clip_nodes[ni]=true }
          }
          state["exhibits"]=clips
+         state["__exhibit_steady"]=clip_steady
+         state["__gallery_clip_nodes"]=clip_nodes
       }
       for i in range(parts.len) {
          def part=parts[i]
          def int id=int(part.get("node_idx",-1))
          if gallery && id>=0 && id<nodes.len {
-            def name=nodes[id].get("name","")
-            if state["ids"].contains(id) || _scene_gallery_clip_node(name) {
+            if state["ids"].contains(id) || state["__gallery_clip_nodes"].get(id,false) {
                selected=selected.append(i)
                continue
             }
@@ -1965,33 +1974,49 @@ fn update_player_skin(dict scene) bool {
       state["player_source"]=parts
    }
    if state["player_parts"].len==0 { return false }
-   mut list changed=[overrides.get(binding["arm"])]
+   ;; The matrix builder consumes __nodes synchronously. A gallery can reuse
+   ;; the list's capacity after each build instead of allocating hundreds of
+   ;; cells again for the same physics nodes on every displayed frame.
+   mut list changed=gallery ? state.get("__gallery_changed_nodes",0) : 0
+   if !is_list(changed) { changed=[] } else { _=changed.clear() }
+   changed=changed.append(overrides.get(binding["arm"]))
    def joints=binding["ids"]
    for i in range(1,joints.len) { changed=changed.append(overrides.get(joints[i])) }
    if gallery {
       ;; The cascade clip also contains baked rigid motion. Only sample
       ;; its tiles. The solver owns boxes, rings, sliders and thrown props.
       def nodes=data["gltf"]["nodes"]
-      for clip in state.get("exhibits",[]) {
+      def clips=state.get("exhibits",[])
+      def steady_flags=state.get("__exhibit_steady",[])
+      def clip_nodes=state.get("__gallery_clip_nodes",0)
+      def f64 frame_t=float(state.get("frame",0))/60.0
+      mut f64 steady_t=-1.0
+      for ci in range(clips.len) {
+         def int clip=int(clips[ci])
          ;; The pendulum wave keeps its own monotonic clock: the world frame
          ;; restarts whenever the gallery replays its sleeping bodies.
-         def bool steady=data["gltf"]["animations"][int(clip)].get("name","")=="Kinetics / Pendulum wave"
-         def f64 at=steady ? float(ticks())*0.000000001 : float(state.get("frame",0))/60.0
-         def pose=gltf.gltf_sample_animation(data,int(clip),at,false)
+         def bool steady=ci<steady_flags.len ? bool(steady_flags[ci]) : false
+         if steady && steady_t<0.0 { steady_t=float(ticks())*0.000000001 }
+         def f64 at=steady ? steady_t : frame_t
+         ;; Last frame's sample was dropped with the cleared overrides above.
+         mut held=state.get("__exhibit_poses",0)
+         if !is_dict(held) { held=dict(8) state["__exhibit_poses"]=held }
+         def pose=gltf.gltf_sample_animation_into(data,clip,at,held.get(clip,0))
          if !is_dict(pose) { continue }
+         held[clip]=pose
          for sample in pose.get("__nodes",[]) {
             def int node_id=int(sample.get("node",-1))
             if node_id<0 || node_id>=nodes.len { continue }
-            def name=nodes[node_id].get("name","")
-            if _scene_gallery_clip_node(name) {
+            if is_dict(clip_nodes) ? bool(clip_nodes.get(node_id,false)) : _scene_gallery_clip_node(nodes[node_id].get("name","")) {
                overrides[node_id]=sample
                changed=changed.append(sample)
             }
          }
       }
-      ;; Mark every simulated node dirty before applying its absolute
-      ;; displacement. This gives it a fresh owned rest matrix each tick.
-      for idx in dict_keys(state["ids"]) { changed=changed.append({"node":int(idx)}) }
+      ;; Mark simulated nodes dirty before applying absolute displacement.
+      ;; This gives each a fresh owned rest matrix on its first update.
+      changed=changed.extend(_scene_gallery_static_changes(state))
+      state["__gallery_changed_nodes"]=changed
    }
    overrides["__nodes"]=changed
    def ptr fall=state.get("fall",{}).get("arena",0)
@@ -2007,7 +2032,14 @@ fn update_player_skin(dict scene) bool {
    ;; first-person camera has its own sight alignment and wall clearance.
    if !fall && state.contains("drill") && int(state.get("shoulder",0))!=0 {
       def wrist=mats.get(joints[11],[])
-      if wrist.len>=16 { state["drill"]["wrist"]=[wrist[12],wrist[13],wrist[14]] }
+      if wrist.len>=16 {
+         def dw=state["drill"].get("wrist",0)
+         if is_list(dw) && dw.len>=3 {
+            dw[0]=wrist[12] dw[1]=wrist[13] dw[2]=wrist[14]
+         } else {
+            state["drill"]["wrist"]=[wrist[12],wrist[13],wrist[14]]
+         }
+      }
    }
    ;; A held replay clock (scripted play) starts with the player's first pose.
    if !fall && !state.contains("replay_started") { state["replay_started"]=true _=replay_release() }
@@ -2031,11 +2063,40 @@ fn _pose_frame_ms() int {
    ms>0 ? ms : 16
 }
 
+;; Floor heights under the posed ankles and toes [left ankle, left toe,
+;; right ankle, right toe]: the surface under each joint within 0.6 m below
+;; it, from the player's collision probe. [] without a probe or when any of
+;; them is over a drop.
+fn _pose_floor(dict body,any mats,list ids,list nodes) list {
+   def probe=body.get("probe",0)
+   if !is_list(probe) || probe.len<2 { return [] }
+   def q=probe[0],tree=probe[1]
+   if !q || !tree { return [] }
+   mut list out=[]
+   for side in ["L","R"] {
+      for name in ["Foot."+side,"Toe."+side] {
+         mut int at= -1
+         for id in ids { if to_str(nodes[int(id)].get("name",""))==name { at=int(id) } }
+         def m=at>=0 ? mats.get(at,[]) : []
+         if m.len<16 { return [] }
+         def f64 x=float(m[12]),y=float(m[13]),z=float(m[14])
+         ;; A 3 cm sphere: a ball resting on a tread nose finds the nose,
+         ;; not the tread below it.
+         if !cast.sphere(q,tree,x,y+0.15,z,0.0,-0.75,0.0,0.03) { return [] }
+         out=out.append(y+0.15-0.75*cast.fraction(q)-0.03)
+      }
+   }
+   out
+}
+
 fn _scene_pose_dump(dict state,dict data,any mats) {
    def str file=to_str(state["pose_dump"])
    def skins=data["gltf"].get("skins",[])
-   if skins.len==0 || !is_dict(mats) { return }
-   def ids=skins[0].get("joints",[])
+   ;; Museum exhibits can use the same joint names as the walker. Keep
+   ;; fingers in skin order, but use the rig chosen by player_binding.
+   def int skin=int(state.get("binding",{}).get("skin",-1))
+   if skin<0 || skin>=skins.len || !is_dict(mats) { return }
+   def ids=skins[skin].get("joints",[])
    def nodes=data["gltf"]["nodes"]
    if !state.get("pose_dump_head",false) {
       state["pose_dump_head"]=true
@@ -2047,33 +2108,31 @@ fn _scene_pose_dump(dict state,dict data,any mats) {
    def drill=state.get("drill",{})
    ;; Joints are written as text: boxed ints in nested lists could reach the
    ;; JSON encoder as null.
-   mut str joints="["
-   mut bool first=true
+   ;; Parts are joined once: growing one string per joint was quadratic
+   ;; and slowed dumping runs enough to lose most frames of a move.
+   mut list cells=[]
    for id in ids {
       def m=mats.get(int(id),[])
       mut str cell="[0,0,0]"
       if m.len>=16 { cell="["+to_str(int(float(m[12])*1000.0))+","+to_str(int(float(m[13])*1000.0))+","+to_str(int(float(m[14])*1000.0))+"]" }
-      joints=joints+(first ? "" : ",")+cell
-      first=false
+      cells=cells.append(cell)
    }
-   joints=joints+"]"
+   def str joints="["+join(cells,",")+"]"
    ;; NY_POSE_DUMP_FULL=1 adds every joint's world matrix (16 numbers,
    ;; column-major) so the pose sheet can skin the real mesh.
    if !state.contains("pose_dump_full") { state["pose_dump_full"]=common.env_truthy("NY_POSE_DUMP_FULL") }
    mut str full=""
    if state["pose_dump_full"] {
-      full=",\"mat\":["
-      mut bool lead=true
+      mut list nums=[]
       for id in ids {
          def m=mats.get(int(id),[])
          for k in range(16) {
             mut f64 v=0.0
             if m.len>=16 { v=float(m[k]) }
-            full=full+(lead ? "" : ",")+to_str(float(int(v*100000.0))/100000.0)
-            lead=false
+            nums=nums.append(to_str(float(int(v*100000.0))/100000.0))
          }
       }
-      full=full+"]"
+      full=",\"mat\":["+join(nums,",")+"]"
    }
    ;; The row is written as text too: the encoder mangled this small dict.
    ;; "m" is the clock drive marks use: monotonic ms, or under replay the
@@ -2083,7 +2142,7 @@ fn _scene_pose_dump(dict state,dict data,any mats) {
    mut int clock_ms=ticks()/1000000
    if rf>0 { clock_ms=rf*_pose_frame_ms() }
    mut str line="{\"t\":"+to_str(int(float(drill.get("lab_time",0.0))*1000.0))+",\"m\":"+to_str(clock_ms)+",\"f\":"+to_str(rf)+",\"held\":"+to_str(int(drill.get("held",-1)))
-   for key in ["prone","crouch","swim","aim","lean","yaw","pitch","x","y","z"] {
+   for key in ["prone","crouch","swim","aim","lean","yaw","pitch","x","y","z","mantle","bank","fly_w"] {
       line=line+",\""+key+"\":"+to_str(int(float(body.get(key,0.0))*1000.0))
    }
    mut int ground=0
@@ -2106,19 +2165,26 @@ fn _scene_pose_dump(dict state,dict data,any mats) {
             lead=false
          }
       }
-      hold=hold+"]"
+      hold=hold+"],\"hr\":["+to_str(int(float(hd.get("support_turn",-1.0))))+","+to_str(int(float(hd.get("trigger_turn",-1.0))))+"]"
       def g=body.get("grip",[])
       if is_list(g) && g.len==4 {
          hold=hold+",\"gp\":["+to_str(int(float(g[0][0])*1000.0))+","+to_str(int(float(g[0][1])*1000.0))+","+to_str(int(float(g[0][2])*1000.0))+","+to_str(int(float(g[3][0])*1000.0))+","+to_str(int(float(g[3][1])*1000.0))+","+to_str(int(float(g[3][2])*1000.0))+"]"
       }
    }
-   ;; The floor under each foot (the controller's unfiltered sole probes,
-   ;; world mm): the pose check measures each sole against its own tread,
-   ;; so steps and slopes are not one flat floor for the whole move.
+   ;; The floor under each ankle and toe (world mm, left then right): the
+   ;; pose check measures each part of a sole against its own tread, so
+   ;; steps and slopes are not one flat floor for the whole move. Probed
+   ;; under the posed feet, not the controller's sole probes, which sit
+   ;; under the body: a foot swinging onto the next tread read as a sink or
+   ;; a float on stairs.
    mut str floor=""
-   if ground==1 && body.contains("left_raw") && body.contains("right_raw") {
-      def f64 base=float(body.get("y",0.0))-0.18
-      floor=",\"fl\":["+to_str(int((base+float(body["left_raw"]))*1000.0))+","+to_str(int((base+float(body["right_raw"]))*1000.0))+"]"
+   if ground==1 {
+      def under=_pose_floor(body,mats,ids,nodes)
+      if under.len==4 {
+         mut list mm=[]
+         for v in under { mm=mm.append(to_str(int(float(v)*1000.0))) }
+         floor=",\"fl\":["+join(mm,",")+"]"
+      }
    }
    line=line+",\"ground\":"+to_str(ground)+",\"swimming\":"+to_str(swimming)+floor+",\"j\":"+joints+full+hold+"}\n"
    _=file_append(file,line)
@@ -4950,8 +5016,8 @@ fn _apply_mat_record_to_part(any part, any mat_records) any {
 
 fn _apply_mat_records_to_parts(any parts, any mat_records) any {
    if !is_list(parts)|| !is_list(mat_records) || mat_records.len == 0 { return parts }
-   mut out = []
    mut i = 0
+   mut out = []
    def parts_n = parts.len
    while i < parts_n {
       out = out.append(_apply_mat_record_to_part(parts.get(i, 0), mat_records))
@@ -9314,7 +9380,7 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
          def icnt = int(part.get("icnt", 0))
          def tex_id = int(part.get("tex_id", -1))
          def skinned_indexed = can_dynamic_indexed && int(part.get("skin_idx", -1)) >= 0 && iptr && icnt > 0
-         if int(part.get("skin_idx", -1)) >= 0 && common.env_truthy("NY_SKIN_TRACE") { print("[skin] part="+to_str(pi)+" gpu="+to_str(can_dynamic_indexed)+" iptr="+to_str(iptr!=0)+" icnt="+to_str(icnt)) }
+         if int(part.get("skin_idx", -1)) >= 0 && common.env_truthy("NY_SKIN_TRACE") { print("[skin] part="+to_str(pi)+" gpu="+to_str(can_dynamic_indexed)+" iptr="+to_str(iptr!=0)+" icnt="+to_str(icnt)+" verts="+to_str(vcnt)+" skin="+to_str(part.get("skin_vcnt",-1))) }
          mut vptr = 0
          if pt_on { pt_t = ticks() }
          if src_vptr && vcnt > 0 {
@@ -9495,21 +9561,20 @@ fn _scene_rebuild_drawable_parts_from_raw(any parts) list {
 
 fn _scene_tag_parts_scene_name(any src_parts, str scene_name) any {
    if !is_list(src_parts) { return src_parts }
-   mut tagged = []
-   mut scene_part_i = 0
    def src_n = src_parts.len
+   mut scene_part_i = 0
+   ;; Each part dict is already updated in place. The source list is owned by
+   ;; the load stage, so rebuilding an identically ordered list only allocates
+   ;; a second thousand-entry container before CPU/hybrid scene assembly.
    while scene_part_i < src_n {
       def scene_part = src_parts.get(scene_part_i, 0)
       if is_dict(scene_part) {
          scene_part["scene_name"] = scene_name
          if scene_part.get("morphable", false) { scene_part["morph_source"] = scene_part_i }
-         tagged = tagged.append(scene_part)
-      } else {
-         tagged = tagged.append(scene_part)
       }
       scene_part_i += 1
    }
-   tagged
+   src_parts
 }
 
 fn _scene_static_dag_group(any parts) bool {
@@ -11116,6 +11181,10 @@ fn scene_fast_draw(any group, any model_matrix, bool log_enabled=false) bool {
    if trace_fast { ui_profile.print_text("[scene:fast] bind") }
    _scene_fast_bind_state(model_matrix)
    if trace_fast { ui_profile.print_text("[scene:fast] packed draw") }
+   ;; A narrow extra pass (render.renderer_subview_culling) draws only the
+   ;; parts in its view.
+   def bool sub_culled=render.renderer_subview_cull(_scene_fast_gpu_slab,_scene_fast_gpu_count,group.get("gpu_parts",0))>=0
+   defer { if sub_culled { _=render.renderer_subview_uncull() } }
    def plan=group.get("instance_plan",0)
    mut bool ok=false
    if is_dict(plan) && !group.get("instance_disable",false) && !_scene_fast_gpu_has_blend && !_scene_fast_gpu_has_optical {
@@ -11149,7 +11218,10 @@ fn scene_fast_color_reuse_ready(any group) bool {
 #main {
    assert(scene_asset_name_from_gltf_path("fixtures/models/Fox/Fox.gltf") == "Fox", "scene direct gltf asset name")
    assert(scene_asset_name_from_gltf_path("fixtures/models/Fox/glTF/Fox.gltf") == "Fox", "scene nested gltf asset name")
-   assert(format_name_list(["Fox", "", "Cube"]) == "Fox, Cube", "scene name list formatting")
+   ;; A root-module run can misresolve a call to its own exported wrapper;
+   ;; the client-side scene.format_name_list entry point is checked in
+   ;; etc/labs/tests/code/probes/ui/scene_name_list_probe.ny.
+   assert(asset_catalog.format_name_list(["Fox", "", "Cube"]) == "Fox, Cube", "scene name list formatting")
    assert(apply_gltf_animation(0) == 0, "scene animation no-op")
    def fitted = {"fit_applied": true, "gpu_model_baked": false}
    assert(scene_apply_fit(fitted).get("fit_applied", false), "scene fit no-op")

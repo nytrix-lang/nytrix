@@ -28,6 +28,7 @@ def int CMDS=58857
 def int VERTS=124425
 def int VERT_CAP=98304
 def int RAW=419337
+
 ;; GI buffer bytes this layout needs (blades.ny sizes the buffer with it).
 def int BYTES_END=(RAW+TEMPLATES*TREE_V*3)*16
 def int V=48

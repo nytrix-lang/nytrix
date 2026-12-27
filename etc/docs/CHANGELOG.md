@@ -6,25 +6,1203 @@ Expanded release notes cover the underlying engineering and correctness work.
 Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Performance figures are recorded release measurements, not fresh benchmarks.
 
-## [0.13.0] - 2026-12-24
+## [0.14.0] - 2026-12-27
 
-- **Museum and construction:** explore redesigned halls and training areas, with
-  two tabletop exhibits where blocks can be placed, broken and rebuilt.
-- **World appearance:** clearer water, refined terrain, fuller vegetation and
-  improved shadows give the island more natural detail.
-- **Player movement:** swimming, flight, climbing and equipment handling share
-  more consistent character poses and keyboard or controller behaviour.
-- **Program reliability:** native execution handles complex values, script
-  entrypoints and module boundaries more consistently.
-- **Decompiler:** added ARM32 support and cleaner recovered control flow make more
-  native programs readable.
-- **Performance:** scene loading, rendering and memory management have
-  improvements backed by recorded measurements.
-- **Tools and documentation:** applications, examples and guides have clearer
-  locations, updated workflows and more reliable links.
+- The Lab now starts by default in the editor. Its contact exhibits use
+  the physics poses directly, and the player and held weapon cast sun shadows
+  in first person. Nearby shadows and indirect light preserve finer edges.
+- The practice range adds a Kestrel SMG, purchasable
+  finishes and an extra exit. Crates show their rewards while open.
+- **Options and controls:** in-game pause-menu Options (Display, Graphics,
+  Controls, Audio and Gameplay) with saved settings, F1 editor toggle and
+  smoother scrolling and wheel routing.
+- **Gameplay and animation:** animated weapon pickups, refined finger, elbow,
+  stair and foot posing, clearer climb and vault markings, authored weapon
+  grips, and an AK-12 rifle in the sixth weapon slot.
+- **World and rendering:** OpenGL now matches Vulkan's lighting, shadows, bloom,
+  reflections and FXAA; world portals cross without seams; coastal water and
+  vegetation are refined; a navigation library handles grid, graph and navmesh
+  pathfinding and crowd steering.
+- **Browser and WebAssembly:** games play in the browser, the 3D Museum renders
+  faster with fewer imports, and freestanding builds are small and competitive
+  with Clang.
+- **Performance:** faster cold compilation, faster frame updates and meadow or
+  skinning rendering, strength-reduced x86-64 code and improved AVX2/FMA
+  generation.
+- **Compiler and reliability:** fixes for module variables, global list reads,
+  function values, cross-function snapshot globals, qualified module globals,
+  native list and tuple handling, long-session memory stability and startup
+  crashes.
+- **Tools and audio:** Ny command workers, DAW browser and selection fixes,
+  font shaping reuse, new game sounds and cleaner shutdown and replay handling.
 
 <details>
 <summary>Details</summary>
+
+- Development period: `f6ac4a42..HEAD` (plus working tree changes).
+- Audit stats (uncommitted worktree vs `f6ac4a42`): 397 files changed, +36,025 / -14,864 lines; 6 standard-library modules removed (`core/os/render/viewer/engine/world/{acoustics,ambience,foley,footfalls,synth}.ny`, `core/os/render/viewer/museum/chamber.ny`).
+- Largest areas of change: stdlib: os (175 files, +14,967/-7,459); tools and CLI (18 files, +2,719/-2,878); etc: other (14 files, +4,614/-936); tests (66 files, +2,674/-722); backend: optimizer passes (36 files, +2,640/-735); frontend: lowering (6 files, +2,346/-617); docs (9 files, +1,559/-61); stdlib: math / crypto / parsers (21 files, +1,110/-281).
+
+### Added
+
+- **Opt-in Ny command workers** now handle bounded duplicate detection,
+  formatter checks and previews, constant analysis, static Markdown bodies,
+  fixture routing and timing profiles, saved benchmark comparisons and
+  varargs test generation. C remains the default and handles file writes,
+  process control and regression gates. See the [tooling guide](learn/tooling.md#try-the-native-ny-workers)
+  for selectors and parity tests. Windows builds can compare saved reports
+  with `ny-perf bench-compare`.
+
+- **New game sounds:** suppressed shots, an AK-12 report, outdoor tails, a
+  low-magazine rattle, rockets, stun, sentries, doors, controls, damage,
+  shield, heartbeat, water, ladders, ropes, slides, gliding and rushing air.
+  `NY_FOLEY_TRACE=1` prints each one. One late audio buffer no longer mutes
+  the mixer for half a second; it takes four within a second.
+
+- **Renderer switch in Options:** Options > Display > Renderer (Vulkan /
+  OpenGL) reopens the game on the other backend with the current settings
+  (`ui/relaunch.ny` re-executes the same program with `-gl` or `-vk`).
+  Probe `ui/renderer-relaunch.nshape`.
+
+- **GL/VK parity harness tour:** `NY_TOUR="station;label=x,y,z,yaw,pitch"`
+  (`engine/world/tour.ny`) pins the player at each lab station or position,
+  freezes the clouds, snapshots `NY_TOUR_DIR/<label>.png` and exits; it
+  refuses an OpenGL context that is not llvmpipe.
+
+- **Freestanding WebAssembly flags, size discipline & duel benchmark (adapted
+  from Blood, MIT):** added `--wasm-freestanding`, `--no-wasm-opt`,
+  `--wasm-simd`/`--no-wasm-simd`, `--wasm-stack-size=<bytes>`,
+  `--wasm-initial-memory=<bytes>`, and `--wasm-export=<syms>` (`options.h`,
+  `options.c`, `stmt.h`, `init.c`, `main.c`). Fixed Wasm target-triple leakage
+  into host JIT (`options.c` sets `emit_only` on `--emit=wasm`; `init.c` sets
+  `wasm32-unknown-unknown` only on the dumped IR clone and guards
+  `ny_llvm_apply_host_attrs`), added `ExternalLinkage` C-ABI export wrappers
+  (`ny_wasm_emit_export_wrappers`), added Wasm dead-stripping, and added
+  freestanding prelude intrinsics (`rt_wasm_heap_base`, `rt_wasm_memory_size`,
+  `rt_wasm_memory_grow`, `rt_wasm_black_box`). Added the 6-workload freestanding
+  Nytrix-vs-C duel benchmark (`etc/labs/tests/bench/wasm/{ny/bench.ny,c/bench.c,run.mjs,expected.tsv}`)
+  with pinned fixtures in `etc/assets/dict/corpus/wasm/` (matching Blood's
+  `SHA256SUMS` and `csv_parse`/`csv_count`/`blake3_4mb`/`sha256_4mb` digests),
+  all 10 anti-cheat gates, and `./make bench-wasm`. On the 6 workloads (5
+  warmups, 21 ABBA pairs, `>= 25 ms/sample`, `node v26.13.1`), all 10 gates
+  pass (liveness `10.00–10.12`), with `ny_o3` at `1.11×` geomean of Clang `-O3`
+  (faster on `csv_parse` `0.91×`, `csv_count` `0.94×`, `blake3_4mb` `0.91×`;
+  `json_ndjson` `1.03×`, `regex_multi` `1.33×`, `sha256_4mb` `1.75×`). Sizes:
+  `ny_o3` `15,333 B` raw / `7,131 B` gzip (0 imports, 0 `name`/custom sections);
+  `ny_oz` `12,245 B` / `5,848 B`; `ny_oz_wopt` `11,345 B` / `5,645 B` (vs
+  non-freestanding `-O2 -g` `15,278 B` / `7,166 B` with `name`/`producers`/
+  `target_features`, `_ny_top_entry`, `__indirect_function_table`, and
+  `c_o3` `10,386 B` / `5,043 B`, `c_oz` `6,180 B` / `3,478 B`). Regression test:
+  `etc/labs/tests/code/formats/wasm32/freestanding-flags.nshape`.
+
+- **Navigation library (`core.math.nav`):** grid A* (four corner rules, weighted
+  cells), Jump Point Search, line-of-sight smoothing, flow fields, HPA* for
+  large maps, generic graph A*/Dijkstra/bidirectional search, navmeshes built
+  from collision geometry (agent radius, height, step, slope; obstacles rebuilt
+  from the kept heightfield) with funnel paths, nearest-point queries and
+  raycasts, and crowd steering with sampled reciprocal avoidance. See
+  [Navigation](learn/navigation.md).
+
+- **AK-12 replaces the Kestrel SMG** in the sixth weapon slot: "AK-12 (2017)
+  (Low-Poly)" by GoldbergR (Sketchfab, CC-BY-4.0), baked into `Ak12.glb` in
+  the weapon convention (muzzle -Z, origin 45 mm above the trigger face). Its
+  bolt carrier cycles on every shot with the charging handle riding on it
+  (`service.parts` now moves the parts below the bolt), the magazine changes
+  by hand and an empty reload racks the handle. It fires at about 700 rounds
+  a minute with rifle damage, recoil and range, takes the reflex sights on
+  its dust-cover rail and the laser or light under the handguard. Credits are
+  in [Rendering](learn/rendering.md#bundled-model-provenance).
+
+- **Browser games:** `./make web game.ny` builds now load and play: the
+  exported Pong runs at 60 fps in headless software Chromium with fonts,
+  keyboard input and a full-page canvas. `ny --wasm` caps Binaryen's
+  one-caller inlining, so Asyncify no longer exceeds V8's local limit
+  ("local count too large"), and modules shrink by about a third. The
+  browser runtime returns raw lengths from `rt_len`, which fixes blank
+  rectangles and transparent text. The CPU surface follows the canvas size,
+  so rotated or resized mobile views no longer stretch. Wasm memory can grow
+  to 1 GiB. `./make web-test` now plays the packaged game (frames, pixels,
+  keys) through `etc/labs/tests/lang/interop/ny/web/play.py`.
+
+### Changed
+
+- **WebAssembly 3D rendering and runtime correctness:** `core/os/render/mod.ny`
+  replaces all runtime `os() == "web"` checks with `@inline fn _is_web() bool`,
+  adds a flat `_web_draw` mesh cache checked first in `draw_mesh` (one dict
+  lookup instead of ~12 per draw), and routes `_set_model_matrix_owned` through
+  the new zero-unpack `ny_web_3d_matrix_f32` import in
+  `etc/assets/website/wasm/wasm.js`. Fixed `ny_wasm_apply_prelude` prefix
+  matching for LLVM 21 intrinsic attributes, added null-pointer guards to
+  `rt_memcpy_raw`/`rt_memmove_raw`/`rt_memset_raw`, exported `__heap_base` for
+  browser Wasm (with Data-section fallback in `wasm.js`), fixed missing odd-tag
+  untagging in JS `rt_ffi_untag_ptr`, and enabled alpha blending on the
+  background quad when `webgl3d.clearColor` is set so `ny_web_set_clear_color`
+  shows through transparent framebuffers. Rebuilt Museum `app.wasm` shrinks to
+  `8,762,266 B` raw / `2,617,828 B` gzip9 (`-237 KB` / `-119 KB` vs baseline)
+  and renders with zero errors in headless SwiftShader Chromium (desktop
+  `first_frame_ms` `6202.6 → 691.0 ms`; mobile `390×844` dpr2 cpu/4
+  `23196.0 → 1684.3 ms`, `frame_ms` `mean 959.1 ms`, `p50 1199.9 ms`).
+  `./make bench-wasm` passes 10/10 anti-cheat gates at `0.86×` geomean `ny/c`
+  (`13,853 B` raw / `6,634 B` gzip9, 0 imports, 0 name sections;
+  `ny_oz_wopt.wasm` `13,621 B` raw / `6,209 B` gzip9).
+
+- **Coastal water, seagrass/seaweed, and vegetation polish:** updated
+  `etc/assets/shaders/meadow.glsl` and
+  `core/os/render/viewer/engine/world/meadow.ny` for clustered two-blade shallow
+  seagrass beds (`KELP_N=64`, `KELP_BLADES=2`, `KELP_SEG=4`, `200,448` vertices)
+  tapering to backlit emerald-chartreuse tips into deeper olive-amber kelp;
+  clearer shallow emerald-teal `waterTint`/`waterTransmittance`, crisper
+  concentric shoreline wash and boulder foam collars, brighter shallow caustics
+  (`0.32 → 0.42`), a taller golden-straw coastal reed fringe kept dry above
+  `SEA + 0.10`, richer wildflower clusters, and subtle waterline algal patina
+  on boulders. Validated with `glslangValidator -V` (vertex +
+  `NY_PASS=0,1,2,3,5,8`), `gl-meadow.nshape` (18/18 pass groups), and
+  `--bundle-core`.
+
+- **Non-blocking world portals & shimmering veil fallback:** added one-per-frame
+  meadow pipeline/program warm-up in `core/os/render/backend/vk/pipeline/mod.ny`
+  (`meadow_pipelines_ready`, `warm_meadow_pipeline_step`),
+  `core/os/render/backend/vk/renderer.ny` (`meadow_ready`, `warm_meadow_step`),
+  and `core/os/render/backend/gl/meadow.ny` (`warm_ready`, `warm_step`, caching
+  the shader source); wired background warm-up and cached `gateview.create` veil
+  rendering in `core/os/render/viewer/engine/runtime.ny` with parallax
+  shimmering veil shading in `etc/assets/shaders/lit.frag.glsl` (bands 8/9)
+  until the destination is ready. Added fast portal-LOD `phase==3` in
+  `core/os/render/viewer/engine/world/meadow.ny` (skipping heavy compute blade
+  culling and micro-detail passes inside non-straddling portal captures),
+  unjittered `stable_vp` cache matching (`old[6] < 6`), GL sub-rect
+  `glCopyTexSubImage2D` in `core/os/render/backend/gl/lit.ny`, and enabled
+  `gate_stand_in.set_live` on Vulkan. Validated with `glslangValidator -V`
+  (`lit.frag.glsl` full + `NY_LIT_FAST`), `--bundle-core`, and `6/6` probes
+  (`museum-portals.nshape`, `gl-lit-program.nshape`, `gl-meadow.nshape`,
+  `scene.test.ny`).
+
+- **Lab floor and layout:** paths, floor slabs and kerbs line up again. Strips
+  of sky showed beside the street and paths flickered against the ground
+  because each tile's position was miscomputed (next entry). The street now
+  meets the slabs on both sides, the north-east corner is closed, the yard
+  slab reaches under the whole slide lane, and parts of the vault, tunnels,
+  roll bars, window ledges and gallery stands no longer share a face. The
+  `museum-plan` probe checks that the floor covers the lab exactly once.
+
+- **Hands and arms:** they carry their motion across every change of movement
+  and weapon. Switching lowers the old weapon before the new one rises, and
+  the largest single-frame hand or arm step, outside climbs, fell from 70 cm
+  to 15 cm. At a wall, weapons fold into a two-handed hold in front of the
+  body. Climbing slings the weapon on the hip or back, uses both hands and
+  draws it again at the top. Crouch-walking feet stay on the floor, and
+  punches start from the guard. New probe: `weapon-wall-climb`.
+
+- **Editor interface:** toolkit labels are cut only when they really do not
+  fit (proportional fonts were measured against a fixed estimate), and
+  shortcuts end on one shared edge in menus and the palette. The Ctrl+Space
+  guide is opaque, its columns line up, and groups show how many commands
+  they hold. The Git and Time tabs show the file name first, then the
+  nearest folders. Palette commands have their own icons. Markdown preview
+  shows GitHub alerts as a heading. `-vk --files DIR` opens the file manager
+  on that folder. Storage, Studio, Sound player, Input and Inspector labels
+  no longer overlap or end in dots at 1440x900.
+
+- **Long game sessions:** the game runs without garbage collection, so what it
+  allocates each frame stays. Animation poses, shaped text, world lines,
+  resting props, distant turrets and HUD colours now reuse their storage;
+  distance fields and sound clips load without a second copy. If private
+  memory still creeps up by a third of the memory guard's limit (4 GB on a
+  machine with 36 GB or more), collection turns itself on; scene loading does
+  not count. `NY_RENDER_GC_GROWTH_MB` sets the limit, 0 means never.
+  `NY_RENDER_GC=1` now really turns collection on from the start.
+
+- **Weapon holds and arms:** the support hand sits on the left of the long
+  guns (palm 12-15 mm left of centre; it was 4 mm to the right) and no finger
+  rises over the sights (highest fingertip 24 mm above the guard
+  centre, was 55 mm). The firing elbow may hang under the shoulder line and
+  keeps its side through a turn, so the firing finger stays on its seat:
+  third-person frames more than 5 mm off fell from 117 to 1 on the Relay, 73
+  to 0 on the FAL and 48 to 4 on the AK-12. Probe `weapon_motion` checks the
+  palm side, fingertip height and trigger finger.
+
+- **Weapon postures:** the pistol's support hand comes in from its own
+  shoulder, so the aimed first-person arms form a triangle (left elbow 21 cm
+  left of the eye; it was 4 cm to the right, under the gun). Support elbows
+  hang lower. Seen from outside, a rested pistol is held close with bent
+  elbows, a rested rifle keeps its stock at the shoulder with the muzzle
+  low, and the head leans to an aimed stock. A rested rifle stays at low
+  ready when the view drops to the floor.
+
+- **Arms on a weapon:** each elbow now scores its whole circle around the
+  shoulder-to-wrist line and walks to the best place, instead of picking afresh
+  every frame. The aimed Relay and AK-12 support forearms no longer fold under
+  the gun in first person (elbow 20 cm outside the hand; it was 17 and
+  16 cm across it). Over 276 look-down sweeps (five weapons, both views, lean,
+  crouch, cuts) the largest elbow step fell from 456 to 126 mm a frame, and on
+  guns to about 6 cm; the deepest third-person torso contact from 102 to 38 mm;
+  the largest palm slip from 34 to 4 mm. Aimed third-person support elbows hang
+  26, 13 and 17 degrees under the shoulder (Relay, FAL, AK-12; they were
+  11-14). A left lean carries the weapon 16 cm instead of 34 cm, clear of the
+  ribs. Probe `weapon_motion` checks the elbow side and step.
+
+- **Free flight without auto-levelling:** the wings keep any bank, upside
+  down included, until you roll back. Held **S** or a steady mouse pull goes
+  over the top, and the view follows the nose through vertical instead of
+  stopping at 85 degrees. Probe `surface-flight` flies held banks and both
+  loops. The held gun or sword turns with the body; it was placed from the
+  world's up and swung up to 0.5 m across the first-person view. Probe
+  `player-flight-pose` checks the gun and both arms at six attitudes.
+
+- **Moving crawl:** the planted palm stays on the floor again through a full
+  stroke; the longer resting reach had put it past the arm's length.
+
+- **Weapon grips:** all five weapons use authored hand poses instead of the
+  finger solver, which had bent every thumb back to its limit. The pistol is
+  held with both wrists slanted behind the grip and both thumbs forward on the
+  left. A hand spec may carry a `"pose"` (place, turn, finger bends). Probe
+  `weapon_grip_clear` finds no finger in the metal on any weapon, and checks
+  that the same fingers closed 25 degrees further are caught.
+
+- **OpenGL runs Vulkan's own shaders:** surfaces are lit by `lit.frag.glsl`
+  and the island by `meadow.glsl`, adapted when they load
+  (`backend/gl/lit.ny`, `backend/gl/meadow.ny`). `NY_GL_LIT=0` brings back the
+  smaller `compat.frag.glsl` described below.
+
+- **OpenGL island light:** ground, grass and tree crowns near the player had
+  no probe light on OpenGL: 4,760 of the 8,000 probes stayed empty because `%`
+  of a negative column is undefined in GLSL. The columns wrap by floor now
+  and all 8,000 fill. The island also uses the scene's own sun direction.
+  Mean difference to Vulkan over the eight island test views, software
+  renderers, 0-255 scale: 13.99 before, 3.85 after. The rest is edge
+  smoothing: with FXAA on both, three of those views differ by 0.47 to 1.15.
+
+- **Black specks in the grass:** on both backends the blade kind, 1.0 after
+  interpolation, could round down to 0 and leave a black pixel. In the
+  looking-down test view they fell from 4.8% of the image to 0 on Vulkan and
+  from 8.0% to under 0.01% on OpenGL. Probe `ui/gl-meadow`.
+
+- **Seamless world gates:** you can stop inside the Lab/Terrain gate without
+  bouncing between worlds. Your body and weapon are cut at the plane and the
+  other half comes out of the paired gate, in first and third person, on
+  Vulkan and OpenGL. Crossing no longer flashes the wrong world, drops the
+  ground or resets the weapon hold and sway.
+
+- **Portals on OpenGL:** a view through a portal keeps the main view's lights
+  and no longer moves the arch's shadow. The `worlds` station differs from
+  Vulkan by 0.51 (was 6.25). Over all 30 lab stations the mean is 1.27, from
+  4.92 at the first full lap.
+
+- **Repeatable captures:** `NY_WIND_TIME` pins the clouds along with the wind
+  and the swell, and the OpenGL sky counts pixel rows from the top like
+  Vulkan, so the cloud grain matches.
+
+- **Water tank:** the museum pool's water no longer flickers against the
+  deck; its underside lay in the same plane.
+
+- **OpenGL lit shading, sky and exposure match Vulkan:** the GL lit shader
+  (`etc/assets/shaders/compat.frag.glsl`) now runs `lit.frag`'s model:
+  GGX with height-correlated Smith, Schlick Fresnel, the split-sum
+  environment BRDF with energy compensation, the lat-long environment probe
+  (`set_env_tex` / `set_env_spec_tex` now reach GL, same mip choice), the
+  one-bounce sun fill, overcast and buried-hall sky fill, AO on indirect
+  light only, Vulkan point/spot falloff and the default key light. Both
+  backends grade through the shared `display.glsl` (exposure stops, PBR
+  Neutral / ACES / AgX, dither; the scene block is skipped under
+  `NY_GL_COMPAT`). New `postfx.sun_key` gives GL the same daylight key,
+  sky fill and exposure lift as the Vulkan pass. The GL sky runs Vulkan's
+  `heavens()` (ray-marched clouds from the same noise sheet, sun disc, moon)
+  through the same display transform, and the opt-in `NYTRIX_VK_FOG_*` fog
+  applies on GL too. Probe `ui/gl-lit-parity.nshape`.
+
+- **OpenGL bloom, screen GI, screen reflections, FXAA and DOF match Vulkan:**
+  new `core/os/render/backend/gl/screen.ny` is the GL twin of Vulkan geometry
+  pass 2: one view prepass (emissive bloom energy, mipmapped, plus window
+  depth) per lit frame, also read by GL contact AO. New
+  `etc/assets/shaders/glscreen.glsl` (in `compat.frag.glsl`) ports
+  `glowRadiance`, the `screenLight` colour gather and `reflectSceneLinear`,
+  reading last frame's scene through an exact PBR Neutral inverse, with radii
+  in the viewer unit scale as `scene.params.x`. New `gl/post.ny` ports
+  `effects/fxaa.ny` (also the TAA fallback) and `effects/dof.ny` (autofocus,
+  32-tap gather) as fragment passes, run from `_finish_scene_aa`. GL now takes
+  64 lights (was 16) with the Vulkan peak-128 light exposure. Radiance ladder
+  (`--studio --museum --camera 44`) vs Vulkan: pixels off by more than 8 drop
+  from 12.3% to 6.2%. `NY_GL_VIEW_PREPASS/BLOOM/BOUNCE/SSR=0` isolate terms.
+  Probe `ui/glvk-gi-parity.nshape` checks bloom energy, depth to clip W,
+  screen rays, the Neutral inverse and y-up FXAA against Vulkan on the CPU.
+
+- **OpenGL sun cascades and contact AO match Vulkan:** the GL backend
+  (`core/os/render/backend/gl/shadow.ny`) now draws the same three
+  `cascades.plan` tiles as Vulkan (new shared `cascades.fit_sun`, square
+  texels, 1/16-octave snapping, 160 m far tile, first-person near split) into
+  one depth atlas with the Vulkan crack fill, no raster bias, and the player
+  and portal casters (`game.draw_shadow`) in the near and middle tiles. The
+  cascade shading (normal offset, bias, receiver slope, PCSS filter, split
+  blend) moved to the shared `etc/assets/shaders/suncascade.glsl`, used by
+  `lit.frag.glsl` and `compat.frag.glsl`. GL also shades SSAO/HBAO/GTAO
+  contact AO from the view prepass depth, as `lit.frag` does. New probe
+  `ui/glvk-shadow-parity.nshape` rasterises a box over a floor into each
+  tile both ways and requires identical shadow masks.
+
+- **Web/Wasm standalone Museum, runtime & Asyncify:** fixed Wasm runtime
+  correctness in `etc/assets/website/wasm/wasm.js`: `rt_file_exists_raw`
+  (`assetPath` instead of double-decoding JS strings), `virtualBytes` missing
+  asset `null` return, raw vs boxed reads in `tbufReadRawValue`, `bytes`/`tuple`
+  lengths in `rawLen`/`runtimeCstrLen`, binary-string preservation,
+  `rt_any_collection_remove_raw`, dynamic buffer reallocation in
+  `ensureTbufCapacity`, in-memory `ephemeralVfs` for cache/large blobs,
+  `rt_tbuf_tag`/`rt_tbuf_pop_*`, and full native 32-byte `RT_NATIVE_TBUF_HEADER`
+  synchronization (`ny.tbufAlloc`/`tbufWriteHeader`/`tbufSyncCount`) so direct
+  Wasm `nyr_emit_native_list_pop_raw` stays coherent with JS. Optimized the
+  browser runtime with zero-getter cached Wasm memory views, a flat `Uint8Array`
+  bitset replacing the `managedObjects` `Set`, static C-string interning and
+  reverse lookup (`ny.text`), persistent WebGL2 VBO/IBO caching (with 4-sample
+  hashing; `0 B/frame` re-uploaded on static meshes vs `190.7 MB/frame`), a
+  per-draw `normalMatrix` uniform with a minimal depth-only vertex shader
+  (`depthVS`, fixing `INVALID_OPERATION` depth-pass warnings), `1024×1024`
+  shadow maps on software renderers, and fast `ny_web_3d_matrix` reads. Added
+  an Asyncify leaf removelist (`math`/`str`/`mem`/`geometry`) in `./make`
+  (`mus/app.wasm`: `8,999,441 B`) and packed `--assets etc/assets/themes
+  --preload-all` for `input-touch` in `./make web-test`. With the cached
+  `build/cache/museum/lab-046e25714a4ad911.glb` packed into `assets.data`
+  (`44 MB`, 131 assets), the full shadow-mapped 3D Museum renders interactively
+  with `errors: []` in headless SwiftShader Chromium (superseding the earlier
+  black-screen `18 fps` measurement): desktop `first_frame_ms` `33.0 s → 6.1 s`,
+  `frame_ms` mean `1056.9 → 495.3 ms` (`p50: 549.9 ms`), JS heap
+  `707.8 → 172.1 MB`, `lit: 0.9999`, `colours: 1337`; mobile (`390×844 dpr2
+  touch cpu/4`) `first_frame_ms` `>60 s → 23.7 s`, `frame_ms` mean
+  `1218.4 ms`, `touch_frames: 11`, JS heap `157.1 MB`, `lit: 0.8215`,
+  `colours: 1001`. Every headless `web-test` fixture passes (Pong, audio, VFS,
+  time, fetch, clipboard, websocket, `renderer-3d-wasm-bare`, `input-pointer`,
+  `input-touch`, `input-gamepad`, `renderer-framebuffer`,
+  `renderer-2d-texture`).
+
+- **WebGL2 GPU rendering overhaul (`etc/assets/website/wasm/wasm.js`, `make`):**
+  compacted vertex buffers to 36 B (`-44%` VRAM/fetch) with local AABBs, added
+  dedicated per-mesh `depthVao`/`colorVao` VAOs, deduplicated identical opaque
+  draws between depth prepass and color pass (`2,058 → 1,047` cmds), added
+  frustum culling on color and shadow passes (`1,047 → 775` color draws), split
+  static vs dynamic shadow FBOs with `gl.blitFramebuffer` (`1` dynamic mesh /
+  `0.28%` of casters per frame), added software-renderer 4-tap PCF vs hardware
+  PCSS (`fastShadow`), opaque draw sorting with translucent-after-opaque order
+  (initializing vertex color attrib 1 to white), and zero-copy `gl.clearColor`
+  for solid surfaces. Moved procedural `gateWindow()` inline under
+  `#ifdef NY_SCENE` so `make` no longer splices Vulkan-only `portal.glsl`.
+  Verified `renderer-3d-wasm-bare` `ok: true` (`first_frame_ms: 570.6`,
+  `errors: []`); Museum desktop `frame_ms.mean: 419.63 ms` (`p50: 466.6 ms`,
+  `first_frame_ms: 6202.6 ms`, JS heap `150.4 MB`, `colours: 2741`,
+  `errors: []`); Museum mobile `first_frame_ms: 23196.0 ms` (`frame_ms.mean:
+  1034.8 ms`, `touch_frames: 10`, `errors: []`). *(Visual note: mobile
+  `390×844` capture shows a black band above the horizon line in the top ~15%.)*
+
+- **Rendering gallery doorways:** every walkway into the gallery now meets an
+  open door. The north walk ran into the back of the Surface backdrop; the
+  backdrop and its samples move 6.5 m west, so you now enter between the
+  Surface and Motion backdrops. The south walk ran into Wing C's wall, so it
+  now enters through the gap between the Thickness and Transmission panels,
+  beside the 02 sign. The east walk at z 8 lines up with the gap between the
+  plinths (z 7.4). `museum-plan` checks that each door has 1.6 m of clear
+  width.
+
+- **Breakable wall rebuild test:** `wall-debris` now checks that the wall
+  stays down while the player stands in the opening, then stands again whole
+  and stops rounds once the player steps clear.
+
+- **Museum review in play (lavapipe captures):** the wing displays, north-row
+  spacing, keypad door prompt, vault door, parkour yard, third-person
+  camera, gallery fighters and active ragdoll (skinned, not in T-pose),
+  statues, the range wall break and the target silhouette boards behind it,
+  and the editor's Map and saved views panel all check out. The Blender
+  `.py` asset scripts stay in Python; the agent tools were already ported to
+  `drive.ny`.
+
+- **OpenGL parity:** the software GL path samples with Vulkan's
+  conventions: texel centres, repeat and mirror wrap across seams. Clears
+  replace alpha, cube maps are rejected by 2D updates, and texture handles
+  release their pixels exactly once.
+
+### Fixed
+
+- **Top-level call-initialized container snapshots:** `def x = mod.fn(...)` returning `dict` or `list` (parsed as `NY_E_MEMCALL` or `NY_E_CALL`) now registers a global storage cell when read across functions, preventing re-evaluation against mutated inputs (`etc/labs/neural-global-snapshot-repro.ny` now prints `NEURAL-GLOBAL-SNAPSHOT-OK` in native `-O0`, native `-O2`, and JIT).
+- **Explicit raw-integer global calls (`pidigits`):** `nyr_expr_is_raw_int` (`src/code/lang/ny/lower/lower.c`) now recognizes explicit `"int"` / `"i64"` return types on `e->semantic.canonical_callee_stmt` so `mut n = i64buf_load(p, 8)` stays unboxed across store and load lowering instead of getting tagged by `rt_tag` and triggering an out-of-range loop bound (`pidigits` now prints `checksum= 5028841971` at `-O0` and `-O3`, fixing the `fail` in `./make bench`).
+- **Qualified module globals vs attached properties:** guarded `nyr_namespace_function_value` and attached-property dispatch with `nyr_resolve_qualified_module_member_expr` so `z.first`/`z.keys` resolve to module globals instead of `core.any.*`, and checked explicit dict-literal fields before `NY_SEM_CALL_DIRECT_ATTACHED` dispatch so shadowed dicts retain field access while `{"one":1}.keys` keeps its property behavior (`qualified-module-global-attached-name.nshape` passes cold `-O0` and `-O2`, printing `QUALIFIED-MODULE-GLOBAL-ATTACHED-OK`). Note: `core/os/sound/daw/rack.ny` still keeps `_rack_slot_words=8352` because removing it fails `core_bc` with `[E2001] undefined symbol 'stride'` (separate intra-module resolver bug).
+- **Files manager sidebar:** `etc/labs/tests/code/probes/ui/files-manager-optimization.nshape` passes cold `-O0`, `-O1`, and `-O2` (`FILES-MANAGER-OPT-OK`).
+
+- **Module variables and names (compiler):** three silent errors are fixed.
+  A local initialized from a module variable (`def int n=_count`) became an
+  alias of another module's private function of the same name, and the wrong
+  number reached lists: the editor recorded about half of the rectangles in
+  each draw segment, so menu backgrounds, selection bars and focus outlines
+  went missing. Lists, dicts and strings declared in a module-level
+  `#linux { ... }` block started empty, in the program and in imported
+  modules. `use "./x.ny" as y` inside an imported module did not resolve
+  `y.f()`. A module loaded by path no longer reports itself as an unused
+  import. Test: `lang/modules/use/module-globals-and-name-clash`.
+
+- **Module variables of type `any` (compiler):** `mut any cache = 0` in an
+  imported module, later set to a dict, silently lost every `cache[k] = v`,
+  and `cache + 1` calculated with the tagged word. The declaration is now
+  found under its qualified name.
+
+- **Global list reads (compiler):** with `def list sizes = [7, 5]`, reading
+  `sizes[1]` inside a function gave 2 instead of 5, and every odd integer was
+  wrong the same way. Comparing `load8/16/32/64` with a list element had the
+  same fault at the top level. Both now use one value format.
+
+- **Floats from untyped lists (compiler):** `min`, `max`, `abs`, `clamp` and
+  `lerp` on elements of a plain list dropped the fraction (`max(q[0], 1)` with
+  78.5 gave 78), and a computed float inside a list literal, such as
+  `[(a + b) * 0.5]`, could be stored as a value near zero. `list<int>`
+  literals built from untyped elements and integer `lerp` read back wrong too.
+
+- **Scene grid:** the sky is drawn before the empty scene's grid. The grid was
+  black on Vulkan and invisible on OpenGL.
+
+- **Scoped view on OpenGL:** aiming the scoped rifle magnifies only the image
+  inside the lens, as on Vulkan. The entire screen was zoomed before.
+
+- **On-screen hints** expire in real time, so the keypad hint no longer stays
+  up in slow motion.
+
+- **Silent game sounds:** shots, reloads, jumps, impacts, damage and most
+  other action sounds never played, because the per-frame hook received an
+  empty player. The same fault hid the ground material from footsteps. The
+  hooks have unique names now; a headless run that traced no sounds before
+  traces them for the pistol, rifles, katana, reload, jump and grenade.
+
+- Weapon part notices show only for refusals and unlocks, and every notice
+  times out whatever is held (one could stay on screen for good).
+
+- **Startup crash fixed:** the native x86-64 backend folded `x << 3` into an
+  address after the register holding `x` had been handed to the base pointer.
+  The font rasterizer hit it, so the engine died with signal 11 before its
+  first frame. The fold now checks that the index is still readable on that
+  path. Probe `compiler/scaled-index-dead-path` fails on the old compiler. The
+  inline mutex path also sign-extends the 32-bit result of its pthread call.
+
+- **Function values keep their call layout:** a function stored in a dict or
+  list was taken for another module's variable when an imported module had one
+  of the same name (`_frame`, `_start`), and calls through it received shifted
+  arguments. The current file's own function now wins. This was the cause of
+  the silent game sounds above. Probe `use/function-value-name-clash`.
+
+- **Imported zero-argument functions:** a call such as `clear()` is no longer
+  refused when another function of that name needs arguments.
+
+- **Compiler & runtime fixes (DAW, nav, `core_bc`):** fixed cross-module
+  initializer lowering in `src/code/lang/ny/lower/parts/expr.h` to save/restore
+  `b->module_name` and `b->current_fn_name` around lowering another module's
+  initializer (restoring `def int stride=8352` and `keys=first+stride*slots*channels`
+  in `core/os/sound/daw/rack.ny` for `core_bc`), and routed tagged lowered
+  values to `rt_tbuf_append_tagged` even when `nyr_expr_is_raw_dynamic_read`
+  returns true (restoring `else { route = route.append(nodes[at]) }` in
+  `core/math/nav/hpa.ny`). Restored `[0,5,6][i]` in
+  `core/os/render/viewer/daw/drops.ny` (`DAW-DEVICES-OK` at `-O0`/`-O2`).
+  Verified `daw.nshape` shadowing does not regress (1.02× active), `addr.symbol`
+  / `daw_compact_shell` passes, and `core_bc` builds cleanly.
+
+### Performance
+
+- **Cold AOT compilation (`etc/labs/editor.ny`, `ny-full -O2`, 16,986 fns / 5.65M NYIR insts):** cached consecutive `debug.file`/`symbol` hashes and restricted call-arg metadata hashing to `NYIR_CALL` in `nyr_debug_fingerprint` (`util.c`); pre-reserved DWARF line and `.rela.text` buffers with a 1-entry relocation symbol cache and direct 24-byte `Elf64_Rela` writes (`format.c`); fused `active` scans in `color_segments` (`regalloc.c`); added largest-first scheduling, fast `len`/`next_value` checks, parallel `small_clones` creation (`0.0092–0.0110s` for 7,850 small callees), `skip_prefix` to avoid double-`-O2`-optimizing functions `< inline_func_count` before `function-post-inline-opt`, and gated `create_window` trace `strcmp` in `stmt.h`; exposed `nyr_get_verify_each_pass()` (`pipeline.c`, `ir.h`) to gate unconditional `nyr_ir_verify()` in `nyr_mach_lower_nir` (`machine.c`); pre-reserved `code`/`debug_lines`, batch-`memcpy`'d relocations, and deduplicated consecutive identical `(file, line)` entries in `bundle-encode` merge (`object64.c`). Latest cold measurement (`/tmp/editor_pareto.log`, host load `9.89`): **`19.886s` wall** (`debug line construction 0.109s` vs `0.398s` -73%, `bundle-encode merge 0.435s` vs `0.752s` -42%, `function-post-inline-opt 1.157s` vs `1.366s` -15%, `full-small-inline clone 0.0092s`).
+- **Pass-pipeline & Vulkan shader/cache overhaul:** replaced `strcmp` ping-pong detection in `timed_pass()` with function-pointer comparisons (`pipeline.c`); registered 11 new `*_with_changes` wrappers (`devirtualize`, `irce`, `memcombine`, `slp_vectorize`, `mem2reg`, `memory_ssa_forward`, `bounds_check_elim`, `block_layout`, `scev_lite`, `join_load_fold`, `loop_global_promote`) plus `nyr_memcombine_last_ran_slp()`; added fast early-outs to `devirtualize` (no non-explicit indirect call) and `irce` (zero `NYIR_BOUNDS_CHECK`); deduplicated `points_to_sroa`/`store_sink`/`aggregate_sroa`/`escape_sroa`/`sroa_scalar` (all delegating to `nyr_sroa_unified`) in `memory[]`, removed duplicate `tbuf_*` from `base[]`, gated `polyhedral_nest` on `nyr_has_loop` and `block_layout` on `ny_native_profile_steps() != 0`, and gated `vec_fma_fuse` on `nyr_count_vec_ops > 0`; cached `NYTRIX_NO_SCEV_MULTIPLE_FOLD` (`scev.c`) and `NYTRIX_NO_STRENGTH_SCALED_ADD_EXT` (`strength_reduce.c`) while keeping `NYTRIX_NO_MEMCOMBINE_EXACT_GATE` dynamic for `nyr-memcombine-gate`; reused `a.vreg_offsets` inside `regalloc_verify_mode` (`regalloc.c`). In `NYPROFILE` on `editor.ny` (`27.667s` instrumented wall, `2.06M` calls): `known_noops=1,073,748` (**52.1%**), `maintenance_reused=1,038,485`, `mem2reg` `-20.4%` (`2,733→2,175ms`, 69.0% no-op), `memory_ssa_forward` `-13.6%` (`1,510→1,305ms`, 70.6% no-op), `tbuf_private_object` `-25.5%` (`1,704→1,269ms`, -26.9K calls), `devirtualize` `27,272/27,272` known no-op, and all 4 duplicate `*_sroa`/`store_sink` entries eliminated (~3.45s CPU); CFG cache misses `435,217→426,462`. On Vulkan, raised SPIR-V disk cache cap `_max_binary` `256 KiB → 1 MiB` (`vk/pipeline/cache.ny`) so `lit.frag.glsl` (327 KB) and `meadow.glsl` passes 2/4 (297/282 KB) hit cache; added disk-backed `VkPipelineCache` load/save with `vkGetPipelineCacheData` and `flush_pipeline_cache()` (`vk/vulkan.ny`, `vk/pipeline/mod.ny`); guarded unreachable `portal.glsl`/`effectColor` behind `#ifndef NY_LIT_FAST` in `lit.frag.glsl` (`lit_fast_env` `269,040→241,372 B`, `-10.3%`). Verification: `5/5` backend CTests (`0.06s`), `ultra-fps-demo.ny` `0.000862 ms/frame` (`1,160,731 FPS`, `0 allocs`), `museum-throughput.ny` `0 allocs`, full `./make bench` (`NYTRIX_STENCIL_CACHE=0`, 109 passed, 0 failed/mismatched, 10/10 class gates pass): `C >= 1ms` **`NYR/C = 0.39x`, `NYR/GCC = 0.44x`, `LLVM/C = 0.43x`, `NYR/LLVM = 0.89x`**; floor-adjusted overall **`NYR/C = 0.51x`, `NYR/GCC = 0.52x`, `NYR/LLVM = 0.89x`** (`thread-ring 0.94x` vs LLVM, `records 0.64x` vs C / `0.62x` vs GCC).
+- **x86-64 AVX2/FMA codegen & full `./make bench`:** added `mach_ymm_movapd_reg` (`vmovapd`) and switched `mach_vector_ymm_fma` fallback copies from `vmovdqa` to `vmovapd`; added `mach_ymm_vfmadd231_addr()` (`REX.X`/`REX.B`) and hooked `NYR_MACH_FMA` into `pending_ymm_rhs` load folding; propagated `flags_sz_vreg` after `BLSR`/`BLSI` (`object64.c`). `objdump` shows straight 1-instruction `vfnmadd231pd -0x20(%r14), %ymm8, %ymm9` / `(%r14)` on `linpack` and `vfmadd231pd 0x200..0x460(%r12), %ymm13, %ymm5/6/7/12` on `dgemm`. Latest full `./make bench` (`NYTRIX_STENCIL_CACHE=0`, 109 floor-adjusted fixtures, 10/10 class gates pass, `BENCH RC=0`, `build/bench-reports/latest-results.md`): `C >= 1ms` geomean **`NYR/C = 0.38x`** (`LLVM/C = 0.41x`, `NYR/LLVM = 0.91x`, `max NYR/LLVM = 1.73x` `records`); floor-adjusted overall **`NYR/C = 0.52x`**, **`NYR/GCC = 0.52x`**, **`NYR/LLVM = 0.90x`** (earlier run `0.89x`). Prior batch fixed `pidigits` (`fail → ok`, `0.008ms`) and `fibonacci` (`mismatch → ok`, `0.111ms`). Quiet head-to-head spot-check (`NYTRIX_STENCIL_CACHE=0`, `-O3` vs GCC/Clang `-O3 -march=native`): `records 20.65ms` (`0.48x` vs GCC `42.98` / Clang `43.28`), `graph-bfs 9.55ms` (`0.70x` vs GCC `13.57` / Clang `17.19`), `sieve 3.31–3.37ms` (beats GCC `4.65–5.52ms`), `linpack 0.113ms` (beats GCC `0.121ms`; Clang `0.097ms`), `dgemm 0.025ms` (beats GCC `0.057ms`; Clang `0.018ms`), `fhourstones 1.152ms` (beats GCC `1.379ms`; Clang `0.917ms`), `nqueens 20.586ms` (beats Clang `21.372ms`; GCC `16.334ms`).
+- **Viewer / renderer frame path:** added O(1) `_matrices_ready` guard to `ensure_matrices()` (`engine/state.ny`); replaced per-frame `dict_clone` with reusable `__gallery_overrides` (`dict_clear` + `dict_merge`), cached exhibit metadata, and reused `drill["wrist"]` in place in `update_player_skin()` (`scene/mod.ny`); allowed `variant==2` skinned GPU mesh tasks during `_geometry_pass==2` depth prepass (`vk/renderer.ny`); hoisted per-foot `sin(heading)`/`cos(heading)` in `player/locomotion.ny`; reused `_notch_rim`/`_notch_fg` RGBA lists, cached `_empty_d` and `NY_SHOW_FPS` env lookup, and replaced `to_str(20)` in `world/hud.ny`; removed redundant `rmat.mat4_mul(M_ID, _source_to_world())` in `engine/runtime.ny`; upgraded `postfx.ny` to a full-cascade static shadow cache (removed forced periodic `far` cascade-2 re-render, narrowed `mid` cascade-1 refresh to movement/awake physics/1-in-64 safety, added `near` cascade-0 skip when camera VP, player pose/held/first_person, and `physics.active` are unchanged with 1-in-16 idle refresh, reused `_sc_empty_d`). Headless lavapipe `perf` (`p_014b.perf`) showed `87.99%` of samples are lavapipe `[JIT]` software rasterization. Interleaved A/B (`tmp/fps/run.sh`, 200-frame warmup, zero panics, 0 spikes >2x p50): `opt_014c` `ab3_base 98.11 ms (10 fps)` → `opt_014d` `ab3_opt 93.25 ms (11 fps)` / `ab4_base 90.78 ms (11 fps) p50 89.57 sd 3.25` (shadow cache toggle check on `opt_014c`: `sw_base 87.68 ms` vs `NY_SHADOW_CACHE=0` `96.13 ms`; `NY_MEADOW_BLADE_CULL=1`: `ab2_cull 91.54 ms sd 1.92`). An opaque-occluder-first reordering experiment in `world/meadow.ny` (`opt_014e`) regressed lavapipe (`90.78 → 98.52 ms`, because grass-first occludes distant tree cards) and was reverted. Added zero-allocation SoA native render-loop demo `etc/labs/tests/bench/graphics/ultra-fps-demo.ny` (64 dynamic objects, 6-plane frustum culling, distance-LOD bucket pack, 20,000 timed frames): **`0.00090 ms/frame` (`1,110,196 FPS`, `0 allocs`, `54 visible_draws`, `checksum= 983430`)**.
+- **Integration & pose verification (0.14.0):** rebuilt `ny`/`ny-full`/`nyc` (`Nytrix 0.14.0+git.f6ac4a42f9bd`). Passed `inline-int-list-index-call-abi` (`-O0`/`-O2`), `smem-compact-workspace` (`-O0`/`-O2`), `files-manager-optimization` (`-O0`/`-O1`/`-O2`), `neural-global-snapshot-repro` (`-O0`/`-O2`/JIT), `qualified-module-global-attached-name` (`-O0`/`-O2`), `museum-throughput` (0 allocations across 4 cycles: `130.52 / 65.14 / 42.48 / 41.58 ms`), `gallery_skin_cache_bench`, `scene_startup_cpu_probe` (117.1 ms), and 4/4 focused CTests (`ny-native-from-nyr`, `ny-cold-start-budget`, `ny-doc-search-ny-discovery`, `ny-unified-dispatch-parity`, `5.35s`). Pose matrix (`body_base`/`body_opt`): `10-stairs` verified (`stairs_down` 0 flags, `stairs_run` `FLOAT 1 / SINK 0`, `stairs_up` `SINK 1`); a `_depth_cost` torso-hinge experiment in `gait.ny` cleared `fp_relay_aim` (`14.2→0 mm`) but regressed `fp_katana` (`GRIP 0→8`) and wrist bends (`fp_relay_floor` `53.7°→93.2°`) and was reverted. RX 9060 XT hardware acceptance remains separate from headless lavapipe runs.
+- **Smart default `fork-lower`, backend polish, scalar list append, and rendering batching:** lowered default `fork-lower` threshold `384→128` with smooth worker tiering (`<384:4`, `<1200:8`, `<3500:16`, `>=3500:32`), loop-weighted `nyr_stmt_rough_weight` (`cap=1M`, `2x` loop bodies), adaptive tail stealing (`1/2/8`), unlocked `nyr_func_own_symbol_copy`, and `malloc` for `f.data` (`stmt.h`); medium program (`museum-throughput.ny`, 2,108 fns) compiles `3.944s` vs `5.322s` serial (`fork-lower workers=16 setup=0.0046s spawn=0.0023s wait=0.2081s merge=0.0631s`), cold `editor.ny` AOT `20.362s` (`spawn=0.0033s wait=3.3443s merge=0.4749s count=17007` under host load). Cached hot `getenv()` calls across 12 backend pass files (`static _Atomic int`; left `tbuf_inline.c` and `polyhedral_nest.c` uncached per test contracts), added `vreg_offsets` slice indexing in `regalloc_verify_mode` (`regalloc.c`), inlined `k_nyr_op_norm_class` / `k_nyr_op_effects` inside `nyr_refresh_metadata` (`nyir.c`), and cached `has_loop` / added `nyr_has_mem_ops` gating for `pre_slp` + `nyr_memcombine` in `pipeline.c`. Fixed and enabled safe inline scalar list append by default (`call.h`, always loading live count from `list-24`, guarding `list!=0` and `elem_size==8`, recomputing `store_count_addr` inside `fast_label`; `NYTRIX_DISABLE_NATIVE_LIST_APPEND_FAST=1` opts out): targeted `./make bench` spot-check (`NYTRIX_STENCIL_CACHE=0`, 6 fixtures, overall geomean `NYR/C=0.65x`, `NYR/GCC=0.53x`, `NYR/LLVM=0.85x`) crushed **`list` `3.931ms (2.12x) → 0.881ms (0.67x vs C, 0.62x vs GCC, 0.57x vs LLVM)`**, **`list-any-append` `3.976ms (1.20x) → 1.76ms (0.20x vs C, 0.23x vs GCC, 0.57x vs LLVM)`**, **`radix-tree` `4.763ms (1.28x) → 1.97ms (0.67x vs C, 0.17x vs GCC, 1.02x vs LLVM)`**, and **`records` `21.56ms (1.73x vs LLVM) → 13.3ms (1.01x vs C, 0.95x vs GCC, 1.11x vs LLVM)`**. Latest full 109-fixture `./make bench` (`NYTRIX_STENCIL_CACHE=0`, `/tmp/bench_014_final.log`, 0 failures, 0 mismatches, **10/10 class gates pass**; note `BENCH_RC=2 / INVALIDATED` reported `core` changed by external host activity during the run): `C >= 1ms` (`n=60`) **`NYR/C = 0.37x`**, **`NYR/GCC = 0.43x`**, **`LLVM/C = 0.42x`**, **`NYR/LLVM = 0.88x`** (`max NYR/LLVM` dropped `1.73x records → 1.34x thread-ring`, `datastructures >=1ms NYR/LLVM = 0.71x`); floor-adjusted overall (`n=109`) **`NYR/C = 0.50x`**, **`NYR/GCC = 0.51x`**, **`NYR/LLVM = 0.89x`**. Verified `museum-throughput.ny` (**`build ms 1974.66 → 298.89`**, **0 allocations** across all 4 cycles: `136.95 / 70.53 / 45.59 / 44.56 ms`), `ultra-fps-demo.ny` (**`0.000859 ms/frame`**, **`1,163,678 FPS`**, `0 allocs`), `adj_append.ny` (`ADJ_APPEND_OK 100010 99999`), and 4/4 core CTests (`5.26s`). Added two-pass LCD glyph batching (`begin_lcd_batch`/`end_lcd_batch`, 512-glyph static buffer in `vk/draw.ny`, wrapped in `render/mod.ny`), one-check fast paths in `_begin_ui_triangle_stream` / `_begin_ui_default_triangle_stream` (`vk/draw.ny`), cached `measure_text_fast` + single-measure `draw_text_pair` and direct VK `set_model_matrix` passthrough (`render/mod.ny`), `chrome.ny` header string caches, zero-alloc `M_VP` reuse in `runtime.ny`, `FRAME_SKY` sky-only hoist (`meadow.glsl` `giReady()` + `blades.ny:record_sky_only`, `-12.84 ms` mean / `-8.77 ms` p50 vs `NY_NO_MEADOW_SKY_HOIST=1` on frames ≥40), static depth prepass caching in `postfx.ny` (`NY_DEPTH_CACHE=0` opts out; `ab8_shot` moving `shot.drive` **`96.61 ms`**, `p50 94.51`, `sd 7.97`, 0 panics, 0 spikes >2× p50), enabled Meadow GPU compute blade/tree/boulder culling by default with PiP `skip_compute` (`world/meadow.ny`, `runtime.ny`, `museum/game.ny`; `ab6_cull` `98.74 ms` mean / `p50 97.56` / `sd 9.19` vs `ab6_nohoist` `134.13 ms` and `ab6_hoist` `121.29 ms`), and batched 2D rect draws + cached HUD strings in `etc/labs/demo/breakout.ny` and `etc/labs/demo/pong.ny`. `opt_014h.bin` verified on headless lavapipe with 0 panics and 0 spikes >2× p50 across default Meadow (`106.93 ms`), Debug Lab (`105.05 ms`), and moving `shot.drive` (`103.87 ms`) at host load `35.84`. Note: `opt_014j.bin` compiled cleanly alongside `breakout.ny` and `pong.ny`, rendered its splash screen cleanly, and awaits an idle host for clean lavapipe/RX 9060 XT frame timing (concurrent `ny-full` + `lab.bin` processes were using ~15 CPU cores during `ab9`). Remaining known items: `beacons.ny` links against missing `ny_fn_core.os.hot.step` (pre-existing reachability gap), and 5/113 full CTests failed (`#6 repl-doc-resolution`, `#16 native-image-cache`, `#62 nytrix-embed-api`, `#95 nyr-c-frontend-1`, `#99 nyr-c-frontend-5`).
+
+- **x86-64 backend & strength-reduction optimizations:**
+  - `src/code/backend/passes/value/strength_reduce.c`: Added nested-mod algebraic
+    folding (`(x % (k*d)) % d → x % d`), extended bounded unsigned magic
+    div/mod (`umax <= UINT32_MAX`, `s` up to `54`, preferring `simm32`
+    multipliers), and added bounded signed magic div/mod with cycle-safe
+    `sr_recover_signed_abs_max` (separating `all_vis` from `phi_vis` so cycles
+    crossing arithmetic always bail out, and reusing it when
+    `dividend_nonnegative` is already proven). Eliminates the 128-bit `movabs`
+    magic multiply inside `knucleotide` (`0.680ms → 0.417ms` uncontended,
+    `1.11×` vs C, `0.89×` vs LLVM; `0.444ms` in full `-O3` sweep).
+  - `src/code/backend/mach/arch/x86/object64.c` &
+    `src/code/backend/lower/machine.c`: Extended `mach_resolve_mem_addr`
+    frame-base SIB folding to also try `mach_sib_lea_mem_use` and
+    `mach_sib_add_mem` (plus swapped `scale == 1` frame indices) and allowed
+    strictly read-only `NYR_MACH_LOAD` / pure `NYR_MACH_LEA` in
+    `mach_rotate_scalar_loops` (`NYTRIX_NO_ROTATE_LOAD_GUARD` kill-switch).
+    Folds `havlak`'s `next_[cur]` load to `mov -0x1f68(%rbp,%r12,8), %r12` and
+    rotates its `while vis[cur] == 0` guard to a single conditional backedge,
+    and lowers `% 139968` / `% 1000` to `imul $0x1df75681` / `imul $0x10625`.
+  - `src/code/backend/mach/arch/x86/object64.c`: Added
+    `mach_emit_chained_early_exit` (`NYTRIX_NO_CHAINED_EARLY_EXIT` kill-switch)
+    right after `mach_emit_early_exit`, seeded from entry-block pure loads,
+    constants, and copies and evaluating a pure ALU DAG strictly in
+    `{rax, r10, r11}` before the prologue (transparent on fallthrough).
+    Verified on `nqueens`'s `ny_fn___nyr_private_rec_0_0` (`20.1ms`, `1.20×`
+    vs C, `1.00×` vs LLVM in full `-O3` sweep).
+  - `src/code/backend/mach/arch/x86/object/features.h` &
+    `src/code/backend/mach/arch/x86/object64.c`: Capped `fp_color_limit = 4`
+    for mixed scalar-FP + AVX2 SysV functions with `vec_vreg_count >= 6` (and
+    clamped `mach_allocate_loop_fprs` to `reserved_color_count <= fp_color_limit`),
+    eliminating all YMM stack spills inside `spectral`'s 4 inner AVX2 loops
+    (`0.081ms → 0.048ms` uncontended, `1.44×` vs C, `0.30×` vs LLVM; `0.049ms`
+    in full `-O3` sweep).
+  - Verified: `5/5` backend CTests passing (`0.05s`),
+    `NYTRIX_VALIDATE_PASS_NOOP=1 --parallel=off` `RC=0` on `read.ny`, and full
+    110-fixture `-O3` benchmark sweep `110/110 checksum_ok=True` (overall
+    geomean `NYR/C = 0.53×` all / `0.53× >=1ms` vs `LLVM/C = 0.57×`,
+    `NYR/LLVM = 0.92×` all / `0.93× >=1ms`).
+
+- **Compile-time speedup and dead-function pruning:** `nyr_fork_lower_functions`
+  now pre-warms all six lazy lowering indexes before `fork()` so workers share
+  them via copy-on-write instead of rebuilding independently.
+  `nyr_prune_keep_all` now allows `early-dead-fn-prune` and `dead-fn-prune` on
+  standalone `-o`/`--output=<exe>` builds while keeping all symbols for
+  `.o`/`.obj`/`.a`/`.so`/`.dylib`/`.dll`/`.lib` and bare `-emit-only` outputs
+  (pruning `1,080/12,813` dead functions on `etc/labs/demo/web.ny`).
+  `nyr_inline_callees_reference_symbol` uses a lazily built O(1) hash-set cache
+  preserving `exclude` semantics, and `nyr_promote_private_entry_globals` groups
+  symbols in O(L) instead of O(S² + S×L), cutting `early-rt-main-lowering`
+  (`1.09s → 0.76s`), `rt-main-initial-prepare` (`0.46s → 0.23s`), and cold
+  `read.ny` build time (`0.94s → 0.673s`; `fib` `0.331s`, `web.ny` `16.958s`,
+  `game.ny` `20.970s`).
+
+- **Clean-pass skipping and Wasm/JS bridge overhaul:** `pipeline.c` tracks
+  `clean_pass_mask` across 28 `*_with_changes` passes and preserves it across
+  unchanged non-tracked passes via `nyr_debug_fingerprint` (kill switch:
+  `NYTRIX_NO_CLEAN_PASS_SKIP=1`), paired with a fast-exit in `if_convert.c`.
+  Uncontended cold `-O2` builds (`NYTRIX_AOT_CACHE=0`): `read.ny` `1.049s` wall /
+  `3.271s` CPU vs `1.362s` / `3.648s` (`-23.0%` wall / `-10.3%` CPU); `web.ny`
+  `17.989s` wall / `260.831s` CPU vs `19.438s` / `289.892s` (`-7.5%` wall /
+  `-10.0%` CPU), reducing `dce` (`128,624 → 125,499`, `11.56s → 11.08s`),
+  `const_fold` (`96,978 → 92,566`), `cfg_simplify` (`83,214 → 82,446`), and
+  `peephole` (`8.22s → 7.36s`). On Wasm, `src/cmd/ny/main.c` adds pure-Wasm leaf
+  prelude implementations for `rt_tag`, `rt_ffi_untag_ptr`, `rt_is_bool_obj`,
+  `rt_ptr_add_i64`, `rt_tbuf_len_raw`, and `rt_any_to_i64` (eliminating all six
+  from `env` imports); `make` passes `-g` before `wasm-opt --asyncify` so
+  `asyncify-removelist` matches 574 pure functions (`ny_fn_core.math.*`,
+  `str.*`, `mem.*`, `os.render.viewer.geometry.*`) before `--strip-debug`
+  (0 `name` sections, `__heap_base` exported). `etc/assets/website/wasm/wasm.js`
+  binds direct `Math.*` imports and adds zero-BigInt fast paths in
+  `tbufSyncCount`, `boxScalarWord`, `isFnValue`, `tagof`, `rt_native_has_tag`,
+  `rt_dict_get_str_raw`, `webDictKey`, `tbufReadValue`, and
+  `rt_tbuf_index_any_f64`. Rebuilt Museum (`10,584,069 B` raw / `2,972,042 B`
+  gzip9 with Asyncify) in headless SwiftShader Chromium: desktop `1280×720`
+  `frame_ms` `mean 558.0 → 308.1 ms` (`-44.8%`, `1.81×`), `p50 450.0 → 333.3 ms`,
+  `p95 366.7 ms`, `10 → 13` frames/4s, `KeyW` latency `505.8 → 395.0 ms`
+  (`1` frame), V8 CDP `(program)` share `42.7% → 56.3%`, GC `56.0 → 35.4 ms`;
+  mobile `390×844` dpr2 cpu/4 `first_frame_ms` `23,196 → 1,104.5 ms` (`21.0×`),
+  `frame_ms` `mean 959.1 → 688.0 ms`, `p50 1,199.9 → 800.0 ms`,
+  `p95 1,216.7 → 916.7 ms`, `top_px=[8,8,10,255]`, `errors=[]`.
+
+- **Exact change tracking for `dce`/`copy_prop` and Wasm dead-import removal:**
+  added `nyr_prune_phis_with_cfg_changes` (`src/code/backend/core/nyr.h`,
+  `src/code/backend/passes/flow/ssa.c`) and removed unconditional `*changed`
+  invalidation from `dce.c` (`*changed = has_phi`) and `copy_prop.c`
+  (`*changed = true` plus `nir_set_op` tracking across straight-line and CFG
+  walks). On `web.ny` (`NYPROFILE`), `copy_prop` dropped `73,331 → 66,078` calls
+  (`-9.9%`), `known_noops` rose `6,470 → 39,891` (`6.17×`), `maintenance_reused`
+  rose `6,448 → 39,860`, and `inclusive_ms` fell `5,288.6 → 4,407.8 ms`
+  (`-16.7%`); `dce` dropped `125,499 → 121,097` calls (`known_noops`
+  `4,281 → 6,909`, `+61.4%`), cascading skips onto `const_fold`
+  (`92,566 → 85,389`), `sccp` (`37,686 → 31,493`), `dead_store_elim`
+  (`44,068 → 42,941`), `cfg_simplify` (`82,446 → 81,545`), and `mem2reg`
+  (`26,482 → 25,701`). Wrapped Vulkan externs (`vulkan.ny`, 110; `queues.ny`, 5)
+  and EGL/GLX externs (`egl.ny`, `glx.ny`) with `#if comptime` web stubs, and
+  removed the 3 redundant/non-matching `asyncify-removelist` patterns from
+  `make`. Rebuilt Museum `app.wasm` drops imports `437 → 324` (`vk*` `105 → 0`,
+  `egl*`/`glX*`/`wl_*` `8 → 0`), emits `0` `wasm-opt` warnings, and shrinks to
+  `10,567,858 B` raw (`-16,211 B`) / `2,951,803 B` gzip9 (`-20,239 B`, `0` name
+  sections, `__heap_base` exported). Headless SwiftShader Chromium: desktop
+  `1280×720` `14` frames/4s, `frame_ms` `mean 302.6 ms`, `p50 333.2 ms`,
+  `p95 350.0 ms`, `KeyW` `404.7 ms` (`1` frame), `errors=[]`; mobile `390×844`
+  dpr2 cpu/4 `first_frame_ms` `1,032.4 ms`, `top_px=[8,8,10,255]`, `errors=[]`.
+
+- **Native x86-64 dead-compare elision:** `object64.c` skips emitting a fused
+  `cmp`/`test`/`ucomis` when its immediately following `BR_IF` elides to a
+  zero-byte fallthrough. Full 110-fixture `-O2` benchmark sweep passes with
+  100% matching checksums (`110/110`, `NYR/C` geomean `0.80×` all `n=109`,
+  `0.69×` for `>= 1ms` `n=65`).
+
+- **SMT solver, decompiler & compile-time overhaul:** upgraded the proof solver
+  cache (`src/code/lang/ny/semantics/proof.c`) from a 256-entry linear scan to a
+  1024-entry 4-way set-associative hash cache, doubled Presburger limits
+  (`32` vars / `256` constraints / `32` branches), cached debug/timeout env
+  lookups, and added multi-variable Z3 counterexamples; replaced O(N²) string
+  concatenation in `core/os/dis/decomp/proofs.ny` with `str.Builder` and added
+  `process_exec`/`network`/`allocator` and expanded `crypto` categories to
+  `core/os/dis/decomp/summary.ny`. In `pipeline.c`, skipped `nyr_devirtualize`
+  when no candidate call exists (`27,272 → 0` calls) and added a streamlined
+  `-O2` tier for loop-free functions with `<=48` insts (`editor.ny`
+  instrumented `NYPROFILE`: **`27.667s → 23.718s` wall**, `-14.3%`; total pass
+  CPU `167.4s → 145.8s`, `-12.9%`; `-202K` pass calls; `-48.9K` uncached CFG
+  builds). Fixed cross-module `mut bool` global loads (`lower.c`), added a
+  `dict()` hint for trailing `{}` in dict-returning functions (`func.c`,
+  `stmt.h`), guarded empty contours/metrics in `lettering._solid`, and fixed
+  `wasm.parent.mkdir` in `./make` before `ny --emit-wasm`.
+
+- **Wasm duel dominance, compile-time speedups & native x86_64 gaps:**
+  - *Wasm duel (`etc/labs/tests/bench/wasm/ny/bench.ny`):* replaced the 16-word
+    shift in `sha256_block` with a 16-slot ring buffer, 4× round unrolling
+    (swap-free `(a..hh)` rotation), and streamlined `ch`/`maj` bitwise ops.
+    Across all 6 workloads (5 warmups, 21 ABBA pairs, `>= 25 ms/sample`,
+    `node v26.13.1`, all 10 anti-cheat gates PASS): **`sha256_4mb`** dropped
+    `30.838 ms (1.54×) → 23.330 ms (1.17×) → 21.016 ms (1.05×)`, and overall
+    **geomean (`ny/c`) improved `1.11× → 0.92× → 0.87×`** (13% faster than
+    Clang `-O3`: `csv_parse` `0.98–0.99×`, `csv_count` `0.97–0.98×`,
+    `regex_multi` `0.48×`, `json_ndjson` `1.07×`, `blake3_4mb` `0.83×`,
+    `sha256_4mb` `1.05–1.07×`). `ny_o3.wasm` is `13,853 B` raw / `6,634 B` gzip
+    (0 imports, 0 `name`/custom sections); minimal 2-fn freestanding test
+    (`ny_add`/`ny_mul`) is **`79 B`**, verified in Node and `wasmtime` (`42`).
+  - *Compile time:* added a 12-byte scalar fast path before AVX2 setup in
+    `ny_scan_ident_ascii` (`lexer.c`), cached `scan_fast`/`loop_fast` in
+    `lexer_t` (`lexer.h`, `lexer.c`), replaced 34 sequential `memcmp` calls in
+    `parser_token_is_builtin_type` with packed-`uint64_t` length dispatch
+    (`internal.h`), cached `intern_fast` in `parser_t` (`parser.h`, `core.c`),
+    and interned parameter names via `parser_intern_tok` (`internal.h`). Skipped
+    stdlib `NY_S_MODULE` subtrees in `ny_pipe_check_member_splices` (`init.c`)
+    and `ny_validate_loop_compile_ranges` (`stage.c`). Added pointer-equality
+    fast paths and same-module `NY_E_CALL` skip in reachability (`stmt.h`),
+    loop-free stdlib `-O1` tiering (`nyr_stmt_has_loop` in `stmt.h`), and
+    cached hot `getenv()` lookups in `object64.c` (9 sites incl.
+    `NYTRIX_NO_SHORT_BRANCHES` per branch), `stmt.h`, `call.h` (incl.
+    `NYTRIX_DEBUG_CALLSYM` per call), and `arith.h`. Measured on quiet host:
+    `fib` `Core parse` dropped `149–152 ms → 82.8 ms` (`-45%`), cold total
+    `292–314 ms → 194 ms`; `game.ny` (`-O2 --native-only --native-backend x86_64`)
+    `19.49–20.61 s` (`Core parse 0.53 s`, `Native prepare 0.46 s`,
+    `transitive-worklist 1.97–2.05 s`, `fork-lower wait 4.49–4.71 s`).
+  - *Native x86_64 backend (`object64.c`):* added guarded direct
+    `pthread_mutex_lock`/`pthread_mutex_unlock` emission for `rt_mutex_lock64`/
+    `rt_mutex_unlock64` (checking `m != 0 && (m & 7) == 0` so both raw handles
+    and tagged `any` values remain ABI-safe) and 1-spilled-arm `CMP+SELECT`
+    fusion (RFLAGS-preserving `mach_load_home_preg` after `CMP`). Live native
+    benchmarks vs `clang -O3 -march=native` (all checksums exact):
+    `thread-ring` `1.55× → 1.07×`, `omnetpp` `1.14× → 1.12×`,
+    `licm` `0.90×`, `binary-trees` `0.33×`, `havlak` `0.97×`,
+    `knucleotide` `0.92×`, `iter` `0.09×`, `intops` `0.69×`,
+    `json-parser` `0.93×`, `povray` `0.32×`, `linpack` `114.3 µs` (`chk=OK`).
+
+### Previously staged 0.14.0 changes
+
+- Native indexing into a direct integer-list literal now preserves the raw
+  integer scalar ABI in typed call arguments and equality comparisons;
+  cold O0/O2 tests pass the exact formerly failing DAW inline path.
+- JIT implicit `main` dispatch only uses a function actually defined in the
+  generated module, preventing nested AOT/JIT UI replays from mistakenly
+  invoking the compiler driver's host C `main`. The formerly crashing
+  `smem-compact-workspace` passes in an isolated rebuilt compiler; the
+  full merged editor and other SMEM shapes still require verification.
+- Weapon pickup ownership now commits when the hand's lift animation ends,
+  after contact with the floor weapon. A pending lift renders the weapon in
+  the hand while blocking firing, dropping, switching and another pickup;
+  interrupted movement pauses and resumes the lift. The katana uses the same
+  timing. Until completion the HUD shows Hands and a "Picking up" progress
+  card instead of prematurely displaying owned ammo and a weapon reticle.
+  Progress saves do not persist a half-complete pickup.
+- The gallery image inspector keeps its exact CPU pixel preview on the mock
+  renderer. A mock texture handle could previously look like a real uploaded
+  texture and leave the pixel sample path unused. Gallery texture and image
+  inspector fixtures now pass at both native optimization levels.
+- Mouse-wheel input reaches the correct scrollable child on the first frame
+  after pointer movement; popup windows stop background scrolling. Replayed
+  native wheel counters no longer duplicate an idle-frame delta.
+- Hi-Z group certificates now snapshot their scalar signature. Mutating a
+  caller's scene-signature list after certification can no longer make stale
+  occlusion depth appear valid; unchanged independent signatures still reuse
+  the same certificate.
+- Native calls to user-defined `items` and `dict_items` preserve their module
+  functions even when the argument is a dictionary. The dictionary intrinsic
+  no longer steals a same-named source call, restoring qualified DAW selection
+  counts without changing the standard library operation.
+- Physics settling skips convex-mesh triangles that cannot intersect a body's
+  swept bounds, and a sphere cast with a definite solid start returns once
+  the earliest hit is known. Focused checksum and allocation tests preserve
+  contact results and keep the step allocation-free.
+- Museum gallery animation now reuses the stable changed-node list for
+  unchanged skeletal IDs, reducing synthetic CPU pose preparation work while
+  retaining the indexed depth/shadow deformation path.
+- Scene loading tags its scene-owned drawable parts in place without building
+  a second list of the same dictionaries. On a 1,011-part CPU fixture this
+  cuts the `post_parts` stage by roughly 0.3 ms; total scene-entry latency
+  remains dominated by other preparation and upload stages.
+- The meadow shader rejects complete off-range grass cells before terrain,
+  flower and lighting evaluations. Software Vulkan A/B measurements suggest a
+  small frame-time gain; performance on the target GPU remains to be verified.
+- The editor's DAW browser now calls its imported browser module in native
+  AOT builds; a local picker-state variable previously shadowed that module
+  and produced an undefined draw symbol at link time.
+
+- The pause menu has an Options page with Display, Graphics, Controls,
+  Audio and Gameplay tabs. Q/E, Page Up/Down, Tab, LB/RB or a click
+  switch tabs. Every setting applies at once and is saved to
+  `museum-options.txt` as `opt.<id>` lines, but only when it differs
+  from its default. A dot marks a setting you have changed, and
+  "Reset to defaults" (with a confirmation) restores the current tab.
+  Display: window mode, VSync (the swapchain is rebuilt while running),
+  frame-rate limit, field of view, frame-rate counter, F3 overlay and
+  menu animation. Graphics: a Low/Medium/High/Ultra quality preset,
+  shadows (off, single map, cascaded, cascaded VSM), shadow softness,
+  ambient occlusion, global illumination, reflections, FXAA or TAA,
+  bloom, depth of field, effects density, tone mapping, brightness, time
+  of day and day-cycle speed. Controls: mouse sensitivity, vertical
+  sensitivity, invert mouse Y, controller look speed, stick dead zone,
+  invert controller Y, vibration, adaptive triggers, key bindings and
+  the controls guide. Audio: master, ambience and effects volume.
+  Gameplay: starting camera (first or third person), camera shake (the
+  recoil kick), the speed widening of the view, HUD sway, speed lines,
+  crosshair, compass and whether sentries fire. Each row shows a short
+  description. Older options files still load.
+- Game keys: F1 now opens the editor (it was F4), and F4 is unbound. The
+  controls guide no longer has a hotkey; open it from the pause menu
+  (Controls). Escape closes it.
+- The player's sun shadow follows the animated body again. The body is
+  skinned by the mesh task shader in the colour pass, which the shadow
+  cascades cannot use; they drew the CPU vertex stream, which stopped
+  updating once the task path took over, so the shadow stayed behind at an
+  old pose and place while the rifle and head shadows moved with the
+  player. Such passes now deform this frame's pose themselves, once.
+- Sun shadows are sharper and no longer stair-stepped. Every cascade
+  texel is square (a square crop stretched over a 16:9 tile made one axis
+  1.8 times coarser), the texel size changes in 1/16-octave steps so turning
+  the camera no longer makes edges crawl, the far cascade is full size and
+  covers the view out to 160 m instead of the whole island (one texel was
+  over a metre), and the filter is a 4x4 cubic B-spline instead of a 3x3
+  quadratic. The first cascade ends at 4.5 m in first person (was 3.25 m,
+  which left a row of props a few steps away in the 4 cm middle tile) and
+  at 5 m for the chase camera (was 6 m).
+- Shadow artefacts on the lab's dominoes and bowl are gone. Receivers look
+  their shadow up a texel or two off the surface, more at grazing light,
+  which removes the acne bands on curved surfaces and dotted lines on slab
+  faces. The cascade copy closes one-texel cracks between separately built
+  faces of a caster, which drew dashed light lines across floor shadows.
+  Ambient occlusion ignores taps within about 8 degrees of the receiver's
+  own plane, which drew dark dots along flat faces.
+- Shadow edges no longer trace the shadow map's texel staircase. The
+  filter is a 6x6 Gaussian (sigma 0.85 texel) instead of the 4x4 cubic
+  B-spline, which still stepped along shallow edges such as the player's
+  shoulders on the bowl. Receivers are lifted less off their surface under
+  steep light (0.35 instead of 0.6 texel), which kept leaning slabs from
+  looking detached from the floor.
+- The rifle support hand wraps the handguard. The Mk18 and FAL palms sat
+  beside it with the fingers straight along the barrel; they now sit under
+  it with the fingers round the far side (hold sheet: no clips). A hold spec
+  can give its own `frame` for a handguard the default key does not fit.
+  The support thumb now lies along the near side instead of sticking out
+  (a spec's `thumb` aims it, weighed above the default thumb aim).
+- Seen from outside, a weapon at rest stops following the view 30 degrees
+  above the horizon. Looking straight up (the front camera raised over the
+  head) held the pistol at arm's length pointing at the sky, which read as
+  a knot of arms from above. Aiming or firing still raises the muzzle.
+
+- DAW clips edit like Ableton in Session and Arrangement. Click selects,
+  Shift+click selects a rectangle, Ctrl+click adds or removes a clip, and
+  dragging from an empty cell draws a selection box. Ctrl+C/X/V copy, cut
+  and paste the selection with its layout. Ctrl+D duplicates clips into the
+  next free slot (Session) or repeats the selected bars (Arrangement).
+  Delete clears, Ctrl+A selects all clips, Escape deselects, the arrow keys
+  move the focus, Shift+arrows extend and Alt+arrows nudge clips. Dragging
+  a clip moves it (or the whole selection); Ctrl or Alt while dragging
+  copies. Each action is one undo step. In the Arrangement, Delete now
+  clears the clip and Ctrl+Delete removes the bar.
+- The Arrangement has a clip launcher docked beside the timeline (Clips
+  toggle). It launches patterns and scenes at the next bar, and patterns
+  drag between the launcher and the timeline.
+- The Arrangement has a docked editor below the timeline: Notes (the piano
+  roll for the selected clip), Devices (the track's chain) or Generate
+  (patterns and arpeggios in one panel). Hide gives the room back to the
+  timeline. The note editor takes the keyboard after a click in it; a clip
+  click gives it back to the clips.
+- The piano roll plays the note you draw, select, move or transpose, and
+  the key you click (Listen toggle). Clicking a key selects every note in
+  its row, Ctrl+click adds or removes a note, and Ctrl/Alt+drag copies
+  the selected notes.
+- GUI pointer gestures now see the keyboard modifiers of the latest key or
+  mouse event (`gui.input_mods()`).
+- DAW: five new inserts. Shaper draws or picks a tempo-synced or
+  audio-triggered curve (pump, gate, trance gate, half speed, stutter, tape
+  stop, ramps, sine, chop or 16 painted steps) and sends it to volume,
+  filter, pan, width, crush, drive, time (playhead drag) or noise, on the
+  full signal or one band. Spectral duck carves nine octave bands of a
+  track by the level of the same bands on a chosen track. Also Pitch shift
+  (±12 semitones), Retro sampler (8-bit, aliasing hold rate, dark output
+  filter) and Clipper. Existing effect IDs are unchanged.
+- DAW: 27 more drag-and-drop chains in preset banks: Tracker, Breakcore
+  (amen mangle, tape stop, glitch stretch...), Lush (shimmer wash, cloud
+  pad, endless...) and Pump & space (sidechain pump, trance gate, make
+  space, kick duck...). Chains may now hold one to four tuned processors.
+
+- The editor's Markdown preview shows a README's standalone `<img>` tag
+  (for example the SVG logo) as the image, at the tag's `width`
+  (`![alt|150](src)` also works). Blank lines around hidden HTML comments
+  no longer leave a tall empty band.
+- Nytrix code blocks (```` ```ny ````) in the Markdown preview have a Run
+  button. It runs the block as a file next to the document, so relative
+  `use` works, and shows the output in the run buffer.
+- A function that ended in a loop returned the value of the statement
+  before the loop. When that was a float, a bare `return` elsewhere in
+  the function failed native verification ("function return ABI
+  differs"). A loop now leaves no value.
+- DAW: arrangement cells copy their pattern by drag, like the launch
+  grid, and dropping a device on the Voice tab copies it there.
+- `editor --engine --studio --museum` stays a scripted engine launch
+  instead of opening an empty editor scene.
+- The lab’s stone gate leads to Terrain. The separate Physics Chamber
+  scene (`museum:chamber`, `museum chamber`) is removed: the lab holds
+  every station. Its calibrated stair now stands in the lab east of the
+  spawn grid (station `treads`), the contact bay's box stack collides as
+  true boxes, and the physics probes (ragdoll drop, IK grounding, thin
+  wall, hollow shapes, replay) run against `museum:lab`.
+  `--museum-chamber` is deprecated and opens the lab. Walk
+  through or press Use when facing a gate. The return trip places you
+  beside the gate you left through. A pulsing rim and a compass rose
+  mark each opening. Pause-menu Travel also brings you back to the lab.
+- The renderer refreshes cached shadow maps when a pose, scene, surface
+  or model transform changes. A moving actor can keep the same mesh
+  count while changing the shadow it casts.
+- Tap Jump facing the pool rim to climb out. The controller checks for
+  room to stand on the lip and keeps the swim transition smooth.
+- Rifle sights now use the scope model’s mounting surface and rear
+  glass for alignment. Reloading guides the support hand through the
+  magazine change and back to the weapon.
+- Standard library settings initialized from literal constants now
+  start with the declared value. This restores the initial terminal
+  font size, OpenGL winding order and audio sample format.
+
+- Threads spawned by programs run in-process (`ny --native-only`, the
+  default bench route) start faster. `ny-full` carried 2.5 MB of static
+  thread-local storage, which glibc zeroes on every `pthread_create`: the
+  1.4 MB runtime-symbol memo in the lowering and the 128 KiB AArch64
+  disassembly buffer are now allocated per thread on first use, cutting it
+  to 0.9 MB. `thread-ring` under `--native-only`: 3.87 ms to 2.81 ms median
+  (21 interleaved runs); AOT binaries are unchanged.
+- Gallery mannequins follow the ALS Ragdoll (samllea1, CC-BY-4.0, baked
+  into `Training.glb`): segmented moulded-plastic parts with a satin finish
+  instead of matte, and they take their station paint again through
+  per-figure material slabs (`mannequin.draw` `paint`): orange and blue
+  sparring partners, the balance ragdoll orange while limp. The player body
+  stays Player.glb. `NY_GALLERY_KNOCK=1` shoves the ragdoll once for
+  headless fall captures.
+- Fixed an x86-64 native backend miscompile at `-O2`. An int-to-float
+  conversion whose result had no register was computed in XMM0, which is
+  also float color 0. It overwrote live floats, so the triangle BSP read
+  `float(n)` as its split epsilon and built 3 nodes instead of 129. The
+  `engine_spatial_acceleration` and `engine_world_spatial` probes failed as
+  a result. The conversion now uses scratch XMM15, as float-to-int already
+  did. Its legacy-SSE REX bit now follows the register actually used
+  (`mach/arch/x86/object64.c`).
+- Voxel scene meshing allocates nothing again. The ray grid's cell walk
+  called `core.math.floor(number)`, and boxing the f64 cost one allocation
+  on the first traced ray (`voxel/rays.ny`, `engine_voxel_persistence`).
+- `ny-test ui-replay --apps engine` runs again. It still opened the removed
+  `etc/labs/engine.ny`. It now replays a bare engine host fixture
+  (`probes/ui/fixtures/engine-replay.ny`), because `etc/labs/editor.ny
+  --engine` also links the editor and the Museum.
+- The lab's pendulum wave shows its pendulums again. The hybrid renderer
+  copies each clip-driven rigid part's model matrix into its GPU slab, and
+  read any 18-entry list at offset 2 (the renderer `[4,4,m00..m15]` layout).
+  Animated node matrices use the glTF layout `[m00..m15,"mat4",400]`, so the
+  copy came out shifted by two columns and drew the rods and bobs off screen.
+  The shadow pass used the right matrices, so only their soft shadows
+  reached the backboard, as dark smears with no casters (`render/mod.ny`,
+  hybrid rigid sync). The plumb lines on the backboard are now thinner and
+  stop at each bob's rest height, so they read as rest marks and not as
+  detached wires (`museum/labs.ny`).
+- Mouse look works again after the saved options load. A standard library
+  global initialized with a negative number (`mut f64 x = -1.0`) read as
+  0.0: the startup initializer skipped unary minus as "not cheap". The play
+  look multiplier's "unset" base therefore latched 0, so loading
+  `museum-options.txt` set look sensitivity to zero. The same bug left the
+  default sun azimuth, pitch limit, DOF and scroll sentinels and other
+  negative defaults at zero. The look multiplier is now also applied at
+  input time instead of rewriting the camera's base sensitivity. Tests
+  `stdlib_module_global_init`, `museum_saved_look`.
+- Lab walkways no longer flicker against the floor. Play kept the clip
+  planes of the last authored bookmark (`compose.add_camera` derives near
+  from distance/500 and far from distance*30), so the lab's "Lab Entry"
+  lens left the walk camera with a 1 cm near and a 151 m far plane, and
+  depth resolution at 40 m fell to about a centimetre, as thin as the walk
+  slabs. In play the projection now uses its own 4 cm near and at least a
+  1.5 km far plane (`runtime._ui_update_projection`). The overlays also got
+  real height: walks are 2.5 cm slabs with tops 1.5 cm over the floor (were
+  1 cm), the course and proving pads are 8 mm (tops were 4 mm over their
+  slabs, bottoms coplanar), the spawn grid's cross lines sit 12 mm over the
+  lines they cross (were 6 mm) and the axis marks 13 mm over those, and the
+  range firing line is lifted clear of the lane dividers it crossed.
+- Ziplines are faster and smoother (`controller.ny` `_zip`, `traversal.zipline`,
+  `ropes.ny`). The hands take the cable on their own when a jump or fall brings
+  them within 0.8 m across it, or up to 1.05 m under it while rising (Space
+  no longer has to be held); the body then eases in under the bar over 0.22 s
+  instead of snapping (largest per-frame camera jump past the ride speed:
+  1.2 cm). The ride is gravity along the cable (x1.4) with a fading push-off,
+  W to lean in and S to brake, capped at 16 m/s: 11.2 m/s top and 3.5 s over
+  a 30 m, 10 degree line (was about 8 m/s, letting go of Space dropped off).
+  Riding on after releasing Space; a fresh Space press jumps off (+4.2 m/s up,
+  the ride's speed kept), Ctrl drops; the end brakes over 6.5 m to a 4.5 m/s
+  let-go with a small hop. Each cable has a drawn trolley with a hand bar
+  that stays where it was let go; both hands hold the bar (wrist error under
+  1.3 cm), the body hangs under it as a damped pendulum driven by the ride's
+  acceleration (tips with it in the shoulder view), and the legs swing, tuck
+  forward with speed and flutter; letting go the hands come down over 0.1 s.
+  The lab end post now stands beside the line with its arm over it, and the
+  low end sits at 3.0 m, so a rider flies on past it instead of hitting it.
+  New probe `physics/zipline.nshape`.
+- Lab layout: the Basics, Move course, Pool, Grapple and Sand zones are one
+  Basics zone (x -20..30.5, z -84..-20, `plan.ny`). The sand bed (a 10 m
+  kerbed bed at pad height, `design._lab_sand`) and the grapple gantry now
+  stand on the west half of the spawn grid (`plan.SAND_X/Z`, `HOOK_X/Z`,
+  read by `sandpit.ny` and the `sand`/`grapple` stations) instead of on two
+  outlying pads; the pool and move course keep their geometry. The west
+  sand branch and the grapple spur are gone, the west edge walk starts at
+  the boulevard, the approach signs are renumbered 01-06 (one per zone),
+  and the bronze strip on the move course slab edge is removed.
+- `use core.dict`, `use core.math` and every other `use core.X` in the REPL
+  crashed. A stdlib global initializer `dict(n)` lowered inside `core.dict`
+  called the module's own `fn dict`, which nothing had made reachable; it
+  now uses the builtin constructor the initializer check assumed. The REPL
+  also binds declarations before handing a module to MCJIT, since mappings
+  added later stayed null (`rt_tag`).
+- A module whose global initializer calls a private function that nothing
+  else uses now links: the initializer runs in the module's `__init__`, but
+  its callee was never compiled (`undefined symbol: ny_fn_mm._mk`). Test
+  `module_unreferenced_global_initializer_callee`.
+- `mut start = ticks()` read back as a pointer or as half its value once a
+  function also read `start`. The inlined call produced a raw integer while
+  the checker typed it dynamic, so the cell was stored raw and loaded
+  tagged; the declaration now boxes it. Test
+  `global_inline_raw_intrinsic_initializer`.
+- Assigning an integer to a float global (`mut float y = 1.0`, `y = 2`)
+  stored integer bits, read back as 9.9e-324. The store now converts to the
+  declaration's float type. Test `global_reassign_keeps_float_cell`.
+- Reassigning a typed variable checks the declared type: `mut int n = 10`
+  then `n = "text"` is now error E1003 instead of storing the string handle
+  as an integer (tests in `typed-global-reassign.nshape`). The REPL's
+  rejected-submission test expectations were corrected to 11/12.
+- GUI windows opened with a dict of options (`{"pinned": true}`) started
+  collapsed at `-O1`/`-O2`, so the calendar picker drew nothing. A bool
+  local typed `any` can hold tagged words (`a, b = opts.get("x", false),
+  ...` stores tagged false), but its loads were marked as range [0, 1], and
+  the peephole pass then dropped the tagged-false check. Only raw bool
+  slots get that range now (test `widget-calendar`).
+- The JPEG decoder rejects a scan that leaves frame components undecoded
+  (a truncated file) instead of returning a half-blank image. The truncation
+  test now cuts bytes, not UTF-8 code points.
+- `app_preferred_zoom` cached its first answer even after the zoom override
+  or preference file changed; the cache is now keyed by both.
+- Fixed stale UI tests: `render-camera-contract` imports `fitcam`, and the
+  sentry and wall-debris tests turn on the halls they stand in.
+- A script global could change how a library module's same-named global
+  compiled: `mut f64 width` in a script made `def width = 1200` inside the
+  files preview specimen module multiply as f64, and the font specimen
+  failed to compile (`files_picture_panel`). Float checks on a global now
+  use the declaration from the reference's own module first.
+- The Win32 drag-and-drop and UI Automation tables referenced their COM
+  callbacks through module names left over from the C headers
+  (`ole_file_drag._data_qi`, `uia_provider._qi_simple`). The callbacks were
+  never compiled, so the COFF builds failed with undefined symbols. They now
+  use the local function names (all 8 win32 tests pass).
+- Removed the decorative bronze strips from the map (they were merged into
+  the `Merged / bronze` batches): the orange borders along the plaza walks,
+  the bronze edge on blocks and the yard hazard edges. Functional bronze
+  parts (hook rails, rope beam, ledges, slide bars) remain.
+- `files_properties` no longer requires a preview cache hit after
+  rewriting identical bytes. With multigrain timestamps every rewrite gets
+  a new ctime, so the conservative miss is correct; changed bytes still
+  never hit.
+
+- Fixed random editor and game crashes from memory corruption. An
+  unqualified call to a module's own function could bind to a same-named
+  `extern` declared in another module: the files panel's `_poll(s)` called
+  the C `poll` from the DAW plugin run loop, which wrote poll results into
+  the panel's state. A resolved function now wins unless the extern is
+  declared in the caller's own file (test `extern-leaf-private-fn`).
+- The native x86-64 backend no longer links a call to a C function against a
+  root global with the same name (`fn _c_dup(i32) i32 as "dup"` beside
+  `mut dup`). The call targeted the global's data cell.
+- Fixed `n /= len` on an f32 local after a call (`mut n = f32le(p)`,
+  `to_str(n)`, `n /= len`): the native backend divided the raw f32 bits as
+  an f64, so normalized vectors came out slightly off.
+- Fixed reads of another module's untyped integer global through an aliased
+  import (`use state_a as sa`, then bare `zq_mode`): the boxed value was
+  labelled raw, so `0` read back as `1` and arithmetic boxed it twice.
+- `__flt_unbox_val(x)` returns its IEEE bits as a raw word in native builds,
+  matching `__complex_re_bits`/`__complex_im_bits`; comparing them no longer
+  overflows the tag for values such as `2.0`.
+- Fixed a use-after-free at `-O2`: the local-free pass dropped a list held
+  in a record once the record was last used, even when a list read out of
+  it (`rec().get("items", 0)`) was still in use. Only scalar reads of a
+  record's elements now let its owned children be freed with it.
+- `__list_len` on a typed list now resolves the list handle in native builds;
+  after `__list_reserve` moved the storage it read a stale header word.
+- `--ny-desugar=ny` no longer fails with "x86-64 ELF object pool allocation
+  failed": its worker's address-space cap rose from 2 to 4 GiB, since the
+  object writer reserves its whole relocation table up front.
+- A top-level `def items = [3, 5, 8]` followed by `items[0] += 7` gave 8
+  without the stdlib: the raw slot was decoded as a tagged word. `def`
+  integer lists now get the same raw-slot proof as `mut` ones.
+- Passing a nested list element to an `any` parameter
+  (`assert_eq(m[1][0], 3)` with `def Nested<int> m = [[1, 2], [3, 4]]`)
+  no longer relabels its raw value as tagged (it arrived as 1).
+- `store64_i(p, 4615063718147915776)` (a literal at or beyond 2^62) stores
+  the literal's bits again, not the address of its bigint box.
+- `memory_ssa_forward` no longer joins a slot's stores of different machine
+  classes into one PHI. `editing ? buf : out` (str or f64, passed to an
+  `any` argument) put the string in an f64 register; drag fields crashed in
+  `rt_cstr_len` at -O1 and above (`gui-toolkit-widgets`).
+- An X11 leave now leaves only the buttons its state reports as held; it kept
+  released entries, so `ui-native-pointer-order` saw a non-empty button map.
+- The test runner runs REPL cases again: it read `repl.nshape:<case>` as a
+  file path and reported every case as an empty fixture. Cases driven only
+  by `repl_commands` are supported.
+- Worker threads get a 16 MiB stack (`NYTRIX_THREAD_STACK_MB` overrides
+  it). Under an unlimited stack limit they got 2 MiB, and the file browser's
+  folder scan overflowed it.
+- Controller look turns at its set speed (230 degrees per second at full
+  tilt). The stick ran at 65% of it, and at about 18% while aiming,
+  because the mouse look scale and the mouse aim slowdown were applied on
+  top of its own.
+- Mouse look under X11 and Xwayland counts each movement once. With the
+  pointer locked, moves were measured from the window centre even when
+  the recentring warp had not landed, so travel added up and a small
+  vertical move could snap the view to the floor.
+  `NY_LOOK_CAM_TRACE=1` prints the look input and camera angles per frame.
+- Pause menus support mouse, keyboard and controller navigation. Long
+  binding lists scroll, and resetting progress or bindings requires
+  confirmation. The controls guide shows current play keys.
+- The pause menu fades and rises in when opened and fades out on resume
+  (`NY_UI_MOTION=0` turns both off). Dividers group its rows, Reset
+  progress turns red when selected, and the footer names pad buttons
+  once a controller drives the menu. Held arrows, the d-pad and the left
+  stick repeat, and LB/RB page. Standalone play adds Quit to desktop
+  behind a confirmation. Menu actions use item ids rather than row
+  numbers.
+- Fixed the first viewport click in standalone Studio and kept tone mapping
+  and exposure visible in the compact inspector. The performance overlay
+  clips text, graphs and borders to its card.
+- Lab fighters keep their wrists within reach, plant their feet on the
+  mats and recover smoothly between strikes. The mannequin's head turn
+  no longer displaces a wrist across the room.
+- Native indexing respects the module of a qualified function call when
+  another module exports a function with the same name and a different
+  return type. This fixes mesh catalog lookups in Studio.
+- Fixed a native crash when a worker function was passed through another
+  function before spawning. Optional worker allocation warnings now
+  identify dynamic callbacks and opaque foreign calls.
+- Font shaping reuses the no-match result across substitution lookups.
+  This removed 48 native buffer clone sites in the shaping probe.
+- The lab consoles resolve gravity, wind and time settings when they
+  change, saving repeated lookups during physics updates.
+- Fixed a crash when the lab released cached geometry on shutdown.
+  Dictionary lookups now handle alternating names and numeric IDs safely.
+  The viewer waits for the last submitted frame before releasing weapon
+  and platform meshes. Hosted scenes also respect `NY_UI_STATS=0`.
+- Fixed the long-session lab panic when the rewind history filled up.
+  The timeline now recycles checkpoint storage and captures every 30th
+  physics tick even when one display frame advances several ticks.
+- Native list slices such as `xs[1:xs.len]` keep their list type and
+  element values. Appending to the result works across buffer growth.
+  Comparing an odd integer read from a tuple now preserves its value.
+- Gun grips now have separate resting, aiming and firing poses for the
+  index finger. Each shot moves the finger with the muzzle flash. The
+  elbow can swivel to relieve wrist strain while keeping the hand on
+  the grip and the forearm clear of the torso.
+- At the lab entrance, half-metre marks and arrows show the height and
+  direction of the climb. Contrasting bands mark the vault and step edges.
+  The markings leave the collision surfaces unchanged.
+- The lab now skips offscreen controls and mannequin parts before building
+  their geometry. Spheres, rings and smooth surfaces share packed vertices
+  across adjacent triangles and preserve their material seams.
+- Foot placement now limits toe pitch at contact and samples stair treads
+  under the current stride. Pose recordings follow the player skin even
+  when a gallery exhibit appears first in the scene.
+- Physics reuses hinge angles during each velocity solve and keeps field
+  contact scratch in the simulation's own arena. Voxel face contacts now
+  use the supporting plane to distinguish edge and face contacts.
+- Fixed an engine startup panic when generating terrain without the
+  gallery. The island has its own playable rig. The lab has a separate
+  walker and motion exhibit, including distinct clip names and cameras.
+- Vulkan now draws the meadow directly by default. Set `NY_MEADOW=0`
+  for static ground. Compute culling remains experimental because of
+  reported RDNA4 resets. The sky, water and swimmer share a wave sample.
+- Use `--engine --museum-lab` for the ten numbered lab zones and
+  `--engine --museum-terrain` for the island. `NY_LAB_STATION=stairs`
+  starts on the stair approach. The station plan also defines the pool,
+  climbing fixtures, paths and gaps in the kerbs.
+- Grounded leg IK preserves bone lengths on the calibration stairs.
+  Ragdolls dissipate sliding motion without spinning their joint proxies.
+  A braced character uses whole-body velocity to recover balance.
+- The sword rests farther forward and the rifle leaves more room for
+  the firing arm when looking down. The performance overlay leaves room
+  for the compass on narrow windows.
+
+</details>
+
+## [0.13.0] - 2026-12-24
+
+- **Museum and world:** redesigned halls, lab bench and training areas with
+  autumn woods, clearer water, richer terrain and improved shadows.
+- **Player and physics:** consistent poses across swimming, flight, climbing and
+  equipment; tipping boxes, rolling balls, floating crates and opt-in GPU sand.
+- **Compiler and decompiler:** more consistent native execution, module
+  boundaries and script entrypoints, plus ARM32 decompiler support.
+- **Performance:** faster scene loading, lab rendering, large-program inlining
+  and memory management backed by recorded measurements.
+- **Tools and docs:** clearer locations, updated workflows and cleaner links.
+
+<details>
+<summary>Details</summary>
+
+### Lab, physics and updates
+
+- **Lab frame time:** unchanged props (supply crates, resting exhibit
+  bodies, prop boxes, doors, crates at rest) replay last frame's vertices,
+  CPU-skinned meshes upload once per frame for all passes, and off-screen
+  bullet marks are skipped: the gallery pad went from about 11.6 to 8.3 ms
+  and the spine from 15 to 7.2 ms at 1440x920, with the same images.
+- **Autumn woods:** the terrain scene's broadleaf stands now turn in
+  patches of gold, orange and crimson among the green ones, with trees at a
+  patch edge green inside and coloured at the tips; birches go gold, and
+  conifers, palms and umbrella pines stay green. Distant and voxel trees,
+  stand-ins and the fallen leaves under each tree take the same colours.
+  Some broadleaves fork into two leaders, trunks vary from dark umber to
+  red-brown, fir boughs gather in tiers and droop at their tips, low shrubs
+  (some dried tan) and ferns grow near the trunks, and meadows can bloom
+  blue.
+- **Boxes tip and topple:** boxes and other non-sphere bodies now tip over
+  their edges and topple. Friction acts at the contact patch with torque,
+  a resting face holds its box square, and a body already touching no longer
+  loses its spin every tick. The `domino` lab station (ten tiles chaining
+  over) is now one of the listed stations.
+- **Two scenes:** the lab is now the one testing scene: one open, sunlit
+  floor with no halls, where the rendering gallery, firing range, proving
+  ground, parkour yard, climbing course, basics, move course and pool each
+  stand on a pad joined by walkways (`engine/world/plan.ny`). The terrain
+  scene (`NY_MUSEUM_SCENE=terrain`) is the island alone.
+- **Lab test bench:** named stations (`NY_LAB_STATION=stack`, `pendulum`,
+  `float`, ...) start play where one behaviour can be watched; `,` and `.`
+  scrub the physics back and forward through half-second checkpoints; `P`
+  shows a contact probe for whatever is under the crosshair
+  (`NY_PROBE=1` also logs it). `ny etc/labs/stations.ny take` replays 13
+  physics stations and checks fingerprints in `etc/assets/dict/takes/`.
+  Use `bench` to time each station.
+- **Sand station:** the lab's sand pad runs GPU grains in a compute shader:
+  two nozzles pour sand onto a sphere and a box (`NY_SAND=pour`), or a
+  column collapses into a heap (`NY_SAND=column`); `NY_GRAINS` sets the
+  budget (default 32768). Opt-in for now: it is off unless `NY_SAND` is set.
+- **Physics:** balls now roll: contact friction turns spheres, with a little
+  rolling resistance so they come to rest; crates thrown into the lab pool
+  float or sink by their weight.
+- **Lab walls:** the Surface / Motion / Contacts workshop, the north
+  gallery friezes and the west statue bays got their walls back, so the
+  signs, beams, cornices and sample spheres no longer float in the open lab.
+- **Hinges:** a body on a hinge joint no longer builds up hidden velocity
+  along the hinge axis (a door on a vertical hinge carried -24 m/s it never
+  showed), so hinged doors and plates settle and sleep. New headless
+  stations `seesaw` (lever balance) and `motor` (a hinge motor holds a door
+  at 90 degrees) check it.
+- **Kinetic gallery:** the active ragdoll and the martial-arts fighters
+  draw again in the lab (their off-screen test checked game-space parts
+  against world-space view planes, so most limbs or the whole figure were
+  dropped), and the ragdoll no longer walks off its stand on rolling feet.
+- **Floor flicker:** lab grid lines and floor decals no longer share a plane
+  with the floor, so they stop z-fighting at a distance.
+- **Nested list reads:** reading an integer from a nested list literal
+  held in a `def list` global (`t[i][j]`) no longer returns half the
+  value through `int()`, `float()` or `print()`.
+- **Inlining in large programs:** `@inline` now holds in programs with
+  thousands of functions: it was read from the wrong declarations, and
+  helpers past the first 512 functions kept leaf calls. The lab's world
+  update is about 10% faster.
 
 ### Engine and games
 
@@ -113,8 +1291,64 @@ Performance figures are recorded release measurements, not fresh benchmarks.
   keep elbows out of the torso, soften wrist bends, and pose prone, ladder,
   wall-run and get-up limbs without crossing or sinking. In flight, first
   person uses the same body pose as the third-person model.
+- A prone rifle rides the chest bone on the elbows, clear of the ribs.
+- Hanging from the grapple line the legs hang down the line and stream
+  behind the swing as it speeds up.
+- Flying with a weapon keeps it eased onto a mount ahead of the chest that
+  follows the body at speed; firing no longer lifts it into the chest.
+- Swimming strokes (surface crawl, breaststroke under water, sculling) were
+  reviewed on the pose matrix with no flags.
+- Ladders: the hands stay within reach on the rails (no locked arms or
+  single-frame elbow flips from the wall sweep) and the top is a step off
+  onto the deck with the hands on the rail ends, not a sit on the edge.
+  Lab ropes, ladders and ziplines sit where the map builds them (their
+  positions were truncated to whole metres).
+- Wall climbing hands over to the ledge without the arms dropping for a
+  frame, and the knees no longer flip back as a wall run lets go.
+- Going prone, rolling and getting up rest the body on the real heel and
+  ball of each shoe, so the soles no longer sink into the floor.
+- Rope climbing hangs the rope straight under the hands (no L-sit on a
+  swing), and letting go no longer swings an arm out at the rope top.
+- Walking down stairs takes one tread a step at a slower pace instead of a
+  two-tread lunge per stride.
 - The player rig is bound in a true T-pose. Weapon holds are solved from each
   mesh at first use and cached; no finger bone ends inside a weapon.
+- Every weapon and tool is held from one hold spec format (grips
+  `hold_specs`, grasp `spec_hold`); the katana's pommel hand now closes round
+  the handle. Elbows clear the chest against the shoulder line rather than a
+  zero-length clavicle axis, and held tools keep both hands out of the torso
+  in every view (weapon-hold TORSO flags 619 -> 224).
+- The elbow clearance keeps each elbow on its own side of the chest, so the
+  katana middle guard no longer crosses the upper arms in an X. Looking down,
+  a cut's finish keeps the hands in front of the chest instead of sweeping
+  them back beside the hip (katana_down TORSO 69 -> 11 of 138).
+- A held weapon's final placement is tested against the posed torso, after
+  the stow and the reach fit, so a rifle folded against a wall no longer sinks
+  into a chest pitched over it on landing (wall-run TORSO 9 -> 4, WEAPON
+  8 -> 1).
+- Planted feet stay on one stair tread: a foot left across an edge by the
+  stance blend or a stop on the flight slides onto the step that holds most of
+  it, so toes no longer sit inside the riser above (stairs_up SINK 16 -> 5,
+  stairs_gun_up 15 -> 1).
+- Looking down in first person, the pistol and katana stay in both hands.
+  Past about 53 degrees a gun settles half a metre under the lens with its
+  muzzle at most 40 degrees below the horizon, instead of rising to eye
+  height with the hands open and the forearms filling the screen; the
+  pistol's support forearm comes up from below rather than across. The body
+  stands 0.24 m back of the lens rather than 0.30 m, so the hands reach the
+  hold in view, and the katana guard stays within arm's reach of the chest
+  (hands 10 cm short -> 0 at -75 and -85 degrees; pistol hands turned
+  52-66 -> 0 degrees off the grip).
+- The arm clearance no longer folds a wrist to clear a graze: an arm may keep
+  the pose check's 1 cm of contact with the torso, and a wrist bent past 45
+  degrees now costs as much as the contact it would save. In first person
+  the katana's wrists stay near 45 degrees and the rifle firing hand's worst
+  bends drop from 121 to 85 degrees (move-and-look suite, median of 3: WRIST
+  frames 1081 -> 592, forearm crossings 63 -> 20, GRIP 22 -> 18, TORSO 43
+  -> 46, hands turned off the grip still 0). The katana guard sits 5 cm further from the chest. Seen
+  from outside the arms keep the old balance between wrist and contact,
+  and still gain from the 1 cm allowance (third-person suite: WRIST 548 ->
+  249, TORSO 82 -> 30).
 - The ragdoll has hinged elbows and elliptical hip and shoulder limits. Running
   out of health leaves the body down for 3 s before respawning at the current
   checkpoint.
@@ -126,8 +1360,18 @@ Performance figures are recorded release measurements, not fresh benchmarks.
   muzzles turn any gun into the Gravity, Gates, Grapple or Launcher tool. Rifles
   offer their own stock positions, magazines change size on the gun, and
   credits unlock attachments once.
-- Magnifying scopes zoom inside the lens while the rest of the view takes only
-  part of the power (`NY_SCOPE_LENS=0` restores the whole-view zoom).
+- Scopes are real optics: aiming draws the world a second time from the
+  scope's objective along its tube, at its true power (2.8x, 5x), into the
+  ocular's place on screen, while the rest of the view keeps its field. The
+  picture follows the rifle's sway and recoil, carries a duplex reticle with
+  a lit centre, and darkens from the side when the eye leaves the exit pupil
+  or the eye relief. Reflex sights (Mini reflex, Holo) have clear, faintly
+  tinted glass with a lit collimated dot (the Holo adds its ring), visible
+  when looking through. Scopes now sit on their rails instead of sinking into
+  the receiver, the FAL gets a rail for its optics, and lasers and lights sit
+  flush under the frame or handguard. The scope's pass draws only the scene
+  parts inside its own narrow frustum. `NY_SCOPE_PIP=0` restores the
+  whole-view zoom.
 - Gameplay adds per-gun spread patterns and damage falloff, AP rounds through
   walls, frag, stun and remote charges, quick and charged melee, explosive and
   physics barrels, breakable crates, stacking props, sentries (fixed posts and

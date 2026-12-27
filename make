@@ -3952,7 +3952,7 @@ WASM_DEFAULT_EXPORTS = (
 )
 
 WASM_ASYNCIFY_IMPORTS = (
-    "env.core.os.render.end_frame,"
+    "env.core.os.render.end_frame,env.rt_web_present_rgba,"
     "env.core.os.time.msleep,env.rt_msleep_ms"
 )
 
@@ -3975,9 +3975,10 @@ def _run_ny_wasm(
         return {"ok": False, "stage": "source", "detail": f"missing source {source}"}
     env = os.environ.copy()
     env.setdefault("NYTRIX_CORE_PATH", str(cmake_build_dir(build_root, kind) / "core.ny"))
+    wasm.parent.mkdir(parents=True, exist_ok=True)
     try:
         result = subprocess.run(
-            [str(ny_bin), "--wasm", "--parallel=off", "-emit-only",
+            [str(ny_bin), "--wasm", "--parallel=off", "-g", "-emit-only",
              f"--emit-wasm={wasm}", str(source)],
             cwd=str(ROOT),
             env=env,
@@ -4003,8 +4004,18 @@ def _instrument_wasm_asyncify(wasm: Path, step_timeout: int = 120) -> dict[str, 
     tmp = wasm.with_suffix(".asyncify.wasm")
     try:
         result = subprocess.run(
+            # Optimize after Asyncify: its flattening adds a local per
+            # expression, and an unoptimized main loop can pass V8's
+            # 50000-local limit. Capping one-caller inlining keeps the std
+            # init out of the loop function (seconds, not minutes, here).
             [wasm_opt, str(wasm), "--asyncify",
+             "--enable-simd", "--enable-bulk-memory-opt", "--enable-nontrapping-float-to-int",
+             "--enable-sign-ext", "--enable-mutable-globals", "--enable-multivalue",
+             "--enable-reference-types",
              "--pass-arg=asyncify-imports@" + WASM_ASYNCIFY_IMPORTS,
+             "--pass-arg=asyncify-removelist@ny_fn_core.math.*,ny_fn_core.str.*,ny_fn_core.mem.*,ny_fn_core.os.render.viewer.geometry.*",
+             "-O2", "--one-caller-inline-max-function-size", "1500",
+             "--strip-debug",
              "-o", str(tmp)],
             cwd=str(ROOT),
             text=True,
@@ -4103,7 +4114,7 @@ def run_web_demos(build_root: Path, kind: str, args: list[str]) -> int:
         src = WEB_DEMO_ASSET_DIR / name
         if not src.exists():
             raise SystemExit(f"web-demos: missing {src.relative_to(ROOT)}")
-        shutil.copy2(src, out_dir / name)
+        _copy_web_asset(src, out_dir / name)
     for src, name in WEB_DEMO_SHARED_ASSETS:
         if not src.exists():
             raise SystemExit(f"web-demos: missing {src.relative_to(ROOT)}")
@@ -4189,6 +4200,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
                         "--no-sandbox", "--no-proxy-server", "--enable-webgl",
                         "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
                         "--use-gl=angle", "--use-angle=swiftshader",
+                        "--disable-gpu-compositing", "--mute-audio",
                     ] if browser_kind == "chromium" else []
                     instance = launcher.launch(headless=True, executable_path=browser, args=launch_args)
                     context_kwargs = {"viewport": None}
@@ -4464,6 +4476,19 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
             print(output)
         raise SystemExit("web-test: packaged Pong did not reach the WebGL2 browser runnable state")
     ok("web-test: packaged Pong reached WebGL2 with loaded assets")
+    if browser_kind == "chromium":
+        # Play it: sustained frames, a non-blank picture, held keys move the
+        # paddle. play.py refuses any WebGL renderer but SwiftShader.
+        play = subprocess.run(
+            [sys.executable, str(ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "play.py"),
+             str(app_dir), "--browser", browser, "--keys", "KeyW,KeyS", "--seconds", "2",
+             "--json", str(build_root / "web" / "pong-play.json")],
+            cwd=str(ROOT), text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240,
+        )
+        if play.returncode != 0:
+            print(_tail_text(play.stdout, 3000))
+            raise SystemExit("web-test: packaged Pong did not play (frames, pixels or input)")
+        ok("web-test: packaged Pong plays (frames, pixels, keyboard)")
     audio_dir = build_root / "web" / "audio"
     if run_web(build_root, kind, [str(audio), "--out", str(audio_dir)]) != 0:
         return 1
@@ -4637,6 +4662,10 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
         if output:
             print(output)
         raise SystemExit(f"web-test: {target} 3D baseline did not reach the WebGL2 draw path")
+    if browser_kind == "chromium":
+        probe = ROOT / "etc/labs/tests/lang/interop/ny/web/play.py"
+        subprocess.run([sys.executable, str(probe), str(renderer3d_dir), "--browser", browser, "--renderer-3d"],
+                       cwd=str(ROOT), check=True, timeout=120)
     ok(f"web-test: {target} 3D baseline reached the WebGL2 draw path")
     pointer = _materialize_web_fixture_source(
         ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "input.nshape",
@@ -4680,7 +4709,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     if run_web_check(build_root, kind, [str(touch)]) != 0:
         return 1
     touch_dir = build_root / "web" / "input-touch"
-    if run_web(build_root, kind, [str(touch), "--out", str(touch_dir)]) != 0:
+    if run_web(build_root, kind, [str(touch), "--out", str(touch_dir), "--assets", "etc/assets/themes", "--preload-all"]) != 0:
         return 1
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
@@ -5195,12 +5224,25 @@ def print_web_help() -> None:
     print("  --preload-all        package every regular file under each asset root")
     print("  --timeout SECONDS    ny --wasm and browser post-processing limit")
 
+def _copy_web_asset(src: Path, dst: Path) -> None:
+    if src.name != "wasm.js":
+        shutil.copy2(src, dst)
+        return
+    # Embed the same gate shader as the native backends without fetching
+    # a loose shader at startup. The source runner keeps a simple fallback.
+    shaders = ROOT / "etc/assets/shaders"
+    shared = "\n".join((shaders / name).read_text(encoding="utf-8")
+                       for name in ("sunfilter.glsl", "sunprojection.glsl"))
+    runner = src.read_text(encoding="utf-8")
+    dst.write_text(runner.replace("/* NY_SCENE_SHADERS */", "#define NY_SCENE 1\n" + shared), encoding="utf-8")
+
+
 def _copy_web_runner_assets(out_dir: Path) -> None:
     for name in WEB_DEMO_STATIC_ASSETS:
         src = WEB_DEMO_ASSET_DIR / name
         if not src.exists():
             raise SystemExit(f"web: missing {src.relative_to(ROOT)}")
-        shutil.copy2(src, out_dir / name)
+        _copy_web_asset(src, out_dir / name)
     for src, name in WEB_DEMO_SHARED_ASSETS:
         if not src.exists():
             raise SystemExit(f"web: missing {src.relative_to(ROOT)}")
@@ -5832,150 +5874,6 @@ def _core_bc_identity_matches(bitcode: Path, core_source: Path,
 
 
 
-_SMART_GENERIC_TOKENS = {
-    "src", "code", "core", "lang", "test", "tests", "labs", "etc", "lib",
-    "init", "main", "util", "common", "parts", "include", "base", "shared",
-    "nshape", "make", "cmake", "docs", "spec", "learn", "github", "workflows",
-}
-
-
-def _smart_tokens(path: str) -> set[str]:
-    parts = re.split(r"[/_.\-]+", path.lower())
-    return {t for t in parts if len(t) >= 4 and t not in _SMART_GENERIC_TOKENS}
-
-
-
-def _smart_changed_paths() -> list[str]:
-    """Paths changed in the working tree and in commits not yet upstream."""
-    paths: set[str] = set()
-    status = _repo_git(["status", "--porcelain", "--untracked-files=all"])
-    if status.returncode == 0:
-        for line in status.stdout.splitlines():
-            entry = line[3:].strip()
-            if " -> " in entry:
-                entry = entry.split(" -> ", 1)[1]
-            if entry:
-                paths.add(entry.strip('"'))
-    upstream = _repo_git(["rev-parse", "--verify", "--quiet", "@{upstream}"])
-    if upstream.returncode == 0:
-        ahead = _repo_git(["diff", "--name-only", "@{upstream}...HEAD"])
-        if ahead.returncode == 0:
-            paths.update(p for p in ahead.stdout.splitlines() if p)
-    return sorted(paths)
-
-
-
-def _smart_fixture_durations() -> dict[str, int]:
-    """Measured per-fixture milliseconds (all cases summed), repo-relative."""
-    table = ROOT / "build" / "cache" / "nytrix" / "test-results.tsv"
-    out: dict[str, int] = {}
-    try:
-        lines = table.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return out
-    root_prefix = str(ROOT) + os.sep
-    for line in lines:
-        cols = line.split("\t")
-        if len(cols) < 4:
-            continue
-        path = cols[3].split(":", 1)[0]
-        if path.startswith(root_prefix):
-            path = path[len(root_prefix):]
-        path = path.replace(os.sep, "/")
-        try:
-            out[path] = out.get(path, 0) + max(0, int(cols[2]))
-        except ValueError:
-            continue
-    return out
-
-
-
-def _smart_check_selection(budget_s: float, jobs: int):
-    """Pick fixtures for the budgeted default `./make check`.
-
-    Order: fixtures changed in the tree, fixtures whose path shares a token
-    with a changed source path, the fastest fixture of every test directory
-    (breadth), then the least recently selected rest (rotation, so repeated
-    quick checks cover the whole suite over time). Selection stops when the
-    estimated CPU time would exceed budget_s * jobs.
-    """
-    test_root = ROOT / "etc" / "labs" / "tests"
-    universe = sorted(
-        p.relative_to(ROOT).as_posix()
-        for p in test_root.rglob("*")
-        if p.is_file() and p.suffix in (".nshape", ".ny")
-    )
-    durations = _smart_fixture_durations()
-
-    def estimate(path: str) -> int:
-        if path in durations:
-            return durations[path]
-        return 20000 if "/ui/" in path or "/ui-" in path else 3000
-
-    changed = _smart_changed_paths()
-    universe_set = set(universe)
-    changed_fixtures = [p for p in changed if p in universe_set]
-    source_tokens: set[str] = set()
-    for path in changed:
-        if path in universe_set or path.startswith(("etc/docs/", "tmp/")):
-            continue
-        source_tokens |= _smart_tokens(path)
-    impacted = [
-        p for p in universe
-        if p not in changed_fixtures
-        and source_tokens & _smart_tokens(p[len("etc/labs/tests/"):])
-    ]
-    impacted.sort(key=estimate)
-    by_dir: dict[str, list[str]] = {}
-    for path in universe:
-        by_dir.setdefault(path.rsplit("/", 1)[0], []).append(path)
-    sentinels = sorted(
-        (min(items, key=estimate) for items in by_dir.values()), key=estimate)
-    rotation_path = ROOT / "build" / "cache" / "nytrix" / "check-rotation.json"
-    try:
-        last_seen = json.loads(rotation_path.read_text(encoding="utf-8"))
-        if not isinstance(last_seen, dict):
-            last_seen = {}
-    except (OSError, ValueError):
-        last_seen = {}
-    rotation = sorted(universe, key=lambda p: (last_seen.get(p, 0), estimate(p)))
-
-    capacity_ms = max(1.0, budget_s) * 1000.0 * max(1, jobs)
-    chosen: list[str] = []
-    chosen_set: set[str] = set()
-    counts = {"changed": 0, "impacted": 0, "breadth": 0, "rotation": 0}
-    used = 0.0
-    for tier, items, must in (("changed", changed_fixtures, True),
-                              ("impacted", impacted, False),
-                              ("breadth", sentinels, False),
-                              ("rotation", rotation, False)):
-        for path in items:
-            if path in chosen_set:
-                continue
-            cost = estimate(path)
-            if not must and used + cost > capacity_ms:
-                continue
-            chosen.append(path)
-            chosen_set.add(path)
-            counts[tier] += 1
-            used += cost
-    now = int(time.time())
-    for path in chosen:
-        last_seen[path] = now
-    try:
-        rotation_path.parent.mkdir(parents=True, exist_ok=True)
-        rotation_path.write_text(json.dumps(last_seen), encoding="utf-8")
-    except OSError:
-        pass
-    run_preflight = any(
-        path.startswith(("src/code/lang/c/", "src/code/backend/",
-                         "src/code/test/lang/", "src/code/lang/ny/pipeline/"))
-        or path == "CMakeLists.txt"
-        for path in changed
-    )
-    return chosen, counts, len(universe), used / 1000.0, run_preflight
-
-
 def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> int:
     started = time.perf_counter()
     _lower_test_priority()
@@ -6048,6 +5946,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         "--bench-compile-profile", "--bench-timeout", "--bench-out-csv",
         "--bench-out-json", "--bench-out-md", "--keep-artifacts",
         "--list-bench", "--list-meta", "--reader-atoms", "--files-from",
+        "-k", "--tag", "--seed", "--seeds", "--replay", "--trials",
     }
     test_root = (ROOT / "etc/labs/tests").resolve()
     explicit_test_path = False
@@ -6700,28 +6599,43 @@ def _gate_source_changes(paths, before):
     return changed
 
 
-def check_pass_switches(build_root: Path) -> int:
-    """Fail when a changed backend pass has no NYTRIX_NO_* kill switch.
-
-    The rule is enforced by `ny-test check-pass-switches`, which exempts the
-    legacy pass files that predate the convention. Skipped when the test binary
-    is not built, so `./make check` on a fresh tree still works.
-    """
-    exe = build_root / "ny-test"
-    if not exe.exists():
+def check_pass_switches(build_root: Path, kind: str = "release") -> int:
+    """Check committed, staged, unstaged and new backend passes in this build."""
+    try:
+        exe = resolve_tool_bin(build_root, kind, "ny-test")
+    except SystemExit:
         kv("pass switch gate", "skipped (ny-test not built)")
         return 0
-    proc = subprocess.run([str(exe), "check-pass-switches"], cwd=ROOT,
-                          text=True, capture_output=True, check=False)
-    if proc.returncode == 0:
-        kv("pass switch gate", (proc.stdout or "ok").strip())
-        return 0
-    if proc.stdout:
-        sys.stderr.write(proc.stdout)
-    if proc.stderr:
-        sys.stderr.write(proc.stderr)
-    kv("pass switch gate", "failed", code="err")
-    return proc.returncode
+    prefix = "src/code/backend/passes/"
+    if not (ROOT / ".git").exists():
+        # A source archive has no base revision. Check every pass.
+        files = sorted(p.relative_to(ROOT).as_posix()
+                       for p in (ROOT / prefix).rglob("*.c"))
+    else:
+        base = _repo_git(["merge-base", "origin/dev", "HEAD"])
+        revision = base.stdout.strip() if base.returncode == 0 else "HEAD"
+        tracked = _repo_git(["diff", "--name-only", "-z", "--diff-filter=d",
+                             revision, "--", prefix])
+        new = _repo_git(["ls-files", "-z", "--others", "--exclude-standard",
+                         "--", prefix])
+        for result in (tracked, new):
+            if result.returncode:
+                err(f"cannot enumerate changed backend passes: {result.stderr.strip()}")
+                return result.returncode
+        files = sorted({p for p in (tracked.stdout + new.stdout).split("\0")
+                        if p.endswith(".c")})
+    # The runner accepts at most 64 explicit paths per invocation.
+    for start in range(0, len(files), 64):
+        proc = subprocess.run(
+            [str(exe), "check-pass-switches", "--files", *files[start:start + 64]],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+        if proc.returncode:
+            sys.stderr.write(proc.stdout + proc.stderr)
+            kv("pass switch gate", "failed", code="err")
+            return proc.returncode
+    kv("pass switch gate", f"{len(files)} pass files checked")
+    return 0
 
 
 def check_source_hygiene() -> int:
@@ -7348,8 +7262,8 @@ def render_measurement_charts(build_root: Path, quiet: bool = False) -> bool:
 
 
 def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool, bool, str | None, bool | None, str | None]:
-    known = {"bench-gcc", "all", "bin", "nyc", "bin-static", "tar", "vendor", "fmt", "std", "std_bc", "core", "core_bc", "test", "repl", "fuzz", "bench", "docs", "serve", "web", "web-demos", "web-check", "web-test", "wasm", "c2ny", "py2ny", "install", "uninstall", "clean", "debug", "tidy", "audit", "perf", "profile", "gprof", "asan", "ubsan", "coverage", "optcheck", "analyze", "check", "hooks", "fb", "ny", "run", "release", "static", "deps", "cross", "cross-run", "env", "targets", "doctor", "bench-compare", "stats", "prepare", "bare-payload", "unicode"}
-    _PASSTHROUGH = {"bench-gcc", "fmt", "analyze", "tidy", "audit", "test", "perf", "profile", "docs", "serve", "web", "web-demos", "web-check", "web-test", "wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", "env", "targets", "doctor", "stats"}
+    known = {"bench-gcc", "bench-wasm", "all", "bin", "nyc", "bin-static", "tar", "vendor", "fmt", "std", "std_bc", "core", "core_bc", "test", "repl", "fuzz", "bench", "docs", "serve", "web", "web-demos", "web-check", "web-test", "wasm", "c2ny", "py2ny", "install", "uninstall", "clean", "debug", "tidy", "audit", "perf", "profile", "gprof", "asan", "ubsan", "coverage", "optcheck", "analyze", "check", "hooks", "fb", "ny", "run", "release", "static", "deps", "cross", "cross-run", "env", "targets", "doctor", "bench-compare", "stats", "prepare", "bare-payload", "unicode"}
+    _PASSTHROUGH = {"bench-gcc", "bench-wasm", "fmt", "analyze", "tidy", "audit", "test", "perf", "profile", "docs", "serve", "web", "web-demos", "web-check", "web-test", "wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", "env", "targets", "doctor", "stats"}
 
     def looks_like_ny_source(arg: str) -> bool:
         if not arg or arg == "--" or arg.startswith("-"):
@@ -8552,7 +8466,7 @@ def _stage_static_tools(src_dir: Path, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     bin_dir = out_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    names = ["ny", "ny-fmt", "ny-fmt-structure", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"]
+    names = ["ny", "ny-fmt", "ny-fmt-structure", "ny-tool-read", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"]
     copied = 0
     for name in names:
         src = src_dir / name
@@ -8611,7 +8525,7 @@ def _bundle_static_outputs(build_root: Path, src_dir: Path) -> None:
     for d in (static_dir, build_root / "release"):
         if not d.exists() or not d.is_dir():
             continue
-        for exe_name in ("ny", "ny-fmt", "ny-fmt-structure", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
+        for exe_name in ("ny", "ny-fmt", "ny-fmt-structure", "ny-tool-read", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
             exe = d / exe_name
             if exe.exists():
                 all_copied.extend(_bundle_dir_for_binary(exe))
@@ -8773,7 +8687,7 @@ def run_make_static(build_root: Path, kind: str, jobs: int, args: list[str]) -> 
                 continue
             if not item.is_dir():
                 continue
-            for exe_name in ("ny", "ny-fmt", "ny-fmt-structure", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
+            for exe_name in ("ny", "ny-fmt", "ny-fmt-structure", "ny-tool-read", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
                 exe_path = item / exe_name
                 if exe_path.exists():
                     total_copied.extend(_bundle_dir_for_binary(exe_path))
@@ -9442,7 +9356,7 @@ def main() -> int:
         ensure_project_scripts_executable()
     first_repl_bootstrap = bootstrap_needed_for_repl(build_root, kind, cmds)
     inspect_cmds = {"env", "targets", "doctor", "hooks", "stats"}
-    tool_style_cmds = {"fmt", "analyze", "check", "tidy", "audit", "test", "perf", "profile", "docs", "web", "web-demos", "web-check", "web-test", "wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", *inspect_cmds}
+    tool_style_cmds = {"fmt", "analyze", "check", "tidy", "audit", "test", "perf", "profile", "docs", "web", "web-demos", "web-check", "web-test", "wasm", "bench-wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", *inspect_cmds}
     all_tool_style = all(c in tool_style_cmds for c in cmds)
     if all_tool_style and not first_repl_bootstrap:
         # Keep tool invocations clean by default (./make fmt/test/ny...) even if env
@@ -9707,7 +9621,7 @@ def main() -> int:
             rc = check_source_hygiene()
             if rc == 0:
                 step("check pass kill switches")
-                rc = check_pass_switches(build_root)
+                rc = check_pass_switches(build_root, active_kind)
             if rc == 0:
                 rc = run_check_tool(build_root, active_kind, "tidy", ["--tidy"], report_dir)
             if rc == 0:
@@ -9725,26 +9639,10 @@ def main() -> int:
                 if "--no-test-suite" in check_args:
                     step("skip full test suite (--no-test-suite)")
                 elif "--quick" in check_args:
-                    # Budgeted local feedback; never a substitute for the full
-                    # gate. See _smart_check_selection for the order.
-                    os.environ["NYTRIX_TEST_COLD"] = "1"
-                    budget = float(os.environ.get("NYTRIX_CHECK_BUDGET", "60") or 60)
-                    quick_jobs = resolve_test_jobs(requested_jobs)
-                    chosen, counts, total, est_s, run_preflight = (
-                        _smart_check_selection(budget, quick_jobs))
-                    list_path = ROOT / "build" / "cache" / "nytrix" / "check-quick.list"
-                    list_path.parent.mkdir(parents=True, exist_ok=True)
-                    list_path.write_text("\n".join(chosen) + "\n", encoding="utf-8")
-                    log("TEST",
-                        f"quick check: {len(chosen)}/{total} fixtures "
-                        f"(changed {counts['changed']}, impacted {counts['impacted']}, "
-                        f"breadth {counts['breadth']}, rotation {counts['rotation']}); "
-                        f"~{est_s:.0f} CPU-s on {quick_jobs} jobs; "
-                        "./make check runs everything")
+                    # Share the runner's resolved fixture inputs and verdicts.
                     quick_args = [a for a in check_args if a != "--quick"]
-                    quick_args += ["--cold", "--files-from", str(list_path)]
-                    if run_preflight:
-                        quick_args.append("--with-preflight")
+                    if "--changed" not in quick_args:
+                        quick_args.append("--changed")
                     rc = run_test(build_root, active_kind, requested_jobs, quick_args)
                 else:
                     # A warm result-cache run is not evidence that changed
@@ -9931,6 +9829,81 @@ def main() -> int:
         elif cmd == "wasm":
             ny_bin = resolve_tool_bin(build_root, active_kind, "ny")
             rc = subprocess.run([str(ny_bin), "--wasm", *extra]).returncode
+        elif cmd == "bench-wasm":
+            ny_bin = resolve_tool_bin(build_root, active_kind, "ny")
+            clang_bin = shutil.which("clang")
+            node_bin = shutil.which("node")
+            if not clang_bin or not node_bin:
+                nyt_err("bench-wasm", "requires clang and node on PATH")
+                raise SystemExit(1)
+            out_dir = build_root / "bench-wasm"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ny_src = ROOT / "etc/labs/tests/bench/wasm/ny/bench.ny"
+            c_src = ROOT / "etc/labs/tests/bench/wasm/c/bench.c"
+            runner = ROOT / "etc/labs/tests/bench/wasm/run.mjs"
+            exports = "ny_alloc,ny_free,ny_bench_csv_parse,ny_bench_csv_count,ny_bench_regex_multi,ny_bench_json_ndjson,ny_bench_blake3_4mb,ny_bench_sha256_4mb"
+            ny_variants = [
+                ("ny_o3.wasm", ["--opt-level=3", "--no-wasm-opt"]),
+                ("ny_oz.wasm", ["--opt-level=z", "--no-wasm-opt"]),
+                ("ny_oz_wopt.wasm", ["--opt-level=z"]),
+                ("ny_o3_scalar.wasm", ["--opt-level=3", "--no-wasm-simd", "--no-wasm-opt"]),
+            ]
+            rc = 0
+            for name, flags in ny_variants:
+                r = subprocess.run(
+                    [str(ny_bin), "--wasm", "--wasm-freestanding", "-no-std",
+                     *flags, "--wasm-stack-size=1048576",
+                     f"--wasm-export={exports}",
+                     f"--emit-wasm={out_dir / name}", str(ny_src)],
+                    cwd=str(ROOT),
+                )
+                if r.returncode != 0:
+                    rc = r.returncode
+                    break
+            if rc == 0:
+                cflags = ["--target=wasm32-unknown-unknown", "-flto", "-mbulk-memory",
+                          "-mnontrapping-fptoint", "-msign-ext", "-mmutable-globals", "-nostdlib"]
+                ldflags = "-Wl,--no-entry,--gc-sections,--merge-data-segments,--stack-first,-z,stack-size=1048576,--export-memory,--strip-all"
+                c_variants = [
+                    ("c_o3.wasm", ["-O3", "-msimd128", ldflags + ",--lto-O3"]),
+                    ("c_oz.wasm", ["-Oz", "-msimd128", ldflags + ",--lto-O2"]),
+                    ("c_o3_scalar.wasm", ["-O3", "-mno-simd128", ldflags + ",--lto-O3"]),
+                ]
+                for name, flags in c_variants:
+                    r = subprocess.run([clang_bin, *cflags, *flags, str(c_src), "-o", str(out_dir / name)], cwd=str(ROOT))
+                    if r.returncode != 0:
+                        rc = r.returncode
+                        break
+            if rc == 0:
+                extras = [
+                    "--extra", f"ny_oz={out_dir / 'ny_oz.wasm'}",
+                    "--extra", f"ny_oz_wopt={out_dir / 'ny_oz_wopt.wasm'}",
+                    "--extra", f"ny_o3_scalar={out_dir / 'ny_o3_scalar.wasm'}",
+                    "--extra", f"c_oz={out_dir / 'c_oz.wasm'}",
+                    "--extra", f"c_o3_scalar={out_dir / 'c_o3_scalar.wasm'}",
+                ]
+                wopt_bin = shutil.which("wasm-opt")
+                if wopt_bin:
+                    shutil.copy2(out_dir / "c_oz.wasm", out_dir / "c_oz_wopt.wasm")
+                    wr = subprocess.run(
+                        [wopt_bin, str(out_dir / "c_oz_wopt.wasm"), "-Oz",
+                         "--enable-simd", "--enable-bulk-memory",
+                         "--enable-nontrapping-float-to-int", "--enable-sign-ext",
+                         "--enable-mutable-globals", "--strip-debug",
+                         "-o", str(out_dir / "c_oz_wopt.wasm")],
+                        cwd=str(ROOT),
+                    )
+                    if wr.returncode == 0:
+                        extras += ["--extra", f"c_oz_wopt={out_dir / 'c_oz_wopt.wasm'}"]
+                rc = subprocess.run(
+                    [node_bin, str(runner),
+                     "--ny", str(out_dir / "ny_o3.wasm"),
+                     "--c", str(out_dir / "c_o3.wasm"),
+                     *extras,
+                     "--json", str(out_dir / "duel-o3.json"),
+                     *extra],
+                    cwd=str(ROOT),
+                ).returncode
         elif cmd == "install":
             rc = cmake_install(build_root, active_kind, jobs, extra)
         elif cmd == "uninstall":

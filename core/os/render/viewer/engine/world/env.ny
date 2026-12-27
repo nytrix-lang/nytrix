@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.render.viewer.assets.viewer
 ;; - core.os.render.viewer.scene
-module core.os.render.viewer.engine.world.env(load_atmosphere_probe,load_skybox, build_generated_textures, prefetch_skybox_image,lunar_albedo_texture,release_lunar_albedo)
+module core.os.render.viewer.engine.world.env(load_atmosphere_probe,load_skybox,ensure_generated_skybox, build_generated_textures, prefetch_skybox_image,lunar_albedo_texture,release_lunar_albedo)
 use core
 use core.str as str
 use core.os.fs as osfs
@@ -296,7 +296,7 @@ fn load_skybox(visible=true, source="") {
    if ui_assets.skybox_source_is_generated(source_arg) || ui_assets.skybox_source_is_default_asset(source_arg) {
       _discard_prefetched_skybox_image()
       _reset_skybox_resources()
-      def ok = _load_fast_generated_skybox(visible)
+      def ok = ensure_generated_skybox(visible)
       if verbose { terminal.log(ok ? "skybox generated: tex=" + to_str(skybox_tex_id) : "skybox generated failed") }
       return ok
    }
@@ -364,7 +364,8 @@ fn load_atmosphere_probe() bool {
    _install_skybox_tex(tex,false)
 }
 
-fn _load_fast_generated_skybox(visible=true) {
+fn ensure_generated_skybox(visible=true) {
+   "Fill a missing environment without changing the capture mode or evicting other lighting textures."
    if skybox_tex_id >= 0 {
       return true
    }

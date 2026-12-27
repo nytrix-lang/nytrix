@@ -7,16 +7,17 @@ use core
 use core.tbuf (i64buf_load as gi,i64buf_store as si,f64buf_load as gf,f64buf_store as sf)
 
 @inline
-fn buffered(int kind) bool { kind==24 || kind==25 }
+fn buffered(int kind) bool { kind==24 || kind==25 || kind==39 || kind==40 || kind==53 }
 
 @inline
-fn timed(int kind) bool { buffered(kind) || kind==30 }
+fn timed(int kind) bool { buffered(kind) || kind==30 || kind==41 || kind==42 }
 
 fn create(int kind,int hz) ptr {
    if !buffered(kind) || hz<44100 || hz>96000 { return 0 }
    ;; 40 BPM is the minimum project tempo. A four-beat half-rate grain
    ;; needs at most two beats of history; beat repeat at most one beat.
-   def int n=kind==24 ? hz*3+4 : (hz*3/2+4)
+   ;; Reverse heads travel two beats into history for a one-beat grain.
+   def int n=kind==24 || kind==40 || kind==53 ? hz*3+4 : (hz*3/2+4)
    def ptr h=malloc(16+n*8)
    if !h { return 0 }
    si(h,0,1) si(h,1,n)
@@ -152,6 +153,35 @@ fn _repeat(ptr e,int z,ptr h,f64 l,f64 r,int repeats,int division,int beat_frame
    sf(e,z+8,x) sf(e,z+9,y)
 }
 
+fn _echo(ptr e,int z,int kind,ptr h,f64 l,f64 r,f64 amount,int division,int frames,f64 beat) {
+   def int n=gi(h,1)
+   if gi(e,z+18)!=frames || gi(e,z+19)!=division+1 || beat<gf(e,z+20) {
+      si(e,z+16,0) si(e,z+17,0)
+      si(e,z+18,frames) si(e,z+19,division+1)
+   }
+   sf(e,z+20,beat)
+   def int cursor=gi(e,z+16),filled=gi(e,z+17)
+   def f64 cycles=float(16>>division)
+   def f64 span=float(frames)/cycles
+   mut f64 x=0.0,y=0.0
+   if kind==39 {
+      ;; Interpolate the previous history before writing the cross feedback.
+      x=_tap(h,n,cursor,filled+1,span,1,0.0)
+      y=_tap(h,n,cursor,filled+1,span,0,0.0)
+   } else {
+      def f64 p=beat*cycles-float(int(beat*cycles))
+      def f64 q=p<0.5 ? p+0.5 : p-0.5
+      def f64 w=_smooth(p<0.5 ? 2.0*p : 2.0-2.0*p)
+      def f64 d1=2.0+2.0*p*span,d2=2.0+2.0*q*span
+      x=_tap(h,n,cursor,filled+1,d1,0,0.0)*w+_tap(h,n,cursor,filled+1,d2,0,0.0)*(1.0-w)
+      y=_tap(h,n,cursor,filled+1,d1,1,0.0)*w+_tap(h,n,cursor,filled+1,d2,1,0.0)*(1.0-w)
+   }
+   _write(h,cursor,l+0.82*amount*x,r+0.82*amount*y)
+   si(e,z+16,cursor+1<n ? cursor+1 : 0)
+   si(e,z+17,filled<n ? filled+1 : n)
+   sf(e,z+8,x) sf(e,z+9,y)
+}
+
 fn run_timed(ptr e,int z,int kind,ptr h,f64 l,f64 r,f64 amount,f64 rate,f64 hz,int beat_frames,f64 beat) {
    ;; The rack's state begins at z; output is its ordinary stereo scratch.
    ;; No invented tempo for callers that don't supply a timeline clock.
@@ -162,6 +192,24 @@ fn run_timed(ptr e,int z,int kind,ptr h,f64 l,f64 r,f64 amount,f64 rate,f64 hz,i
    def int division=int(rate*4.0+0.5)
    if kind==24 && h { _half(e,z,h,l,r,amount,division,beat_frames,beat) }
    elif kind==25 && h { _repeat(e,z,h,l,r,2+int(amount*6.0+0.5),division,beat_frames,beat,hz) }
+   elif (kind==39 || kind==40) && h { _echo(e,z,kind,h,l,r,amount,division,beat_frames,beat) }
+   elif kind==41 || kind==42 {
+      def f64 clock=beat*float(16>>division)
+      def f64 phase=clock-float(int(clock))
+      if kind==41 {
+         ;; Dip on the beat, recover smoothly, then round the next downbeat.
+         def f64 envelope=_smooth(_clamp(phase*1.35))*_smooth(_clamp((1.0-phase)*16.0))
+         def f64 gain=1.0-amount*(1.0-envelope)
+         sf(e,z+8,l*gain) sf(e,z+9,r*gain)
+      } else {
+         def int step=int(clock)&7
+         def f64 level=float((0x4c7f295b>>(step*4))&15)/15.0
+         def f64 target=1.0-amount*(1.0-level)
+         def f64 cut=_pole(e,z+21,target,650.0/hz)
+         def f64 k=_clamp((150.0+40200.0*cut*cut*cut)/hz)
+         sf(e,z+8,_pole(e,z+22,l,k)) sf(e,z+9,_pole(e,z+23,r,k))
+      }
+   }
    elif kind==30 {
       def f64 cycles=beat*float(16>>division)
       def f64 phase=cycles-float(int(cycles))

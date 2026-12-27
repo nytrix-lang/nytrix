@@ -910,7 +910,7 @@ fn event(dict s, any win, dict data) bool {
    def action = tab.get("editing", "")
    if gui.any_popup_open() { return false }
    if k == key.KEY_ESCAPE {
-      if action=="" && s.get("sidebar",false) && tab.get("filterOpen",false) {
+      if action=="" && (tab.get("filterOpen",false) || tab.get("query","")!="") {
          tab["filterOpen"]=false
          tab["query"]=""
          tab["dirty"]=true
@@ -1312,7 +1312,7 @@ fn _folders(dict s,f64 reserve) {
    def reveal=to_str(t.get("reveal",""))
    if reveal!="" {
       for index in range(nodes.len) {
-         if nodes[index][0]==reveal {
+         if nodes.get(index,[]).get(0,"")==reveal {
             gui.scroll_area_ensure_visible("branches",float(index)*step,float(index+1)*step,room)
             t["reveal"]=""
             break
@@ -1321,18 +1321,21 @@ fn _folders(dict s,f64 reserve) {
    }
    gui.begin_scroll_area("branches",0.0,room)
    def span = panes.visible_range(nodes.len, 1, step, gui.scroll_area_scroll_y(), gui.scroll_area_visible_h())
-   mut i = int(span[0])
+   mut int i = int(span.get(0,0))
+   def int stop = min(nodes.len,int(span.get(1,0)))
    if i > 0 { gui.spacer_px(float(i) * step) }
-   while i < int(span[1]) {
-      def node = nodes[i]
-      def folder = node[0]
-      def indent = float(min(5, node[2])) * 10.0 * scale
+   while i < stop {
+      def list node = nodes.get(i,[])
+      def str folder = to_str(node.get(0,""))
+      def str label = to_str(node.get(1,folder))
+      def bool expanded = bool(node.get(3,false))
+      def indent = float(min(5,int(node.get(2,0)))) * 10.0 * scale
       if indent > 0.0 { gui.indent(indent) }
       gui.layout_row([20.0*scale,0.0],2.0*scale)
-      def arrow = icons.icon_sprite(node[3] ? "collapse" : "chevron")
-      if gui.icon_button("expand" + folder, arrow, "", 20.0 * scale, line,false,_chrome_style(),node[3] ? "Collapse folder "+node[1] : "Expand folder "+node[1]) { tree.toggle(t, folder) }
-      gui.tooltip(node[3] ? "Collapse folder" : "Expand folder")
-      if gui.selectable("branch" + folder, node[1], _sidebar_browsing(s) && folder == tab.get("dir"),
+      def arrow = icons.icon_sprite(expanded ? "collapse" : "chevron")
+      if gui.icon_button("expand" + folder, arrow, "", 20.0 * scale, line,false,_chrome_style(),expanded ? "Collapse folder "+label : "Expand folder "+label) { tree.toggle(t, folder) }
+      gui.tooltip(expanded ? "Collapse folder" : "Expand folder")
+      if gui.selectable("branch" + folder, label, _sidebar_browsing(s) && folder == tab.get("dir"),
          0.0, line, "", icons.icon_sprite("folder"), true) && _sidebar_browse(s) {
          _ = finder.visit(tab, folder)
       }
@@ -1735,9 +1738,10 @@ fn _filter_tools(dict s,dict tab,int side) list {
    def view_w=named ? 92.0*z : edge
    def action_w=named_actions ? 86.0*z : edge
    gui.layout_row(sidebar ? [0.0,view_w,action_w] : [0.0,view_w],3.0*z)
-   def hint=sidebar ? "Filter" : "Filter files  Ctrl+F"
-   def query=_input(tab,"filter",tab.get("query"),hint,0.0)
-   gui.tooltip("Filter files · Ctrl+F")
+   def bool focus=tab.get("focus","")=="filter"
+   def hint=room>=410.0*z ? "Filter files    Ctrl+F" : "Filter files"
+   def query=gui.query_field("filter",to_str(tab.get("query","")),hint,focus)
+   if focus { tab["focus"]="" }
    def names=["Details","Grid","Compact"]
    def view_icons=["layout_columns","layout_grid","layout_list"]
    def tip="View and layout · "+names[view]
@@ -2238,7 +2242,7 @@ fn _pane(dict s, int side, f64 x, f64 y, f64 w, f64 h) {
    }
    def rows = sel.visible(tab, query, hidden, desc)
    _apply_reveal(tab,rows)
-   def status_visible=full && (!rail || tab.get("pending",{}).len>0 || tab.get("message","")!="" || sel.mark_count(tab)>1 || tab.get("editing","")=="rename")
+   def status_visible=full && (!rail || query!="" || tab.get("pending",{}).len>0 || tab.get("message","")!="" || sel.mark_count(tab)>1 || tab.get("editing","")=="rename")
    _rows(s, tab, rows, max(1.0, gui.remaining_h(status_visible ? 21.0 * scale : 0.0)), side)
    if status_visible {
       def loading = tab.get("pending", {}).len > 0
@@ -2247,7 +2251,8 @@ fn _pane(dict s, int side, f64 x, f64 y, f64 w, f64 h) {
       mut status = selected.len == 0 ? "" : "    " + to_str(selected[0])
       if sel.mark_count(tab) > 1 { status = "    " + to_str(sel.mark_count(tab)) + " selected" }
       if tab.get("editing", "") == "rename" { status = "    Enter to rename    Esc to cancel" }
-      gui.text_colored(message != "" ? message : to_str(rows.len) + (rows.len == 1 ? " item" : " items") + status + (int(tab.get("iconZoom",2))!=2 ? "    "+to_str(int(_content_scale(tab)*100.0))+"%" : ""),
+      def unit=query!="" ? (rows.len==1 ? " match" : " matches") : (rows.len==1 ? " item" : " items")
+      gui.text_colored(message != "" ? message : to_str(rows.len) + unit + status + (int(tab.get("iconZoom",2))!=2 ? "    "+to_str(int(_content_scale(tab)*100.0))+"%" : ""),
          message != "" && !loading ? "warn" : (side == s.get("active") ? "text" : "text_dim"))
    }
    gui.end_window()
@@ -2526,6 +2531,7 @@ fn _hide(str id) {
 
 fn _change_page(dict s,int next) {
    if int(s.get("page",0))==next { return }
+   gui.clear_focus()
    if int(s.get("page",0))==routes.SYSTEM { tasks.system_suspend() }
    if storage_visible(s) { tasks.storage_suspend() s["storage"]=false }
    s["page"]=next
@@ -2606,7 +2612,7 @@ fn _sidebar_select(dict s,int index) {
    _close_storage(s)
    _dismiss(s)
    _change_page(s,routes.SYSTEM)
-   def k=[key.KEY_F1,key.KEY_F2,key.KEY_F4][index-1]
+   def k=index==1 ? key.KEY_F1 : (index==2 ? key.KEY_F2 : key.KEY_F4)
    tasks.system_input(key.EVENT_KEY_PRESSED,{"key":k})
 }
 
@@ -2749,11 +2755,18 @@ fn draw(dict s, any win, f64 sw, f64 sh, int fps, int body, int small) {
    ;; Keep the same sidebar width when switching to diagnostics, even if a
    ;; split or preview preference is temporarily inactive there.
    def want_peek=s.get("peek",false) && s.get("deferred",false)
-   def placement=panes.manager_layout(sw,scale,s.get("dual",false),want_peek,s.get("showPlaces",true))
-   def rail=float(placement.get("sidebar"))
+   def split_before=bool(s.get("dual",false))
+   mut placement=panes.manager_layout(sw,scale,split_before,want_peek,s.get("showPlaces",true))
+   mut rail=float(placement.get("sidebar"))
    if !_quick(p) || int(s.get("page"))!=routes.FILES || storage_visible(s) {
       _lateral(s,y,max(1.0,rail-gap),h,bool(placement.get("expanded",false)))
    } else { _hide("lateral") }
+   ;; A menu action can change the split while drawing the sidebar.
+   ;; Publish hit rectangles for the panes that are still visible.
+   if split_before!=bool(s.get("dual",false)) {
+      placement=panes.manager_layout(sw,scale,s.get("dual",false),s.get("peek",false) && s.get("deferred",false),s.get("showPlaces",true))
+      rail=float(placement.get("sidebar"))
+   }
    def current=int(s.get("page"))
    def show_peek=current==routes.FILES && !storage_visible(s) && !_quick(p) && placement.get("peek",false)
    if !show_peek {

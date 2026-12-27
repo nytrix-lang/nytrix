@@ -16,12 +16,34 @@ Run these commands from the repository root:
 
 ```bash
 ./make ny etc/labs/editor.ny -- --engine -vk
-NY_MUSEUM_SCENE=lab ./make run etc/labs/editor.ny -- --engine -vk
+./make run etc/labs/editor.ny -- --engine -vk --museum-terrain
 ./make ny etc/labs/editor.ny -- --engine -vk --empty
 ./make ny etc/labs/editor.ny -- --engine -vk --studio load etc/assets/models/Suzanne.glb
 ./make ny etc/labs/editor.ny -- --engine -vk --museum --studio --camera "Museum / East concourse"
-./make ny etc/labs/editor.ny -- --engine -vk --museum-chamber --physics "step 120"
+./make ny etc/labs/editor.ny -- --engine -vk --museum --studio --camera Contacts --physics "step 120"
 ```
+
+For a shorter edit and play cycle, compile just the Museum and its scene
+host. This excludes the editor workspace and uses the same scene startup,
+renderer and game hooks as the scripted Engine.
+
+```bash
+build/release/ny-full -O2 --run=none -o build/museum etc/labs/demo/museum.ny
+build/museum --engine -vk --museum
+NY_PLAY=1 build/museum --engine -vk --museum
+```
+
+The first invocation opens the overview. The second enters the walk camera
+and runs the player, physics and HUD. Compare frame rates in the same camera
+with the same backend, resolution, lighting and anti-aliasing. For a repeatable
+first-person test, set `NY_SAVE=0 NY_HELD=2 NY_PLAY=1` and use the same station.
+
+Play defaults to FXAA on compatible GPUs. Use **Options → Graphics** to
+choose anti-aliasing. Hardware OpenGL offers FXAA and Vulkan also offers TAA
+on supported targets. The HUD is drawn after edge smoothing. Set
+`NY_UI_FXAA=0 NY_UI_TAA=0` to opt out of the play default. Saved settings
+take precedence. **Display** includes limits through 360 FPS, and
+**Gameplay** lets you resize the crosshair and hit markers from 65% to 160%.
 
 `./make run` is an alias for `./make ny`. With the normal repository defaults,
 both build and launch `build/release/ny`, whose compiler is the adjacent
@@ -30,8 +52,8 @@ core source bundle when needed. An explicit debug build or `BUILD_DIR`
 override selects that build instead; these commands do not depend on a
 compiler found elsewhere on `PATH`.
 
-The default Engine scene is `museum:park`. `museum:lab` is a smaller practice
-scene; `NY_MUSEUM_SCENE=lab` selects it when no explicit scene was requested.
+The Engine starts in `museum:lab`, the practice scene. Use `--museum-terrain`
+or `NY_MUSEUM_SCENE=terrain` to open the island and meadow.
 An explicit model, `--empty`, and the ordinary code workspace keep their own
 startup paths. The Museum is generated in memory and needs neither Blender
 nor a saved Museum GLB.
@@ -47,9 +69,42 @@ tab ready while starting in Scene:
 ./make ny etc/labs/editor.ny -- --engine etc/labs/editor.ny etc/assets/models/Suzanne.glb
 ```
 
-The Engine console accepts `museum`, `museum lab`, `museum motion`,
-`museum chamber` and `museum servo`. Motion is part of the park; Servo remains
-an isolated legacy rig scene. Scene coordinates use metres and Y up.
+The Engine console accepts `museum`, `museum lab`, `museum terrain`,
+`museum pieces`, `museum motion` and `museum servo`. Motion is part of the
+lab; Servo remains an isolated legacy rig scene. The physics fixtures (the
+contact bay, the calibrated stair) stand in the lab; `--museum-chamber` is a
+deprecated alias for the lab. Scene coordinates use metres and Y up.
+
+## Generate and edit terrain
+
+Open **Scene → Generate terrain** (in the compact menu, **Edit → Scene
+tools → Generate terrain**) or launch a reproducible view from the
+repository root. Add a source path before `load` to open a companion tab.
+
+```bash
+./make ny etc/labs/editor.ny -- --engine -vk --hot load terrain:42:alpine
+```
+
+Choose **River valley**, **Alpine ridges** or **Sandstone mesas**. The
+terminal accepts `terrain 42 valley`, `terrain 42 alpine` and `terrain 42 mesa`.
+Seeds range from 0 to 4294967295. The short form `load terrain:42` opens
+the valley. Use `terrain prev` and `terrain next` to step through seeds.
+`terrain copy` copies a reusable load command. Use `terrain regenerate` to
+rebuild from the current seed and preset.
+Regenerating keeps the camera and scene transform in place.
+
+Automatic detail adapts each of the 16 patches to the camera. Toggle
+**Full detail** or enter `terrain detail fine` to inspect all 8,192
+triangles. Use `terrain detail auto` to resume adaptive selection,
+`terrain info` to see the current recipe and triangle count, and
+`terrain off` to unload the terrain.
+
+With `--hot`, saving the terrain generator or its scene adapter rebuilds
+the current field after a successful code swap. Shader saves are grouped
+so one edit can update several includes. If a replacement shader fails
+the Vulkan compile check, correct the source and save again. The active
+pipelines stay available during that failure. Use `--no-hot` to disable
+live editing.
 
 ## Inspect and edit a scene
 
@@ -104,27 +159,33 @@ context.
 | --- | --- |
 | Mouse, W/A/S/D | Look and move. |
 | Shift, Space | Sprint; jump or mantle while moving toward a suitable ledge. |
-| Ctrl or X, C | Crouch; C goes prone. Ctrl while sprinting starts a slide. |
+| Ctrl, C | Ctrl crouches or starts a slide while sprinting. C goes prone. |
+| X | Bash with a firearm. |
 | Q/E, Z | Lean; tap Z to roll in the movement direction or forward. Holding it does not repeat the roll. |
 | B | Release the current pose into physics, or recover from a fall. |
 | F5 | Cycle first person, behind, front, free camera, then first person. |
 | F2 | Switch directly between the player and free camera; Space rises and Ctrl descends in free camera. |
-| F4, F1, F3 | Toggle the editor, key guide, and performance HUD respectively. Shift+F3 changes HUD detail. |
+| F1, F3 | Toggle the editor and the performance HUD. Shift+F3 changes HUD detail. The controls guide is in the pause menu (Controls). |
 | Escape | Release the captured pointer or close the current overlay. |
 | Hold Tab | Open the equipment wheel and select on release. A short tap toggles Hands. |
 | 0, 1–4 | Select Hands, Pulse, Relay, Fan or Ridge. |
-| 5 | Select the Katana. |
+| 5, 6 | Select the Katana or the AK-12 rifle. |
 | F, G | Contextual pickup/use or swap; drop or throw the held object where supported. |
 | LMB, RMB, R | Fire/use, aim/secondary action, and reload for ordinary weapons. A targeted miniature supplies the construction actions below. |
 | V | Throw a grenade. |
 
-Pulse fires once per press, Relay repeats while held, and Fan spreads five
-rays. Empty magazines reload automatically; practice targets reset after
-4.5 seconds. Utility muzzles such as Gravity and Grapple are attachments to
-a gun, not extra numbered belt slots. The wheel's **Super** entry toggles the
-wings used for flight.
-The **T** inspection control opens the ordinary weapon's attachment view;
-a targeted miniature uses it for construction materials.
+Pulse fires once per press. Relay and the 30-round AK-12 fire while held.
+Fan fires a central pellet surrounded by seven more. Empty magazines reload
+automatically. Press **T** to inspect your weapon, buy parts and select a
+finish. Gravity and Grapple fit on the muzzle. When you target a miniature,
+**T** opens construction materials instead.
+
+Select **Wings** on the Tab wheel and press **Space** in the air to glide.
+Bank with **A/D**, boost with **Space**, roll with **Z** or loop with **S+Z**.
+The wings hold their bank, upside down included, until you roll back. Holding
+**S** or pulling the mouse carries you over the top.
+Press **Ctrl** to fold the wings. At the water surface, press **Space** twice
+to launch.
 
 In **Phys → Display & navigation**, enable **Walk camera** and choose a first
 person or shoulder view. Console commands include `physics follow`,
@@ -290,8 +351,9 @@ The Museum sources are in
   positive and negative UV coordinates repeat. Collision positions keep
   their original coordinate frame.
 - `labs.ny`, `collection.ny`, `comparators.ny`, `kinetics.ny` and `studies.ny`
-  author gallery studies. `chamber.ny` shares the physics fixtures between
-  the hall and the isolated chamber; `miniatures.ny` places the voxel exhibits.
+  author gallery studies. `bay.ny` builds the lab's contact bay (rings on a
+  peg, an open vessel, a box stack, a CCD barrier); `miniatures.ny` places the
+  voxel exhibits.
 - `author.ny` assembles geometry and source models. `session.ny` registers
   transient GLB bytes for the normal loader. Executing
   [`museum/mod.ny`](../../../core/os/render/viewer/museum/mod.ny) writes that
@@ -312,7 +374,8 @@ more memory than an ordinary exhibit.
 
 The dynamics clip uses sampled trajectories for scrubbing, including friction
 sliders, rebounds, convex/concave contacts and delayed edge pivots. For live
-collisions use `physics step 120` or the chamber's `physics ragdoll`.
+collisions use `physics step 120` or `physics ragdoll` (the lab's Motion Lab
+stage rig).
 `physics bvh` and `physics colliders` display the query world, which is built
 on demand.
 
@@ -491,7 +554,20 @@ light** isolate contact shading and diffuse bounce; the equivalent options
 are `--shading ao` and `--shading gi`. Sampling radius and bounce are separate
 from reflections in **View → Lighting and shading**. These effects use the
 visible perspective depth buffer, so off-screen surfaces cannot contribute.
-Vulkan also provides cascaded shadows and its transmission path. OpenGL loads
+
+Vulkan play mode uses cascaded sun shadows on integrated and discrete GPUs.
+The first split reaches up to 4.5 metres in first person. It moves in to
+2.5 metres when you look straight down to give the player's shadow more
+detail. The chase camera keeps a 5-metre limit. Set `NY_UI_SHADOW_MODE=single`
+to use one map or `NY_UI_SHADOW_MODE=vsm` to use variance filtering.
+
+The play preset uses short-range contact shading and gathers reflected
+colour over a wider area. Set `NY_GAME_AO=0` or `NY_GAME_GI=0` to compare
+their contributions separately. The optional surfel pass has its own
+switch, `NY_UI_GIBS=1`. Software rendering keeps the lighter preset unless
+you set `NY_GAME_LOOK=1`.
+
+Vulkan also provides its transmission path. OpenGL loads
 `compat.vert.glsl` and `compat.frag.glsl`, uses scene lights, normal/occlusion
 maps and material factors, and supports directional shadows in Studio.
 
@@ -530,6 +606,7 @@ The bundled model catalog combines original work with third-party assets. Review
 
 | File | Source and credits |
 | --- | --- |
+| [Ak12](../../assets/models/Ak12.glb) | "AK-12 (2017) (Low-Poly)" by [GoldbergR](https://sketchfab.com/GoldbergR), [Sketchfab](https://sketchfab.com/3d-models/ak-12-2017-low-poly-9143f5f5692d480dbcc0e6d2d216022d), [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/). Modified: turned to face -Z with its origin above the trigger, parts merged into one skinned mesh (bolt, charging handle and magazine joints), the chambered round removed and the materials retuned. |
 | [Cow](../../assets/models/Cow.glb) | [Viewpoint Animation Engineering / Sun Microsystems, via Alec Jacobson](https://github.com/alecjacobson/common-3d-test-models) |
 | [Dragon](../../assets/models/Dragon.glb) | Stanford University Computer Graphics Laboratory · LicenseRef-Stanford-Graphics, Morgan McGuire's Computer Graphics Archive (Morgan McGuire) · LicenseRef-Stanford-Graphics, Adobe (Public) · CC0-1.0 · [Source terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/DragonAttenuation/LICENSE.md) |
 | [Milky](../../assets/models/Milky.glb) | [Keenan Crane](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/), CC0 |
@@ -541,3 +618,14 @@ Next:
 - [UI](ui.md) — build windows, editors and toolkit interactions.
 - [Testing](testing.md) — run and maintain native fixtures.
 - [Performance](performance.md) — measure startup and frame cost.
+
+
+## Game audio
+
+Import `core.os.sound.game` to run a game mix independently of the renderer.
+Warm the action and outdoor sounds with `prepare()` and the footstep bank
+with `prepare_steps()`. Call `listen` with the collision tree and listener
+orientation, `events` with per-character counters, `step` with the ground
+material and `environment` with weather and shoreline observations. The
+scene owns the borrowed collision tree. Call `close()` when leaving the
+game to stop the shared mixer before freeing its sound banks.

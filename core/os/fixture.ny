@@ -31,13 +31,14 @@
 ;; `NYTRIX_FIXTURE_EVENTS` records (`frame,type,arg1,arg2,arg3`, separated
 ;; by semicolons), and per-frame framebuffer hashes. Cross-route parity is
 ;; exercised by the native `ny-test ui-replay` command.
-module core.os.fixture(start, start_ui, tick, tick_ui, next_ui_key, delay, is_interactive, interactive, quit_key, ready, exit_status, canvas_loop)
+module core.os.fixture(start_with_clock, start, start_ui, tick, tick_ui, next_ui_key, delay, is_interactive, interactive, quit_key, ready, exit_status, canvas_loop)
 use core
 use core.common as common
 use core.str
 use core.term as cli_term
 use core.os.args as process_args
 use core.os.time as time
+use core.os.services as services
 
 fn interactive() bool {
    "Returns whether stdin and stdout are both attached to a terminal."
@@ -117,9 +118,9 @@ fn start_ui(int def_frames=0, int def_timeout_ms=0, bool headless=false, bool nu
 fn _next_scripted_key(list fx) int {
    "Returns the next injected key, or -1 if the script has no key for this frame."
    def keys = fx.get(6)
-   def pos = fx.get(7)
+   def int pos = int(fx[7])
    if pos < keys.len {
-      fx.set(7, pos + 1)
+      fx[7] = pos + 1
       return keys.get(pos)
    }
    -1
@@ -136,14 +137,23 @@ fn _next_terminal_key(list fx) int {
    __poll_key()
 }
 
+fn start_with_clock(any clock, int frames, int timeout_ms, list keys=[]) list {
+   "Creates a UI fixture with explicit time and keys, without reading host settings."
+   [frames,0,timeout_ms,services.now(clock),0,0,keys,0,0,clock]
+}
+
 fn _admit_frame(list fx) int {
    if fx.get(0) > 0 && fx.get(1) >= fx.get(0) {
       fx.set(8, 1)
       return 0
    }
-   if fx.get(2) > 0 && time.ticks() - fx.get(3) >= fx.get(2) * 1000000 {
-      fx.set(8, 2)
-      return 0
+   if fx.get(2) > 0 {
+      def expired = fx.len > 9 ? services.now(fx[9]) - fx.get(3) >= fx.get(2) :
+         time.ticks() - fx.get(3) >= fx.get(2) * 1000000
+      if expired {
+         fx.set(8, 2)
+         return 0
+      }
    }
    fx.set(1, fx.get(1) + 1)
    1

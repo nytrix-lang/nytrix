@@ -128,7 +128,23 @@ mut f64 paddle_v = 0.0
 mut f64 paddle_hit = 0.0
 mut bool launch_pending = false
 
-fn release() { free(flashes) free(particles) free(effects) free(trail_buf) free(bricks) }
+def int RECT_BATCH_CAP = 1024
+mut ptr rect_batch = zalloc(RECT_BATCH_CAP * 20)
+mut int rect_count = 0
+mut int cached_score = -1
+mut str cached_score_text = "SCORE 0"
+mut int cached_chain = -1
+mut int cached_bricks = -1
+mut str cached_status_text = ""
+
+fn release() { free(flashes) free(particles) free(effects) free(trail_buf) free(bricks) if rect_batch { free(rect_batch) rect_batch = 0 } }
+
+fn flush_rects() {
+   if rect_count > 0 && rect_batch {
+      _ = gfx.draw_rects_fast_ptr(rect_batch, rect_count, 20)
+      rect_count = 0
+   }
+}
 fn putq(ptr p,int o,f64 v) { store32(p,int(v*256.0)+1048576,o) }
 fn getq(ptr p,int o) f64 { float(load32(p,o)-1048576)/256.0 }
 fn clear_trail() { trail_head,trail_count,trail_time = 0,0,0.0 }
@@ -419,7 +435,22 @@ fn clipped(f64 ox,f64 oy,f64 scale,f64 x,f64 y,f64 w,f64 h,int color) {
    def f64 t = lim(y,44.0,VIEW_H-26.0)
    def f64 r = lim(x+w,0.0,VIEW_W)
    def f64 b = lim(y+h,44.0,VIEW_H-26.0)
-   if r > l && b > t { gfx.draw_rect_fast(ox+l*scale,oy+t*scale,(r-l)*scale,(b-t)*scale,color) }
+   if r > l && b > t {
+      def f64 sx = ox + l * scale
+      def f64 sy = oy + t * scale
+      def f64 sw = (r - l) * scale
+      def f64 sh = (b - t) * scale
+      if rect_batch {
+         if rect_count >= RECT_BATCH_CAP { flush_rects() }
+         def ptr p = rect_batch + rect_count * 20
+         store32_f32(p, sx, 0) store32_f32(p, sy, 4)
+         store32_f32(p, sw, 8) store32_f32(p, sh, 12)
+         store32(p, color, 16)
+         rect_count += 1
+      } else {
+         gfx.draw_rect_fast(sx, sy, sw, sh, color)
+      }
+   }
 }
 fn draw_wall(f64 ox,f64 oy,f64 scale) {
    def f64 bw = brick_w()
@@ -512,6 +543,7 @@ fn draw_scene(f64 ox,f64 oy,f64 scale,int font,int font_small,f64 accumulator) {
    draw_wall(ox,oy,scale)
    draw_ball(ox,oy,scale,accumulator)
    draw_effects(ox,oy,scale,font_small)
+   flush_rects()
    if pause_fade > 0.0 {
       gfx.draw_rect_fast(ox,oy,VIEW_W*scale,VIEW_H*scale,rgba(0,0.72*smooth(pause_fade)))
    } elif mode >= 3 {
@@ -519,7 +551,8 @@ fn draw_scene(f64 ox,f64 oy,f64 scale,int font,int font_small,f64 accumulator) {
       gfx.draw_rect(ox, oy, VIEW_W * scale, VIEW_H * scale, gfx.color_alpha(BG, 0.52 * fade))
    }
    def f64 hud_y = oy + 22.0 * scale
-   def score_text = "SCORE " + to_str(score)
+   if score != cached_score { cached_score = score cached_score_text = "SCORE " + to_str(score) }
+   def score_text = cached_score_text
    def score_w = float(gfx.measure_text_fast(font_small,score_text).get(0,0.0))
    gfx.draw_text_centered(font_small,score_text,ox + 16.0 * scale + score_w * 0.5,hud_y,FG)
    mut int life = 0
@@ -529,7 +562,12 @@ fn draw_scene(f64 ox,f64 oy,f64 scale,int font,int font_small,f64 accumulator) {
    }
    def f64 mid_x = ox + VIEW_W * 0.5 * scale
    def f64 mid_y = oy + VIEW_H * 0.62 * scale
-   gfx.draw_text_centered(font_small,chain > 1 ? "STREAK x"+to_str(chain) : "BRICKS "+to_str(bricks_left),mid_x,hud_y,chain > 1 ? BALL_COLOR : MUTED)
+   if chain != cached_chain || bricks_left != cached_bricks {
+      cached_chain = chain
+      cached_bricks = bricks_left
+      cached_status_text = chain > 1 ? "STREAK x"+to_str(chain) : "BRICKS "+to_str(bricks_left)
+   }
+   gfx.draw_text_centered(font_small,cached_status_text,mid_x,hud_y,chain > 1 ? BALL_COLOR : MUTED)
    if mode == 0 && death_time <= 0.0 {
       def f64 t = smooth(1.0-entry_time/ENTRY_DURATION)
       gfx.draw_text_centered(font,"BRICKS",mid_x,mid_y-24.0*scale,gfx.color_alpha(FG,t))

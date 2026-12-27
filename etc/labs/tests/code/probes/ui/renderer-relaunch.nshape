@@ -1,0 +1,21 @@
+shape renderer-relaunch-argv {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  expect compile_and_run
+  expect_message "RENDERER-RELAUNCH-OK"
+  source ny <<'NY'
+;; Options > Display > Renderer reopens the game on the other backend by
+;; re-executing itself: every backend flag is replaced by the chosen one.
+use core
+use core.os.render.viewer.engine.ui.relaunch as relaunch
+def a=relaunch.rewrite(["lab.bin","--engine","-vk","--studio"],"gl")
+assert(a.len==4 && to_str(a[1])=="--engine" && to_str(a[2])=="-gl" && to_str(a[3])=="--studio","flag swapped after --engine")
+def b=relaunch.rewrite(["ny-full","etc/labs/editor.ny","--GL","--opengl"],"vk")
+assert(b.len==3 && to_str(b[1])=="etc/labs/editor.ny" && to_str(b[2])=="-vk","old flags dropped, new appended")
+def c=relaunch.rewrite(["game","-gl"],"gl")
+assert(c.len==2 && to_str(c[1])=="-gl","same backend keeps one flag")
+assert(relaunch.command_line().len>=1,"own argv readable")
+print("RENDERER-RELAUNCH-OK")
+NY
+}

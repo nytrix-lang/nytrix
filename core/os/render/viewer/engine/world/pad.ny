@@ -5,7 +5,7 @@
 ;; bindings can be driven headless without a virtual controller that
 ;; every other program on the machine would also see.
 module core.os.render.viewer.engine.world.pad(A,B,X,Y,LB,RB,BACK,START,L3,R3,UP,RIGHT,DOWN,LEFT,
-   poll,live,down,pressed,released,raw_pressed,remap,mapped,stick,trigger,look_stick,rumble,rumble_scale,rumble_count,triggers,release)
+   poll,live,down,pressed,released,raw_pressed,remap,mapped,stick,trigger,look_stick,rumble,rumble_scale,rumble_count,triggers,release,deadzone,set_deadzone)
 use core
 use core.math (sqrt,exp,log)
 use core.math.physics.bvh (low,high)
@@ -123,23 +123,31 @@ fn raw_pressed(int b) bool {
    _now.len==15 && bool(_now[b]) && !bool(_was[b])
 }
 
+;; The look stick's radial dead zone (pause menu, 0.04 to 0.30); the move
+;; stick keeps 0.04 more, as worn sticks drift most at rest.
+mut f64 _dead=0.12
+
+fn deadzone() f64 { _dead }
+
+fn set_deadzone(f64 d) { if d>=0.04 && d<=0.30 { _dead=d } }
+
 ;; A stick with a radial dead zone and a squared response: fine aim near
 ;; the centre, full speed at the rim. side 0 is the left stick.
 fn stick(int side) list {
    def f64 x=float(_axes[side*2]),y=float(_axes[side*2+1])
-   def f64 m=sqrt(x*x+y*y)
-   if m<0.16 { return [0.0,0.0] }
-   def f64 k=low(1.0,(m-0.16)/0.80)
+   def f64 m=sqrt(x*x+y*y),dz=_dead+0.04
+   if m<dz { return [0.0,0.0] }
+   def f64 k=low(1.0,(m-dz)/0.80)
    def f64 s=k*k/m
    [x*s,y*s]
 }
 
 fn look_stick(int side,f64 curve) list {
-   "Look stick: radial dead zone 0.12, full at 92% tilt (worn sticks rarely reach the rim), magnitude raised to `curve`."
+   "Look stick: radial dead zone (0.12 by default), full 0.80 of tilt past it (worn sticks rarely reach the rim), magnitude raised to `curve`."
    def f64 x=float(_axes[side*2]),y=float(_axes[side*2+1])
    def f64 m=sqrt(x*x+y*y)
-   if m<0.12 { return [0.0,0.0] }
-   def f64 k=low(1.0,(m-0.12)/0.80)
+   if m<_dead { return [0.0,0.0] }
+   def f64 k=low(1.0,(m-_dead)/0.80)
    def f64 shaped=k>=1.0 ? 1.0 : exp(curve*log(k))
    [x*shaped/m,y*shaped/m]
 }
@@ -173,13 +181,21 @@ fn rumble(f64 strong,f64 weak,int ms,str tag) bool {
    true
 }
 
+;; Linear to 0.35, then easing toward 0.6.
+fn _soft(f64 x) f64 {
+   if x<=0.0 { return 0.0 }
+   if x<=0.35 { return x }
+   0.35+0.25*(1.0-1.0/(1.0+(x-0.35)*4.0))
+}
+
 fn _flush_rumble(int jid,bool fake) any {
    if _rms<=0 { return nil }
-   ;; Base gain 0.5: at the designed levels a DualSense's voice-coil
-   ;; actuators (and most rumble motors) felt too strong. The practice
-   ;; slider (0..2) still scales on top, so 2 is the old full strength.
-   def f64 s=high(0.0,low(1.0,_rs*_rscale*0.5))
-   def f64 w=high(0.0,low(1.0,_rw*_rscale*0.5))
+   ;; Base gain 0.32: a DualSense's voice-coil actuators (and most rumble
+   ;; motors) read loud even at half strength, and play cues should be
+   ;; felt, not heard. The practice slider (0..2) scales on top, and a soft
+   ;; ceiling keeps even the slider's top end from a hard jolt.
+   def f64 s=_soft(_rs*_rscale*0.32)
+   def f64 w=_soft(_rw*_rscale*0.32)
    def int ms=_rms
    def str tag=_rtag
    _rs=0.0 _rw=0.0 _rms=0 _rtag=""

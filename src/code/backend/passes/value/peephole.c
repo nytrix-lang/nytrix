@@ -21,6 +21,7 @@
 #include "code/backend/passes/util.h"
 #include "nyr/target.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@ typedef struct {
   const bool *known;
   const int64_t *value;
   const unsigned char *kind;
+  _Atomic bool *changed;
 } nir_peephole_parallel_ctx_t;
 
 /*
@@ -623,6 +625,7 @@ static bool nir_peephole_parallel_task(size_t i, void *opaque) {
   nyr_inst_t *in = &ctx->f->data[i];
   if (in->dst < 0 || in->a < 0 || in->b < 0)
     return true;
+  nyr_inst_t pbefore = *in;
   /*
    * Word-mode awareness: integer identity folds (ADD 0, AND -1, MUL 1,
    * etc.) must only fire on i64 constants (kind==1).  A float bit pattern
@@ -799,6 +802,8 @@ static bool nir_peephole_parallel_task(size_t i, void *opaque) {
   default:
     break;
   }
+  if (ctx->changed && memcmp(&pbefore, in, sizeof(pbefore)) != 0)
+    atomic_store_explicit(ctx->changed, true, memory_order_relaxed);
   return true;
 }
 
@@ -916,7 +921,7 @@ typedef struct {
  * Canonicalize `mul(cmp, x)` and `mul(cmp & 1, x)` to `select(cmp, x, 0)` so
  * vectorization recognizes conditional masking without scalarizing `and.i64`.
  */
-static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
+static bool nir_fold_mul_cmp_select(nyr_func_t *f, bool *any_change) {
   bool any_mul = false;
   for (size_t i = 0; i < f->len; ++i) {
     if (f->data[i].op == NYIR_MUL_I64) {
@@ -1023,6 +1028,8 @@ static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
     return true;
   }
   nyr_func_replace(f, &cand);
+  if (any_change)
+    *any_change = true;
   return true;
 }
 
@@ -1033,7 +1040,8 @@ static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
  * is what lets `table[(i & 0xfffff) | 0x100000]` become base + i*8 + disp with
  * no extra index register.
  */
-static void nir_disjoint_or_to_add(nyr_func_t *f, const int *defs) {
+static void nir_disjoint_or_to_add(nyr_func_t *f, const int *defs,
+                                   bool *any_change) {
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_OR_I64 || in->dst < 0 || in->a < 0 || in->b < 0 ||
@@ -1069,6 +1077,8 @@ static void nir_disjoint_or_to_add(nyr_func_t *f, const int *defs) {
     in->op = NYIR_ADD_I64;
     in->a = x;
     in->b = k_value;
+    if (any_change)
+      *any_change = true;
   }
 }
 
@@ -1190,7 +1200,7 @@ static bool peep_is_call(const nyr_inst_t *in, const char *sym) {
  * ~75% of all rt_flt_intern CPU on the audio thread).  Also removes the
  * unused rt_flt_box_val / rt_f64_bits calls once their last use drops.
  */
-static bool nir_fold_float_roundtrips(nyr_func_t *f) {
+static bool nir_fold_float_roundtrips(nyr_func_t *f, bool *any_change) {
   if (!f || !f->data || f->len == 0 || f->next_value <= 0)
     return true;
   bool any = false;
@@ -1252,7 +1262,9 @@ static bool nir_fold_float_roundtrips(nyr_func_t *f) {
     nyr_debug_loc_t debug = in->debug;
     uint8_t own = in->semantic_ownership;
     bool mut_flag = in->semantic_mutable;
-    /* Release old operand use count before rewriting. */
+    /*
+     * Release old operand use count before rewriting.
+     */
     if (old_arg >= 0 && old_arg < nv)
       uses[old_arg]--;
     uses[src_f64]++;
@@ -1286,6 +1298,8 @@ static bool nir_fold_float_roundtrips(nyr_func_t *f) {
         nir_make_const(in, 0);
         nyr_inst_discard(in);
         changed = true;
+        if (any_change)
+          *any_change = true;
       }
     }
   }
@@ -1294,51 +1308,129 @@ static bool nir_fold_float_roundtrips(nyr_func_t *f) {
   return true;
 }
 
-bool nyr_peephole(nyr_func_t *f) {
+static bool peep_env_truthy_cached(_Atomic int *slot, const char *name) {
+  int v = atomic_load_explicit(slot, memory_order_relaxed);
+  if (v < 0) {
+    const char *env = getenv(name);
+    v = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(slot, v, memory_order_relaxed);
+  }
+  return v != 0;
+}
+
+static bool peep_env_present_cached(_Atomic int *slot, const char *name) {
+  int v = atomic_load_explicit(slot, memory_order_relaxed);
+  if (v < 0) {
+    v = getenv(name) != NULL ? 1 : 0;
+    atomic_store_explicit(slot, v, memory_order_relaxed);
+  }
+  return v != 0;
+}
+
+static _Atomic int s_peep_skip_int = -1;
+static _Atomic int s_peep_no_vec_mask = -1;
+static _Atomic int s_peep_no_mod_odd_zero = -1;
+static _Atomic int s_peep_no_print_i64 = -1;
+
+static nyr_value_fact_t *peep_ensure_facts(const nyr_func_t *f, size_t nv,
+                                           nyr_value_fact_t *stk_facts,
+                                           nyr_value_fact_t **facts_ptr,
+                                           bool *facts_heap,
+                                           int *facts_state) {
+  if (*facts_state == 1)
+    return *facts_ptr;
+  if (*facts_state < 0)
+    return NULL;
+  nyr_value_fact_t *buf =
+      nv <= 256 ? stk_facts : (nyr_value_fact_t *)calloc(nv, sizeof(*buf));
+  if (!buf) {
+    *facts_state = -1;
+    return NULL;
+  }
+  if (nv <= 256)
+    memset(buf, 0, nv * sizeof(*buf));
+  if (!nyr_analyze_values(f, buf, nv, NULL, 0)) {
+    if (nv > 256)
+      free(buf);
+    *facts_state = -1;
+    return NULL;
+  }
+  *facts_ptr = buf;
+  *facts_heap = (nv > 256);
+  *facts_state = 1;
+  return buf;
+}
+
+static bool nyr_peephole_impl(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0)
     return true;
-  if (!peep_float_roundtrip_disabled() && !nir_fold_float_roundtrips(f))
+  bool mutated = false;
+  if (!peep_float_roundtrip_disabled() &&
+      !nir_fold_float_roundtrips(f, &mutated))
     return false;
-  if (!peep_mul_cmp_select_disabled() && !nir_fold_mul_cmp_select(f))
+  if (!peep_mul_cmp_select_disabled() &&
+      !nir_fold_mul_cmp_select(f, &mutated))
     return false;
-  bool *known = (bool *)calloc((size_t)f->next_value, sizeof(bool));
-  int64_t *value = (int64_t *)calloc((size_t)f->next_value, sizeof(int64_t));
-  unsigned char *kind = (unsigned char *)calloc((size_t)f->next_value, 1);
-  nyr_value_fact_t *facts =
-      (nyr_value_fact_t *)calloc((size_t)f->next_value, sizeof(*facts));
-  if (!known || !value || !kind || !facts) {
-    free(known);
-    free(value);
-    free(kind);
-    free(facts);
+  const size_t peep_nv = (size_t)f->next_value;
+  bool stk_known[256];
+  int64_t stk_value[256];
+  unsigned char stk_kind[256];
+  nyr_value_fact_t stk_facts[256];
+  bool heap_scratch = peep_nv > 256;
+  bool *known = heap_scratch ? (bool *)calloc(peep_nv, sizeof(bool)) : stk_known;
+  int64_t *value = heap_scratch ? (int64_t *)calloc(peep_nv, sizeof(int64_t)) : stk_value;
+  unsigned char *kind = heap_scratch ? (unsigned char *)calloc(peep_nv, 1) : stk_kind;
+  nyr_value_fact_t *facts = NULL;
+  bool facts_heap = false;
+  int facts_state = 0; /* 0 uncomputed, 1 ready, -1 failed */
+  if (!known || !value || !kind) {
+    if (heap_scratch) {
+      free(known);
+      free(value);
+      free(kind);
+    }
     return false;
   }
-  if (!nir_collect_consts_kind(f, known, value, kind) ||
-      !nyr_analyze_values(f, facts, (size_t)f->next_value, NULL, 0)) {
+  if (!heap_scratch) {
+    memset(known, 0, peep_nv * sizeof(bool));
+    memset(value, 0, peep_nv * sizeof(int64_t));
+    memset(kind, 0, peep_nv);
+  }
+  if (!nir_collect_consts_kind(f, known, value, kind)) {
     fprintf(stderr, "DBG PEEPHOLE fail: collect/analyze\n");
-    free(known);
-    free(value);
-    free(kind);
-    free(facts);
+    if (heap_scratch) {
+      free(known);
+      free(value);
+      free(kind);
+    }
     return false;
   }
-  nir_peephole_parallel_ctx_t parallel_ctx = {f, known, value, kind};
+  _Atomic bool par_changed = false;
+  nir_peephole_parallel_ctx_t parallel_ctx = {f, known, value, kind,
+                                              any_change ? &par_changed : NULL};
   if (!ny_parallel_for(f->len, f->len, nir_peephole_parallel_task,
                        &parallel_ctx)) {
     fprintf(stderr, "DBG PEEPHOLE fail: parallel_for\n");
-    free(known);
-    free(value);
-    free(facts);
+    if (heap_scratch) {
+      free(known);
+      free(value);
+      free(kind);
+    }
     return false;
   }
+  if (any_change && atomic_load_explicit(&par_changed, memory_order_relaxed))
+    mutated = true;
   const size_t defs_count = (size_t)f->next_value, defs_len = f->len;
   int *defs = nyr_build_defs(f);
   if (defs)
-    nir_disjoint_or_to_add(f, defs);
+    nir_disjoint_or_to_add(f, defs, &mutated);
   nir_range_query_cache_t range_cache = {.manual_invalidation = true};
-  const char *skip_integer = getenv("NYTRIX_PEEPHOLE_SKIP_SERIAL_INTEGER");
-  bool skip_integer_ops =
-      skip_integer && *skip_integer && strcmp(skip_integer, "0") != 0;
+  bool skip_integer_ops = peep_env_truthy_cached(
+      &s_peep_skip_int, "NYTRIX_PEEPHOLE_SKIP_SERIAL_INTEGER");
+  const size_t loop_start_len = f->len;
+  const int loop_start_nv = f->next_value;
   /*
    * This loop preserves branch/label topology and existing destinations.
    * Inserting rewrites change length/value count and invalidate the cache.
@@ -1388,13 +1480,7 @@ bool nyr_peephole(nyr_func_t *f) {
             int64_t sum = (int64_t)((uint64_t)value[c1_idx] + (uint64_t)bv);
             if (!nir_peep_reassoc_const(f, &i, x_idx, sum, NYIR_ADD_I64)) {
               fprintf(stderr, "DBG PE fail:763 op=%d inst=%zu\n", in->op, i);
-              free(known);
-              free(value);
-              free(kind);
-              free(facts);
-              free(defs);
-              nir_range_query_cache_free(&range_cache);
-              return false;
+              goto peep_oom;
             }
             continue;
           }
@@ -1408,13 +1494,7 @@ bool nyr_peephole(nyr_func_t *f) {
           int64_t diff = (int64_t)((uint64_t)bv - (uint64_t)value[da->b]);
           if (!nir_peep_reassoc_const(f, &i, x_idx, diff, NYIR_ADD_I64)) {
             fprintf(stderr, "DBG PE fail:782 op=%d inst=%zu\n", in->op, i);
-            free(known);
-            free(value);
-            free(kind);
-            free(facts);
-            free(defs);
-            nir_range_query_cache_free(&range_cache);
-            return false;
+            goto peep_oom;
           }
           continue;
         }
@@ -1527,13 +1607,7 @@ bool nyr_peephole(nyr_func_t *f) {
           if (c1_idx >= 0 && x_idx >= 0) {
             int64_t diff = (int64_t)((uint64_t)value[c1_idx] - (uint64_t)bv);
             if (!nir_peep_reassoc_const(f, &i, x_idx, diff, NYIR_ADD_I64)) {
-              free(known);
-              free(value);
-              free(kind);
-              free(facts);
-              free(defs);
-              nir_range_query_cache_free(&range_cache);
-              return false;
+              goto peep_oom;
             }
             continue;
           }
@@ -1547,13 +1621,7 @@ bool nyr_peephole(nyr_func_t *f) {
           int64_t offset = (int64_t)(UINT64_C(0) - (uint64_t)value[da->b] -
                                      (uint64_t)bv);
           if (!nir_peep_reassoc_const(f, &i, da->a, offset, NYIR_ADD_I64)) {
-            free(known);
-            free(value);
-            free(kind);
-            free(facts);
-            free(defs);
-            nir_range_query_cache_free(&range_cache);
-            return false;
+            goto peep_oom;
           }
           continue;
         }
@@ -1576,21 +1644,13 @@ bool nyr_peephole(nyr_func_t *f) {
          */
         if (!nir_rewrite_neg(f, &i, in->a)) {
           fprintf(stderr, "DBG PE fail:859 op=%d inst=%zu\n", in->op, i);
-          free(known);
-          free(value);
-          free(facts);
-          nir_range_query_cache_free(&range_cache);
-          return false;
+          goto peep_oom;
         }
         continue;
       } else if (ak && av == -1) {
         if (!nir_rewrite_neg(f, &i, in->b)) {
           fprintf(stderr, "DBG PE fail:868 op=%d inst=%zu\n", in->op, i);
-          free(known);
-          free(value);
-          free(facts);
-          nir_range_query_cache_free(&range_cache);
-          return false;
+          goto peep_oom;
         }
         continue;
       } else if (bk && bv > 1 && (bv & (bv - 1)) == 0) {
@@ -1608,11 +1668,7 @@ bool nyr_peephole(nyr_func_t *f) {
         if (shift >= 1 && shift <= 62) {
           if (!nir_rewrite_shl(f, &i, in->a, shift)) {
             fprintf(stderr, "DBG PE fail:889 op=%d inst=%zu\n", in->op, i);
-            free(known);
-            free(value);
-            free(facts);
-            nir_range_query_cache_free(&range_cache);
-            return false;
+            goto peep_oom;
           }
           continue;
         }
@@ -1626,11 +1682,7 @@ bool nyr_peephole(nyr_func_t *f) {
         if (shift >= 1 && shift <= 62) {
           if (!nir_rewrite_shl(f, &i, in->b, shift)) {
             fprintf(stderr, "DBG PE fail:906 op=%d inst=%zu\n", in->op, i);
-            free(known);
-            free(value);
-            free(facts);
-            nir_range_query_cache_free(&range_cache);
-            return false;
+            goto peep_oom;
           }
           continue;
         }
@@ -1660,13 +1712,7 @@ bool nyr_peephole(nyr_func_t *f) {
             int64_t prod = (int64_t)((uint64_t)value[c1_idx] * (uint64_t)cv);
             if (!nir_peep_reassoc_const(f, &i, x_idx, prod, NYIR_MUL_I64)) {
               fprintf(stderr, "DBG PE fail:939 op=%d inst=%zu\n", in->op, i);
-              free(known);
-              free(value);
-              free(kind);
-              free(facts);
-              free(defs);
-              nir_range_query_cache_free(&range_cache);
-              return false;
+              goto peep_oom;
             }
             continue;
           }
@@ -1681,8 +1727,10 @@ bool nyr_peephole(nyr_func_t *f) {
       else if (nir_operands_same_value_defs(f, in->a, in->b, i,
                                       f->len == defs_len ? defs : NULL, defs_count)) {
         nyr_range_t range = {0};
-        if ((ak && av != 0) || (nir_value_range_at_cached(
-                                    f, facts, in->a, i, &range, &range_cache) &&
+        nyr_value_fact_t *lf = (ak && av != 0) ? NULL
+            : peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+        if ((ak && av != 0) || (lf && nir_value_range_at_cached(
+                                    f, lf, in->a, i, &range, &range_cache) &&
                                 nir_range_excludes_zero(&range)))
           nir_make_const(in, 1);
       } else if (bk && bv == -1) {
@@ -1691,16 +1739,14 @@ bool nyr_peephole(nyr_func_t *f) {
          */
         nyr_range_t range = {0};
         bool safe = ak && av != INT64_MIN;
-        if (!safe &&
-            nir_value_range_at_cached(f, facts, in->a, i, &range, &range_cache))
-          safe = nir_range_excludes_int64_min(&range);
+        if (!safe) {
+          nyr_value_fact_t *lf = peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+          if (lf && nir_value_range_at_cached(f, lf, in->a, i, &range, &range_cache))
+            safe = nir_range_excludes_int64_min(&range);
+        }
         if (safe) {
           if (!nir_rewrite_neg(f, &i, in->a)) {
-            free(known);
-            free(value);
-            free(facts);
-            nir_range_query_cache_free(&range_cache);
-            return false;
+            goto peep_oom;
           }
           continue;
         }
@@ -1717,13 +1763,7 @@ bool nyr_peephole(nyr_func_t *f) {
           int x_idx = dd->a;
           int64_t prod = value[dd->b] * bv;
           if (!nir_peep_reassoc_const(f, &i, x_idx, prod, NYIR_DIV_I64)) {
-            free(known);
-            free(value);
-            free(kind);
-            free(facts);
-            free(defs);
-            nir_range_query_cache_free(&range_cache);
-            return false;
+            goto peep_oom;
           }
           continue;
         }
@@ -1736,9 +1776,11 @@ bool nyr_peephole(nyr_func_t *f) {
       else if (bk && bv == -1) {
         nyr_range_t range = {0};
         bool safe = ak && av != INT64_MIN;
-        if (!safe &&
-            nir_value_range_at_cached(f, facts, in->a, i, &range, &range_cache))
-          safe = nir_range_excludes_int64_min(&range);
+        if (!safe) {
+          nyr_value_fact_t *lf = peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+          if (lf && nir_value_range_at_cached(f, lf, in->a, i, &range, &range_cache))
+            safe = nir_range_excludes_int64_min(&range);
+        }
         if (safe)
           nir_make_const(in, 0);
       } else if (ak && av == 0 && bk && bv != 0)
@@ -1746,8 +1788,10 @@ bool nyr_peephole(nyr_func_t *f) {
       else if (nir_operands_same_value_defs(f, in->a, in->b, i,
                                       f->len == defs_len ? defs : NULL, defs_count)) {
         nyr_range_t range = {0};
-        if ((ak && av != 0) || (nir_value_range_at_cached(
-                                    f, facts, in->a, i, &range, &range_cache) &&
+        nyr_value_fact_t *lf = (ak && av != 0) ? NULL
+            : peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+        if ((ak && av != 0) || (lf && nir_value_range_at_cached(
+                                    f, lf, in->a, i, &range, &range_cache) &&
                                 nir_range_excludes_zero(&range)))
           nir_make_const(in, 0);
       }
@@ -1793,6 +1837,7 @@ bool nyr_peephole(nyr_func_t *f) {
             if (inner >= 0) {
               *opnd = inner;
               nyr_clear_derived_facts(m);
+              mutated = true;
             }
           }
         }
@@ -1925,7 +1970,9 @@ bool nyr_peephole(nyr_func_t *f) {
        * Idempotent vector bitwise AND ((x & y) & y -> x & y); gated by
        * NYTRIX_NO_VEC_REDUNDANT_MASK=1.
        */
-      if (!getenv("NYTRIX_NO_VEC_REDUNDANT_MASK") && defs) {
+      if (!peep_env_present_cached(&s_peep_no_vec_mask,
+                                   "NYTRIX_NO_VEC_REDUNDANT_MASK") &&
+          defs) {
         const nyr_inst_t *da = nir_def_inst(f, defs, in->a);
         const nyr_inst_t *db = nir_def_inst(f, defs, in->b);
         if (da && da->op == NYIR_VEC8_AND_I64 &&
@@ -2014,11 +2061,14 @@ bool nyr_peephole(nyr_func_t *f) {
              */
             bool src_nonneg = false;
             if (shr_src >= 0 && shr_src < f->next_value) {
-              nyr_range_t rr = facts[shr_src].range;
-              if (!rr.has_min || !rr.has_max)
-                (void)nir_value_range_at_cached(f, facts, shr_src, i, &rr,
-                                                &range_cache);
-              src_nonneg = rr.has_min && rr.min >= 0;
+              nyr_value_fact_t *lf = peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+              if (lf) {
+                nyr_range_t rr = lf[shr_src].range;
+                if (!rr.has_min || !rr.has_max)
+                  (void)nir_value_range_at_cached(f, lf, shr_src, i, &rr,
+                                                  &range_cache);
+                src_nonneg = rr.has_min && rr.min >= 0;
+              }
             }
             if (src_nonneg && nir_operands_same_value_defs(f, shr_src, shl_src, i,
                                       f->len == defs_len ? defs : NULL, defs_count) &&
@@ -2061,7 +2111,8 @@ bool nyr_peephole(nyr_func_t *f) {
                 fits32 = true;
               } else {
                 nyr_range_t rr = {0};
-                if (nir_value_range_at_cached(f, facts, left->a, i, &rr,
+                nyr_value_fact_t *lf = peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+                if (lf && nir_value_range_at_cached(f, lf, left->a, i, &rr,
                                               &range_cache) &&
                     rr.has_min && rr.has_max && rr.min >= INT32_MIN &&
                     rr.max <= INT32_MAX)
@@ -2116,21 +2167,24 @@ bool nyr_peephole(nyr_func_t *f) {
         if (nir_cmp_same_value(in->cmp, &folded))
           nir_make_const(in, folded);
       } else if (in->a >= 0 && in->b >= 0) {
-        nyr_range_t ra = {0};
-        nyr_range_t rb = {0};
-        const nyr_range_t *pa = &facts[in->a].range;
-        const nyr_range_t *pb = &facts[in->b].range;
-        /*
-         * A global interval can be broader than the interval on this CFG
-         * path. Always ask for the instruction-local range so branch guards
-         * can narrow known (but imprecise) values as well as unknown ones.
-         */
-        if (nir_value_range_at_cached(f, facts, in->a, i, &ra, &range_cache))
-          pa = &ra;
-        if (nir_value_range_at_cached(f, facts, in->b, i, &rb, &range_cache))
-          pb = &rb;
-        if (nir_cmp_range_fold(in->cmp, pa, pb, &folded))
-          nir_make_const(in, folded);
+        nyr_value_fact_t *lf = peep_ensure_facts(f, peep_nv, stk_facts, &facts, &facts_heap, &facts_state);
+        if (lf) {
+          nyr_range_t ra = {0};
+          nyr_range_t rb = {0};
+          const nyr_range_t *pa = &lf[in->a].range;
+          const nyr_range_t *pb = &lf[in->b].range;
+          /*
+           * A global interval can be broader than the interval on this CFG
+           * path. Always ask for the instruction-local range so branch guards
+           * can narrow known (but imprecise) values as well as unknown ones.
+           */
+          if (nir_value_range_at_cached(f, lf, in->a, i, &ra, &range_cache))
+            pa = &ra;
+          if (nir_value_range_at_cached(f, lf, in->b, i, &rb, &range_cache))
+            pb = &rb;
+          if (nir_cmp_range_fold(in->cmp, pa, pb, &folded))
+            nir_make_const(in, folded);
+        }
       }
       break;
     }
@@ -2238,21 +2292,64 @@ bool nyr_peephole(nyr_func_t *f) {
      * and destinations; inserting helpers change f->len which the cache key
      * already detects). Only invalidate if an instruction's dst changed.
      */
+    if (!mutated && memcmp(&before, in, sizeof(before)) != 0)
+      mutated = true;
     if (in->dst != before.dst)
       nir_range_query_cache_invalidate(&range_cache);
   }
+  if (f->len != loop_start_len || f->next_value != loop_start_nv)
+    mutated = true;
   nir_range_query_cache_free(&range_cache);
   free(defs);
-  free(known);
-  free(value);
-  free(kind);
-  free(facts);
+  if (heap_scratch) {
+    free(known);
+    free(value);
+    free(kind);
+  }
+  if (facts_heap)
+    free(facts);
+  if (0) {
+  peep_oom:
+    nir_range_query_cache_free(&range_cache);
+    free(defs);
+    if (heap_scratch) {
+      free(known);
+      free(value);
+      free(kind);
+    }
+    if (facts_heap)
+      free(facts);
+    return false;
+  }
+
+  /*
+   * Pre-scan once so trailing whole-function def/use passes run only when
+   * candidate instructions exist in this function.
+   */
+  bool has_select_op = false;
+  bool has_xor_or_op = false;
+  bool has_cmp_eq_ne = false;
+  bool has_i64_cstr_call = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    nyr_op_t op = in->op;
+    if (op == NYIR_SELECT_I64)
+      has_select_op = true;
+    else if (op == NYIR_XOR_I64 || op == NYIR_OR_I64)
+      has_xor_or_op = true;
+    else if (op == NYIR_CMP_I64 &&
+             (in->cmp == NYIR_CMP_EQ || in->cmp == NYIR_CMP_NE))
+      has_cmp_eq_ne = true;
+    else if (op == NYIR_CALL && in->symbol &&
+             strcmp(in->symbol, "rt_i64_to_cstr_raw") == 0)
+      has_i64_cstr_call = true;
+  }
 
   /*
    * Select-arm rewrites can expose new SSA definitions, so rebuild the def
    * map after each rewrite instead of using the earlier peephole map.
    */
-  for (;;) {
+  for (; has_select_op;) {
     int *select_defs = nyr_build_defs(f);
     if (!select_defs)
       return false;
@@ -2263,6 +2360,7 @@ bool nyr_peephole(nyr_func_t *f) {
       return false;
     if (!changed)
       break;
+    mutated = true;
   }
 
   /*
@@ -2346,6 +2444,7 @@ bool nyr_peephole(nyr_func_t *f) {
               f->data[k].effects = nyr_inst_effects(&f->data[k]);
             }
           }
+          mutated = true;
           j += 1;
         }
       }
@@ -2361,7 +2460,7 @@ bool nyr_peephole(nyr_func_t *f) {
    *   (e & f) | ((~e) & g)       ->  ((f ^ g) & e) ^ g
    * Cuts instruction count and live temporary pressure in SHA-256 Ch/Maj.
    */
-  if (f->len >= 3) {
+  if (has_xor_or_op && f->len >= 3) {
     int *bdefs = nyr_build_defs(f);
     uint32_t *buse = bdefs ? nir_count_value_uses(f) : NULL;
     if (bdefs) {
@@ -2454,6 +2553,7 @@ bool nyr_peephole(nyr_func_t *f) {
           in->b = t_dst;
           nyr_clear_derived_facts(in);
           in->effects = NYIR_EFFECT_NONE;
+          mutated = true;
           continue;
         }
         /*
@@ -2572,6 +2672,7 @@ bool nyr_peephole(nyr_func_t *f) {
             in->b = g_v;
             nyr_clear_derived_facts(in);
             in->effects = NYIR_EFFECT_NONE;
+            mutated = true;
           }
         }
       }
@@ -2585,9 +2686,17 @@ bool nyr_peephole(nyr_func_t *f) {
    * where inv(d) * d == 1 (mod 2^64) and q = INT64_MAX / d.
    * Eliminates 128-bit mul+shift+sub+mul remainder sequences on hot modulo tests.
    */
-  if (f->len >= 2 && !getenv("NYTRIX_NO_MOD_ODD_ZERO")) {
+  if (has_cmp_eq_ne && f->len >= 2 &&
+      !peep_env_present_cached(&s_peep_no_mod_odd_zero,
+                               "NYTRIX_NO_MOD_ODD_ZERO")) {
     nyr_value_fact_t *residue_facts = NULL;
     size_t residue_count = 0;
+    /*
+     * A host can change these switches between compilations. Read them
+     * once, only when we encounter a nonzero residue in this pass.
+     */
+    bool disable_residue = false, disable_iv = false;
+    bool checked_residue_switches = false;
     bool attempted_facts = false;
     int *mdefs = nyr_build_defs(f);
     uint32_t *muse = mdefs ? nir_count_value_uses(f) : NULL;
@@ -2647,7 +2756,13 @@ bool nyr_peephole(nyr_func_t *f) {
         int64_t limit = (int64_t)((uint64_t)INT64_MIN + 2ULL * q);
         int x_val = mod_in->a;
         if (cmp_const != 0) {
-          if (getenv("NYTRIX_NO_MOD_ODD_RESIDUE")) continue;
+          if (!checked_residue_switches) {
+            disable_residue = getenv("NYTRIX_NO_MOD_ODD_RESIDUE") != NULL;
+            disable_iv = getenv("NYTRIX_NO_MOD_ODD_RESIDUE_IV") != NULL;
+            checked_residue_switches = true;
+          }
+          if (disable_residue || (uint64_t)cmp_const >= d)
+            continue;
           if (!attempted_facts) {
             attempted_facts = true;
             residue_count = (size_t)f->next_value;
@@ -2677,11 +2792,10 @@ bool nyr_peephole(nyr_func_t *f) {
            * parameter, so fall back to the induction-variable shape.
            * NYTRIX_NO_MOD_ODD_RESIDUE_IV=1 disables only that fallback.
            */
-          if (!nonneg && !getenv("NYTRIX_NO_MOD_ODD_RESIDUE_IV") &&
+          if (!nonneg && !disable_iv &&
               peep_mod_x_nonneg_iv(f, mdefs, mdefs_len, x_val, i))
             nonneg = true;
-          if (getenv("NYTRIX_NO_MOD_ODD_RESIDUE") ||
-              (uint64_t)cmp_const >= d || !nonneg)
+          if (!nonneg)
             continue;
           bias = (int64_t)((uint64_t)bias - (uint64_t)cmp_const * inv);
         }
@@ -2690,6 +2804,7 @@ bool nyr_peephole(nyr_func_t *f) {
         nyr_debug_loc_t dbg = in->debug;
         int cmp_dst = in->dst;
         nyr_inst_discard(&f->data[mod_pc]);
+        mutated = true;
         if (muse)
           muse[other] = 0;
         if (!nir_ensure_inst_space(f, 5)) {
@@ -2794,7 +2909,9 @@ bool nyr_peephole(nyr_func_t *f) {
   /*
    * Raw i64-proven rt_i64_to_cstr_raw feeding adjacent single-use rt_print_cstr folds to zero-alloc rt_print_i64_raw.
    */
-  if (f->len >= 2 && f->has_symbol_calls && !getenv("NYTRIX_NO_PRINT_I64_FOLD")) {
+  if (has_i64_cstr_call && f->len >= 2 && f->has_symbol_calls &&
+      !peep_env_present_cached(&s_peep_no_print_i64,
+                               "NYTRIX_NO_PRINT_I64_FOLD")) {
     int *pdefs = nyr_build_defs(f);
     uint32_t *puse = pdefs ? nir_count_value_uses(f) : NULL;
     if (pdefs && puse) {
@@ -2832,13 +2949,24 @@ bool nyr_peephole(nyr_func_t *f) {
         memset(pr->arg_contracts, 0, sizeof(pr->arg_contracts));
         nyr_clear_derived_facts(pr);
         pr->effects = nyr_inst_effects(pr);
+        mutated = true;
         i = j;
       }
     }
     free(puse);
     free(pdefs);
   }
+  if (any_change)
+    *any_change = mutated;
   return true;
+}
+
+bool nyr_peephole(nyr_func_t *f) {
+  return nyr_peephole_impl(f, NULL);
+}
+
+bool nyr_peephole_with_changes(nyr_func_t *f, bool *any_change) {
+  return nyr_peephole_impl(f, any_change);
 }
 
 /*

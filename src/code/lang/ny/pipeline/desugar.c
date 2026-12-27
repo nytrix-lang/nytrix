@@ -16,8 +16,12 @@
  * The Ny desugar worker compiles core.comp.desugar itself; its native
  * lowering needs more than 1 GiB of virtual address space even for tiny
  * inputs. Keep the worker bounded while leaving room for that compiler pass.
+ * An address-space cap (RLIMIT_AS), not resident memory: the native object
+ * writer reserves its relocation table up front (NY_NATIVE_MAX_RELOCS
+ * entries, ~1.2 GiB virtual, touched only as used), so 2 GiB failed with
+ * "object pool allocation failed".
  */
-#define NY_DESUGAR_MAX_MEMORY_BYTES (2ULL * 1024ULL * 1024ULL * 1024ULL)
+#define NY_DESUGAR_MAX_MEMORY_BYTES (4ULL * 1024ULL * 1024ULL * 1024ULL)
 #define NY_DESUGAR_MAX_OUTPUT_BYTES (1ULL << 20)
 
 static _Thread_local bool ny_desugar_session_active;

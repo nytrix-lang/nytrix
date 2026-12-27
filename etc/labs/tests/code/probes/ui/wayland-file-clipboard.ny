@@ -123,7 +123,7 @@ fn pct(str s) str {
    while i < s.len {
       def c = load8(s, i)
       if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126 || c == 47 {
-         out = out + str.str_slice(s, i, i + 1)
+         out = out + str._substr(s, i, i + 1)
       } else {
          out = out + "%" + str.upper(str.pad_start(str.to_hex(c), 2, "0"))
       }

@@ -237,7 +237,9 @@ fn hud_rect(list viewport,f64 z=1.0,bool play=false) list {
    def pw=min((_hud_page==5 ? 500.0 : 262.0)*z,w-2.0*pad)
    def ph=min((_LINE*float(_ROWS+1)+_GRAPH+30.0)*z,h-2.0*pad)
    if pw<80.0*z || ph<48.0*z { return [] }
-   play ? [float(viewport[0])+w-pw-pad,float(viewport[1])+pad,pw,ph] :
+   ;; Clear the compass on narrow game windows, including the double panel.
+   def f64 offset=play && w<2.0*(pw+pad)+340.0*z ? min(36.0*z,h-ph-2.0*pad) : 0.0
+   play ? [float(viewport[0])+w-pw-pad,float(viewport[1])+pad+offset,pw,ph] :
    [float(viewport[0])+pad,float(viewport[1])+h-ph-pad,pw,ph]
 }
 
@@ -516,14 +518,14 @@ fn _rebuild_runs(int font,list rect,f64 z,dict h,dict r,any scene,f64 update,f64
    def f64 column=pair ? (w-20.0*z)*0.5 : w
    if page==0 && big>0 {
       ;; Big frame rate, green from 55, amber from 30, red below; beside it
-      ;; the window's min / avg / max in fps and the mean and worst frame.
+      ;; the minimum and maximum in fps and the mean and worst frame.
       def f64 fps=float(h.get("fps",0.0)),worst=float(h.get("max",0.0)),best=float(h.get("min",0.0))
       def str n=to_str(int(fps+0.5))
       def int tone=fps>=55.0 ? gui.theme_color_u32("ok") : (fps>=30.0 ? gui.theme_color_u32("warn") : gui.theme_color_u32("danger"))
       def f64 bw=float(gfx.measure_text_plain(big,n))
       _head_big=own([n,x,top-2.0*z,tone])
       def f64 sx=x+(bw>0.0 ? bw : 30.0*z)+10.0*z
-      def str low_hi="min "+to_str(worst>0.0 ? int(1000.0/worst+0.5) : 0)+"  avg "+n+"  max "+to_str(best>0.0 ? int(1000.0/best+0.5) : 0)
+      def str low_hi="min "+to_str(worst>0.0 ? int(1000.0/worst+0.5) : 0)+"  max "+to_str(best>0.0 ? int(1000.0/best+0.5) : 0)
       def str times=_ms1(h.get("mean",0.0))+" ms   worst "+_ms1(worst)
       runs=runs.append(loading.fit_text(low_hi,column-(sx-x),measure)).append(sx).append(top).append(gui.theme_color_u32("text"))
       runs=runs.append(loading.fit_text(times,column-(sx-x),measure)).append(sx).append(top+_LINE*z).append(dim)
@@ -585,8 +587,9 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
    def pt_t1=pt_on ? ticks() : 0
    if pt_on { _pt_hud_rebuild+=pt_t1-pt_t0 }
    if !detail && rect.len==4 {
+      gfx.scissor_push(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]))
       gfx.draw_rect_rounded_sdf(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]),7.0*z,gui.theme_color_u32("popup",0.93))
-      gfx.draw_rect_rounded_sdf_outline(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3]),7.0*z,1.0,gui.theme_color_u32("border"))
+      gfx.draw_rect_rounded_sdf_outline(float(rect[0])+0.5,float(rect[1])+0.5,float(rect[2])-1.0,float(rect[3])-1.0,7.0*z,1.0,gui.theme_color_u32("border"))
    }
    def pt_t2=pt_on ? ticks() : 0
    if pt_on { _pt_hud_rects+=pt_t2-pt_t1 }
@@ -594,6 +597,7 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
       if !locked && samples { _graph(rect,z) }
       if _cached_runs.len>=4 { _=gfx.draw_text_runs_flat_colors(font,_cached_runs) }
       if _head_big.len==4 && big>0 { _=gfx.draw_text_runs_flat_colors(big,_head_big) }
+      gfx.scissor_pop()
    }
    if pt_on {
       _pt_hud_text+=ticks()-pt_t2

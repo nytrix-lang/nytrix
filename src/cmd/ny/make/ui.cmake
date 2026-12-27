@@ -1,0 +1,30 @@
+# The native compiler's minimal source bundle already records the resolved
+# module paths, including transitive imports and mod.ny aliases. Use it to
+# generate Ninja dependencies without maintaining a second Ny parser.
+file(GLOB bundles "${CACHE}/std-src/*.ny")
+set(inputs)
+foreach(bundle IN LISTS bundles)
+  file(STRINGS "${bundle}" markers REGEX "^#line 1 \".*\\.ny\"$")
+  foreach(marker IN LISTS markers)
+    string(REGEX REPLACE "^#line 1 \"(.*)\"$" "\\1" path "${marker}")
+    if(IS_ABSOLUTE "${path}" AND EXISTS "${path}")
+      list(APPEND inputs "${path}")
+    else()
+      set(incomplete TRUE)
+    endif()
+  endforeach()
+endforeach()
+# A prebuilt core, disabled cache, or different source format must never
+# let a dependency disappear. Fall back to the full input inventory.
+if(incomplete OR NOT inputs)
+  file(STRINGS "${INVENTORY}" inputs)
+endif()
+list(REMOVE_DUPLICATES inputs)
+set(deps "${TARGET}:")
+foreach(path IN LISTS inputs)
+  string(REPLACE "$" "$$" path "${path}")
+  string(REPLACE "#" "\\#" path "${path}")
+  string(REPLACE " " "\\ " path "${path}")
+  string(APPEND deps " \\\n  ${path}")
+endforeach()
+file(WRITE "${DEPFILE}" "${deps}\n")

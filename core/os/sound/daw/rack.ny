@@ -1,14 +1,16 @@
 ;; Four routable inserts per strip. The six instruments feed two groups,
 ;; a shared delay return and the master. All delay storage is preallocated.
-module core.os.sound.daw.rack(kinds,labels,routes,base,limit,slots,channels,sends,voices,valid,compile,run,first,stride,voice_strip,voice_index,voice_base,voice_words,legacy_voices,poly_voices,legacy_channels,legacy_voice_end,time_kind,time_resource,has_time,release_time,adopt,reset_time,history_frames,reset_strip_time)
+module core.os.sound.daw.rack(kinds,labels,routes,base,limit,slots,channels,sends,voices,valid,compile,run,first,stride,keys,key_words,shaped,voice_strip,voice_index,voice_base,voice_words,legacy_voices,poly_voices,legacy_channels,legacy_voice_end,time_kind,time_resource,has_time,release_time,adopt,reset_time,history_frames,reset_strip_time)
 use core
 use core.os.sound.daw.equalizer as eq
 use core.os.sound.daw.monitor as monitor
 use core.os.sound.daw.dynamics as dynamics
 use core.os.sound.daw.fx as processors
+use core.os.sound.daw.creative as creative
+use core.os.sound.daw.sculpt as sculpt
 use core.tbuf (i64buf_load as gi,i64buf_store as si,f64buf_load as gf,f64buf_store as sf)
 
-def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ","Half-time","Beat repeat","Vintage color","Multiband lift","Diffuse reverb","Digital degrade","Rhythmic gate","High pass","Band pass","Notch","Wavefolder","Auto wah","Rotary","Octave up","Tilt EQ"]
+def list kinds=["Gain","Stereo width","DC block","Saturate","Bitcrusher","Tremolo","Ring mod","Low pass","Ladder","Comb","Chorus","Flanger","Phaser","Gate","Compressor","Pan","Formant","FDN reverb","Transient shaper","Multiband compressor","True peak limiter","Frequency shifter","Eight-band EQ","Dynamic EQ","Half-time","Beat repeat","Vintage color","Multiband lift","Diffuse reverb","Digital degrade","Rhythmic gate","High pass","Band pass","Notch","Wavefolder","Auto wah","Rotary","Octave up","Tilt EQ","Ping pong","Reverse echo","Beat pump","Step filter","Glass octave","Sub octave","Vibrato","Ensemble","Chord resonator","Exciter","Diode fuzz","Slow attack","Haas delay","Auto pan","Shaper","Spectral duck","Pitch shift","Retro sampler","Clipper"]
 def list labels=["Track","Group A","Group B","Delay return","Master","Per voice","Delay send"]
 def list routes=["Serial","Parallel","Mid","Side","Low band","Middle band","High band","Feedback"]
 def int slots=4
@@ -38,7 +40,13 @@ def int voice_base=128
 def int voice_words=2120
 def int legacy_voice_end=voice_base+6*legacy_voices*voice_words
 def int first=legacy_voice_end+6*poly_voices*voice_words
+;; Use a private, rack-specific constant in module initializers. The merged
+;; core build has collided with the generic exported name `stride` here.
 def int stride=8352
+;; Mono key signals after the rack state: six for this frame, six for the
+;; previous one. Spectral ducking reads the complete previous frame.
+def int keys=first+stride*slots*channels
+def int key_words=12
 def f64 tau=6.283185307179586
 
 @inline
@@ -51,11 +59,26 @@ fn voice_strip(int lane,int slot) int { voices+voice_index(lane,slot) }
 
 fn time_kind(int kind) bool { processors.timed(kind) }
 
+;; Shaper and spectral duck carry an option word in their plan code.
+@inline
+fn shaped(int kind) bool { kind==53 || kind==54 }
+
+fn _steps(any steps) bool {
+   if !is_list(steps) || steps.len!=16 { return false }
+   for v in steps {
+      if !(is_float(v) || is_int(v)) || !(v>=0.0 && v<=1.0) { return false }
+   }
+   true
+}
+
 fn valid(any chain,bool per_voice=false) bool {
    if !is_list(chain) || chain.len>slots { return false }
    for fx in chain {
       if !is_dict(fx) || !is_bool(fx.get("bypass")) || !is_int(fx.get("kind")) || fx["kind"]<0 || fx["kind"]>=kinds.len { return false }
       if fx.contains("bands") && !eq.valid(fx["bands"]) { return false }
+      if fx.contains("steps") && !_steps(fx["steps"]) { return false }
+      def opts=fx.get("opts",0)
+      if !is_int(opts) || opts<0 || opts>2047 { return false }
       def path=fx.get("route",0)
       def key=fx.get("key",0)
       if !is_int(path) || path<0 || path>=routes.len || (fx["kind"]==20 && path!=0) { return false }
@@ -101,7 +124,13 @@ fn compile(ptr p,int strip,list chain,ptr previous=0,bool preserve=true) bool {
    for fx in chain {
       def int kind=int(fx["kind"])
       def int slot=(a-start-1)>>2
-      def code=kind+1+int(fx.get("route",0))*256+int(fx.get("key",0))*4096
+      def code=kind+1+int(fx.get("route",0))*256+int(fx.get("key",0))*4096+(shaped(kind) ? int(fx.get("opts",0))*32768 : 0)
+      if kind==53 {
+         ;; Drawn shape steps share the slot's otherwise unused filter words.
+         def list steps=fx.get("steps",[])
+         def int at=filters+16*(strip*slots+slot)
+         for j in range(16) { sf(p,at+j,steps.len==16 ? float(steps[j]) : (j%2==0 ? 1.0 : 0.0)) }
+      }
       if kind==22 || kind==23 {
          def int hz=gi(p,3)
          eq.compile(p,filters+16*(strip*slots+slot),fx,hz>0 ? hz : 48000)
@@ -299,7 +328,7 @@ fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz,int beat_frames=0,f64 bea
       def code=gi(p,a)
       def kind=code&255
       def path=(code>>8)&15
-      def key=code>>12
+      def key=(code>>12)&7
       def extra=z+8288
       def amount=gf(p,a+1)
       def rate=gf(p,a+2)
@@ -362,8 +391,20 @@ fn run(ptr e,ptr p,int strip,f64 left,f64 right,f64 hz,int beat_frames=0,f64 bea
       } elif kind==23 || kind==24 {
          eq.run(e,p,z,filters+16*(strip*slots+i),l,r,kind==24,amount,rate,hz)
          x=gf(e,z+8) y=gf(e,z+9)
-      } elif kind==25 || kind==26 || kind==31 {
+      } elif kind==54 {
+         sculpt.shaper(e,z,history,code>>15,key,p,filters+16*(strip*slots+i),l,r,amount,rate,hz,beat_frames,beat)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind>=55 {
+         if kind==55 { sculpt.duck(e,z,code>>15,key,keys,l,r,amount,rate,hz) }
+         elif kind==56 { sculpt.pitch(e,z,l,r,amount,rate,hz) }
+         elif kind==57 { sculpt.retro(e,z,l,r,amount,rate,hz) }
+         else { sculpt.clip(e,z,l,r,amount,rate) }
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif processors.timed(kind-1) {
          processors.run_timed(e,z,kind-1,history,l,r,amount,rate,hz,beat_frames,beat)
+         x=gf(e,z+8) y=gf(e,z+9)
+      } elif kind>=44 {
+         creative.run(e,z,kind-1,l,r,amount,rate,hz)
          x=gf(e,z+8) y=gf(e,z+9)
       } elif kind>=27 && kind<=30 {
          processors.run(e,z,kind,l,r,amount,rate,hz)

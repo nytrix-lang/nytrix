@@ -1,8 +1,7 @@
-;; Simulation gallery: five stations in the museum's south room, each
+;; Simulation gallery: four stations in the museum's south room, each
 ;; built on the engine's own physics, procedural animation or fields with
-;; no external assets, drawn in immediate mode like the sentries. Four
-;; stand in a row along the partition (z 26.9), the fifth in the centre of
-;; the wings' first row.
+;; no external assets, drawn in immediate mode like the sentries. They
+;; stand in one row along the partition (z 26.9), one per doorway pier.
 ;;
 ;;   Procedural martial arts (x -17.9): two fighters with no clips. Strikes,
 ;;     blocks, slips and recoveries are IK targets driven by timing and by
@@ -11,21 +10,16 @@
 ;;     PD muscles and a balance controller. A push takes a recovery step,
 ;;     a harder one (a shot, a punch, the katana) staggers it past its feet
 ;;     and it falls limp, then rises under its own muscles.
-;;   Physics melee (x 5.65): a kinematic hand swings a blade made of bodies
-;;     on rods, held by a wrist of limited strength, into a hanging bag. The
-;;     blade's mass and momentum, not an animation, decide where it goes and
-;;     how hard the bag swings; a heavy blade lags the hand and follows
-;;     through.
 ;;   Particles (x 17.9): a stand that cycles the stylized effects (sparks,
 ;;     splinters, dust, a blast, a stun burst, flames).
-;;   SDF morph (0, 32.8): metaballs in a smooth union around a core that
+;;   SDF morph (x 5.65): metaballs in a smooth union around a core that
 ;;     morphs sphere, rounded box, torus, with the paint blended like the
 ;;     distance; polygonized from the field a slice a frame (blobs.ny).
 ;;
 ;; The stations have their own small physics world (ground slab, figure,
-;; blade, bag), stepped at 60 Hz while the player is near.
+;; no more), stepped at 60 Hz while the player is near.
 ;; NY_GALLERY_TRACE=1 logs update, draw and SDF build times once a second.
-module core.os.render.viewer.engine.world.gallery(update,parts,draw,ray,hit,block,hint,stations)
+module core.os.render.viewer.engine.world.gallery(bout_pose,ragdoll_pose,update,parts,draw,ray,hit,block,hint,stations)
 use core
 use core.math (sin,cos,sqrt,abs,atan2)
 use core.math.physics.bvh (read_f,write_f,low,high)
@@ -38,42 +32,45 @@ use core.os.render.viewer.engine.world.solid as solid
 use core.os.render.viewer.engine.world.effects as effects
 use core.os.render.viewer.geometry.vector as vec
 use core.common as cmn
+use core.str (atof)
 use core.os (ticks)
 use core.os.render.viewer.engine.world.blobs as blobs
 use core.os.render.viewer.engine.world.dummy as dummy
+use core.os.render.viewer.engine.world.mannequin as mannequin
+use core.os.render as gfx
 
 ;; Laid out on the room's own grid: the front row stands against the
 ;; partition between the doorways (walls centred at x -17.35, -5.65, 5.65,
-;; 17.35; the outer two line up with the wings at x -17.9 and 17.9), and
-;; the SDF morph fills the empty centre slot of the wings' first row.
+;; 17.35; the outer two line up with the wings at x -17.9 and 17.9).
 def f64 Z=26.9
 def f64 MARTIAL_X= -17.9
 def f64 RAG_X= -5.65
-def f64 MELEE_X=5.65
 def f64 FX_X=17.9
-def f64 SDF_X=0.0
-def f64 SDF_Z=32.8
+def f64 SDF_X=5.65
+def f64 SDF_Z=Z
 def f64 STEP=0.016666666666666666
 
-fn _floor() f64 { 0.1+island.DEPTH }
+fn _floor() f64 { 0.1 }
+def f64 STAND_HEIGHT=0.06
+
+fn _mat_top() f64 { _floor()+STAND_HEIGHT }
 
 fn stations() list {
    "[name, x, z] of each station, for labels and tests."
-   [["Procedural martial arts",MARTIAL_X,Z],["Active ragdoll",RAG_X,Z],["Physics melee",MELEE_X,Z],["Particles",FX_X,Z],["SDF morph",SDF_X,SDF_Z]]
+   [["Procedural martial arts",MARTIAL_X,Z],["Active ragdoll",RAG_X,Z],["Particles",FX_X,Z],["SDF morph",SDF_X,SDF_Z]]
 }
 
 ;; ---------------------------------------------------------------- world
-
 ;; Figure points, facing -z (toward the doorways): name, x, y, z, radius,
 ;; mass. Rods: parent, child.
 fn _points() list {
    ;; A relaxed stance: soft knees, the chest and head carried a little
    ;; forward, elbows bent and back, hands forward of the thighs.
    [["pelvis",0.0,0.94,0.01,0.12,12.0],["chest",0.0,1.29,-0.015,0.13,14.0],["head",0.0,1.61,-0.03,0.11,4.5],
-    ["knee.L",-0.10,0.51,-0.045,0.06,4.0],["foot.L",-0.12,0.065,0.0,0.065,2.0],
-    ["knee.R",0.10,0.51,-0.045,0.06,4.0],["foot.R",0.12,0.065,0.0,0.065,2.0],
-    ["elbow.L",-0.24,1.06,0.04,0.05,1.8],["hand.L",-0.23,0.83,-0.06,0.05,1.0],
-    ["elbow.R",0.24,1.06,0.04,0.05,1.8],["hand.R",0.23,0.83,-0.06,0.05,1.0]]
+      ["knee.L",-0.10,0.51,-0.045,0.06,4.0],["foot.L",-0.12,0.065,0.0,0.065,2.0],
+      ["knee.R",0.10,0.51,-0.045,0.06,4.0],["foot.R",0.12,0.065,0.0,0.065,2.0],
+      ["elbow.L",-0.24,1.06,0.04,0.05,1.8],["hand.L",-0.23,0.83,-0.06,0.05,1.0],
+      ["elbow.R",0.24,1.06,0.04,0.05,1.8],["hand.R",0.23,0.83,-0.06,0.05,1.0]]
 }
 
 fn _rods() list {
@@ -82,8 +79,6 @@ fn _rods() list {
 
 def int GROUND=1
 def int FIGURE=2
-def int BLADE=4
-def int BAG=8
 
 fn _group(ptr w,int h,int group,int mask) {
    def int a=st.resolve(w,h)
@@ -92,14 +87,18 @@ fn _group(ptr w,int h,int group,int mask) {
 
 fn _build() dict {
    def ptr w=st.create(48,0,4,55.0,1.0)
-   def f64 fy=_floor()
+   def f64 fy=_mat_top()
    ;; One ground slab under the four stations.
    def int ground=st.add_body(w,st.STATIC,st.BOX,0.0,fy-0.1,Z,22.0,0.1,3.0,1.0,0.9,0.0)
    _group(w,ground,GROUND,65535)
    mut list figure=[]
    for p in _points() {
       def int h=st.add_body(w,st.DYNAMIC,st.SPHERE,RAG_X+float(p[1]),fy+float(p[2]),Z+float(p[3]),float(p[4]),float(p[4]),float(p[4]),float(p[5]),0.9,0.0)
-      _group(w,h,FIGURE,GROUND|BLADE|BAG)
+      _group(w,h,FIGURE,GROUND)
+      ;; A rig particle (slot 45 > 0): its orientation comes from the rods,
+      ;; so contact friction must not roll it. Rolling feet walked the
+      ;; figure off its stand at about 0.25 m/s. The damping is negligible.
+      write_f(w,st.resolve(w,h)+45,0.001)
       figure=figure.append(h)
    }
    mut list rods=[]
@@ -110,28 +109,9 @@ fn _build() dict {
       def pa=_points()[int(r[0])],pb=_points()[int(r[1])]
       bind=bind.append([float(pb[1])-float(pa[1]),float(pb[2])-float(pa[2]),float(pb[3])-float(pa[3])])
    }
-   ;; The melee rig: a kinematic hand, a blade of two bodies on rods (its
-   ;; middle and its tip), and a bag hanging on a rod from a fixed hook.
-   def list shoulder=_shoulder()
-   def list start=_hand_at(0.0)
-   def int hand=st.add_body(w,st.KINEMATIC,st.SPHERE,float(start[0]),float(start[1]),float(start[2]),0.04,0.04,0.04,1.0,0.5,0.0)
-   _group(w,hand,0,0)
-   def list out=vec.vunit(vec.vsub(start,shoulder))
-   def list mid0=vec.vmad(start,out,0.42),tip0=vec.vmad(start,out,0.86)
-   def int mid=st.add_body(w,st.DYNAMIC,st.SPHERE,float(mid0[0]),float(mid0[1]),float(mid0[2]),0.045,0.045,0.045,1.0,0.3,0.1)
-   def int tip=st.add_body(w,st.DYNAMIC,st.SPHERE,float(tip0[0]),float(tip0[1]),float(tip0[2]),0.04,0.04,0.04,0.5,0.3,0.1)
-   _group(w,mid,BLADE,GROUND|BAG|FIGURE) _group(w,tip,BLADE,GROUND|BAG|FIGURE)
-   def int wrist=joints.attach(w,hand,mid,joints.BALL)
-   def int blade=joints.attach(w,mid,tip,joints.BALL)
-   def int hook=st.add_body(w,st.STATIC,st.SPHERE,MELEE_X+0.62,fy+2.55,Z,0.03,0.03,0.03,1.0,0.5,0.0)
-   _group(w,hook,0,0)
-   def int bag=st.add_body(w,st.DYNAMIC,st.SPHERE,MELEE_X+0.62,fy+1.30,Z,0.2,0.2,0.2,7.0,0.8,0.05)
-   _group(w,bag,BAG,GROUND|BLADE|FIGURE)
-   def int rope=joints.attach(w,hook,bag,joints.BALL)
    {"w":w,"figure":figure,"rods":rods,"bind":bind,"mode":0,"t":0.0,"strength":1.0,"home":[RAG_X,Z],
-    "step":-1,"step_t":0.0,"step_to":[0.0,0.0],"hand":hand,"mid":mid,"tip":tip,"wrist":wrist,"blade":blade,
-    "bag":bag,"hook":hook,"rope":rope,"swing":0.0,"bag_v":0.0,"hits":0,"falls":0,"clock":0.0,"fx_t":0.0,"fx_k":0,
-    "fight":0.0}
+      "step":-1,"step_t":0.0,"step_to":[0.0,0.0],"hits":0,"falls":0,"clock":0.0,"fx_t":0.0,"fx_k":0,
+      "axis":[0.0,1.0,0.0],"right":[1.0,0.0,0.0],"fight":0.0}
 }
 
 fn _g(dict d) dict {
@@ -161,7 +141,6 @@ fn _mass(ptr w,int h) f64 {
 }
 
 ;; ------------------------------------------------------- active ragdoll
-
 fn _com(dict g) list {
    def ptr w=g["w"]
    mut f64 x=0.0,y=0.0,z=0.0,m=0.0
@@ -176,7 +155,7 @@ fn _com(dict g) list {
 ;; Stand the figure back up at `home`: positions from the bind, at rest.
 fn _place_figure(dict g) {
    def ptr w=g["w"]
-   def f64 fy=_floor()
+   def f64 fy=_mat_top()
    def home=g["home"]
    def pts=_points()
    for i in range(pts.len) {
@@ -190,7 +169,7 @@ fn _place_figure(dict g) {
 fn _ragdoll(dict g,f64 h) {
    def ptr w=g["w"]
    def fig=g["figure"]
-   def f64 fy=_floor()
+   def f64 fy=_mat_top()
    def int mode=int(g["mode"])
    g["t"]=float(g["t"])+h
    def f64 t=float(g["t"])
@@ -303,72 +282,27 @@ fn _ragdoll(dict g,f64 h) {
    }
 }
 
-;; ---------------------------------------------------------- physics melee
-
-fn _shoulder() list { [MELEE_X-0.30,_floor()+1.45,Z] }
-
-;; The hand's path through one 2.8 s swing, as a function of time: it
-;; winds up high behind the right shoulder (toward -x), cuts down and
-;; across through the bag's side (+x) and recovers slowly.
-fn _hand_at(f64 t) list {
-   def f64 c=t-2.8*float(int(t/2.8))
-   mut f64 a=0.0
-   if c<1.1 { a= -1.9*_ease(c/1.1) }
-   elif c<1.38 { a= -1.9+3.1*_ease((c-1.1)/0.28) }
-   else { a=1.2-1.2*_ease((c-1.38)/1.42) }
-   ;; Angle 0 points the arm forward-down at the bag; the swing plane is
-   ;; tilted so the cut comes down from high.
-   def s=_shoulder()
-   def f64 r=0.52
-   [float(s[0])+r*cos(a*0.9)*0.9,float(s[1])+0.26*sin(-a)+0.08,float(s[2])-r*sin(a*0.9)]
-}
-
 fn _ease(f64 t) f64 {
    def f64 x=low(1.0,high(0.0,t))
    x*x*(3.0-2.0*x)
 }
 
-fn _melee(dict g,f64 h) {
-   def ptr w=g["w"]
-   g["swing"]=float(g["swing"])+h
-   def f64 t=float(g["swing"])
-   def int hand=int(g["hand"])
-   def ha=st.resolve(w,hand)
-   def now=_hand_at(t)
-   ;; Kinematic: set the velocity that carries it onto its path this step.
-   for k in range(3) { write_f(w,ha+3+k,(float(now[k])-read_f(w,ha+k))/h) }
-   ;; The wrist points the blade out along the arm with limited strength;
-   ;; the blade itself is stiff. Heavy blades lag, overshoot and follow
-   ;; through instead of tracking the hand.
-   def s=_shoulder()
-   def out=vec.vunit(vec.vsub(now,s))
-   def f64 m=_mass(w,int(g["mid"]))+_mass(w,int(g["tip"]))
-   _=muscles.drive(w,int(g["wrist"]),float(out[0]),float(out[1]),float(out[2]),h,6.0,0.8,180.0)
-   def mid=_pos(w,int(g["mid"]))
-   def along=vec.vunit(vec.vsub(mid,_pos(w,hand)))
-   _=muscles.drive(w,int(g["blade"]),float(along[0]),float(along[1]),float(along[2]),h,14.0,1.0,900.0*m)
-   ;; A hit: the bag's speed jumps.
-   def v=_vel(w,int(g["bag"]))
-   def f64 sp=sqrt(vec.vdot(v,v))
-   if sp-float(g["bag_v"])>0.6 {
-      g["hits"]=int(g["hits"])+1
-      def p=_pos(w,int(g["bag"]))
-      effects.impact(vec.vadd(p,[-0.2,0.0,0.0]),[-1.0,0.0,0.0],vec.vunit(v),false,1.0,"wood")
-   }
-   g["bag_v"]=sp
-   ;; The bag settles slowly so the next cut meets it near rest.
-   def bag=int(g["bag"])
-   _nudge(w,bag,-float(v[0])*0.004,-float(v[1])*0.004,-float(v[2])*0.004)
-}
-
 ;; ------------------------------------------------- procedural martial arts
+;; Constrain the actual end effector before solving the elbow. Clamping
+;; only the intermediate joint stretches the forearm on a long punch.
+fn _reach(list root,list goal,f64 limit) list {
+   def d=vec.vsub(goal,root)
+   def f64 d2=vec.vdot(d,d)
+   if d2<=limit*limit { return goal }
+   vec.vmad(root,d,limit/sqrt(d2))
+}
 
 ;; Two-bone IK: the middle joint for a root and a target at lengths a, b,
 ;; bending toward `pole`.
 fn _knee(list root,list target,f64 a,f64 b,list pole) list {
    def d=vec.vsub(target,root)
    def f64 len=sqrt(high(1e-9,vec.vdot(d,d)))
-   def f64 l=low(len,a+b-0.001)
+   def f64 l=low(high(len,abs(a-b)+0.001),a+b-0.001)
    def dir=vec.vscale(d,1.0/len)
    def f64 x=(a*a-b*b+l*l)/(2.0*l)
    def f64 y=sqrt(high(0.0,a*a-x*x))
@@ -382,7 +316,7 @@ fn _knee(list root,list target,f64 a,f64 b,list pole) list {
 ;; points on the floor plane; `act` is [kind, phase] of the move being
 ;; made: 0 guard, 1 jab, 2 cross, 3 kick, 4 block, 5 slip, 6 recoil.
 fn _fighter(list me,list them,int kind,f64 ph,f64 sway,f64 clock) dict {
-   def f64 fy=_floor()
+   def f64 fy=_mat_top()
    def f64 dx=float(them[0])-float(me[0]),dz=float(them[1])-float(me[1])
    def f64 dl=sqrt(high(1e-9,dx*dx+dz*dz))
    def f=[dx/dl,0.0,dz/dl]
@@ -399,7 +333,10 @@ fn _fighter(list me,list them,int kind,f64 ph,f64 sway,f64 clock) dict {
    def f64 twist=kind==2 ? 0.35*hit : (kind==1 ? -0.12*hit : 0.0)
    def f64 bob=0.03*sin(clock*6.2)
    def base=[float(me[0]),fy,float(me[1])]
-   def pelvis=vec.vadd(base,[0.0,0.92+bob-(kind==3 ? 0.04*hit : 0.0),0.0])
+   ;; Transfer weight onto the planted foot. The rear knee chambers
+   ;; before the kick, then folds again on recovery.
+   def f64 drive=kind==3 ? 0.15 : (kind==1 || kind==2 ? 0.12 : 0.0)
+   def pelvis=vec.vmad(vec.vadd(base,[0.0,0.90+bob-(kind==3 ? 0.04*hit : 0.0),0.0]),f,drive*hit)
    def tf=vec.vunit(vec.vadd(vec.vscale(f,lean),up))
    def chest=vec.vmad(pelvis,tf,0.36)
    def head=vec.vmad(chest,tf,0.30)
@@ -422,6 +359,8 @@ fn _fighter(list me,list them,int kind,f64 ph,f64 sway,f64 clock) dict {
       hl=vec.vadd(gl,vec.vscale([0.0,0.10,0.0],k))
       hr=vec.vadd(gr,vec.vscale(vec.vadd([0.0,0.12,0.0],vec.vscale(sr,-0.08)),k))
    }
+   hl=_reach(shl,hl,0.559)
+   hr=_reach(shr,hr,0.559)
    def el=_knee(shl,hl,0.29,0.27,vec.vadd(vec.vscale(sr,-1.0),[0.0,-1.0,0.0]))
    def er=_knee(shr,hr,0.29,0.27,vec.vadd(sr,[0.0,-1.0,0.0]))
    ;; Legs: front foot ahead, back foot behind and out. The kick swings the
@@ -429,21 +368,25 @@ fn _fighter(list me,list them,int kind,f64 ph,f64 sway,f64 clock) dict {
    def hipl=vec.vmad(pelvis,r,-0.10),hipr=vec.vmad(pelvis,r,0.10)
    def fl=vec.vadd(vec.vmad(base,f,0.24),vec.vscale(r,-0.14))
    mut list fr=vec.vadd(vec.vmad(base,f,-0.22),vec.vscale(r,0.18))
+   def f64 ankle=13.47*0.38/35.4
    if kind==3 {
       def kick=vec.vadd([float(them[0]),fy+1.05,float(them[1])],vec.vscale(f,-0.25))
-      fr=vec.vadd(fr,vec.vscale(vec.vsub(kick,fr),hit))
+      def f64 lift=4.0*hit*(1.0-hit)
+      def aim=vec.vadd(vec.vmad(fr,vec.vsub(kick,fr),hit),[0.0,0.38*lift,0.0])
+      fr=vec.vmad(_reach(hipr,vec.vmad(aim,up,ankle),0.879),up,-ankle)
    }
-   def kl=_knee(hipl,fl,0.44,0.44,f)
-   def kr=_knee(hipr,fr,0.44,0.44,kind==3 ? vec.vadd(f,[0.0,0.6,0.0]) : f)
+   ;; Solve to the ankle rather than the bottom of the shoe. The renderer
+   ;; uses the same ankle offset at this 38 cm shoulder span.
+   def kl=_knee(hipl,vec.vmad(fl,up,ankle),0.44,0.44,f)
+   def kr=_knee(hipr,vec.vmad(fr,up,ankle),0.44,0.44,vec.vmad(f,up,kind==3 ? 0.6*hit : 0.0))
    {"pelvis":pelvis,"chest":chest,"head":head,"shl":shl,"shr":shr,"el":el,"er":er,"hl":hl,"hr":hr,
-    "hipl":hipl,"hipr":hipr,"kl":kl,"kr":kr,"fl":fl,"fr":fr}
+      "hipl":hipl,"hipr":hipr,"kl":kl,"kr":kr,"fl":fl,"fr":fr}
 }
 
 ;; The bout: one attacks a combo, the other reads each strike from its
 ;; wind-up and blocks or slips; one strike in three gets through and the
 ;; defender recoils and steps back. Roles swap every combo.
-fn _bout(dict g) list {
-   def f64 t=float(g["fight"])
+fn bout_pose(f64 t) list {
    def f64 cycle=t-6.0*float(int(t/6.0))
    def int round=int(t/6.0)
    def bool a_attacks=round%2==0
@@ -459,11 +402,17 @@ fn _bout(dict g) list {
    def int lands=1+(round*7)%3
    def bool landed=move>0 && move==lands && ph>0.3
    mut int defend=0
-   if move>0 { defend=landed ? 6 : (move==3 ? 5 : 4) }
+   if move>0 && move!=lands { defend=move==3 ? 5 : 4 }
+   if landed { defend=6 }
    def f64 dph=landed ? (ph-0.3)/0.7 : ph
    ;; Footwork: they circle a little and the defender gives ground on a hit.
-   def f64 ang=0.25*sin(t*0.4)
-   def f64 gap=1.25+(landed ? 0.15*_ease(dph) : 0.0)
+   ;; Face across the mat diagonal so visitors approaching along either
+   ;; aisle can see both fighters through the exchange.
+   def f64 ang=0.62+0.18*sin(t*0.4)
+   ;; Recover within the strike window so neither fighter teleports
+   ;; back to their mark at the next combo boundary.
+   def f64 retreat=landed ? _ease(dph/0.4)*_ease((1.0-dph)/0.6) : 0.0
+   def f64 gap=1.08+0.12*retreat
    def c=[MARTIAL_X,Z]
    def pa=[float(c[0])-cos(ang)*gap*0.5,float(c[1])-sin(ang)*gap*0.5]
    def pb=[float(c[0])+cos(ang)*gap*0.5,float(c[1])+sin(ang)*gap*0.5]
@@ -474,7 +423,6 @@ fn _bout(dict g) list {
 }
 
 ;; ---------------------------------------------------------------- particles
-
 fn _particles(dict g,f64 dt) {
    ;; Six shows of 2.4 s, each effect repeated every 0.4 s through its slot
    ;; so the stand is never empty: steel sparks, splinters, stone dust, a
@@ -498,24 +446,37 @@ fn _particles(dict g,f64 dt) {
 }
 
 ;; ---------------------------------------------------------------- frame
-
 fn update(dict state,dict d,dict b,list eye,list forward,f64 dt) {
    "Step the stations while the player is in or near the south room."
+   if !island.halls() { return }
    def f64 px=float(b["x"]),pz=float(b["z"])
-   if pz<12.0 || pz>46.0 || abs(px)>32.0 || float(b["y"])>island.DEPTH+6.0 { return }
+   if pz<12.0 || pz>46.0 || abs(px)>32.0 || float(b["y"])>6.0 { return }
    def g=_g(d)
    def ptr w=g["w"]
    def int t0=ticks()
-   g["fight"]=float(g["fight"])+dt
-   mut f64 clock=float(g["clock"])+low(0.1,high(0.0,dt))
+   def f64 elapsed=low(0.1,high(0.0,dt))
+   g["fight"]=float(g["fight"])+elapsed
+   ;; NY_GALLERY_KNOCK=s: one heavy shove on the ragdoll's chest s gallery
+   ;; seconds in, so headless captures can show the fall, the limp pose and
+   ;; the rise. Read once; -1 when unset.
+   if !g.contains("knock_at") {
+      def str knock=cmn.env_trim("NY_GALLERY_KNOCK")
+      g["knock_at"]=knock=="" ? -1.0 : high(1.0,atof(knock))
+   }
+   def f64 knock_at=float(g["knock_at"])
+   if knock_at>0.0 && float(g["fight"])>knock_at {
+      g["knock_at"]=-1.0
+      hit(d,int(g["figure"][1]),[0.0,0.0,1.0],70.0)
+   }
+   mut f64 clock=float(g["clock"])+elapsed
    while clock>=STEP {
       _ragdoll(g,STEP)
-      _melee(g,STEP)
       _=solver.step(w,STEP)
+      _track_spine(g,w)
       clock-=STEP
    }
    g["clock"]=clock
-   _particles(g,dt)
+   _particles(g,elapsed)
    d["gallery_hint"]=hint(d,eye,forward)
    g["update_ms"]=float(ticks()-t0)/1e6
    if cmn.env_truthy("NY_GALLERY_TRACE") {
@@ -525,7 +486,7 @@ fn update(dict state,dict d,dict b,list eye,list forward,f64 dt) {
 }
 
 fn ray(dict d,list start,list dir,f64 limit) list {
-   "The nearest figure point, blade or bag along a ray: [handle, distance], or [0, limit]."
+   "The nearest ragdoll point along a ray: [handle, distance], or [0, limit]."
    if !d.contains("gallery") { return [0,limit] }
    def g=d["gallery"]
    def ptr w=g["w"]
@@ -533,7 +494,6 @@ fn ray(dict d,list start,list dir,f64 limit) list {
    mut f64 at=limit
    mut list hs=[]
    for h in g["figure"] { hs=hs.append(int(h)) }
-   hs=hs.append(int(g["bag"])).append(int(g["mid"])).append(int(g["tip"]))
    for h in hs {
       def int a=st.resolve(w,h)
       def f64 r=read_f(w,a+7)+0.05
@@ -566,6 +526,7 @@ fn hit(dict d,int body,list dir,f64 power) {
 
 fn hint(dict d,list eye,list forward) str {
    "What the station under the view is, within 5 m."
+   if !island.halls() { return "" }
    def f64 ex=float(eye[0]),ez=float(eye[2])
    for s in stations() {
       def f64 dx=float(s[1])-ex,dz=float(s[2])-ez
@@ -576,18 +537,18 @@ fn hint(dict d,list eye,list forward) str {
       if n=="Active ragdoll" {
          def g=d.get("gallery",{})
          def int m=int(g.get("mode",0))
-         return "Active ragdoll  "+(m==0 ? "balancing: push, punch or shoot it" : (m==1 ? "down" : "getting up"))
+         return m==0 ? "Balance test   Push, punch or shoot" : (m==1 ? "Mannequin down" : "Regaining balance")
       }
-      if n=="Physics melee" { return "Physics melee  the blade follows the hand through its mass" }
-      if n=="Procedural martial arts" { return "Procedural martial arts  no clips: strikes, blocks and recoveries from IK" }
-      if n=="SDF morph" { return "SDF morph  metaballs in a smooth union, a core morphing sphere, box, torus" }
-      return "Particles  stylized effects"
+      if n=="Procedural martial arts" { return "Sparring   Live strikes, blocks and recovery" }
+      if n=="SDF morph" { return "SDF morph   Sphere, box and torus" }
+      return "Particles   Sparks, smoke and fire"
    }
    ""
 }
 
 fn block(dict d,dict b) {
    "The stands are solid to the walker; the ragdoll is pushed by the walker."
+   if !island.halls() { return }
    def f64 foot=float(b["y"])-0.18
    if foot>_floor()+1.0 || foot+1.6<_floor() { return }
    for s in stations() {
@@ -624,155 +585,293 @@ fn block(dict d,dict b) {
 }
 
 ;; ---------------------------------------------------------------- drawing
-
-fn _limb(list a,list c,f64 thick,list tint) {
-   def u=vec.vsub(c,a)
-   def f64 len=sqrt(vec.vdot(u,u))
-   if len<1e-5 { return }
-   def up=vec.vscale(u,1.0/len)
-   def seed=abs(float(up[1]))<0.9 ? [0.0,1.0,0.0] : [1.0,0.0,0.0]
-   def right=vec.vunit(vec.vcross(seed,up))
-   def ahead=vec.vcross(right,up)
-   solid.box(vec.vmad(a,u,0.5),right,up,ahead,thick,len,thick,tint)
+;; The euphoria-style test dummy, one to one with the ALS ragdoll's
+;; collision bodies (measured on its bind pose, in centimetres): lateral
+;; capsules stacked up the trunk (pelvis, two spine, chest, upper chest),
+;; clavicles from the sternum, a neck, the head lofted from the ALS head
+;; mesh's own sections (dummy.head) with two eyes; limb capsules
+;; spanning fixed fractions of each bone; a palm of two capsules with
+;; three-phalanx fingers and a thumb; a foot capsule and a flat toe box.
+;; Offsets scale by the figure's shoulder width against the ALS 35.4 cm,
+;; the lower trunk also by its pelvis-to-shoulder height against 52.78 cm.
+;; `accent` washes the chest so two figures stay apart.
+;; o + f*x*sf + u*y*su + l*z*sf: a point given in a part frame.
+fn _q(list o,list f,list u,list l,f64 sf,f64 su,f64 x,f64 y,f64 z) list {
+   vec.vmad(vec.vmad(vec.vmad(o,f,x*sf),u,y*su),l,z*sf)
 }
 
-fn _ball(list p,f64 r,list tint) { solid.box(p,[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],r*1.7,r*2.0,r*1.7,tint) }
+;; A capsule [ax,ay,az,bx,by,bz,r] in a part frame.
+;; Written out per axis in _q's order (same sums, no lists): a figure has
+;; about ninety of these a frame.
+fn _part(list o,list f,list u,list l,f64 sf,f64 su,list c,list tint) {
+   def f64 ox=float(o[0]),oy=float(o[1]),oz=float(o[2])
+   def f64 fx=float(f[0]),fy=float(f[1]),fz=float(f[2])
+   def f64 ux=float(u[0]),uy=float(u[1]),uz=float(u[2])
+   def f64 lx=float(l[0]),ly=float(l[1]),lz=float(l[2])
+   def f64 a0=float(c[0])*sf,a1=float(c[1])*su,a2=float(c[2])*sf
+   def f64 b0=float(c[3])*sf,b1=float(c[4])*su,b2=float(c[5])*sf
+   def f64 r=float(c[6])*sf
+   dummy.taper_xyz(ox+fx*a0+ux*a1+lx*a2,oy+fy*a0+uy*a1+ly*a2,oz+fz*a0+uz*a1+lz*a2,
+      ox+fx*b0+ux*b1+lx*b2,oy+fy*b0+uy*b1+ly*b2,oz+fz*b0+uz*b1+lz*b2,r,r,tint)
+}
 
-;; The euphoria-style test dummy: smooth lit tapered capsules (dummy.ny)
-;; in one matte plastic, built over euphoria's 21-part layout (pelvis,
-;; spine, neck, head; per side clavicle, upper arm, forearm, hand, thigh,
-;; calf, foot) with human proportions: a pelvis block, a waist narrower
-;; than the ribcage, the ribcage widest under the shoulders, rounded
-;; deltoids, limbs thick at the root and slim at the wrist and ankle, an
-;; egg head with a narrower jaw. Pelvis, waist and ribcage differ a shade
-;; so the parts read; small dark balls mark elbows and knees; `accent`
-;; washes the ribcage so two figures stay apart.
-fn _dummy(list pelvis,list chest,list head,list shl,list shr,list el,list er,list hl,list hr,
-   list hipl,list hipr,list kl,list kr,list fl,list fr,list accent) {
+;; A capsule over the fractions t0..t1 of the bone a-b, radius r at t0
+;; and r1 at t1 (r1<0: r all along).
+fn _seg(list a,list b,f64 t0,f64 t1,f64 r,list tint,f64 r1=-1.0) {
+   def d=vec.vsub(b,a)
+   dummy.taper(vec.vmad(a,d,t0),vec.vmad(a,d,t1),r,r1<0.0 ? r : r1,tint)
+}
+
+;; The unit part of v square to a; `fallback` when v runs along a.
+fn _square(list v,list a,list fallback) list {
+   def w=vec.vsub(v,vec.vscale(a,vec.vdot(v,a)))
+   vec.vdot(w,w)>1e-8 ? vec.vunit(w) : fallback
+}
+
+;; Hand parts from the wrist: along the forearm, toward the thumb, out
+;; from the body. Palm (two capsules), thumb, then index to pinky.
+fn _hand_parts() list {
+   [[0.48,-1.55,-0.26,9.52,-2.54,-2.12,2.5],[1.09,3.38,0.08,10.13,2.39,-1.78,2.5],
+      [6.55,3.79,-3.74,5.40,3.07,-3.06,2.22],[9.57,6.09,-6.29,8.20,5.54,-5.18,1.39],[12.01,6.90,-8.22,10.79,6.53,-7.28,1.09],
+      [13.07,2.18,-2.88,15.03,1.99,-3.97,1.20],[16.58,1.79,-4.95,17.76,1.54,-5.97,1.02],[18.91,1.34,-6.88,19.84,1.13,-7.78,0.95],
+      [13.45,-0.56,-2.25,15.49,-0.87,-3.27,1.34],[17.19,-1.12,-4.22,18.50,-1.34,-5.28,1.13],[20.01,-1.65,-6.36,21.04,-1.93,-7.22,1.04],
+      [12.68,-2.97,-2.54,14.44,-3.36,-3.43,1.32],[16.31,-3.80,-4.52,17.51,-4.08,-5.55,1.11],[18.70,-4.35,-6.50,19.51,-4.51,-7.28,0.98],
+      [11.20,-4.94,-2.76,12.60,-5.46,-3.37,1.19],[13.95,-5.97,-4.02,15.10,-6.39,-4.82,0.96],[16.33,-6.84,-5.59,17.05,-7.10,-6.12,0.80]]
+}
+
+;; Foot parts from the ankle: forward, up, out. The flat toe box as two
+;; capsules across the foot; the heel-to-midfoot wedge is a taper (below).
+fn _foot_parts() list {
+   [[15.97,-11.02,4.77,15.97,-11.02,-2.23,2.45],[20.82,-11.02,4.77,20.82,-11.02,-2.23,2.45]]
+}
+
+mut list _hand_list=[]
+mut list _foot_list=[]
+
+fn _hands() list {
+   if _hand_list.len==0 { _hand_list=_hand_parts() }
+   _hand_list
+}
+
+fn _feet() list {
+   if _foot_list.len==0 { _foot_list=_foot_parts() }
+   _foot_list
+}
+
+fn _contact(list foot,list f,f64 scale) {
+   ;; Fade the contact patch with foot height and keep it on its own mat.
+   def f64 y=_mat_top()+0.002,h=abs(float(foot[1])-_mat_top())
+   if h>=0.12 { return }
+   def f64 fx=float(f[0]),fz=float(f[2])
+   def f64 x=float(foot[0])+0.07*fx*scale,z=float(foot[2])+0.07*fz*scale
+   if abs(z-Z)>1.0 || low(abs(x-RAG_X),abs(x-MARTIAL_X))>1.0 || !gfx.world_box_visible(x,y,z,0.28,0.01,0.28) { return }
+   def f64 shade=0.16*(1.0-h/0.12)
+   def int centre=solid.pack([0.30-shade,0.31-shade,0.33-shade,1.0])
+   def int rim=solid.pack([0.30,0.31,0.33,1.0])
+   mut f64 px=x+0.21*scale*fx,pz=z+0.21*scale*fz
+   for i in range(1,13) {
+      def f64 angle=float(i)*0.523598775598
+      def f64 a=0.21*scale*cos(angle),b=0.115*scale*sin(angle)
+      def f64 nx=x+fx*a-fz*b,nz=z+fz*a+fx*b
+      solid.vertex(x,y,z,centre)
+      solid.vertex(nx,y,nz,rim)
+      solid.vertex(px,y,pz,rim)
+      px=nx pz=nz
+   }
+}
+
+fn _dummy(list pelvis,list chest,list head,list shl,list shr,list el,list er,list left_wrist,list right_wrist,
+   list hipl,list hipr,list kl,list kr,list fl,list fr,list accent,list rig,list world) {
+   def up=[0.0,1.0,0.0]
+   def axis=vec.vunit(vec.vsub(chest,pelvis))
+   def lat=_square(vec.vsub(hipr,hipl),axis,[1.0,0.0,0.0])
+   def fwd=vec.vunit(vec.vcross(axis,lat))
+   def shmid=vec.vscale(vec.vadd(shl,shr),0.5)
+   def span=vec.vsub(shr,shl)
+   def f64 s=high(0.002,sqrt(vec.vdot(span,span))/35.4)
+   if rig.len==15 && world.len>0 {
+      def foot_axis=_square(fwd,up,[0.0,0.0,-1.0])
+      _contact(fl,foot_axis,s*100.0)
+      _contact(fr,foot_axis,s*100.0)
+      mannequin.draw(rig,world,pelvis,shmid,head,fwd,up,s*100.0,
+         shl,shr,el,er,left_wrist,right_wrist,hipl,hipr,kl,kr,fl,fr,accent)
+      return
+   }
+   ;; Asset-free gallery probes and minimal distributions use capsules.
    def list body=[0.82,0.81,0.78,1.0]
    def list shade=[0.71,0.70,0.68,1.0]
-   def list joint=[0.30,0.31,0.33,1.0]
+   def list eye=[0.22,0.23,0.25,1.0]
    def rib=[float(body[0])*0.72+float(accent[0])*0.28,float(body[1])*0.72+float(accent[1])*0.28,
       float(body[2])*0.72+float(accent[2])*0.28,1.0]
-   def axis=vec.vunit(vec.vsub(chest,pelvis))
-   def hips=vec.vunit(vec.vsub(hipr,hipl))
-   def shoulders=vec.vunit(vec.vsub(shr,shl))
-   def fwd=vec.vunit(vec.vcross(axis,hips))
-   ;; Pelvis: a broad rounded block across the hip joints.
-   dummy.taper(vec.vmad(hipl,axis,0.045),vec.vmad(hipr,axis,0.045),0.094,0.094,shade)
-   ;; Waist: from the pelvis up, narrowing.
-   def waist=vec.vmad(pelvis,axis,0.17)
-   dummy.taper(vec.vmad(pelvis,axis,0.07),waist,0.098,0.092,body)
-   ;; Ribcage: widening up to under the shoulders, and broad across them.
-   def upper=vec.vmad(chest,axis,-0.04)
-   dummy.taper(waist,upper,0.096,0.122,rib)
-   def back=vec.vmad(upper,fwd,-0.025)
-   dummy.taper(vec.vmad(back,shoulders,-0.08),vec.vmad(back,shoulders,0.08),0.10,0.10,rib)
-   ;; Clavicles from the sternum, deltoids round each shoulder.
-   def sternum=vec.vmad(chest,axis,0.02)
-   dummy.taper(sternum,shl,0.05,0.045,shade)
-   dummy.taper(sternum,shr,0.05,0.045,shade)
-   dummy.sphere(shl,0.06,body)
-   dummy.sphere(shr,0.06,body)
-   ;; Neck up into the head; the head an egg with a narrower jaw. The head
-   ;; sits a fixed, human neck length above the shoulders, leaning the way
-   ;; the head point does, so a stretched rig never draws a giraffe.
-   def shmid=vec.vscale(vec.vadd(shl,shr),0.5)
+   def f64 su=high(0.002,vec.vdot(vec.vsub(shmid,pelvis),axis)/52.78)
+   ;; Trunk: pelvis and the two spine bodies from the pelvis joint, the
+   ;; chest and upper chest from between the shoulders.
+   _part(pelvis,fwd,axis,lat,s,su,[-0.46,0.48,-3.55,-0.46,0.48,3.55,14.0],shade)
+   _part(pelvis,fwd,axis,lat,s,su,[0.54,15.15,-3.68,0.54,15.15,3.68,12.48],body)
+   _part(pelvis,fwd,axis,lat,s,su,[-0.23,29.98,-3.41,-0.23,29.98,3.41,14.0],body)
+   _part(shmid,fwd,axis,lat,s,s,[5.11,-10.59,-3.79,5.11,-10.59,3.79,15.56],rib)
+   _part(shmid,fwd,axis,lat,s,s,[-0.49,0.15,-8.0,-0.49,0.15,8.0,6.85],rib)
+   ;; Neck and head lean with the head point: a neck capsule rising from
+   ;; the upper chest into the skull base, the lofted ALS head over it
+   ;; (dummy.head), two eyes set in the brow line.
    def nk=vec.vunit(vec.vsub(head,shmid))
-   def hc=vec.vmad(shmid,nk,0.21)
-   dummy.taper(vec.vmad(shmid,nk,-0.02),vec.vmad(hc,nk,-0.06),0.058,0.05,shade)
-   dummy.taper(vec.vadd(vec.vmad(hc,nk,-0.045),vec.vscale(fwd,0.012)),vec.vmad(hc,nk,0.035),0.08,0.104,body)
-   ;; Arms: upper arm, forearm, hand.
-   for side in [[shl,el,hl],[shr,er,hr]] {
-      dummy.taper(side[0],side[1],0.056,0.044,body)
-      dummy.sphere(side[1],0.043,joint)
-      dummy.taper(side[1],side[2],0.046,0.034,body)
-      def along=vec.vunit(vec.vsub(side[2],side[1]))
-      dummy.taper(vec.vmad(side[2],along,0.02),vec.vmad(side[2],along,0.13),0.037,0.03,shade)
+   def hf=_square(fwd,nk,fwd)
+   def head_lateral=vec.vunit(vec.vcross(hf,nk))
+   _part(shmid,hf,nk,head_lateral,s,s,[-1.2,6.2,0.0,-3.5,13.5,0.0,6.0],shade)
+   dummy.head(shmid,hf,nk,head_lateral,s,body)
+   for z in [-3.55,3.55] { dummy.sphere(_q(shmid,hf,nk,head_lateral,s,s,9.25,21.6,z),1.4*s,eye) }
+   ;; Arms: clavicle, upper arm, forearm, hand. `o` is the outward sign.
+   for side in [[shl,el,left_wrist,-1.0],[shr,er,right_wrist,1.0]] {
+      def sh=side[0],elbow=side[1],wrist=side[2]
+      def f64 o=float(side[3])
+      dummy.capsule(_q(sh,fwd,axis,lat,s,s,0.68,-1.57,-1.24*o),_q(shmid,fwd,axis,lat,s,s,6.57,0.69,4.68*o),7.2*s,shade)
+      ;; The ALS limbs are straight capsules; these narrow a little to the
+      ;; elbow, the wrist, the knee and the ankle.
+      _seg(sh,elbow,0.09,0.87,6.1*s,body,5.2*s)
+      _seg(elbow,wrist,0.06,0.81,4.7*s,body,3.7*s)
+      def a=vec.vunit(vec.vsub(wrist,elbow))
+      def w=_square(fwd,a,_square(axis,a,lat))
+      mut n=vec.vunit(vec.vcross(a,w))
+      if vec.vdot(n,lat)*o<0.0 { n=vec.vscale(n,-1.0) }
+      for c in _hands() { _part(wrist,a,w,n,s,s,c,shade) }
    }
-   ;; Legs: thigh, calf, a foot from heel to toe.
-   for side in [[hipl,kl,fl],[hipr,kr,fr]] {
-      def ankle=vec.vmad(side[2],[0.0,1.0,0.0],0.08)
-      dummy.taper(side[0],side[1],0.085,0.058,body)
-      dummy.sphere(side[1],0.056,joint)
-      dummy.taper(side[1],ankle,0.058,0.038,body)
-      def heel=vec.vadd(vec.vmad(side[2],fwd,-0.045),[0.0,0.045,0.0])
-      def toe=vec.vadd(vec.vmad(side[2],fwd,0.16),[0.0,0.03,0.0])
-      dummy.taper(heel,toe,0.045,0.033,shade)
+   ;; Legs: thigh, calf to an ankle 13.47 cm over the sole, foot and toes.
+   for side in [[hipl,kl,fl,-1.0],[hipr,kr,fr,1.0]] {
+      def hip=side[0],knee=side[1]
+      def f64 o=float(side[3])
+      def ankle=vec.vmad(side[2],up,13.47*s)
+      _seg(hip,knee,0.12,0.87,9.2*s,body,7.2*s)
+      _seg(knee,ankle,0.10,0.88,7.2*s,body,5.0*s)
+      def ff=_square(fwd,up,fwd)
+      def out=vec.vscale(lat,o)
+      ;; A flat-soled wedge: tall at the heel, low toward the ball.
+      dummy.taper(_q(ankle,ff,up,out,s,s,-1.43,-6.97,1.12),_q(ankle,ff,up,out,s,s,11.07,-9.87,1.12),6.5*s,3.6*s,shade)
+      for c in _feet() { _part(ankle,ff,up,out,s,s,c,shade) }
    }
 }
 
-fn _figure_draw(dict j,list skin,list cloth) {
+fn _figure_draw(dict j,list cloth,list rig,list world) {
    _dummy(j["pelvis"],j["chest"],j["head"],j["shl"],j["shr"],j["el"],j["er"],j["hl"],j["hr"],
-      j["hipl"],j["hipr"],j["kl"],j["kr"],j["fl"],j["fr"],cloth)
+      j["hipl"],j["hipr"],j["kl"],j["kr"],j["fl"],j["fr"],cloth,rig,world)
 }
 
-fn _side(list from,list toward,list lat,f64 d) list {
-   "From `from`, `d` along `lat` on the side `toward` lies."
-   vec.vmad(from,lat,vec.vdot(vec.vsub(toward,from),lat)<0.0 ? -d : d)
+;; The solver has a central spine and point masses at the elbows and
+;; knees, no shoulder or hip joints. Carry the shoulder line with the
+;; spine each physics step. Crossed limbs cannot reverse the torso.
+fn _track_spine(dict g,ptr w) {
+   def fig=g["figure"]
+   def delta=vec.vsub(_pos(w,int(fig[1])),_pos(w,int(fig[0])))
+   if vec.vdot(delta,delta)<1e-10 { return }
+   def axis=vec.vunit(delta)
+   def old=g["axis"],right=g["right"]
+   ;; Parallel transport by the shortest rotation from old to axis.
+   def f64 den=1.0+vec.vdot(old,axis)
+   mut lat=right
+   if den>1e-6 {
+      lat=vec.vmad(right,vec.vadd(old,axis),-vec.vdot(right,axis)/den)
+   }
+   ;; The muscles steer back toward the station's rest orientation.
+   if int(g["mode"])!=1 && float(axis[1])>0.6 {
+      def rest=_square([1.0,0.0,0.0],axis,lat)
+      def f64 angle=atan2(vec.vdot(vec.vcross(lat,rest),axis),vec.vdot(lat,rest))
+      def f64 turn=low(0.09,high(-0.09,angle*0.16))
+      lat=vec.vadd(vec.vscale(lat,cos(turn)),vec.vscale(vec.vcross(axis,lat),sin(turn)))
+   }
+   g["axis"]=axis
+   g["right"]=_square(lat,axis,right)
+}
+
+;; Fit two rigid segments to a simulated extremity. The middle particle
+;; supplies the bend direction, never the length of the rendered mesh.
+fn _limb(list root,list mid,list goal,list pole,f64 a,f64 b) list {
+   def delta=vec.vsub(goal,root)
+   def f64 len=sqrt(vec.vdot(delta,delta))
+   def dir=len>1e-6 ? vec.vscale(delta,1.0/len) : [0.0,-1.0,0.0]
+   def f64 reach=low(a+b-0.001,high(abs(a-b)+0.01,len))
+   def end=vec.vmad(root,dir,reach)
+   def guide=vec.vsub(mid,root)
+   def flat=vec.vmad(guide,dir,-vec.vdot(guide,dir))
+   mut bend=flat
+   if vec.vdot(flat,flat)<1e-8 {
+      def fallback=abs(float(dir[0]))<0.9 ? [1.0,0.0,0.0] : [0.0,0.0,1.0]
+      bend=_square(pole,dir,fallback)
+   }
+   [_knee(root,end,a,b,bend),end]
+}
+
+fn ragdoll_pose(dict g) dict {
+   "Rigid visual pose for the current physics step, shared by both render paths."
+   def ptr w=g["w"]
+   mut list p=[]
+   for h in g["figure"] { p=p.append(_pos(w,int(h))) }
+   def spine=g["axis"],lat=g["right"]
+   def forward=vec.vcross(spine,lat)
+   def top=vec.vmad(p[0],spine,0.46)
+   def shl=vec.vmad(top,lat,-0.18),shr=vec.vmad(top,lat,0.18)
+   def hipl=vec.vmad(p[0],lat,-0.10),hipr=vec.vmad(p[0],lat,0.10)
+   def back=vec.vscale(forward,-1.0)
+   def al=_limb(shl,p[7],p[8],back,0.34,0.251)
+   def ar=_limb(shr,p[9],p[10],back,0.34,0.251)
+   ;; The solver tracks a sphere centre 6.5 cm above the sole. The ALS
+   ;; shin ends at the ankle, higher up by the same amount on both sides.
+   def list up=[0.0,1.0,0.0]
+   def f64 ankle=13.47*0.36/35.4
+   def ll=_limb(hipl,p[3],vec.vmad(p[4],up,ankle-0.065),forward,0.435,0.38)
+   def lr=_limb(hipr,p[5],vec.vmad(p[6],up,ankle-0.065),forward,0.435,0.38)
+   def neck=vec.vsub(p[2],top)
+   def head=vec.vmad(top,vec.vdot(neck,neck)>1e-8 ? vec.vunit(neck) : spine,0.21)
+   {"pelvis":p[0],"chest":vec.vmad(p[0],spine,0.35),"head":head,
+      "shl":shl,"shr":shr,"el":al[0],"er":ar[0],"hl":al[1],"hr":ar[1],
+      "hipl":hipl,"hipr":hipr,"kl":ll[0],"kr":lr[0],
+      "fl":vec.vmad(ll[1],up,-ankle),"fr":vec.vmad(lr[1],up,-ankle)}
 }
 
 fn _stand(list out,f64 x,f64 z,f64 w,f64 h,f64 dpt,list tint) list {
    out.append([[x,_floor()+h*0.5,z],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],w,h,dpt,tint])
 }
 
+mut list _parts=[]
+
 fn parts(dict d) list {
    "Boxes to draw for the stands; the moving bodies draw straight into the batch."
+   if !island.halls() { return [] }
+   ;; The stands never move: one list for the session.
+   if _parts.len==0 { _parts=_stands() }
+   _parts
+}
+
+fn _stands() list {
    mut list out=[]
    def plinth=[0.30,0.31,0.33,1.0]
    def rim=[1.0,0.66,0.22,1.0]
    for s in stations() {
       ;; The SDF morph stands alone, so its slab is sized to its column.
       def f64 size=str(s[0])=="SDF morph" ? 1.8 : 2.5
-      out=_stand(out,float(s[1]),float(s[2]),size,0.06,size,plinth)
-      ;; An amber edge on the visitors' side.
-      out=out.append([[float(s[1]),_floor()+0.065,float(s[2])-size*0.5],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],size,0.012,0.04,rim])
+      out=_stand(out,float(s[1]),float(s[2]),size,STAND_HEIGHT,size,plinth)
+      ;; Match the edge strip to the training rig.
+      def stripe=str(s[0])=="Active ragdoll" ? [0.2,0.2,1.0,1.0] : rim
+      out=out.append([[float(s[1]),_mat_top()+0.005,float(s[2])-size*0.5],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],size,0.012,0.04,stripe])
    }
    ;; The SDF morph's column, with a dark collar under the shapes.
    out=_stand(out,SDF_X,SDF_Z,0.5,1.0,0.5,[0.20,0.21,0.23,1.0])
    out=out.append([[SDF_X,_floor()+1.02,SDF_Z],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],0.8,0.05,0.8,[0.12,0.12,0.13,1.0]])
-   ;; Particles stand and the melee post and gallows.
+   ;; The particles stand.
    out=_stand(out,FX_X,Z,0.5,1.1,0.5,[0.20,0.21,0.23,1.0])
-   def f64 fy=_floor()
-   out=out.append([[MELEE_X-0.30,fy+0.72,Z],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],0.14,1.44,0.14,[0.20,0.21,0.23,1.0]])
-   out=out.append([[MELEE_X+0.62,fy+2.62,Z],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],0.9,0.08,0.08,[0.20,0.21,0.23,1.0]])
-   out=out.append([[MELEE_X+1.02,fy+1.31,Z],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0],0.08,2.62,0.08,[0.20,0.21,0.23,1.0]])
    out
 }
 
-fn draw(dict d) {
-   "The figures, the blade and the bag, live."
+fn draw(dict d,list rig=[],list world=[]) {
+   "The figures and the SDF morph, live."
    if !d.contains("gallery") { return }
    def g=d["gallery"]
    def int t0=ticks()
-   def ptr w=g["w"]
-   def fig=g["figure"]
-   mut list p=[]
-   for h in fig { p=p.append(_pos(w,int(h))) }
-   def int mode=int(g["mode"])
-   def cloth=mode==1 ? [0.55,0.30,0.25,1.0] : [0.32,0.42,0.55,1.0]
-   def skin=[0.86,0.80,0.72,1.0]
-   ;; The ragdoll's rods all meet at the pelvis and the chest; the dummy's
-   ;; shoulders and hips sit out to the sides along the body's own lateral
-   ;; axis (knee to knee, kept square to the spine).
-   def spine=vec.vunit(vec.vsub(p[1],p[0]))
-   mut lat=vec.vsub(p[5],p[3])
-   lat=vec.vunit(vec.vsub(lat,vec.vscale(spine,vec.vdot(lat,spine))))
-   ;; Shoulders 0.11 m above the chest point (its rods meet mid-chest).
-   def top=vec.vmad(p[1],spine,0.11)
-   def sh7=_side(top,p[7],lat,0.18),sh9=_side(top,p[9],lat,0.18)
-   def hp3=_side(p[0],p[3],lat,0.10),hp5=_side(p[0],p[5],lat,0.10)
-   _dummy(p[0],p[1],p[2],sh7,sh9,p[7],p[9],p[8],p[10],hp3,hp5,p[3],p[5],
-      vec.vmad(p[4],[0.0,1.0,0.0],-0.065),vec.vmad(p[6],[0.0,1.0,0.0],-0.065),cloth)
-   ;; Melee: arm from the post's shoulder to the hand, the blade, the bag.
-   def hand=_pos(w,int(g["hand"])),mid=_pos(w,int(g["mid"])),tip=_pos(w,int(g["tip"]))
-   dummy.capsule(_shoulder(),hand,0.045,[0.80,0.79,0.76,1.0])
-   dummy.sphere(_shoulder(),0.06,[0.34,0.35,0.37,1.0])
-   _limb(hand,vec.vmad(hand,vec.vunit(vec.vsub(mid,hand)),0.12),0.035,[0.35,0.22,0.12,1.0])
-   _limb(vec.vmad(hand,vec.vunit(vec.vsub(mid,hand)),0.12),tip,0.03,[0.82,0.84,0.88,1.0])
-   def bag=_pos(w,int(g["bag"])),hook=_pos(w,int(g["hook"]))
-   solid.line(hook,bag,[0.12,0.12,0.12,1.0],0.012)
-   dummy.capsule(vec.vadd(bag,[0.0,-0.18,0.0]),vec.vadd(bag,[0.0,0.18,0.0]),0.19,[0.55,0.40,0.24,1.0])
+   def cloth=int(g["mode"])==1 ? [0.95,0.29,0.10,1.0] : [0.2,0.2,1.0,1.0]
+   ;; Test the simulated pelvis, since the figure can leave its stand.
+   ;; The simulation continues even outside the camera.
+   def pelvis=_pos(g["w"],int(g["figure"][0]))
+   if gfx.world_box_visible(float(pelvis[0]),float(pelvis[1]),float(pelvis[2]),2.0,2.0,2.0) {
+      _figure_draw(ragdoll_pose(g),cloth,rig,world)
+   }
    ;; SDF morph: the mesh is rebuilt a few rows a frame (blobs.advance)
    ;; and each finished one replays from the solid cache; only within 16 m.
    def eye=d.get("eye",0)
@@ -790,8 +889,10 @@ fn draw(dict d) {
       }
    }
    ;; Martial arts.
-   def two=_bout(g)
-   _figure_draw(two[0],skin,[0.75,0.24,0.20,1.0])
-   _figure_draw(two[1],skin,[0.22,0.30,0.62,1.0])
+   if gfx.world_box_visible(MARTIAL_X,_mat_top()+1.0,Z,3.0,2.0,3.0) {
+      def two=bout_pose(float(g["fight"]))
+      _figure_draw(two[0],[0.98,0.27,0.11,1.0],rig,world)
+      _figure_draw(two[1],[0.13,0.47,0.98,1.0],rig,world)
+   }
    g["draw_ms"]=float(ticks()-t0)/1e6
 }

@@ -1,6 +1,6 @@
 ;; Studio Arrangement and Session polyphonic piano editing. Legacy cells are read alongside the
 ;; additive note events and are promoted only when an edit actually changes them.
-module core.os.render.viewer.daw.poly(cancel,prepare,navigate,event,toolbar,pitch_bounds,draw_notes,draw_velocity)
+module core.os.render.viewer.daw.poly(audition,audition_stop,cancel,prepare,navigate,event,toolbar,pitch_bounds,draw_notes,draw_velocity)
 use core
 use core.math (min,max)
 use core.os.sound.daw.timeline as tl
@@ -71,7 +71,24 @@ fn _selection(dict s,list ctx,list rows,int step,int pitch) {
    s["note"]=_clamp(pitch,1,127)
 }
 
+;; Audible preview: one short note on the edited track while the pointer
+;; holds a note or key (or until the next key release). Never while
+;; recording, so a preview cannot be captured into the clip.
+fn audition(dict s,int pitch,int velocity=100) {
+   audition_stop(s)
+   if !s.get("piano_preview",true) || pitch<1 || pitch>127 { return }
+   if int(s.get("arm",-1))>=0 && s.get("playing",false) { return }
+   s["piano_audition"]=pitch s["piano_auditioned"]=pitch
+   _=session.perform(s,"piano_audition",pitch,_clamp(velocity,1,127),false)
+}
+
+fn audition_stop(dict s) {
+   if int(s.get("piano_audition",0))>0 { _=session.perform(s,"piano_audition",0,0) }
+   s["piano_audition"]=0
+}
+
 fn cancel(dict s) {
+   audition_stop(s)
    s["poly_context"]=[] s["poly_selected"]=[]
    s["poly_drag"]=[] s["poly_preview"]=[]
    s["poly_marquee"]=[]
@@ -277,8 +294,12 @@ fn _key(dict s,dict data,list ctx) bool {
       }
    } elif k==key.KEY_UP || k==key.KEY_DOWN || k==key.KEY_EQUAL || k==key.KEY_MINUS {
       def int delta=(k==key.KEY_UP || k==key.KEY_EQUAL ? 1 : -1)*(shift ? 12 : 1)
-      if rows.len>0 { _=_commit(s,ctx,rows,_transform(ctx,rows,0,delta,0)) }
-      else { s["note"]=_clamp(pitch+delta,1,127) }
+      if rows.len>0 {
+         if _commit(s,ctx,rows,_transform(ctx,rows,0,delta,0)) { audition(s,int(s.get("note",60))) }
+      } else {
+         s["note"]=_clamp(pitch+delta,1,127)
+         audition(s,int(s["note"]))
+      }
    } elif k==key.KEY_HOME || k==key.KEY_END {
       _selection(s,ctx,[],k==key.KEY_HOME ? 0 : _count(ctx)-1,pitch)
    } elif k==key.KEY_PAGE_UP || k==key.KEY_PAGE_DOWN {
@@ -288,7 +309,7 @@ fn _key(dict s,dict data,list ctx) bool {
    } elif k==key.KEY_ENTER {
       def int length=_clamp(int(s.get("poly_draw_length",1)),1,_count(ctx)-step)
       def int velocity=_clamp(int(s.get("poly_draw_velocity",100)),1,127)
-      _=_commit(s,ctx,[],[[step,pitch,length,velocity]])
+      if _commit(s,ctx,[],[[step,pitch,length,velocity]]) { audition(s,pitch,velocity) }
    } else { return false }
    s["piano_reveal"]=true
    true
@@ -352,6 +373,7 @@ fn _select_box(dict s,list ctx,list drag,list box) {
 
 fn event(dict s,int typ,dict data,list ctx,list at) bool {
    if typ==key.EVENT_KEY_PRESSED { return _key(s,data,ctx) }
+   if typ==key.EVENT_KEY_RELEASED { audition_stop(s) return false }
    if typ!=key.EVENT_MOUSE_BUTTON_PRESSED && typ!=key.EVENT_MOUSE_BUTTON_RELEASED && typ!=key.EVENT_MOUSE_POS_CHANGED { return false }
    def f64 x=float(data.get("x",-1)),y=float(data.get("y",-1))
    def list drag=s.get("poly_drag",[])
@@ -359,17 +381,36 @@ fn event(dict s,int typ,dict data,list ctx,list at) bool {
       if drag.len!=6 { return false }
       s["poly_preview"]=_same(drag[0],ctx) ? _preview(s,drag,at,y) : []
       s["poly_marquee"]=_same(drag[0],ctx) && drag[1]=="select" ? _marquee(drag,at) : []
+      ;; Follow pitch changes of a moved or drawn note with the preview.
+      if (drag[1]=="move" || drag[1]=="draw") && int(at[0])>=0 {
+         def int pitch=drag[1]=="draw" ? int(drag[3]) : _clamp(int(at[1]),1,127)
+         if pitch!=int(s.get("piano_audition",0)) && int(s.get("piano_audition",0))>0 { audition(s,pitch) }
+      }
       return true
    }
    def int button=int(data.get("button",-1))
    if typ==key.EVENT_MOUSE_BUTTON_RELEASED {
+      if button==0 { audition_stop(s) }
       if button!=0 || drag.len!=6 { return false }
       s["poly_drag"]=[] s["poly_preview"]=[] s["poly_marquee"]=[]
+      def list copying=s.get("poly_copy",[])
+      s["poly_copy"]=[]
       if _same(drag[0],ctx) {
          if drag[1]=="select" { _select_box(s,ctx,drag,_marquee(drag,at)) }
          else {
             def list candidate=_preview(s,drag,at,y)
-            if candidate.len>0 { _=_commit(s,ctx,drag[4],candidate) }
+            if copying.len==2 && drag[1]=="move" {
+               ;; Ctrl/Alt drag: copy in place of a move. A Ctrl click
+               ;; without movement toggles the note in the selection.
+               if candidate.len>0 && !_unchanged(drag[4],candidate) { _=_commit(s,ctx,[],candidate) }
+               elif copying[1] {
+                  def list found=copying[0]
+                  mut list chosen=[]
+                  for n in s.get("poly_selected",[]) { if !_same(n,found) { chosen=chosen.append(n) } }
+                  if chosen.len==s.get("poly_selected",[]).len { chosen=chosen.append(found) }
+                  s["poly_selected"]=chosen
+               }
+            } elif candidate.len>0 { _=_commit(s,ctx,drag[4],candidate) }
          }
       }
       return true
@@ -384,10 +425,14 @@ fn event(dict s,int typ,dict data,list ctx,list at) bool {
       if pitch<1 || pitch>127 { return false }
       def int step=_clamp(int(s.get("cursor",1))-1,0,_count(ctx)-1)
       def list notes=prepare(s,ctx)
-      def list found=_find(notes,step,pitch)
+      ;; A key selects every note in its row (Shift adds) and plays it.
+      def bool add=(int(data.get("mods",data.get("mod",0)))&key.MOD_SHIFT)!=0
+      mut list row=add ? s.get("poly_selected",[]) : []
+      for n in notes { if int(n[2])==pitch && !_contains(row,n) { row=row.append(n) } }
       gui.clear_focus()
-      _selection(s,ctx,found.len>0 ? [found] : [],step,pitch)
+      _selection(s,ctx,row,step,pitch)
       s["piano_reveal"]=false
+      audition(s,pitch)
       return true
    }
    def list velocity_hit=_velocity_hit(s,ctx,x,y)
@@ -397,7 +442,9 @@ fn event(dict s,int typ,dict data,list ctx,list at) bool {
    if found.len>0 && !_contains(notes,found) { return false }
    gui.clear_focus()
    def int tool=int(s.get("poly_tool",0))
-   def bool shift=(int(data.get("mods",data.get("mod",0)))&key.MOD_SHIFT)!=0
+   def int mods=int(data.get("mods",data.get("mod",0)))
+   def bool shift=(mods&key.MOD_SHIFT)!=0,ctrl=(mods&key.MOD_CONTROL)!=0,alt=(mods&key.MOD_ALT)!=0
+   s["poly_copy"]=[]
    if button==1 || (tool==2 && velocity_hit.len==0) {
       if found.len>0 && velocity_hit.len==0 {
          _selection(s,ctx,[found],int(found[1]),int(found[2]))
@@ -411,7 +458,10 @@ fn event(dict s,int typ,dict data,list ctx,list at) bool {
       if tool==1 || shift {
          s["poly_drag"]=[ctx,"select",int(at[0]),int(at[1]),shift ? prior : [],[]]
          s["poly_marquee"]=_marquee(s["poly_drag"],at)
-      } else { s["poly_drag"]=[ctx,"draw",int(at[0]),int(at[1]),[],[]] }
+      } else {
+         s["poly_drag"]=[ctx,"draw",int(at[0]),int(at[1]),[],[]]
+         audition(s,int(at[1]),int(s.get("poly_draw_velocity",100)))
+      }
    } else {
       def list prior=s.get("poly_selected",[])
       mut list chosen=[found]
@@ -423,7 +473,11 @@ fn event(dict s,int typ,dict data,list ctx,list at) bool {
          s["poly_drag"]=[] s["poly_preview"]=[] s["poly_marquee"]=[]
          return true
       }
-      if _contains(prior,found) { chosen=prior }
+      def bool was=_contains(prior,found)
+      if was { chosen=prior }
+      elif ctrl && velocity_hit.len==0 { chosen=slice(prior,0,prior.len).append(found) }
+      if (ctrl || alt) && velocity_hit.len==0 { s["poly_copy"]=[found,ctrl && was] }
+      if velocity_hit.len==0 { audition(s,int(found[2]),int(found[4])) }
       def int step=velocity_hit.len>0 ? int(found[1]) : int(at[0])
       _selection(s,ctx,chosen,step,int(found[2]))
       mut str kind="move"
@@ -442,16 +496,16 @@ fn event(dict s,int typ,dict data,list ctx,list at) bool {
 }
 
 fn _tools(dict s,list ctx,f64 scale) {
-   def list labels=["Draw","Select","Erase","All","Copy","Cut","Paste","Repeat","Delete"]
-   def list icons=["code_edit","frame_selection","remove","checklist","copy","cut","paste","duplicate","trash"]
-   def list ids=["poly_toolDraw","poly_toolSelect","poly_toolErase","poly_all","poly_copy","poly_cut","poly_paste","poly_duplicate","poly_delete"]
-   def list keys=[0,0,0,key.KEY_A,key.KEY_C,key.KEY_X,key.KEY_V,key.KEY_D,key.KEY_DELETE]
-   def list tips=["Draw on empty grid; drag notes to move or resize","Drag an empty area to select notes; Shift click adds or removes","Click a note to erase only that pitch","Select all notes (Ctrl A)","Copy selected notes (Ctrl C)","Cut selected notes (Ctrl X)","Paste at cursor (Ctrl V)","Repeat selection after its end (Ctrl D)","Delete selected notes (Delete)"]
+   def list labels=["Draw","Select","Erase","All","Copy","Cut","Paste","Repeat","Delete","Listen"]
+   def list icons=["code_edit","frame_selection","remove","checklist","copy","cut","paste","duplicate","trash","play"]
+   def list ids=["poly_toolDraw","poly_toolSelect","poly_toolErase","poly_all","poly_copy","poly_cut","poly_paste","poly_duplicate","poly_delete","poly_listen"]
+   def list keys=[0,0,0,key.KEY_A,key.KEY_C,key.KEY_X,key.KEY_V,key.KEY_D,key.KEY_DELETE,0]
+   def list tips=["Draw on empty grid; drag notes to move or resize","Drag an empty area to select notes; Shift or Ctrl click adds or removes","Click a note to erase only that pitch","Select all notes (Ctrl A)","Copy selected notes (Ctrl C)","Cut selected notes (Ctrl X)","Paste at cursor (Ctrl V)","Repeat selection after its end (Ctrl D)","Delete selected notes (Delete)","Hear notes while drawing, selecting and from the keyboard strip"]
    def f64 w=gui.remaining_w(),h=26.0*scale,gap=3.0*scale
    ;; The three editing modes are the primary tools; clipboard operations
    ;; stay as compact labeled icons. Keep every action accessible at any size.
    def bool wide=w>=510.0*scale,full=w>=864.0*scale
-   def int columns=wide ? 9 : _clamp(int((w+gap)/(32.0*scale+gap)),1,9)
+   def int columns=wide ? 10 : _clamp(int((w+gap)/(32.0*scale+gap)),1,10)
    mut int first=0
    while first<labels.len {
       def int n=_clamp(labels.len-first,1,columns)
@@ -462,15 +516,18 @@ fn _tools(dict s,list ctx,f64 scale) {
       for i in range(n) {
          def int k=first+i
          def bool tool=k<3
-         def bool chosen=tool && int(s.get("poly_tool",0))==k
+         def bool chosen=(tool && int(s.get("poly_tool",0))==k) || (k==9 && s.get("piano_preview",true))
          def bool have=s.get("poly_selected",[]).len>0
-         def bool disabled=!tool && (k==6 ? s.get("poly_clipboard",[]).len==0 : (k==3 ? false : !have))
+         def bool disabled=!tool && k!=9 && (k==6 ? s.get("poly_clipboard",[]).len==0 : (k==3 ? false : !have))
          gui.begin_disabled(disabled)
          def bool pressed=full || (wide && tool) ?
          actions.button(ids[k],icons[k],labels[k],tips[k],full ? bw : 82.0*scale,h,chosen) :
          actions.icon(ids[k],icons[k],labels[k],tips[k],bw,h,chosen)
          if pressed {
-            if tool {
+            if k==9 {
+               s["piano_preview"]=!s.get("piano_preview",true)
+               if !s["piano_preview"] { audition_stop(s) }
+            } elif tool {
                s["poly_tool"]=k
                s["poly_drag"]=[] s["poly_preview"]=[] s["poly_marquee"]=[]
             } else { _=_key(s,{"key":keys[k],"mods":k==8 ? 0 : key.MOD_CONTROL},ctx) }
@@ -602,10 +659,12 @@ fn draw_velocity(dict s,list ctx,f64 gutter,f64 scale,f64 height=76.0) {
    gui.paint_rect(x,y,gutter,height,surface)
    if gutter>=32.0*scale {
       gui.push_clip_rect(x,y,gutter,height)
-      gui.paint_text(x+4.0*scale,y+3.0*scale,gutter>=60.0*scale ? "Velocity" : "Vel",gui.theme_color("text"),true)
-      gui.paint_text(x+4.0*scale,y+17.0*scale,"127",dim,true)
+      ;; The lane name and the axis share this narrow gutter: measure before
+      ;; spelling the name out, and drop the axis marks that would touch it.
+      gui.paint_text(x+4.0*scale,y+3.0*scale,gui.menu_label_width("Velocity")<=gutter-8.0*scale ? "Velocity" : "Vel",gui.theme_color("text"),true)
+      if height>=56.0*scale { gui.paint_text(x+4.0*scale,y+19.0*scale,"127",dim,true) }
       if height>=76.0*scale { gui.paint_text(x+4.0*scale,y+height*0.5-6.0*scale,"64",dim,true) }
-      gui.paint_text(x+4.0*scale,y+height-14.0*scale,"1",dim,true)
+      if height>=56.0*scale { gui.paint_text(x+4.0*scale,y+height-14.0*scale,"1",dim,true) }
       gui.pop_clip_rect()
    }
    gui.paint_rect(x+gutter,y,1.0,height,border)

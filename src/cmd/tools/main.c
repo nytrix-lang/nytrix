@@ -104,6 +104,8 @@ static int ny_tool_filter_global_args(int *argc, char **argv) {
   return 1;
 }
 
+int ny_use_read_worker;
+
 int main(int argc, char **argv) {
   if (!ny_tool_filter_global_args(&argc, argv))
     return 2;
@@ -113,6 +115,15 @@ int main(int argc, char **argv) {
     return 2;
   }
 
+  const char *engine = getenv("NYTRIX_TOOL_ENGINE");
+  ny_use_read_worker = engine && !strcmp(engine, tool);
+  if (engine) {
+#ifdef _WIN32
+    _putenv_s("NYTRIX_TOOL_ENGINE", "");
+#else
+    unsetenv("NYTRIX_TOOL_ENGINE");
+#endif
+  }
   int extra = 0;
   if (NY_TOOL_ENTRY[0] == '\0' && argc > 1 && argv[1] &&
       strncmp(argv[1], "ny-", 3) == 0)

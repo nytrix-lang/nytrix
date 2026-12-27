@@ -1,0 +1,228 @@
+shape options_menu {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "OPTIONS-MENU-OK"
+  source ny <<'NY'
+;; Drives the pause menu's Options page with keys, as a player would: every
+;; setting on every tab must change its live knob (lighting, effects,
+;; practice tuning, pad, clock), survive a save and a reload of the options
+;; file, and return to its default on Reset.
+use core
+use core.os (file_read)
+use core.str as str
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.engine.ui.pausemenu as menu
+use core.os.render.viewer.engine.ui.options as opt
+use core.os.render.viewer.lighting as lighting
+use core.os.render.backend.vk.effects.dof as dof
+use core.os.render.viewer.engine.world.practice as tuning
+use core.os.render.viewer.engine.world.pad as pad
+use core.os.render.viewer.environment.daylight as daylight
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+def str file="build/options-menu-probe.txt"
+assert(setenv(cstr("NY_OPTIONS_FILE"),cstr(file),1)==0 && setenv(cstr("NY_SAVE"),cstr("1"),1)==0,"options file")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(900,600,"Options"),"mock")
+def font=gfx.font_load("etc/assets/fonts/jetbrains.ttf",16)
+def title=gfx.font_load("etc/assets/fonts/jetbrains.ttf",24)
+def f64 line=gfx.font_line_height(font)
+
+fn frame(f64 w,f64 h) list {
+   def l=menu.menu_layout(w,h,line)
+   assert(float(l[0])>=0.0 && float(l[1])>=0.0 && float(l[0])+float(l[2])<=w && float(l[1])+float(l[3])<=h,"card inside viewport")
+   assert(int(l[6])<=int(l[8]) && int(l[8])<int(l[6])+int(l[7]),"selected row visible")
+   assert(gfx.begin_frame_clear(0xff181818),"begin")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   menu.draw(font,title,w,h,{})
+   assert(gfx.end_frame(),"present")
+   l
+}
+
+fn b(bool on) f64 { on ? 1.0 : 0.0 }
+
+;; The live knob behind each option, read from its owner, not from options.
+fn probe(str id) f64 {
+   if id=="shadows" { return lighting.shadows ? 1.0+float(lighting.shadow_mode) : 0.0 }
+   if id=="shadow_soft" { return lighting.sun_diameter==0.53 ? 1.0 : lighting.sun_diameter }
+   if id=="ao" { return lighting.contact>0.0 ? 1.0+float(lighting.ao_mode) : 0.0 }
+   if id=="gi" { return lighting.indirect }
+   if id=="reflections" { return b(lighting.reflections) }
+   if id=="bloom" { return lighting.bloom }
+   if id=="dof" { return b(dof.requested()) }
+   if id=="effects" { return tuning.fx_scale }
+   if id=="tone" { return float(lighting.tone) }
+   if id=="exposure" { return lighting.exposure }
+   if id=="time" { return daylight.hour_override }
+   if id=="day_length" { return daylight.minutes_override }
+   if id=="fps" { return b(tuning.show_fps) }
+   if id=="look_y" { return tuning.mouse_y }
+   if id=="invert_mouse" { return b(tuning.mouse_invert) }
+   if id=="pad_look" { return tuning.pad_look }
+   if id=="deadzone" { return pad.deadzone() }
+   if id=="invert" { return b(tuning.pad_invert) }
+   if id=="rumble" { return tuning.pad_rumble }
+   if id=="triggers" { return b(tuning.pad_triggers) }
+   if id=="volume" { return tuning.mix_gain }
+   if id=="ambience" { return tuning.ambience_gain }
+   if id=="effects_volume" { return tuning.effects_gain }
+   if id=="camera" { return b(tuning.third_person) }
+   if id=="shake" { return tuning.camera_shake }
+   if id=="speed_fov" { return tuning.speed_fov }
+   if id=="sway" { return b(tuning.hud_sway) }
+   if id=="speed_lines" { return b(tuning.speed_lines) }
+   if id=="reticle_scale" { return tuning.reticle_scale }
+   if id=="crosshair" { return b(tuning.show_reticle) }
+   if id=="compass" { return b(tuning.show_compass) }
+   if id=="sentries" { return b(tuning.sentries) }
+   ;; The runtime applies these itself (look, fov, window, VSync, cap,
+   ;; overlay, menu motion); the menu's value is what it reads.
+   opt.value(id)
+}
+
+fn act(int k) list { menu.press(k) }
+
+fn go(str id) {
+   _=act(key.KEY_HOME)
+   mut int i=0
+   while menu.option_id(i)!=id { assert(menu.option_id(i)!="","row "+id) _=act(key.KEY_DOWN) i+=1 }
+   _=frame(900.0,600.0)
+}
+
+;; Open Options from the main list with keys.
+_=gfx.font_line_height(font)
+menu.open()
+mut int down=0
+while menu.item_id(down)!="options" { down+=1 }
+for _ in range(down) { _=act(key.KEY_DOWN) }
+_=act(key.KEY_ENTER)
+assert(menu.page_id()==3 && menu.current_tab()==0,"Options opens on Display")
+opt.capture_defaults()
+assert(opt.defaults_ready(),"defaults captured")
+
+;; Tabs: Q/E, Page Up/Down (LB/RB), Tab, and a click on the strip.
+_=act(key.KEY_E)
+assert(menu.current_tab()==1,"E next tab")
+_=act(key.KEY_Q)
+_=act(key.KEY_Q)
+assert(menu.current_tab()==4,"Q wraps")
+_=act(key.KEY_PAGE_DOWN)
+assert(menu.current_tab()==0,"Page Down wraps")
+def l=frame(900.0,600.0)
+def f64 cell=(float(l[2])-2.0*24.0*(float(l[5])/32.0))/5.0
+def f64 tx=float(l[0])+24.0*(float(l[5])/32.0)+cell*3.5,ty=float(l[9])+float(l[10])*0.5
+_=menu.pointer(900.0,600.0,line,tx,ty,key.EVENT_MOUSE_BUTTON_PRESSED)
+_=menu.pointer(900.0,600.0,line,tx,ty,key.EVENT_MOUSE_BUTTON_RELEASED)
+assert(menu.current_tab()==3,"click picks the Audio tab")
+
+;; Change every setting on every tab and check its knob moved.
+mut dict changed={}
+mut int count=0
+for t in range(opt.TABS.len) {
+   menu.set_tab(t)
+   for id0 in opt.tab_rows(t) {
+      def str id=to_str(id0)
+      if opt.kind(id)=="run" || id=="preset" { continue }
+      go(id)
+      def f64 before=probe(id)
+      if id=="aa" {
+         ;; The mock backend has no post AA: the row says so and holds.
+         assert(opt.shown("aa")=="Unavailable" && act(key.KEY_RIGHT)[0]=="","AA unavailable on mock")
+         continue
+      }
+      mut list r=act(key.KEY_RIGHT)
+      if to_str(r[0])=="" { r=act(key.KEY_LEFT) }
+      assert(to_str(r[0])=="option" && to_str(r[1])==id,"changes "+id)
+      assert(probe(id)!=before,"knob follows "+id+" "+opt.shown(id))
+      assert(opt.shown(id).len>0 && opt.describe(id).len>0,"value and description "+id)
+      if id=="renderer" {
+         ;; A backend change requests a relaunch. Replaying it from the
+         ;; options file would cause a relaunch loop.
+         assert(opt.renderer_switch()=="gl" && str.find(opt.lines(),"opt.renderer=")<0,"one-shot renderer switch")
+         continue
+      }
+      changed[id]=probe(id)
+      count+=1
+   }
+   _=frame(900.0,600.0)
+}
+assert(count>=30,"every option driven ("+to_str(count)+")")
+;; Enter flips a toggle too.
+menu.set_tab(4)
+go("compass")
+def f64 compass=probe("compass")
+assert(act(key.KEY_ENTER)[0]=="option" && probe("compass")!=compass,"Enter toggles")
+_=act(key.KEY_ENTER)
+
+;; Save, return everything to its defaults, then reload the file.
+assert(menu.store({}),"store")
+mut str text=""
+match file_read(file) { ok(data) -> { text=to_str(data) } err(_) -> { assert(false,"read back") } }
+assert(str.find(text,"opt.shadows=")>=0 && str.find(text,"opt.camera=1.000")>=0,"saved lines")
+assert(opt.reset_all() && opt.renderer_switch()=="","reset all and cancel switch")
+for id in changed.keys() { assert(abs(probe(to_str(id))-opt.default_of(to_str(id)))<0.001 || to_str(id)=="time" || to_str(id)=="day_length","default "+to_str(id)) }
+assert(b(tuning.show_reticle)==1.0 && b(tuning.third_person)==0.0 && lighting.bloom==opt.default_of("bloom"),"reset knobs")
+_=menu.load()
+for id in changed.keys() { assert(abs(probe(to_str(id))-float(changed[id]))<0.001,"reloaded "+to_str(id)) }
+assert(opt.saved_count()>=count,"file applied every option")
+
+;; Reset to defaults on one tab goes through a confirmation.
+menu.set_tab(4)
+go("defaults")
+_=act(key.KEY_ENTER)
+assert(menu.page_id()==2,"reset asks first")
+_=frame(900.0,600.0)
+_=act(key.KEY_DOWN)
+assert(act(key.KEY_ENTER)==["option","defaults",0.0] && menu.page_id()==3,"confirmed tab reset")
+assert(b(tuning.third_person)==0.0 && tuning.camera_shake==opt.default_of("shake"),"gameplay defaults")
+assert(abs(lighting.bloom-float(changed["bloom"]))<0.001,"other tabs keep their values")
+
+;; Quality presets set the graphics knobs together; Custom is where they land.
+menu.set_tab(1)
+go("preset")
+_=opt.change("preset",0.0)
+assert(b(lighting.shadows)==0.0 && lighting.contact==0.0 && lighting.indirect==0.0 && opt.preset_index()==0,"Low")
+_=act(key.KEY_RIGHT)
+assert(b(lighting.shadows)==1.0 && lighting.shadow_mode==1 && opt.preset_index()==1,"Medium")
+_=act(key.KEY_RIGHT)
+assert(lighting.sun_diameter==0.53 && lighting.contact>0.0 && lighting.ao_mode==2 && lighting.indirect>0.0 && opt.shown("preset")=="High","High")
+_=act(key.KEY_RIGHT)
+assert(b(lighting.reflections)==1.0 && tuning.fx_scale==1.5 && opt.preset_index()==3,"Ultra")
+go("shadows")
+_=act(key.KEY_LEFT)
+assert(opt.preset_index()==4 && opt.shown("preset")=="Custom","a manual change makes it Custom")
+_=frame(900.0,600.0)
+
+_=opt.change("frame_cap",4.0)
+for hz in [144,165,180,240,360] {
+   assert(opt.step("frame_cap",1),"next cap")
+   assert(opt.frame_cap_ns()==1000000000/int(hz) && opt.shown("frame_cap")==to_str(hz)+" fps","frame period")
+}
+assert(opt.step("frame_cap",1) && opt.frame_cap_ns()==0,"wrap to unlimited")
+_=opt.change("reticle_scale",2.0)
+assert(tuning.reticle_scale==1.6 && opt.shown("reticle_scale")=="160%","bounded size")
+_=opt.reset_tab(4)
+assert(tuning.reticle_scale==1.0,"restore reticle size")
+
+;; Damaged lines are ignored, the rest still apply; the older keys still load.
+def v=menu.parse_options("opt.bloom=abc\nopt.nothing=1\nopt.shake=0.5\nfov=90\nlook=1.5\nvolume=0.4\nfps=1\n")
+assert(tuning.camera_shake==0.5 && opt.value("fov")==90.0 && opt.value("look")==1.5 && tuning.mix_gain==0.4 && b(tuning.show_fps)==1.0,"legacy and opt lines")
+assert(float(v["fov"])==90.0,"legacy dict")
+
+;; Small windows keep the card inside and the selection visible; the pad footer draws.
+menu.use_pad(true)
+for wh in [[320.0,200.0],[720.0,460.0],[1440.0,920.0]] {
+   for t in range(opt.TABS.len) { menu.set_tab(t) _=act(key.KEY_END) _=frame(wh[0],wh[1]) }
+}
+menu.use_pad(false)
+;; Back returns to the main list on the Options row; Esc resumes from there.
+go("back")
+_=act(key.KEY_ENTER)
+assert(menu.page_id()==0,"Back")
+assert(act(key.KEY_ESCAPE)[0]=="resume","resume")
+print("OPTIONS-MENU-OK")
+NY
+}

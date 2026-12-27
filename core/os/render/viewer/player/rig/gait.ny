@@ -11,7 +11,9 @@ use core.os.render.viewer.geometry.vector as vec
 use core.os.render.viewer.geometry.quaternion (qmul,qnorm,qslerp,qaxis,qrotate,qinverse,qbetween,bound)
 use core.os.render.viewer.player.locomotion as body
 use core.os.render.viewer.player.layers as layers
+use core.os.render.viewer.player.trigger as finger
 use core.os.render.viewer.player.traversal as moves
+use core.os.render.viewer.player.rig.carry as carry
 use core.math.physics.grasp as grasp
 use core.common as cmn
 
@@ -198,6 +200,41 @@ fn _same_name(str value,str expected) bool {
    value.len==expected.len && str.startswith(value,expected)
 }
 
+;; The bind pose already has curved fingers. Flatten each phalanx in
+;; the planted wrist frame once, preserving bone lengths and thumb spread.
+;; Local +Z points along the floor, with the wrist 45 mm above it.
+fn _plant_hand(dict h,list nodes,f64 side) list {
+   def forward=vec.vunit([0.0,-0.17,1.0])
+   def align=qbetween(h["middle"],forward)
+   def span=qrotate(align,vec.vsub(h["knuckles"][0],h["knuckles"][1]))
+   def across=vec.vunit(vec.vsub(span,vec.vscale(forward,vec.vdot(span,forward))))
+   def wrist=qmul(qbetween(across,[side,0.0,0.0]),align)
+   mut list joints=[]
+   def ids=h["ids"]
+   for i in range(int(h["digits"])) {
+      mut list parent=wrist
+      mut f64 y=0.045
+      for k in range(3) {
+         def int index=3*i+k
+         def n=nodes[ids[index]]
+         y+=float(qrotate(parent,n["translation"])[1])
+         def local=n.get("rotation",[0.0,0.0,0.0,1.0])
+         if k==2 { joints=joints.append(local) continue }
+         def next=qmul(parent,local)
+         def ray=qrotate(next,nodes[ids[index+1]]["translation"])
+         def f64 len=sqrt(vec.vdot(ray,ray))
+         def f64 dy=bound(((k==0 ? 0.024 : 0.022)-y)/max(0.001,len),-0.65,0.65)
+         def f64 spread=side*(i==0 ? (k==0 ? 0.76 : 0.53) : (2.4-float(i))*0.095)
+         def f64 flat=sqrt(1.0-dy*dy)
+         def dir=[sin(spread)*flat,dy,cos(spread)*flat]
+         def solved=qnorm(qmul(qbetween(ray,dir),next))
+         joints=joints.append(qmul(qinverse(parent),solved))
+         parent=solved
+      }
+   }
+   [wrist,joints]
+}
+
 fn player_binding(dict doc) dict {
    def list nodes=doc.get("nodes",[])
    def names=geo.joint_names()
@@ -235,9 +272,13 @@ fn player_binding(dict doc) dict {
             binding["eye_height"]=float(eye[1])-0.18
             binding["hip_height"]=float(head[0][0][1])-0.18
             for side in [["fingers_left",7],["fingers_right",11]] {
+               def joint=nodes[ids[int(side[1])]]
+               def axis=vec.vunit(qrotate(qinverse(joint.get("rotation",[0.0,0.0,0.0,1.0])),joint["translation"]))
+               binding[int(side[1])==7 ? "wrist_left" : "wrist_right"]=axis
                def h=grasp.hand(nodes,int(ids[int(side[1])]))
                if h.len>0 {
-                  binding[side[0]]={"ids":h["ids"],"rest":grasp.relaxed(h),"fist":grasp.relaxed(h,2.5),"flat":grasp.relaxed(h,0.35),"hook":grasp.relaxed(h,1.9)}
+                  def plant=_plant_hand(h,nodes,int(side[1])==7 ? -1.0 : 1.0)
+                  binding[side[0]]={"ids":h["ids"],"centre":h["centre"],"palm":h["palm"],"edge":h["edge"],"along":h["along"],"rest":grasp.relaxed(h),"fist":grasp.relaxed(h,2.5),"flat":grasp.relaxed(h,0.35),"plant":plant[1],"down":plant[0],"hook":grasp.relaxed(h,1.9)}
                   grasp.release(h)
                }
             }
@@ -369,8 +410,10 @@ fn _motion(dict binding,dict data,dict b,str action) dict {
    def f64 air=float(b["air"]),land=float(b["landing"]),climb=float(b["mantle"])
    if climb>0.0 || float(b.get("swim",0.0))>0.35 { return _calm(binding,data) }
    if air>0.0 {
-      if b["launched"] && air<0.24 { return _player_clip(binding,data,"Takeoff",0.15+air) }
-      return _player_clip(binding,data,"Airborne",air)
+      if !b["launched"] || air>=0.24 { return _player_clip(binding,data,"Airborne",air) }
+      def takeoff=_player_clip(binding,data,"Takeoff",0.15+air)
+      ;; Cut to the next clip, the chest and both arms jumped 8 cm mid-air.
+      return air<0.10 ? takeoff : _mix(binding["ids"],takeoff,_player_clip(binding,data,"Airborne",air),_ease((air-0.10)/0.14))
    }
    if land<0.46 {
       ;; The clips crouch as if from a tall drop. Scale that by the speed
@@ -480,11 +523,22 @@ fn _fit_receiver(dict b,list frames) {
    def axes=b["grip"],c=b.get("contacts",[])
    if c.len<12 { return }
    def f=axes[3]
+   ;; Moving a sword back along its blade can drag both wrists into
+   ;; the ribs. It has no sight line, so fit it directly to both arms.
+   def int slot=int(b.get("slot",-1))
+   def bool sword=slot==4
+   ;; Reserve bend at the support arm on long handguards in chase view.
+   ;; Bring the complete hold inward so neither hand slides along the gun.
+   def f64 reserve=(slot==2 || slot==3 || slot==5) ? 0.052*(1.0-_eye_weight(b)) : 0.0
    mut f64 retreat=0.0
+   ;; Seen from outside, seat the stock ahead of the shoulder. The grip sat
+   ;; 28 cm from the joint, too close for the firing wrist to stay straight.
+   if !sword && int(b["tool"])!=0 { axes[0]=vec.vmad(axes[0],f,0.04*(1.0-_eye_weight(b))) }
    for i in [0,1] {
+      if sword { break }
       def k=i*6,frame=frames[i]
       def delta=vec.vadd(vec.vsub(axes[0],frame[0]),vec.vadd(vec.vscale(axes[1],c[k]),vec.vmad(vec.vscale(axes[2],c[k+1]),f,c[k+2])))
-      def f64 reach=float(frame[4])+float(frame[5])-0.004
+      def f64 reach=float(frame[4])+float(frame[5])-0.004-(i==0 ? reserve : 0.0)
       def f64 along=vec.vdot(delta,f)
       def f64 span=reach*reach-vec.vdot(delta,delta)+along*along
       if along>0.0 {
@@ -494,6 +548,14 @@ fn _fit_receiver(dict b,list frames) {
          if correction>retreat { retreat=correction }
       }
    }
+   ;; Folded away it is not on that line, and near full stretch the way back
+   ;; along it grows without bound: draw it straight to the shoulder below.
+   ;; Carried across the chest at a sprint it is not on the sight line either:
+   ;; every stride pumped a rifle 25 cm back along its own barrel.
+   def f64 across=int(b["tool"])==0 ? 0.0 : _ease(float(b.get("dash",0.0)))*(1.0-bound(float(b.get("aim",0.0)),0.0,1.0))
+   def f64 tucked=_ease(float(b.get("folded",0.0)))
+   def f64 folded=sword ? 0.0 : (tucked>across ? tucked : across)
+   retreat*=1.0-folded
    if retreat>0.0 { axes[0]=vec.vsub(axes[0],vec.vscale(f,bound(retreat,0.0,0.25))) }
    ;; Seen from outside, the sight line need not stay on the lens axis. A
    ;; receiver still past either reach sphere (steep pitch, full lean) is
@@ -504,12 +566,35 @@ fn _fit_receiver(dict b,list frames) {
    ;; there, from the hip, the pull grows to the full 0.3 m. Level and
    ;; down it stays small (pulling there bent the floor-view wrists).
    mut f64 cap=0.3
-   if b.get("eye_pose",b.get("first_person",false)) {
+   if !sword && b.get("eye_pose",b.get("first_person",false)) {
       def f64 up=bound((float(b.get("pitch",0.0))-15.0)/30.0,0.0,1.0)
-      cap+=(0.03+0.27*up*(1.0-bound(float(b.get("aim",0.0)),0.0,1.0))-cap)*_eye_weight(b)
+      def f64 loose=up*(1.0-bound(float(b.get("aim",0.0)),0.0,1.0))
+      cap+=(0.03+0.27*(folded>loose ? folded : loose)-cap)*_eye_weight(b)
    }
-   mut f64 pulled=0.0
-   for pass in range(4) {
+   ;; Leaning away stretches the rear arm straight across the chest and its
+   ;; wrist folds. Carry the hilt toward that shoulder before it does.
+   if sword && _eye_weight(b)<1.0 {
+      def frame=frames[0]
+      def toward=vec.vunit(vec.vsub(frame[0],frames[1][0]))
+      for pass in range(3) {
+         def delta=vec.vsub(vec.vadd(axes[0],vec.vadd(vec.vscale(axes[1],c[0]),vec.vmad(vec.vscale(axes[2],c[1]),f,c[2]))),frame[0])
+         def f64 tight=bound((sqrt(vec.vdot(delta,delta))/(float(frame[4])+float(frame[5]))-0.88)/0.12,0.0,1.0)
+         axes[0]=vec.vmad(axes[0],toward,0.06*tight*(1.0-_eye_weight(b)))
+      }
+   }
+   _draw_in(b,frames,reserve,cap)
+}
+
+;; Bring a tool back inside both reach spheres. Clearing the torso of a body
+;; that leans back in a slide pushed the hilt 10 cm out of the firing hand.
+fn _draw_in(dict b,list frames,f64 reserve,f64 cap) {
+   def axes=b["grip"],c=b.get("contacts",[])
+   if c.len<12 { return }
+   def f=axes[3]
+   ;; Alternate between the two reach spheres; the cap bounds how far the
+   ;; tool ends up from its place, not the path the passes took.
+   def start=axes[0]
+   for pass in range(10) {
       mut f64 worst=0.0
       mut list toward=[0.0,0.0,0.0]
       for i in [0,1] {
@@ -517,14 +602,15 @@ fn _fit_receiver(dict b,list frames) {
          def target=vec.vadd(axes[0],vec.vadd(vec.vscale(axes[1],c[k]),vec.vmad(vec.vscale(axes[2],c[k+1]),f,c[k+2])))
          def delta=vec.vsub(target,frame[0])
          def f64 length=sqrt(vec.vdot(delta,delta))
-         def f64 excess=length-(float(frame[4])+float(frame[5])-0.004)
+         def f64 excess=(length-(float(frame[4])+float(frame[5])-0.004-(i==0 ? reserve : 0.0)))*(i==0 ? float(b.get("support_fit",1.0)) : 1.0)
          if excess>worst && length>0.0001 { worst=excess toward=vec.vscale(delta,-1.0/length) }
       }
-      if worst<=0.0 || pulled>=cap { break }
-      def f64 step=bound(worst,0.0,cap-pulled)
-      axes[0]=vec.vmad(axes[0],toward,step)
-      pulled+=step
+      if worst<=0.0005 { break }
+      axes[0]=vec.vmad(axes[0],toward,worst)
    }
+   def moved=vec.vsub(axes[0],start)
+   def f64 far=sqrt(vec.vdot(moved,moved))
+   if far>cap { axes[0]=vec.vmad(start,moved,cap/far) }
 }
 
 mut bool _hand_trace=false
@@ -595,6 +681,21 @@ fn _grip_arm(dict pose,list frame,list ids,dict b,int j,f64 weight) {
       else { rec["trigger_t"]=target rec["trigger_palm"]=palm }
       b["hand_debug"]=rec
    }
+   ;; Leaning into a high sight line can put the handguard beyond even
+   ;; a straight arm. Take up the residual at the first-person collar,
+   ;; in chest space, without moving the sight or lengthening the bones.
+   if weight>0.99 && contact.len>=12 && b.get("eye_pose",b.get("first_person",false)) &&
+   !b.get("one_pose",false) && (!support || (float(b.get("support_fit",1.0))>=0.99 && b.get("hand_off",[]).len==0)) {
+      def gap=vec.vsub(target,frame[0])
+      def f64 span=sqrt(vec.vdot(gap,gap)),reach=float(frame[4])+float(frame[5])-0.004
+      def collar=pose.get(ids[j-1])
+      if span>reach && collar.contains("T") {
+         def shift=vec.vscale(gap,(span-reach)/span)
+         def chest=qmul(frame[1],qinverse(collar["R"]))
+         collar["T"]=vec.vadd(collar["T"],qrotate(qinverse(chest),shift))
+         frame[0]=vec.vadd(frame[0],shift)
+      }
+   }
    def base=frame[0],parent=frame[1],a=frame[2],c=frame[3]
    def f64 upper=float(frame[4]),lower=float(frame[5])
    def delta=vec.vsub(target,base)
@@ -610,13 +711,19 @@ fn _grip_arm(dict pose,list frame,list ids,dict b,int j,f64 weight) {
    ;; remain below the arm rather than swivel across the face.
    def f64 incline=bound((abs(float(f[1]))-0.35)/0.55,0.0,1.0)
    mut list pole=vec.vsub(vec.vscale(r,side*flare),vec.vadd(vec.vscale(u,1.0-0.60*incline),[0.0,0.60*incline,0.0]))
-   def f64 eye_weight=_eye_weight(b)
+   ;; "Down" for an elbow is the body's own down while gliding.
+   def list body_turn=b.get("gliding",false) && b.get("glide_q",[]).len==4 ? b["glide_q"] : b.get("flight_pose_q",[])
+   def f64 aloft=body_turn.len==4 ? bound(float(b.get("fly_w",0.0)),0.0,1.0) : 0.0
+   ;; Wrists roll with the blade, elbows stay on the body side of
+   ;; the hilt. A firearm instead follows its receiver in first person.
+   def f64 eye_weight=int(b.get("slot",-1))==4 ? 0.0 : _eye_weight(b)
    if eye_weight<1.0 {
       ;; Seen from outside, elbows hang from the shoulders. They do not
       ;; follow a receiver that is slung across the chest.
       def f64 heading=float(b["feet"])*0.017453292519943295
       def f64 open=side*(support ? 0.34 : 0.46)
-      def relaxed=[cos(heading)*open-0.18*sin(heading),-1.0,sin(heading)*open+0.18*cos(heading)]
+      mut list relaxed=[cos(heading)*open-0.18*sin(heading),-1.0,sin(heading)*open+0.18*cos(heading)]
+      if aloft>0.0 { relaxed=vec.vmad(relaxed,vec.vsub(qrotate(body_turn,[open,-1.0,0.18]),relaxed),aloft) }
       pole=vec.vmad(relaxed,vec.vsub(pole,relaxed),eye_weight)
    }
    mut list normal=vec.vsub(pole,vec.vscale(dir,vec.vdot(pole,dir)))
@@ -654,19 +761,24 @@ fn _grip_arm(dict pose,list frame,list ids,dict b,int j,f64 weight) {
          ;; Elbows may come out to about 45 degrees below level (a rifle's
          ;; firing elbow, a pistol's support elbow); hanging them straight
          ;; down stands the forearm up under a hand that points ahead.
-         ;; The support elbow drops toward -0.55 as the view tips past 35
-         ;; degrees down: raised there, its upper arm swings across the
-         ;; view. Level, it keeps the higher floor so the wrist stays straight.
+         ;; The support elbow settles at -0.55 as the view tips past 35
+         ;; degrees down, clear of the view.
+         ;; Elbows hang: raised to shoulder height, the support forearm lay
+         ;; flat across the chest and both arms stuck out like wings.
          mut f64 floor_=_elbow_floor()
+         if support { floor_=pistol ? -0.55 : -0.78 }
+         elif !pistol { floor_-=0.40*(1.0-bound(float(b.get("aim",0.0)),0.0,1.0)) }
          if support {
-            def f64 tip=bound((-float(b.get("pitch",0.0))-35.0)/25.0,0.0,1.0)
+            def f64 tip=bound((-float(b.get("pitch",0.0))-35.0)/25.0,0.0,1.0)*(1.0-aloft)
             floor_=floor_+(-0.55-floor_)*tip
          }
+         if aloft>0.5 { best=qrotate(qinverse(body_turn),best) }
          if float(best[1])>floor_ {
             def f64 flat=sqrt(float(best[0])*float(best[0])+float(best[2])*float(best[2]))
             def f64 keep=flat>0.0001 ? sqrt(1.0-floor_*floor_)/flat : 0.0
             best=[float(best[0])*keep,floor_,float(best[2])*keep]
          }
+         if aloft>0.5 { best=qrotate(body_turn,best) }
          def f64 k=bound((swing-20.0)/40.0,0.0,1.0)*_elbow_blend()
          ;; The clamp above tilts `best` off the bend plane: project the
          ;; blend back so the elbow stays on the reach circle.
@@ -739,22 +851,11 @@ fn _grip_arm(dict pose,list frame,list ids,dict b,int j,f64 weight) {
          def f64 free=1.0-bound(float(b.get("support_fit",1.0)),0.0,1.0)
          if free>0.001 { aligned=qnorm(qslerp(aligned,qmul(parent,frame[6]),free)) }
       }
-      if k==2 && _wrist_soft() {
-         ;; Soft wrist: the hold fixes the hand to the weapon, and where the
-         ;; elbow cannot line the forearm up the wrist took all of it (past
-         ;; 50 degrees on pistol, katana and stairs holds). Past 44
-         ;; degrees between forearm and knuckles, keep 30% of the excess,
-         ;; at most 49, turning only about the bend axis.
-         def fw=vec.vunit(forearm)
-         def knuckle=vec.vunit(qrotate(aligned,[-side*0.04,-0.048,0.065]))
-         def f64 bend=acos(bound(vec.vdot(fw,knuckle),-1.0,1.0))
-         if bend>0.768 {
-            def f64 keep=bend-0.768
-            def f64 want=0.768+(keep*0.3<0.087 ? keep*0.3 : 0.087)
-            def axis=vec.vcross(knuckle,fw)
-            if vec.vdot(axis,axis)>1e-10 { aligned=qnorm(qmul(_axis_angle(vec.vunit(axis),bend-want),aligned)) }
-         }
-      }
+      if k==2 && _hand_debug { b["hand_debug"][support ? "support_q" : "trigger_q"]=aligned }
+      ;; The hold fixes the hand on the weapon; the wrist range is the
+      ;; arm's job (forearm roll above, elbow swivel in `_clear_arms`). Turning
+      ;; the hand toward the forearm to cap the bend flipped the support palm
+      ;; out over the handguard looking up (move-and-look suite TURN).
       def next=qmul(qinverse(parent),aligned)
       rec["R"]=qnorm(qslerp(rec["R"],next,weight))
       parent=qmul(parent,rec["R"])
@@ -789,12 +890,7 @@ fn _grip_arm(dict pose,list frame,list ids,dict b,int j,f64 weight) {
    }
 }
 
-mut int _wrist_soft_state= -1
-
-fn _wrist_soft() bool {
-   if _wrist_soft_state<0 { _wrist_soft_state=cmn.env_toggle("NY_WRIST_SOFT",true) ? 1 : 0 }
-   _wrist_soft_state==1
-}
+def f64 STEP_OFF_LEAN=0.3
 
 fn _controller_pose(dict binding,dict data,dict b) dict {
    ;; 1. Locomotion and transition selection.
@@ -845,7 +941,7 @@ fn _fingers(dict binding,dict b,dict result,f64 dt) {
       def f64 guard=float(b.get("guard",0.0)),jab=float(b.get("jab",0.0))
       def f64 fight=b.get("armed",false) ? 0.0 : (guard>jab ? guard : jab)
       ;; Climbing a face, empty hands open flat against it.
-      def f64 climb=b.get("armed",false) ? 0.0 : float(b.get("scramble",0.0))
+      def f64 climb=(b.get("armed",false) ? float(b.get("sling",0.0)) : 1.0)*float(b.get("scramble",0.0))
       def f64 clench=(run>fight*1.6 ? run : fight*1.6)*(1.0-climb)
       def f64 palm=flat>climb ? flat : climb
       def list want=[goal,clench*(1.0-goal),hang*(1.0-goal),palm*(1.0-goal)]
@@ -857,7 +953,16 @@ fn _fingers(dict binding,dict b,dict result,f64 dt) {
          if float(now[1])>0.01 { q=qslerp(q,set["fist"][k],float(now[1])*0.62) }
          if float(now[3])>0.01 { q=qslerp(q,set["flat"][k],now[3]) }
          if float(now[2])>0.01 { q=qslerp(q,set["hook"][k],now[2]) }
-         if held && float(now[0])>0.01 { q=qslerp(q,grip[side][k],now[0]) }
+         if !held && float(b["prone"])>0.01 && b["ground"] {
+            q=qslerp(q,set["plant"][k],float(b["prone"]))
+         }
+         if held && float(now[0])>0.01 {
+            mut list contact=grip[side][k]
+            if side==1 && k>=3 && k<=5 && b.contains("trigger_poses") {
+               contact=finger.joint(contact,b["trigger_poses"],k,float(b["trigger_pressure"]))
+            }
+            q=qslerp(q,contact,now[0])
+         }
          result[int(ids[k])]={"R":q}
       }
    }
@@ -879,8 +984,11 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
    def f64 reach_up=float(b["mantle"])
    def bool climbing=reach_up>0.0,vaulting=b.get("vault",false)
    def f64 rise_over=vaulting ? 0.16 : 0.28
-   def f64 climb=climbing ? _ease((reach_up-rise_over)/0.24)*(1.0-_ease((reach_up-0.68)/0.32)) : 0.0
-   def f64 hang=climbing && !vaulting ? _ease(reach_up/0.14)*(1.0-_ease((reach_up-0.22)/0.22)) : 0.0
+   ;; Stepping off the top of a ladder the deck is at the knees: no hang
+   ;; and only a slight lean, or the body sat down on the edge.
+   def f64 over=climbing && b.get("ladder_exit",false) ? STEP_OFF_LEAN : 1.0
+   def f64 climb=climbing ? over*_ease((reach_up-rise_over)/0.24)*(1.0-_ease((reach_up-0.68)/0.32)) : 0.0
+   def f64 hang=climbing && !vaulting && over>=1.0 ? _ease(reach_up/0.14)*(1.0-_ease((reach_up-0.22)/0.22)) : 0.0
    ;; A vault never stops: keep the chest over the hands from the first frame.
    def f64 dash=climbing && vaulting ? 11.0*_ease(reach_up/0.10)*(1.0-_ease((reach_up-0.20)/0.70)) : 0.0
    def f64 tall=climbing ? bound((float(b["ledge"][4])-1.2)/0.5,0.0,1.0) : 0.0
@@ -889,6 +997,10 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
    def f64 aim=bound(armed ? float(b["aim"]) : 0.0,0.0,1.0)
    def f64 pitch=bound(-float(mass["nod"])*(0.55+0.38*aim)-5.0*recoil,-68.0,62.0)
    def f64 stroke=sin(float(b["phase"])*6.28318530718)*float(b["stride"])
+   def list crawl_left_right=[body.crawl(b,-1.0),body.crawl(b,1.0)]
+   def f64 back_crawl=float(b.get("crawl_push",b.get("crawl_back",false) ? 1.0 : 0.0))
+   def f64 across=float(b.get("crawl_side",0.0))
+   def f64 crawl_rock=0.55*(float(crawl_left_right[0][2])-float(crawl_left_right[1][2]))
    def int arm=binding["arm"]
    def bool first=b.get("eye_pose",b.get("first_person",false))
    ;; Use raw camera pitch for near-plane clearance. Filtered spine angles
@@ -900,7 +1012,7 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
    def f64 sink=bound(-(left<right ? left : right),0.0,0.16)
    def f64 duck=float(b.get("crouch",0.0)),bank=float(b.get("bank",0.0))
    def f64 pump=sin(float(b["clock"])*18.0)*abs(bank)
-   def f64 slide=float(b.get("slide_pose",0.0))*(1.0-tuck)*(1.0-prone)
+   def f64 slide=_ease(float(b.get("slide_pose",0.0)))*(1.0-tuck)*(1.0-prone)
    def f64 fold=duck*(1.0-tuck)*(1.0-slide)
    ;; Preserve the clip at rest. Limit the crouch cycle to roughly 56 mm
    ;; of lateral travel and 36 mm of rise across the two foot contacts.
@@ -913,6 +1025,13 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
    ;; Reach for the ground just before contact.
    def f64 near=b["ground"] ? 0.0 : float(b.get("near",0.0))
    def touch=near>0.01 ? _player_clip(binding,data,"Land",0.0) : samples
+   ;; The first-person collars slide between a rifle's seat, a pistol's and
+   ;; empty hands; set at once, both shoulders jumped 14 cm at every change.
+   def f64 collar_k=dt>0.0 && dt<0.2 ? 1.0-exp(-14.0*dt) : 1.0
+   def f64 collar_want=tracked ? 1.0 : 0.0,rifle_want=tracked && int(b["tool"])!=0 && int(b.get("slot",-1))!=4 ? 1.0 : 0.0
+   def f64 collar_was=float(binding.get("collar_on",collar_want)),rifle_was=float(binding.get("collar_rifle",rifle_want))
+   def f64 collar_on=collar_was+(collar_want-collar_was)*collar_k,collar_rifle=tracked ? rifle_was+(rifle_want-rifle_was)*collar_k : rifle_was
+   binding["collar_on"]=collar_on binding["collar_rifle"]=collar_rifle
    def result=dict(32)
    def last=binding.get("previous",{})
    ;; Ease into a new clip, then track it closely.
@@ -988,16 +1107,36 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
       if prone>0.0001 {
          ;; Low crawl. The knee on the reaching side draws up beside the
          ;; hip, pushes back flat, and the pelvis rocks over it.
-         def f64 drive=bound(1.9*side*stroke,0.0,1.0)
+         ;; The knee keeps time with the hand on its side (locomotion
+         ;; crawl): it draws up while that hand reaches and pushes back as
+         ;; it pulls, so the pelvis yaws toward the drawn knee and the chest
+         ;; counters. Rig +X is the left side, crawl's -1.
+         def stroke_side=crawl_left_right[side>0.0 ? 0 : 1]
+         def f64 drive=float(stroke_side[2])
+         ;; In a strafe the leading knee opens and the other follows.
+         ;; Let the toe trail the knee while the hand is airborne.
+         def f64 sweep_leg=drive*(53.0-13.0*abs(across)-side*10.0*across)
+         def f64 clear=float(stroke_side[1])
          mut list flat=[0.0,0.0,0.0,1.0]
-         if j==1 { flat=qmul(qaxis(0,86.0),qaxis(1,7.0*stroke)) }
-         if j==2 { flat=qmul(qaxis(0,-7.0),qaxis(1,-5.0*stroke)) }
-         if j==3 { flat=qmul(qaxis(0,-13.0),qaxis(1,-7.0*stroke)) }
-         if j==12 || j==13 { flat=qaxis(0,j==12 ? -20.0 : -26.0) }
-         if j==14 || j==18 { flat=qmul(qaxis(2,side*(8.0+50.0*drive)),qaxis(0,-16.0*drive)) }
-         if j==15 || j==19 { flat=qmul(qaxis(2,-side*62.0*drive),qaxis(0,3.0+13.0*drive)) }
-         if j==16 || j==20 { flat=qaxis(0,72.0-18.0*drive) }
+         if j==1 { flat=qmul(qaxis(0,87.0),qaxis(1,8.0*crawl_rock)) }
+         if j==2 { flat=qmul(qaxis(0,-4.0-3.0*back_crawl),qaxis(1,-5.0*crawl_rock)) }
+         if j==3 { flat=qmul(qaxis(0,-8.0-6.0*back_crawl),qaxis(1,-7.0*crawl_rock)) }
+         if j==12 || j==13 { flat=qaxis(0,j==12 ? -24.0 : -30.0) }
+         if j==14 || j==18 { flat=qmul(qaxis(2,side*(9.0+sweep_leg)),qaxis(0,-20.0*drive)) }
+         if j==15 || j==19 { flat=qmul(qaxis(2,-side*(sweep_leg+6.0*drive)),qaxis(0,3.0+15.0*drive+4.0*clear)) }
+         if j==16 || j==20 { flat=qaxis(0,72.0-18.0*drive-6.0*clear) }
          r=qslerp(r,flat,prone)
+         ;; Going down and getting up pass through a kneel: hips and knees
+         ;; fold most at the midpoint, so the body lowers onto its knees and
+         ;; stretches out, instead of tipping over straight like a plank
+         ;; about the toes (pose matrix 2026-12-25). Cradle rests the knees
+         ;; on the floor.
+         def f64 kneel=sin(3.14159265359*prone)
+         if kneel>0.001 {
+            if j==14 || j==18 { r=qmul(qaxis(0,-80.0*kneel),r) }
+            if j==15 || j==19 { r=qmul(qaxis(0,110.0*kneel),r) }
+            if j==16 || j==20 { r=qmul(qaxis(0,-30.0*kneel),r) }
+         }
       }
       mut list bend=[]
       if j>=14 && j<=21 {
@@ -1006,7 +1145,9 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
          ;; rolling and climbing use this; standing legs are solved by IK.
          ;; Foot clearance belongs to standing legs; lying down it only
          ;; folds a knee up into the air.
-         def f64 lift=bound((float(b.get(leg,0.0))+sink+drop)*(1.0-_ease((tuck+slide)*4.0))*(1.0-prone),0.0,0.59)
+         ;; Out of a slide the knees bend as the feet take the floor: straight
+         ;; for longer, they propped the hips up and the whole body dropped.
+         def f64 lift=bound((float(b.get(leg,0.0))+sink+drop)*(1.0-_ease(tuck*4.0))*(1.0-_ease(slide*1.6))*(1.0-prone),0.0,0.59)
          def f64 flex=acos(1.0-lift/0.826)*57.2957795
          if j==14 || j==18 { bend=qaxis(0,-flex) }
          if j==15 || j==19 { bend=qaxis(0,2.0*flex) }
@@ -1025,6 +1166,16 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
          if j==2 { r=qmul(qaxis(2,8.0*lean),r) }
          if j==12 { r=qmul(qaxis(2,-5.0*lean),r) }
          if j==13 { r=qmul(qaxis(2,-7.0*lean),r) }
+         ;; Seen from outside, the cheek comes down onto an aimed stock.
+         if tracked && (j==12 || j==13) && int(b["tool"])!=0 && int(b.get("slot",-1))!=4 {
+            def f64 cheek=aim*(1.0-tuck)*(1.0-prone)*(1.0-_eye_weight(b))
+            r=qmul(qmul(qaxis(2,(j==12 ? 9.0 : 7.0)*cheek),qaxis(0,(j==12 ? 9.0 : -3.0)*cheek)),r)
+         }
+      }
+      ;; Draw the firing shoulder back opposite the extended support arm.
+      def bool rifle=tracked && j==8 && int(b["tool"])!=0 && int(b.get("slot",-1))!=4
+      if rifle {
+         r=qmul(qaxis(1,-30.0*(1.0-tuck)*(1.0-climb)),r)
       }
       if tracked && j==4 {
          def f64 reach=int(b["tool"])==0 ? 15.0 : 38.0
@@ -1089,9 +1240,9 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
       ;; first-person arm rig to its calibrated receiver position.
       ;; One pose for both views keeps the collars anatomical: the receiver
       ;; retracts along the sight line instead (_fit_receiver).
-      if first && tracked && (j==4 || j==8) && !b.get("one_pose",false) {
+      if first && collar_on>0.001 && (j==4 || j==8) && !b.get("one_pose",false) {
          def joint=data["gltf"]["nodes"][id]
-         rec["T"]=vec.vadd(joint["translation"],vec.vscale([0.0,-0.045*down,0.143*(1.0-down)],_eye_weight(b)))
+         rec["T"]=vec.vadd(joint["translation"],vec.vscale([0.0,-0.045*down,0.143*(j==8 ? 1.0-collar_rifle : 1.0)*(1.0-down)],_eye_weight(b)*collar_on))
       }
       ;; Hide the neck and its helmet subtree together. Write the scale
       ;; every frame: a pose override keeps its last scale, so leaving first
@@ -1103,7 +1254,7 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
          def f64 stand=0.955+(float(t[1])-0.955)*(1.0-weight)
          def f64 y=0.17-sink-drop-0.30*tuck-0.55*slide+(stand-0.17)*cos(prone*1.57079632679)
          def f64 lateral=float(t[0])*(1.0-weight)+0.028*cos(gait)*weight
-         mut list hip=[lateral*(1.0-prone)+0.023*stroke*prone+0.10*bank,y+0.012*prone*stroke*stroke,float(t[2])*(1.0-prone)]
+         mut list hip=[lateral*(1.0-prone)+0.023*crawl_rock*prone+0.10*bank,y+0.012*prone*crawl_rock*crawl_rock,float(t[2])*(1.0-prone)]
          if previous.contains("T") {
             def held=previous.get("base_translation",previous["T"])
             hip=vec.vmad(held,vec.vsub(hip,held),blend)
@@ -1117,7 +1268,12 @@ fn _actions(dict binding,dict data,dict b,dict samples,str action,dict mass) dic
    binding["contact_weight"]=climbing ? 0.0 : 1.0-_ease(tuck*1.6)
    binding["tuck"]=tuck
    binding["slide"]=slide
-   binding["leg_weight"]=(1.0-prone)*(1.0-_ease(slide*1.6))
+   ;; The feet keep the floor until a slide has the hips most of the way
+   ;; down. Let go sooner, the straight legs propped the body 17 cm up first.
+   ;; `slid` is how far the posed legs have followed.
+   def f64 slid=float(binding.get("slid",slide))+(slide-float(binding.get("slid",slide)))*blend
+   binding["slid"]=slid
+   binding["leg_weight"]=(1.0-prone)*(1.0-_ease(((slid<slide ? slid : slide)-0.5)*2.0))
    result
 }
 
@@ -1130,6 +1286,20 @@ fn _anchor_view(dict binding,dict result,list nodes,dict b,f64 back,bool floatin
    if fly>0.0 { root["T"]=vec.vmad(root["T"],vec.vsub(before,root["T"]),fly) }
 }
 
+;; What places bare arms right now. A change starts a hand-over (carry.arms).
+fn _arm_source(dict b) str {
+   def f64 jab=float(b.get("jab",0.0))
+   mut str s=b.get("gait_mode","")
+   for on in [b.get("armed",false),jab>0.0,jab>0.0 && int(b.get("fist",0))!=0,b["ground"],float(b["roll"])>0.0,float(b["mantle"])>0.0,
+      float(b["slide"])>0.0,float(b.get("pickup",0.0))>0.0,b.get("on_rope",false),b.get("on_ladder",false),b.get("swimming",false),b.get("hook",false),
+      b.get("gliding",false),float(b.get("flip",0.0))>0.0] { s=s+(on ? "1" : "0") }
+   s
+}
+
+;; How far the first-person body steps back of the lens, armed, looking
+;; straight down (on top of the level 0.06).
+def f64 FP_BACK_ARMED=0.18
+
 fn _contacts(dict binding,dict data,dict b,dict result,dict mass,f64 dt) {
    def ids=binding["ids"],arm=binding["arm"]
    def bool first=b.get("eye_pose",b.get("first_person",false)),armed=b.get("armed",false)
@@ -1138,16 +1308,28 @@ fn _contacts(dict binding,dict data,dict b,dict result,dict mass,f64 dt) {
    def nodes=data["gltf"]["nodes"]
    if first {
       ;; Anchor the actual head landmark, retaining room for a receiver
-      ;; and for the collar when looking down.
+      ;; and for the collar when looking down. Armed, FP_BACK_ARMED: the
+      ;; looking-down hold (training FP_DOWN_*) sits under the lens. With
+      ;; the shoulders 0.45 m back (0.235) the hands only reached it out of
+      ;; view; at 0.12 a support elbow at shoulder height crossed the view.
       def f64 flat=b.get("one_pose",false) ? 0.06 : 0.41
-      _anchor_view(binding,result,nodes,b,(armed ? 0.06 : 0.015)+flat*prone+(armed ? 0.235 : 0.145)*float(binding["down"]))
+      _anchor_view(binding,result,nodes,b,(armed ? 0.06 : 0.015)+flat*prone+(armed ? FP_BACK_ARMED : 0.145)*float(binding["down"]))
    }
-   body.cradle(binding,result,nodes,b)
+   if !first && b.contains("stand_off") {
+      def root=result.get(arm)
+      root["T"]=vec.vadd(root["T"],b["stand_off"])
+   }
+   body.stair_lean(binding,result,nodes,b,dt)
+   ;; Plant the shoes first, then rest the body on whatever is lowest:
+   ;; cradled first, the planted legs pushed the soles back under the floor
+   ;; as a body went down to prone (pose matrix 29-pronex SINK).
    body.plant(binding,result,nodes,b,dt,float(binding["sunk"]),weight*float(binding["leg_weight"]))
+   body.cradle(binding,result,nodes,b)
    ;; Traversal first, so a weapon follows the chest it is held against.
    body.traverse(binding,result,nodes,b,dt)
    moves.scramble(binding,result,nodes,b)
    moves.grapple(binding,result,nodes,b)
+   moves.swing(binding,result,nodes,b)
    moves.rope(binding,result,nodes,b)
    moves.ladder(binding,result,nodes,b)
    moves.zipline(binding,result,nodes,b)
@@ -1164,16 +1346,67 @@ fn _contacts(dict binding,dict data,dict b,dict result,dict mass,f64 dt) {
       def right_frame=_arm_frame(result,nodes,ids,arm,9)
       _place_receiver(b,[left_frame,right_frame],dt)
       _fit_receiver(b,[left_frame,right_frame])
-      _grip_arm(result,right_frame,ids,b,9,weight>held ? weight : held)
-      _grip_arm(result,left_frame,ids,b,5,(weight>held ? weight : held)*(1.0-float(binding.get("lip",0.0))))
+      _receiver_clear(b,_torso_frame(binding,result,nodes,left_frame[0],right_frame[0]))
+      _draw_in(b,[left_frame,right_frame],0.0,0.3*(1.0-_eye_weight(b))+0.03*_eye_weight(b))
+      carry.hold(b,dt)
+      mut f64 grasp=weight>held ? weight : held
+      mut list hands=[1.0,1.0]
+      b["sling_key"]="LR"
+      if float(b.get("sling",0.0))>0.0 {
+         def spine=body.bone_chain(result,nodes,ids,arm,[1,2,3])
+         hands=carry.sling(b,[spine[0][0],spine[1][0]],[spine[0][2],spine[1][2]])
+         grasp=1.0
+         b["sling_key"]=(float(hands[0])>0.0 ? "L" : "")+(float(hands[1])>0.0 ? "R" : "")
+      }
+      _grip_arm(result,right_frame,ids,b,9,grasp*float(hands[1]))
+      _grip_arm(result,left_frame,ids,b,5,grasp*float(hands[0])*(1.0-(float(b.get("sling",0.0))>0.0 ? 0.0 : float(binding.get("lip",0.0)))))
    }
    if b.contains("probe") { body.clear(binding,result,nodes,b,b["probe"][0],b["probe"][1]) }
    _clear_arms(binding,result,nodes,b,dt)
+   ;; Authored nyGrip profiles specify exact wrists. Only a solved
+   ;; finger hold supplies a palm contact to pivot around.
+   if tracked && b.get("fingers",[]).len==4 && float(b.get("sling",0.0))<=0.0 &&
+   b.get("grip",[]).len==4 && weight>0.99 &&
+   binding.contains("fingers_left") && binding.contains("fingers_right") {
+      for j in [5,9] {
+         if j==5 && float(binding.get("lip",0.0))>0.01 { continue }
+         if float(binding.get("wrist_bent",[-1.0,-1.0])[j==5 ? 0 : 1])>=PALM_BEND+0.001 { continue }
+         def chain=body.bone_chain(result,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
+         _seat_palm(binding,result,nodes,j,chain,b)
+      }
+   }
+   def bool placed=tracked && b.get("grip",[]).len==4
+   ;; While a weapon is slung or drawn again the arms change hands with the
+   ;; wall, until the last change has settled.
+   if placed { _=carry.reach(binding,result,ids,b.get("sling_key","")+(float(b["mantle"])>0.0 && float(b.get("sling",0.0))>0.0 ? "m" : ""),dt) }
+   carry.arms(binding,result,ids,_arm_source(b)+binding.get("action",""),!placed,dt)
+   if !placed || b.get("hand_watch",false) {
+      ;; Where the hands are, for the next weapon to start from.
+      def l=body.bone_chain(result,nodes,ids,arm,[1,2,3,4,5,6,7]),r=body.bone_chain(result,nodes,ids,arm,[1,2,3,8,9,10,11])
+      b["hand_at"]=[float(b["clock"]),l[0][6],l[1][6],r[0][6],r[1][6]]
+   }
+   if tracked && float(b.get("service",0.0))>0.0 && b.get("grip",[]).len==4 {
+      ;; Convert the final support wrist back into the same local frame
+      ;; as grips._contacts so the spare follows the hand after arm IK.
+      def support=body.bone_chain(result,nodes,ids,arm,[1,2,3,4,5,6,7])
+      def axes=b["grip"],rotation=support[1][6]
+      mut list palm=[]
+      for v in [vec.vsub(support[0][6],axes[0]),qrotate(rotation,[0.082,-0.081,0.067]),qrotate(rotation,[-0.038,-0.008,0.052])] {
+         for i in [1,2,3] { palm=palm.append(vec.vdot(v,axes[i])) }
+      }
+      b["service_hand"]=palm
+   } elif b.contains("service_hand") { b.remove("service_hand") }
    if _hand_debug {
       ;; Where the wrists really ended up, after every pass.
       def rec=b.get("hand_debug",{})
-      rec["support_at"]=body.bone_chain(result,nodes,ids,arm,[1,2,3,4,5,6,7])[0][6]
-      rec["trigger_at"]=body.bone_chain(result,nodes,ids,arm,[1,2,3,8,9,10,11])[0][6]
+      def support=body.bone_chain(result,nodes,ids,arm,[1,2,3,4,5,6,7])
+      def trigger=body.bone_chain(result,nodes,ids,arm,[1,2,3,8,9,10,11])
+      rec["support_at"]=support[0][6] rec["trigger_at"]=trigger[0][6]
+      ;; How far each hand ended up turned from its hold (degrees).
+      for side in [["support",support],["trigger",trigger]] {
+         def want=rec.get(to_str(side[0])+"_q",[])
+         if want.len==4 { rec[to_str(side[0])+"_turn"]=2.0*acos(bound(abs(_qdot(want,side[1][1][6])),0.0,1.0))*57.29577951308232 }
+      }
       rec["armed"]=armed && b.get("grip",[]).len==4
       b["hand_debug"]=rec
    }
@@ -1184,6 +1417,9 @@ fn _contacts(dict binding,dict data,dict b,dict result,dict mass,f64 dt) {
    b["torso"]=float(middle[1])-float(b["y"])
    ;; Pelvis and chest in the world, so the weapon can stay out of the body.
    b["spine_at"]=[body.hips(binding,result,nodes),middle]
+   ;; Where the body stood when the spine was posed: the weapon reads the
+   ;; spine a frame later and shifts it by the body's travel since.
+   b["spine_from"]=[float(b["x"]),float(b["y"]),float(b["z"])]
 }
 
 fn player_pose(dict binding,dict b,dict data={}) dict {
@@ -1237,26 +1473,53 @@ mut bool _arm_clear_trace=false
 
 fn _torso_depth(list frame,list p,f64 limb) f64 {
    def rel=vec.vsub(p,frame[0])
-   def f64 h=vec.vdot(rel,frame[1])
+   _torso_profile(vec.vdot(rel,frame[1]),vec.vdot(rel,frame[2]),vec.vdot(rel,frame[3]),limb)
+}
+
+fn _torso_profile(f64 h,f64 lateral,f64 front,f64 limb) f64 {
    if h< -0.10 || h>0.62 { return 0.0 }
    mut f64 w=0.135
    mut f64 d=0.082
    if h>0.15 && h<=0.34 { w=0.092 d=0.072 }
    if h>0.34 { def f64 t=bound((h-0.34)/0.26,0.0,1.0) w=0.118+0.047*t d=0.100 }
-   def f64 x=vec.vdot(rel,frame[2])/(w+limb)
-   def f64 z=vec.vdot(rel,frame[3])/(d+limb)
+   def f64 x=lateral/(w+limb)
+   def f64 z=front/(d+limb)
    def f64 e=x*x+z*z
    if e>=1.0 { return 0.0 }
    (1.0-sqrt(e))*(d+limb)
 }
 
-;; Depth of an arm laid out by `elbow` and `wrist`: elbow plus two
-;; forearm samples.
-fn _arm_depth(list frame,list elbow,list wrist) f64 {
-   mut f64 sum=_torso_depth(frame,elbow,0.045)
-   sum=sum+_torso_depth(frame,vec.vadd(vec.vscale(elbow,0.67),vec.vscale(wrist,0.33)),0.042)
-   sum+_torso_depth(frame,vec.vadd(vec.vscale(elbow,0.33),vec.vscale(wrist,0.67)),0.040)
+;; Contact a limb may keep with the torso shell before the arm clearance
+;; swivels the elbow: the pose check's own TORSO threshold. Clearing every
+;; graze swung the katana's elbows 40-90 degrees on nearly every frame and
+;; folded the wrists past 60 (move-and-look suite WRIST).
+def f64 ARM_CONTACT=0.01
+
+fn _arm_contact(list frame,list p,f64 limb) f64 {
+   def f64 d=_torso_depth(frame,p,limb)
+   d>ARM_CONTACT ? d-ARM_CONTACT : 0.0
 }
+
+fn _arm_depth(list frame,list elbow,list wrist) f64 {
+   ;; Check the forearm midpoint as well as both thirds. An elbow and
+   ;; wrist on opposite sides of the chest can both appear clear.
+   mut f64 sum=_arm_contact(frame,elbow,0.045)
+   def span=vec.vsub(wrist,elbow)
+   sum+=_arm_contact(frame,vec.vmad(elbow,span,0.33),0.042)
+   sum+=_arm_contact(frame,vec.vmad(elbow,span,0.50),0.042)
+   sum+_arm_contact(frame,vec.vmad(elbow,span,0.67),0.040)
+}
+
+;; Wrist against contact in the arm clearance search: ten degrees of wrist
+;; past 45 cost about as much as 5 cm of summed contact. At 0.11 the search
+;; bought any clearance with the wrist (rifle firing hand p90 121 degrees).
+def f64 ARM_WRIST_WEIGHT=3.0
+
+;; The same weight in third person (see `_clear_arms`).
+def f64 ARM_WRIST_OUTSIDE=0.11
+;; A firing hand keeps its finger on the trigger from outside too. More
+;; than this traded the wrist for forearms through the chest plate.
+def f64 ARM_WRIST_FIRING=0.20
 
 ;; Cost of a wrist bent past 45 degrees between the forearm (elbow to
 ;; wrist) and the hand's knuckle line, for the arm clearance search.
@@ -1264,6 +1527,280 @@ fn _wrist_excess(list wrist,list elbow,list knuckle) f64 {
    def fw=vec.vunit(vec.vsub(wrist,elbow))
    def f64 bend=acos(bound(vec.vdot(fw,knuckle),-1.0,1.0))
    bend>0.785 ? 0.096*(bend-0.785) : 0.0
+}
+
+fn _qdot(list a,list b) f64 { float(a[0])*float(b[0])+float(a[1])*float(b[1])+float(a[2])*float(b[2])+float(a[3])*float(b[3]) }
+
+;; How far an elbow sits short of its own side of the body: at least
+;; ELBOW_SIDE out from the midline. Clearing the chest alone let the
+;; katana guard swing both elbows up and across, the upper arms crossed in
+;; an X over the chest plate (pose matrix 03-melee). `out` is +1 for the
+;; right arm, -1 for the left.
+def f64 ELBOW_SIDE=0.06
+
+fn _arm_crossing(list frame,list elbow,f64 out,f64 least=ELBOW_SIDE) f64 {
+   def f64 x=vec.vdot(vec.vsub(elbow,frame[0]),frame[2])*out
+   x<least ? least-x : 0.0
+}
+
+;; A shouldered gun turns the chest and carries its grip to the midline or
+;; past it. Holding that elbow ELBOW_SIDE out folded the firing wrist to 90
+;; degrees and dragged the finger off the trigger. Let it hang under the
+;; line from shoulder to wrist instead, at most ELBOW_HANG inside it.
+def f64 ELBOW_HANG=0.06
+
+fn _elbow_side(list frame,list shoulder,list wrist,list elbow,f64 out) f64 {
+   def axis=vec.vsub(wrist,shoulder)
+   def f64 t=vec.vdot(vec.vsub(elbow,shoulder),axis)/vec.vdot(axis,axis)
+   def f64 x=vec.vdot(vec.vsub(vec.vmad(shoulder,axis,t),frame[0]),frame[2])*out-ELBOW_HANG
+   x<ELBOW_SIDE ? x : ELBOW_SIDE
+}
+
+;; The torso profile's frame on the posed body: [hips, up to the neck,
+;; across to the right shoulder, forward]. Across runs between the shoulder
+;; joints (upper-arm roots): the clavicle roots both sit on the spine 2 mm
+;; apart, so an axis from them pointed anywhere and the depth test measured
+;; along a random line (pose matrix katana, relay_floor).
+fn _torso_frame(dict binding,dict pose,list nodes,list cl,list cr) list {
+   def spine=body.bone_chain(pose,nodes,binding["ids"],binding["arm"],[1,2,3,12])
+   _torso_axes(spine[0][0],spine[0][3],cl,cr)
+}
+
+fn _torso_axes(list hips,list neck,list cl,list cr) list {
+   def up=vec.vunit(vec.vsub(neck,hips))
+   def across=vec.vsub(cr,cl)
+   def lat=vec.vunit(vec.vsub(across,vec.vscale(up,vec.vdot(across,up))))
+   [hips,up,lat,vec.vcross(up,lat)]
+}
+
+;; Last word on where the receiver sits: after the stow and the reach fit,
+;; on this frame's pose, push it out of the torso profile the arm clearance
+;; and the pose check use. Samples run along the barrel from just behind
+;; the grip (the stock belongs at the shoulder) plus both hand contacts.
+;; The weapon's own test runs a frame earlier on a pelvis-to-chest capsule
+;; that ends mid-torso: with the body pitched over a rifle folded against a
+;; wall the grip sat 6 cm above its cap, inside the upper chest (pose matrix
+;; wallrun_gun landing, TORSO 9 and WEAPON 8 frames).
+def f64 RECEIVER_REACH=0.40
+def f64 RECEIVER_LIMB=0.02
+
+fn _receiver_clear(dict b,list frame) {
+   def axes=b["grip"],c=b.get("contacts",[])
+   mut list offsets=[]
+   for i in range(7) { offsets=offsets.append([0.0,0.0,-0.05+(RECEIVER_REACH+0.05)*float(i)/6.0]) }
+   if c.len>=12 { for k in [0,6] { offsets=offsets.append([float(c[k]),float(c[k+1]),float(c[k+2])]) } }
+   mut list p=axes[0]
+   for pass_i in range(3) {
+      mut f64 deepest=0.0
+      mut list push=[]
+      for o in offsets {
+         def pt=vec.vadd(p,vec.vadd(vec.vscale(axes[1],float(o[0])),vec.vmad(vec.vscale(axes[2],float(o[1])),axes[3],float(o[2]))))
+         def f64 dep=_torso_depth(frame,pt,RECEIVER_LIMB)
+         if dep>deepest {
+            deepest=dep
+            ;; Out along the profile's own normal, level with the sample.
+            def rel=vec.vsub(pt,frame[0])
+            def f64 x=vec.vdot(rel,frame[2]),z=vec.vdot(rel,frame[3])
+            def out=vec.vadd(vec.vscale(frame[2],x),vec.vscale(frame[3],z>0.0 ? z : 0.0))
+            push=vec.vdot(out,out)>0.000001 ? vec.vunit(out) : frame[3]
+         }
+      }
+      if deepest<=0.0 { break }
+      p=vec.vmad(p,push,deepest+0.004)
+   }
+   axes[0]=p
+}
+
+;; Cosine of 64 degrees between hand and forearm.
+def f64 PALM_BEND=0.438371
+
+;; Solve at the palm, not the wrist. The two can be a hand span apart
+;; during a cut. A turn about the wrist alone pulls the fingers off the
+;; handle. Carry the wrist around the contact and reach again instead.
+fn _seat_palm(dict binding,dict pose,list nodes,int j,list chain,dict b) {
+   def ids=binding["ids"]
+   def set=binding[j==5 ? "fingers_left" : "fingers_right"]
+   def axis=binding[j==5 ? "wrist_left" : "wrist_right"]
+   def pivot=set["centre"]
+   def anchor=vec.vadd(chain[0][6],qrotate(chain[1][6],pivot))
+   def axes=b["grip"]
+   def outward=vec.vscale(axes[1],j==5 ? -1.0 : 1.0)
+   def bool seated=j==9 || float(b.get("service",0.0))<=0.0
+   def f64 limit=vec.vdot(vec.vsub(anchor,axes[0]),outward)-0.010
+   mut list links=chain
+   for pass in range(6) {
+      def fore=vec.vunit(vec.vsub(links[0][6],links[0][5]))
+      def hand=links[1][6],ahead=qrotate(hand,axis)
+      def f64 dot=bound(vec.vdot(ahead,fore),-1.0,1.0)
+      if dot>=PALM_BEND { return }
+      def f64 turn=1.0-1.11701072/acos(dot)
+      def q=qslerp([0.0,0.0,0.0,1.0],qbetween(ahead,fore),turn)
+      mut list next=qnorm(qmul(q,hand))
+      ;; The bend correction can roll a wrist through the receiver.
+      ;; Rotate about the fixed contact on the same side of the grip.
+      def offset=qrotate(next,pivot)
+      def f64 across=vec.vdot(offset,outward)
+      if seated && across>limit {
+         def flat=vec.vmad(offset,outward,-across)
+         def f64 span=vec.vdot(offset,offset)-limit*limit
+         if span>0.0 && vec.vdot(flat,flat)>0.000001 {
+            def edge=vec.vmad(vec.vscale(outward,limit),vec.vunit(flat),sqrt(span))
+            next=qnorm(qmul(qbetween(offset,edge),next))
+         }
+      }
+      def target=vec.vsub(anchor,qrotate(next,pivot))
+      ;; The elbow keeps its bend. Pushing it back here threw it 6 cm into
+      ;; the ribs in the frame a wrist reached its limit.
+      def pole=vec.vsub(links[0][5],links[0][4])
+      def parent=body.bone_limb(pose,nodes,ids,links,j,target,pole,1.0)
+      _=body.bone_turn(pose,ids[j+2],next,parent,1.0)
+      if pass<5 { links=body.bone_chain(pose,nodes,ids,binding["arm"],[1,2,3,j-1,j,j+1,j+2]) }
+   }
+}
+
+fn _half_turn(f64 a) f64 { a>3.14159265358979 ? a-6.28318530717959 : a< -3.14159265358979 ? a+6.28318530717959 : a }
+
+;; Hands on a weapon leave the elbow one freedom: its place on the circle
+;; about the shoulder-to-wrist line. Score that whole circle every frame and
+;; walk toward the best spot from where the elbow stood last frame. Picking
+;; afresh each frame let two equal spots trade places, and an elbow jumped up
+;; to 45 cm in one frame.
+def f64 ELBOW_EASE=16.0
+def f64 ELBOW_TURN=8.0
+;; How far outside its hand a rifle's support elbow stays, across the view.
+;; From the eye it needs twice as much: closer in, the wrist passes its limit
+;; and the fingers climb over the rail. Both hands share a pistol's grip, so
+;; its arms only stay uncrossed.
+def f64 ELBOW_ASIDE=0.10
+;; Costs: contact with the torso (per metre), wrist bend, a rifle's support
+;; elbow riding high, an elbow inside its hand, contact met on the way to a
+;; better spot, and leaving where it stands (per radian).
+def f64 ELBOW_DEEP=10.0
+def f64 ELBOW_SINK=1.0
+def f64 ELBOW_INSIDE=3.0
+def f64 ELBOW_PATH=5.0
+def f64 ELBOW_STAY=0.002
+
+fn _profile_contact(f64 h,f64 x,f64 z,f64 limb) f64 {
+   def f64 d=_torso_profile(h,x,z,limb)-ARM_CONTACT
+   d>0.0 ? d : 0.0
+}
+
+;; The torso is at most 165 mm wide on either side, 100 mm deep.
+;; A segment entirely beyond one face misses every sample of the profile.
+fn _forearm_depth(f64 h,f64 x,f64 z,f64 wh,f64 wx,f64 wz) f64 {
+   if (z>=0.145 && wz>=0.145) || (z<= -0.145 && wz<= -0.145) ||
+   (x>=0.210 && wx>=0.210) || (x<= -0.210 && wx<= -0.210) { return 0.0 }
+   def f64 dh=wh-h,dx=wx-x,dz=wz-z
+   _profile_contact(h,x,z,0.045)+
+   _profile_contact(h+dh*0.33,x+dx*0.33,z+dz*0.33,0.042)+
+   _profile_contact(h+dh*0.50,x+dx*0.50,z+dz*0.50,0.042)+
+   _profile_contact(h+dh*0.67,x+dx*0.67,z+dz*0.67,0.040)
+}
+
+;; The elbow's turn about shoulder-to-wrist, in radians from where the grip
+;; solve left it. `b["elbow_at"]` holds each side's last bend direction in
+;; the torso's own axes.
+fn _elbow_turn(dict b,list frame,list chain,list knuckle,int side,f64 dt) f64 {
+   def shoulder=chain[0][4],elbow=chain[0][5],wrist=chain[0][6]
+   def axis=vec.vunit(vec.vsub(wrist,shoulder)),arm=vec.vsub(elbow,shoulder)
+   def f64 along=vec.vdot(arm,axis)
+   def centre=vec.vmad(shoulder,axis,along),bend=vec.vsub(arm,vec.vscale(axis,along))
+   def f64 radius=sqrt(vec.vdot(bend,bend))
+   if radius<0.004 { return 0.0 }
+   def want=vec.vscale(bend,1.0/radius)
+   def int slot=int(b.get("slot",-1))
+   def f64 out=side==1 ? 1.0 : -1.0,outside=1.0-_eye_weight(b)
+   def bool gun=int(b["tool"])!=0 && slot!=4
+   def f64 least=side==1 && (gun || slot==4) ? _elbow_side(frame,shoulder,wrist,elbow,out) : ELBOW_SIDE
+   ;; Aiming at the floor, the firing elbow lifts over the stock.
+   def f64 raise_=side==1 && gun ? 0.10*bound((-float(b["grip"][3][1])-0.50)/0.25,0.0,1.0) : 0.0
+   def f64 top=vec.vdot(vec.vsub(shoulder,frame[0]),frame[1])+0.06+raise_
+   def f64 wrist_weight=ARM_WRIST_FIRING+(ARM_WRIST_WEIGHT-ARM_WRIST_FIRING)*(1.0-outside)
+   def f64 hang=side==0 && gun ? ELBOW_SINK*(1.0-0.7*outside) : 0.0
+   ;; Across the view on foot; in flight the whole hold rolls with the gun.
+   def f64 view=float(b["yaw"])*0.017453292519943295,flown=bound(float(b.get("fly_w",0.0)),0.0,1.0)
+   def across=vec.vunit(vec.vmad(vec.vscale([cos(view),0.0,sin(view)],1.0-flown),b["grip"][1],flown))
+   def list aside=[float(across[0])*out,float(across[1])*out,float(across[2])*out,slot==4 ? -1.0 : (side==0 && slot!=0 ? ELBOW_ASIDE*(2.0-outside) : 0.0)]
+   ;; Start from last frame's direction, carried onto this frame's circle.
+   mut list from=want
+   def kept=b.get("elbow_at",[[],[]])[side]
+   mut bool fresh=true
+   if kept.len==4 {
+      def f64 since=float(b["clock"])-float(kept[3])
+      if since>=0.0 && since<0.1 {
+         def was=vec.vadd(vec.vscale(frame[1],kept[0]),vec.vmad(vec.vscale(frame[2],kept[1]),frame[3],kept[2]))
+         def flat=vec.vsub(was,vec.vscale(axis,vec.vdot(was,axis)))
+         if vec.vdot(flat,flat)>0.01 { from=vec.vunit(flat) fresh=false }
+      }
+   }
+   def tangent=vec.vcross(axis,from)
+   ;; Project the reach circle once. Each trial is a pair of scalar
+   ;; weights on the same two radii. Forearm length is invariant too.
+   def centre_rel=vec.vsub(centre,frame[0]),end_rel=vec.vsub(wrist,frame[0])
+   def f64 ch=vec.vdot(centre_rel,frame[1]),cx=vec.vdot(centre_rel,frame[2]),cz=vec.vdot(centre_rel,frame[3])
+   def f64 wh=vec.vdot(end_rel,frame[1]),wx=vec.vdot(end_rel,frame[2]),wz=vec.vdot(end_rel,frame[3])
+   def f64 fh=vec.vdot(from,frame[1]),fx=vec.vdot(from,frame[2]),fz=vec.vdot(from,frame[3])
+   def f64 th0=vec.vdot(tangent,frame[1]),tx=vec.vdot(tangent,frame[2]),tz=vec.vdot(tangent,frame[3])
+   def fore=vec.vsub(wrist,elbow),offset=vec.vsub(wrist,centre)
+   def f64 inv_len=1.0/sqrt(vec.vdot(fore,fore))
+   def f64 wc=vec.vdot(offset,knuckle),wf=vec.vdot(from,knuckle),wt=vec.vdot(tangent,knuckle)
+   def f64 ac=float(aside[3])+vec.vdot(offset,aside),af=vec.vdot(from,aside),at=vec.vdot(tangent,aside)
+   mut f64 best=1.0e9,goal=0.0,through=0.0
+   mut f64 span=0.2617993877991494
+   ;; Walk both ways, then bisect around the winner three times. Charge
+   ;; for crossing the ribs in the coarse walk, as well as ending inside.
+   for level in range(4) {
+      def f64 mid=goal
+      for direction in range(2) {
+         def f64 sign=(direction==0)==(level==0) ? 1.0 : -1.0
+         mut f64 path=0.0
+         for i in range(level==0 ? direction : 1,level==0 ? 13 : 2) {
+            if level==0 && !fresh && ELBOW_PATH*path>=best { break }
+            def f64 angle=mid+sign*float(i)*span
+            def f64 u=radius*cos(angle),v=radius*sin(angle)
+            def f64 h=ch+fh*u+th0*v,x=cx+fx*u+tx*v,z=cz+fz*u+tz*v
+            def f64 dep=_forearm_depth(h,x,z,wh,wx,wz)
+            if level==0 {
+               if i==0 { through=dep } elif dep-through>path { path=dep-through }
+            }
+            def f64 rise=h-top,cross=least-x*out,inside=ac-af*u-at*v
+            mut f64 cost=ELBOW_DEEP*dep+(cross>0.0 ? cross : 0.0)+hang*(rise+0.30)
+            if rise>0.0 { cost+=4.0*rise }
+            if inside>0.0 { cost+=ELBOW_INSIDE*inside }
+            if !fresh { cost+=ELBOW_PATH*path+ELBOW_STAY*abs(angle) }
+            if cost>=best { continue }
+            def f64 alignment=(wc-wf*u-wt*v)*inv_len
+            if alignment<0.7073882691671998 {
+               cost+=wrist_weight*0.096*(acos(bound(alignment,-1.0,1.0))-0.785)
+            }
+            if cost<best { best=cost goal=angle }
+         }
+      }
+      span*=0.5
+   }
+   def f64 pace=bound(dt,0.0,0.1)
+   ;; Leave a contact up to twice as fast.
+   def f64 hurry=1.0+bound(through/0.03,0.0,1.0)
+   def f64 turn=fresh ? goal : bound(goal*(1.0-exp(-ELBOW_EASE*hurry*pace)),-ELBOW_TURN*hurry*pace,ELBOW_TURN*hurry*pace)
+   def now=vec.vmad(vec.vscale(from,cos(turn)),tangent,sin(turn))
+   mut list both=b.get("elbow_at",[[],[]])
+   both[side]=[vec.vdot(now,frame[1]),vec.vdot(now,frame[2]),vec.vdot(now,frame[3]),float(b["clock"])]
+   b["elbow_at"]=both
+   atan2(vec.vdot(axis,vec.vcross(want,now)),vec.vdot(want,now))
+}
+
+;; Turn an arm about its shoulder-to-wrist line. The wrist stays put.
+fn _swivel_arm(dict pose,list ids,list chain,int j,list axis,f64 th) {
+   if abs(th)<0.0005 { return }
+   def q=_axis_angle(axis,th)
+   def upper=pose.get(ids[j]),hand=pose.get(ids[j+2])
+   if !upper.contains("base_rotation") { upper["base_rotation"]=upper["R"] }
+   if !hand.contains("base_rotation") { hand["base_rotation"]=hand["R"] }
+   upper["R"]=qnorm(qmul(qinverse(chain[1][3]),qmul(q,chain[1][4])))
+   ;; Forearm keeps its local turn; the hand keeps its world turn.
+   def fore=qmul(q,chain[1][5])
+   hand["R"]=qnorm(qmul(qinverse(fore),chain[1][6]))
 }
 
 fn _clear_arms(dict binding,dict pose,list nodes,dict b,f64 dt) {
@@ -1274,62 +1811,91 @@ fn _clear_arms(dict binding,dict pose,list nodes,dict b,f64 dt) {
    }
    if !_arm_clear { return }
    def ids=binding["ids"],arm=binding["arm"]
-   def spine=body.bone_chain(pose,nodes,ids,arm,[1,2,3,12])
-   def hips=spine[0][0],neck=spine[0][3]
-   def up=vec.vunit(vec.vsub(neck,hips))
-   def cl=body.bone_chain(pose,nodes,ids,arm,[1,2,3,4])[0][3]
-   def cr=body.bone_chain(pose,nodes,ids,arm,[1,2,3,8])[0][3]
-   def across=vec.vsub(cr,cl)
-   def lat=vec.vunit(vec.vsub(across,vec.vscale(up,vec.vdot(across,up))))
-   def frame=[hips,up,lat,vec.vcross(up,lat)]
+   ;; Both shoulders are fixed while each arm swivels about its wrist axis.
+   def chains=body.arm_chains(pose,nodes,ids,arm)
+   def left=chains[0],right=chains[1]
+   def frame=_torso_axes(left[0][0],chains[2],left[0][4],right[0][4])
+   def hips=frame[0],up=frame[1]
    mut list swing=b.get("arm_clear",[0.0,0.0])
    if swing.len!=2 { swing=[0.0,0.0] }
    def f64 rate=bound(dt*16.0,0.0,1.0)
+   ;; Seen from outside the arms keep the old balance: a straight wrist there
+   ;; left the forearms through the belly (body suite TORSO 1 -> 23,
+   ;; third-person katana 20 -> 60), while in first person the folded wrist is
+   ;; what shows.
+   def f64 cost_wrist=ARM_WRIST_OUTSIDE+(ARM_WRIST_WEIGHT-ARM_WRIST_OUTSIDE)*_eye_weight(b)
+   def bool held=b.get("tracked",false) && b.get("grip",[]).len==4
+   mut list bent=[-1.0,-1.0]
+   binding["wrist_bent"]=bent
    for side in range(2) {
       def int j=side==0 ? 5 : 9
-      def chain=body.bone_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
+      def chain=side==0 ? left : right
       def shoulder=chain[0][4],elbow=chain[0][5],wrist=chain[0][6]
       def axis0=vec.vsub(wrist,shoulder)
       def f64 reach=sqrt(vec.vdot(axis0,axis0))
+      if held && reach>0.05 {
+         def knuckle=qrotate(chain[1][6],binding[j==5 ? "wrist_left" : "wrist_right"])
+         def axis=vec.vscale(axis0,1.0/reach)
+         def f64 th=_elbow_turn(b,frame,chain,knuckle,side,dt)
+         _swivel_arm(pose,ids,chain,j,axis,th)
+         ;; How straight that leaves the wrist, for `_seat_palm`.
+         bent[side]=vec.vdot(knuckle,vec.vunit(vec.vsub(axis0,qrotate(_axis_angle(axis,th),vec.vsub(elbow,shoulder)))))
+         swing[side]=0.0
+         continue
+      }
       mut f64 target=0.0
-      def f64 before=_arm_depth(frame,elbow,wrist)
+      def f64 out=j==9 ? 1.0 : -1.0
+      def f64 before=_arm_depth(frame,elbow,wrist)+_arm_crossing(frame,elbow,out,ELBOW_SIDE)
       mut f64 after=before
       if before>0.0 && reach>0.05 {
          def axis=vec.vscale(axis0,1.0/reach)
          def f64 top=vec.vdot(vec.vsub(shoulder,hips),up)+0.06
-         ;; The hand keeps its world turn, so swinging the elbow bends the
-         ;; wrist: the first swing that cleared the chest folded the rifle's
-         ;; trigger wrist to 60-76 degrees (pose matrix relay WRIST 132 of
-         ;; 199 frames from the shoulder view). Score every swing on depth
-         ;; and on the wrist past 45 degrees (1 cm of depth per 6 degrees),
-         ;; and prefer the smaller swing on a tie.
-         def knuckle=vec.vunit(qrotate(chain[1][6],[(j==9 ? -1.0 : 1.0)*0.04,-0.048,0.065]))
-         mut f64 best=before+_wrist_excess(wrist,elbow,knuckle)
+         ;; Each valid elbow lies on a circle about shoulder-to-wrist.
+         ;; Build its basis once so both candidate directions share the
+         ;; same radius. Bias toward the previous side to avoid flipping
+         ;; branches when the weapon passes straight across the torso.
+         def offset=vec.vsub(elbow,shoulder)
+         def centre=vec.vmad(shoulder,axis,vec.vdot(offset,axis))
+         def radial=vec.vsub(elbow,centre),tangent=vec.vcross(axis,radial)
+         def f64 last=float(swing[side])
+         def knuckle=qrotate(chain[1][6],binding[j==5 ? "wrist_left" : "wrist_right"])
+         mut f64 best=before+cost_wrist*_wrist_excess(wrist,elbow,knuckle)+0.002*abs(last)
          for step in range(1,21) {
+            def f64 angle=float(step)*0.13089969389957
+            def base=vec.vmad(centre,radial,cos(angle))
+            def f64 sn=sin(angle)
             for sign in [1.0,-1.0] {
-               def f64 th=sign*float(step)*0.13089969389957
-               def q=_axis_angle(axis,th)
-               def e2=vec.vadd(shoulder,qrotate(q,vec.vsub(elbow,shoulder)))
-               def f64 dep=_arm_depth(frame,e2,wrist)
+               def f64 th=sign*angle
+               def e2=vec.vmad(base,tangent,sign*sn)
+               def f64 dep=_arm_depth(frame,e2,wrist)+_arm_crossing(frame,e2,out,ELBOW_SIDE)
                ;; Elbows do not lift past the shoulder line to clear.
                def f64 high=vec.vdot(vec.vsub(e2,hips),up)>top ? 1.0 : 0.0
-               def f64 cost=dep+high+_wrist_excess(wrist,e2,knuckle)+0.0004*float(step)
+               def f64 cost=dep+high+cost_wrist*_wrist_excess(wrist,e2,knuckle)+0.00025*float(step)+0.002*abs(_half_turn(th-last))
                if cost<best { best=cost target=th after=dep }
             }
          }
       }
-      def f64 th=float(swing[side])+(target-float(swing[side]))*rate
+      ;; Move out of contact quickly, then ease back into the authored pose.
+      ;; Touching the body, leave at once: a slower arm trailed a leaning
+      ;; chest and sank into it.
+      def f64 blend=before>after+0.002 ? 1.0-exp(-65.0*bound(dt,0.0,0.1)) : rate
+      ;; Take the short way round: an elbow passing over the top went from
+      ;; +170 to -120 degrees and dropped through the bottom for one frame.
+      def f64 th=_half_turn(float(swing[side])+_half_turn(target-float(swing[side]))*blend)
       swing[side]=th
       if _arm_clear_trace && (before>0.0 || abs(th)>0.01) { print("[armclear]",side==0 ? "left" : "right","depth",before,"left",after,"target",target,"swing",th) }
-      if abs(th)<0.0005 || reach<=0.05 { continue }
-      def q=_axis_angle(vec.vscale(axis0,1.0/reach),th)
-      def upper=pose.get(ids[j]),hand=pose.get(ids[j+2])
-      if !upper.contains("base_rotation") { upper["base_rotation"]=upper["R"] }
-      if !hand.contains("base_rotation") { hand["base_rotation"]=hand["R"] }
-      upper["R"]=qnorm(qmul(qinverse(chain[1][3]),qmul(q,chain[1][4])))
-      ;; Forearm keeps its local turn; the hand keeps its world turn.
-      def fore=qmul(q,chain[1][5])
-      hand["R"]=qnorm(qmul(qinverse(fore),chain[1][6]))
+      if reach<=0.05 { continue }
+      def axis1=vec.vscale(axis0,1.0/reach)
+      ;; The next weapon's elbows start from here.
+      def arm1=vec.vsub(elbow,shoulder)
+      def flat=qrotate(_axis_angle(axis1,th),vec.vmad(arm1,axis1,-vec.vdot(arm1,axis1)))
+      if vec.vdot(flat,flat)>0.0001 {
+         def way=vec.vunit(flat)
+         mut list both=b.get("elbow_at",[[],[]])
+         both[side]=[vec.vdot(way,up),vec.vdot(way,frame[2]),vec.vdot(way,frame[3]),float(b["clock"])]
+         b["elbow_at"]=both
+      }
+      _swivel_arm(pose,ids,chain,j,axis1,th)
    }
    b["arm_clear"]=swing
 }

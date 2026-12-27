@@ -75,7 +75,8 @@ typedef struct nyr_writer_impl_t {
  * limit in step with the u32 member count written by the bundle format and the
  * loader's bounded allocation policy.
  */
-#define NYR_BUNDLE_MAX_FUNCS 16384u
+/* The shared Editor, Scene and Studio executable exceeds 16k reachable functions. */
+#define NYR_BUNDLE_MAX_FUNCS 20480u
 
 /* Library precompiles intentionally root every named function in the module,
  * unlike a live JIT build's reachable-function subset. Keep enough room for

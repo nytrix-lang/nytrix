@@ -1,7 +1,6 @@
 ;; Optional Vulkan temporal antialiasing. A jittered scene is resolved
 ;; against reprojected, depth-validated scene history before editor UI.
 module core.os.render.backend.vk.effects.temporal(requested, set_enabled, supported, enabled, failed, invalidate, begin, begin_rev, apply, history_ready, release)
-
 use core
 use core.os.render as gfx
 use core.os.render.viewer.geometry.matrix as mat
@@ -13,17 +12,18 @@ use core.os.render.backend.vk.buffers as buffers
 use core.os.render.backend.vk.vulkan as vk
 
 mut int _override = -1
+
 fn requested() bool { _override >= 0 ? _override == 1 : profile.env_truthy_cached("NY_UI_TAA") }
+
 fn supported() bool {
    gfx.vk_available() && vks._cfg_msaa == 1 && !!vks._bindless_ds && renderer.temporal_depth_available()
 }
-fn enabled() bool { requested() && supported() }
 
+fn enabled() bool { requested() && supported() }
 def _vertex = """#version 450
 layout(location=1) in vec2 uv;
 void main() { gl_Position = vec4(uv.x*2.0-1.0, 1.0-uv.y*2.0, 0.0, 1.0); }
 """
-
 def _fragment = """#version 450
 #extension GL_EXT_nonuniform_qualifier : require
 layout(set=0,binding=0) uniform sampler2D texSamplers[1024];
@@ -108,7 +108,6 @@ void main() {
     outColor = vec4(mix(current,history,historyWeight),1.0);
 }
 """
-
 mut ?handle _device = 0
 mut ?handle _pass = 0
 mut ?handle _pipe = 0
@@ -136,6 +135,7 @@ mut list _color_reprojection = []
 mut bool _static_view = false
 
 fn history_ready() bool { _valid }
+
 fn invalidate() {
    _valid = false
    _prepared = false
@@ -156,7 +156,7 @@ fn set_enabled(bool on) bool {
 }
 
 fn failed() bool { _attempted && (!_pipe || !_buffer || !_pc || !_scratch || _history_color < 0 ||
-   int(_depth_slots[0]) < 0 || int(_depth_slots[1]) < 0) }
+      int(_depth_slots[0]) < 0 || int(_depth_slots[1]) < 0) }
 
 fn _drop_texture(int slot) {
    if slot >= 0 {
@@ -257,7 +257,7 @@ fn _camera_cut(list reproj) bool {
       def p=mat.mat4_mul_vec4(reproj,[0.0,0.0,z,1.0])
       def f64 w=float(p[3])
       if w>0.000001 && abs(float(p[0])/w)<0.75 && abs(float(p[1])/w)<0.75 &&
-         float(p[2])/w>=0.0 && float(p[2])/w<=1.0 { return false }
+      float(p[2])/w>=0.0 && float(p[2])/w<=1.0 { return false }
    }
    true
 }

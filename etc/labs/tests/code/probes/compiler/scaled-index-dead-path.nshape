@@ -1,0 +1,166 @@
+shape scaled_index_dead_path {
+  family "compiler/codegen"
+  generator "regression"
+  features [x86_64 address-folding register-allocation]
+  template ny-test-case
+  timeout 60
+  flags_matrix "--native-only -O0; --native-only -O2; --native-only -O3"
+  expect compile_and_run
+  expect_stdout "SCALED-INDEX-DEAD-PATH-OK"
+  source ny <<'NY'
+use core
+
+;; A cell index in a loop register is dead on one path while other paths still
+;; read it. Folding its scaled form into the address must not read the register
+;; after the table pointer took it.
+mut ptr r_cover = 0
+mut ptr r_area = 0
+mut int r_gw = 0
+mut int r_min_ex = 0
+mut int r_max_ex = 0
+mut int r_min_ey = 0
+mut int r_max_ey = 0
+mut int r_cell = -1
+mut int r_x = 0
+mut int r_y = 0
+
+fn r_set_cell(int ex, int ey) any {
+   if ey < r_min_ey || ey >= r_max_ey || ex >= r_max_ex {
+      r_cell = -1
+   } else {
+      mut cx = ex
+      if cx < r_min_ex - 1 { cx = r_min_ex - 1 }
+      r_cell = (ey - r_min_ey) * r_gw + (cx - r_min_ex + 1)
+   }
+   0
+}
+
+@optimize(1)
+fn r_integrate(int a, int b) any {
+   if r_cell >= 0 {
+      def o = r_cell * 8
+      store64_i(r_cover, load64_i(r_cover, o) + a, o)
+      store64_i(r_area, load64_i(r_area, o) + a * b, o)
+   }
+   0
+}
+
+@optimize(2)
+fn r_line(int to_x, int to_y) any {
+   mut ey1 = r_y >> 8
+   def ey2 = to_y >> 8
+   if (ey1 >= r_max_ey && ey2 >= r_max_ey) || (ey1 < r_min_ey && ey2 < r_min_ey) {
+      r_x = to_x
+      r_y = to_y
+      return 0
+   }
+   mut ex1 = r_x >> 8
+   def ex2 = to_x >> 8
+   mut fx1 = r_x & 255
+   mut fy1 = r_y & 255
+   def dx = to_x - r_x
+   def dy = to_y - r_y
+   mut fx2 = 0
+   mut fy2 = 0
+   if ex1 == ex2 && ey1 == ey2 {
+      fx2 = 0
+   } elif dy == 0 {
+      r_set_cell(ex2, ey2)
+      r_x = to_x
+      r_y = to_y
+      return 0
+   } elif dx == 0 {
+      if dy > 0 {
+         mut go = true
+         while go {
+            r_integrate(256 - fy1, fx1 * 2)
+            fy1 = 0
+            ey1 += 1
+            r_set_cell(ex1, ey1)
+            go = ey1 != ey2
+         }
+      } else {
+         mut go = true
+         while go {
+            r_integrate(0 - fy1, fx1 * 2)
+            fy1 = 256
+            ey1 -= 1
+            r_set_cell(ex1, ey1)
+            go = ey1 != ey2
+         }
+      }
+   } else {
+      mut prod = dx * fy1 - dy * fx1
+      def dx_r = ex1 != ex2 ? 4294967295 / dx : 0
+      def dy_r = ey1 != ey2 ? 4294967295 / dy : 0
+      mut go = true
+      while go {
+         if prod - dx * 256 > 0 && prod <= 0 {
+            fx2 = 0
+            fy2 = ((0 - prod) * (0 - dx_r)) >> 32
+            prod -= dy * 256
+            r_integrate(fy2 - fy1, fx1 + fx2)
+            fx1 = 256
+            fy1 = fy2
+            ex1 -= 1
+         } elif prod - dx * 256 + dy * 256 > 0 && prod - dx * 256 <= 0 {
+            prod -= dx * 256
+            fx2 = ((0 - prod) * dy_r) >> 32
+            fy2 = 256
+            r_integrate(fy2 - fy1, fx1 + fx2)
+            fx1 = fx2
+            fy1 = 0
+            ey1 += 1
+         } elif prod + dy * 256 >= 0 && prod - dx * 256 + dy * 256 <= 0 {
+            prod += dy * 256
+            fx2 = 256
+            fy2 = (prod * dx_r) >> 32
+            r_integrate(fy2 - fy1, fx1 + fx2)
+            fx1 = 0
+            fy1 = fy2
+            ex1 += 1
+         } else {
+            fx2 = (prod * (0 - dy_r)) >> 32
+            fy2 = 0
+            prod += dx * 256
+            r_integrate(fy2 - fy1, fx1 + fx2)
+            fx1 = fx2
+            fy1 = 256
+            ey1 -= 1
+         }
+         r_set_cell(ex1, ey1)
+         go = ex1 != ex2 || ey1 != ey2
+      }
+   }
+   fx2 = to_x & 255
+   fy2 = to_y & 255
+   r_integrate(fy2 - fy1, fx1 + fx2)
+   r_x = to_x
+   r_y = to_y
+   0
+}
+
+
+fn sum(any p, int n) int {
+   mut t = 0
+   mut i = 0
+   while i < n { t = t * 31 + load64_i(p, i * 8)  t = t & 0xffffffff  i += 1 }
+   t
+}
+
+r_gw = 12
+r_max_ex = 10
+r_max_ey = 10
+r_cover = zalloc(12 * 10 * 8)
+r_area = zalloc(12 * 10 * 8)
+r_x = 300  r_y = 200
+r_set_cell(1, 0)
+r_line(1900, 2100)
+r_line(2300, 400)
+r_line(500, 1500)
+r_line(300, 200)
+assert(sum(r_cover, 120) == 1458009662, "coverage")
+assert(sum(r_area, 120) == 72976139, "area")
+print("SCALED-INDEX-DEAD-PATH-OK")
+NY
+}

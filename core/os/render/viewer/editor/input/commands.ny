@@ -18,7 +18,7 @@ def _COMMANDS = [
    ["Scene viewport", "workspace-scene", "C-Shift-g", "open the current glTF model or resume Scene, press again to return", "ui"],
    ["Input settings", "workspace-input", "", "open the input monitor tool for keyboard, pointer and gamepads; Esc returns to editor", "ui"],
    ["Sound player", "workspace-audio", "", "browse and play audio assets without opening Studio", "ui"],
-   ["Open DAW", "open-daw", "", "launch the separate Nytrix Studio application", "ui"],
+   ["Studio · Open DAW", "open-daw", "C-Shift-u", "open or resume the music project in this window, press again to return", "ui"],
    ["Files sidebar", "workspace-files", "C-Shift-m", "switch focus between Files and the editor", "file"],
    ["Browse files", "browse-files", "C-SPC w f", "focus the integrated Files sidebar", "file"],
    ["Expand Files", "file-manager", "C-SPC w m", "expand the same file browser across the window; Ctrl+Shift+M returns", "ui"],
@@ -699,6 +699,7 @@ fn _group_label(str head) str {
    if head == "m" { return "movement" }
    if head == "l" { return "language server" }
    if head == "h" { return "help" }
+   if head == "v" { return "view and folds" }
    if head == "x" { return "buffers, files and windows" }
    head
 }
@@ -732,12 +733,19 @@ fn which_key(str prefix, any context=nil) list {
       if str.startswith(key, pre) {
          def suffix = str.str_slice(key, pre.len, key.len)
          def head = _suffix_head(suffix)
-         if head.len > 0 && !seen.contains(head) {
-            seen[head] = true
+         if head.len > 0 && seen.contains(head) {
+            ;; A group states its size; the key column already says how to open it.
+            def group=out[int(seen[head])]
+            if group[2]=="prefix" {
+               group[4]=int(group[4])+1
+               group[3]=to_str(group[4])+" commands"
+            }
+         } elif head.len > 0 {
+            seen[head] = out.len
             if suffix==head {
                out=out.append([head,to_str(row.get(0,"")),row_tag(row),to_str(row.get(3,""))])
             } else {
-               out=out.append([head,_group_label(head),"prefix","Continue with "+p+" "+head])
+               out=out.append([head,_group_label(head),"prefix","1 command",1])
             }
          }
       }

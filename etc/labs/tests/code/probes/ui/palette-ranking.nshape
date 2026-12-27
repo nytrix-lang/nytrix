@@ -1,0 +1,40 @@
+shape palette-ranking {
+  family "probe-suite"
+  generator "regression"
+  features [ui editor commands palette]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 120
+  expect_stdout "PALETTE-RANKING-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.consts as key
+use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.editor.input.commands as commands
+mut any state=pal.open(pal.state())
+state["query"]="save"
+def total=pal.state_matches(state).len
+assert(total>1 && pal.state_matches(state,1).len==1,"limits do not pollute the full result")
+assert(pal.state_matches(state).len==total,"reuse the full query")
+state["cfg"]["file"]=false
+for row in pal.state_matches(state) { assert(row[4]!="file","changed filter") }
+state["cfg"]["file"]=true
+assert(pal.state_matches(state).len==total,"restored filter")
+state["query"]="unique-palette-key"
+assert(pal.state_matches(state).len==0,"unbound")
+assert(commands.rebind("unique-palette-key","save"),"bind")
+assert(pal.selected(state)[1]=="save","live shortcut changes invalidate results")
+state=pal.open_items(state,[["a word","x"],["word","y"],["word","y"]],"buffers")
+state["query"]="word"
+assert(pal.state_matches(state).len==3 && pal.selected(state)[1]=="y","stable tiers preserve duplicate items")
+state["query"]="find café  "
+state=pal.handle_key(state,{"key":key.KEY_BACKSPACE,"mods":key.MOD_CONTROL})
+assert(pal.query(state)=="find ","erase a word without splitting UTF-8")
+state=pal.handle_key(state,{"key":key.KEY_U,"mods":key.MOD_CONTROL})
+assert(pal.query(state)=="" && pal.index(state)==0 && pal.scroll(state)==0,"clear filter")
+state=pal.replace_results(state,[["b","2"],["a","1"]])
+assert(pal.selected(state)[1]=="2","provider owns ordering")
+print("PALETTE-RANKING-OK")
+NY
+}

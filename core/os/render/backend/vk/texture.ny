@@ -1719,6 +1719,7 @@ fn draw_skybox(int tex_id) bool {
          _sky_phase+=float(now-_sky_epoch)*0.000000001*weather.speed()
       }
       _sky_epoch=now
+      _sky_phase=weather.sky_time(_sky_phase)
       def f64 cover=weather.coverage()+(weather.evolving() ? weather.coverage()*(1.0-weather.coverage())*0.48*sin(_sky_phase*0.041) : 0.0)
       for j in range(count) {
          store32_f32(cpu_ptr,_sky_phase,j*_VKR_VERT_STRIDE+_VKR_OFF_U)

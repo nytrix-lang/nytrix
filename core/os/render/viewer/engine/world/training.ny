@@ -1,22 +1,27 @@
-module core.os.render.viewer.engine.world.training(background,model_index,model_mesh,KATANA_SLOT,BARREL_R,BARREL_H,board_hit,update,mine_input,mine_context,parents,setup,resolve_shot,nose,muzzle,port,punch)
+module core.os.render.viewer.engine.world.training(background,model_index,model_mesh,KATANA_SLOT,BARREL_R,BARREL_H,board_hit,update,mine_input,mine_context,parents,setup,resolve_shot,nose,muzzle,scope_origin,objective,port,punch)
 use core
+use core.os.render.viewer.engine.world.plan as plan
+use core.os.render.viewer.player.trigger as finger
 use core.os.render.viewer.engine.world.island as island
 use core.os.render.viewer.engine.world.sandbox as lab
 use core.os.render.viewer.engine.world.attachments as attach
 use core.common as cmn
+use core.os (ticks)
 use core.os.render.viewer.engine.world.drill as drill
 use core.os.render.viewer.engine.world.pickups as pickups
 use core.os.render.viewer.engine.world.turrets as turrets
 use core.os.render.viewer.engine.world.capture as capture
 use core.os.render.viewer.engine.world.controls as controls
 use core.os.render.viewer.engine.world.gallery as gallery
+use core.os.render.viewer.engine.world.portals as portals
+use core.os.render.viewer.engine.world.aperture as aperture
 use core.os.render.viewer.engine.world.progress as progress
 use core.os.render.viewer.engine.world.savegame as savegame
 use core.os.render.viewer.engine.world.vault as vault
 use core.os.render.viewer.engine.world.doors as doors
 use core.os.render.viewer.engine.world.glass as glass
 use core.os.render.viewer.engine.world.blocks as blocks
-use core.str (atoi)
+use core.str (atoi,atof,str_contains)
 use core.os.render.viewer.engine.world.practice as practice
 use core.math (sin,cos,sqrt,abs,exp,atan2)
 use core.math.physics.bvh (low,high,read_f,write_f)
@@ -26,6 +31,7 @@ use core.os.render.viewer.geometry.vector as vec
 use core.os.render.viewer.geometry.quaternion (qbetween,qrotate,qslerp,qinverse)
 use core.os.render.viewer.engine.world.loose as loose
 use core.os.render.viewer.engine.world.service as service
+use core.os.render.viewer.player.rig.carry as carry
 use core.os.render.viewer.engine.world.vitals as vitals
 
 mut list parents=[-1,0,1,1,3,1,5,0,7,0,9]
@@ -65,16 +71,15 @@ fn _target(f64 x,f64 z,f64 y=0.0) dict {
    {"points":points,"rest_points":points,"arena":0,"time":0.0,"home":[x,z],"ground":y}
 }
 
-;; Floor under a target's foot: the range halls are buried island.DEPTH
-;; under the meadow, so every height test is taken from here.
+;; Floor under a target's foot: every height test is taken from here.
 fn _ground(dict target) f64 { float(target.get("ground",0.0)) }
 
 ;; Separate inventory identity from the imported receiver and its reload rig.
-fn model_index(int slot) int { slot<0 || slot>4 ? -1 : slot==KATANA_SLOT ? 1 : slot==3 ? 2 : slot }
+fn model_index(int slot) int { slot==attach.SMG ? 1 : slot<0 || slot>4 ? -1 : slot==KATANA_SLOT ? 1 : slot==3 ? 2 : slot }
 
 ;; The range's model for a slot (rangeview `_models`). The katana holds
 ;; like a rifle (model_index 1) but draws its own mesh.
-fn model_mesh(int slot) int { slot==KATANA_SLOT ? 18 : model_index(slot) }
+fn model_mesh(int slot) int { slot==attach.SMG ? 20 : slot==KATANA_SLOT ? 18 : model_index(slot) }
 
 fn _tool(str name,f64 z,int capacity,f64 delay,list color) dict {
    {"name":name,"kind":"weapon","owned":true,"pos":[21.8,0.164,z],"capacity":capacity,"rounds":capacity,"delay":delay,"color":color}
@@ -95,8 +100,16 @@ fn _env_fit(dict d) dict {
 fn setup() dict {
    def d=_env_fit(_setup())
    ;; Capture aid: NY_HELD=slot starts with that belt slot in hand.
-   def int held=cmn.env_int_clamped("NY_HELD",-1,-1,4)
-   if held>=0 { d["held"]=held }
+   def int held=cmn.env_int_clamped("NY_HELD",-1,-1,attach.SMG)
+   if held>=0 {
+      d["held"]=held
+      ;; Rehearse a tactical or empty reload without first firing a shot.
+      if attach.is_gun(held) {
+         def gun=d["tools"][held]
+         def int capacity=int(gun["capacity"])
+         gun["rounds"]=cmn.env_int_clamped("NY_HELD_ROUNDS",capacity,0,capacity)
+      }
+   }
    d
 }
 
@@ -104,15 +117,17 @@ fn _setup() dict {
    {"tools":[_tool("Pulse",32.0,12,0.23,[0.25,0.92,0.84,1]),_tool("Relay",33.55,24,0.095,[1,0.54,0.19,1]),
          _tool("Fan",30.45,5,0.66,[0.68,0.65,1,1]),
          _tool("Ridge",35.1,6,0.88,[0.95,0.78,0.39,1]),
-         _tool("Katana",36.65,1,0.62,[0.93,0.82,0.55,1])],"held":-1,"near":-1,"flash":0.0,"reload":0.0,"wait":0.0,
+         _tool("Katana",36.65,1,0.62,[0.93,0.82,0.55,1]),
+         _tool("AK-12",38.2,30,0.086,[0.21,0.79,0.71,1])],"held":-1,"near":-1,"flash":0.0,"reload":0.0,"wait":0.0,
       "targets":_range_targets(),"score":0}
 }
 
 ;; The firing range lanes (design._firing): the
 ;; line is at x = 74 and lanes run west at z = 19.5, 23.5, 27.5 and 31.5.
 fn _range_targets() list {
-   ;; Everything here is in the buried halls, DEPTH under the meadow.
-   def f64 d=island.DEPTH
+   ;; The range is in the training wing, on the lab floor: lab only.
+   if !island.halls() { return [] }
+   def f64 d=0.0
    ;; Precision: 10, 20 and 30 m, nudged off the centre line so the near
    ;; ones never hide the far ones. The museum promenade keeps no targets.
    mut list out=[_target(62.0,19.0,d)]
@@ -365,13 +380,15 @@ def f64 BARREL_H=0.88
 mut list _barrel_spots=[[50.0,21.5],[47.0,25.5],[54.0,25.5],[55.0,29.5]]
 
 fn _barrels(dict d,ptr q,ptr tree) list {
+   ;; The range is in the training wing, on the lab floor: lab only.
    if d.contains("barrels") { return d["barrels"] }
    mut list out=[]
+   def f64 floor=0.0
    for spot in _barrel_spots {
+      if !island.halls() { break }
       def f64 x=float(spot[0]),z=float(spot[1])
-      ;; The range is in the training hall, DEPTH under the meadow.
-      def f64 top=island.DEPTH+3.0
-      mut f64 y=island.DEPTH
+      def f64 top=floor+3.0
+      mut f64 y=floor
       if tree && cast.sphere(q,tree,x,top,z,0.0,-6.0,0.0,0.05) { y=top-6.0*cast.fraction(q)-0.05 }
       out=out.append({"p":[x,y,z],"home":[x,y,z],"q":[0.0,0.0,0.0,1.0],"lit":false,"fuse":0.0,"gone":0.0,"body":0})
    }
@@ -663,8 +680,15 @@ fn _stun(dict d,dict b,list eye,list forward,ptr q,ptr tree,list at) {
 ;; grenades, rockets and every magazine for RESUPPLY credits.
 def int RESUPPLY=20
 
+mut int _msg_tick=0
+
 fn _resupply(dict state,dict d,dict b,bool press,f64 dt) {
-   d["post_msg_time"]=high(0.0,float(d.get("post_msg_time",0.0))-dt)
+   ;; A message is for the reader, so it ages in real time: at 1% game speed a
+   ;; two second hint stayed up for minutes.
+   def int now=ticks()
+   def f64 real=float(now-_msg_tick)*0.000000001
+   _msg_tick=now
+   d["post_msg_time"]=high(0.0,float(d.get("post_msg_time",0.0))-high(dt,low(0.1,real)))
    mut bool near=false
    for c in pickups.checkpoints() {
       def f64 dx=float(b["x"])-float(c[0]),dz=float(b["z"])-float(c[2])
@@ -844,8 +868,8 @@ fn _barrels_tick(dict state,dict d,dict b,f64 dt) {
 ;; at `far` and beyond. Pistol 15-40 m to 55%, carbine 25-55 m to 60%,
 ;; shotgun 6-18 m to 30%, rifle 45-90 m to 85%.
 fn _falloff(int held,f64 distance) f64 {
-   def list near=[15.0,25.0,6.0,45.0],far=[40.0,55.0,18.0,90.0],floor=[0.55,0.60,0.30,0.85]
-   if held<0 || held>3 { return 1.0 }
+   def list near=[15.0,25.0,6.0,45.0,0.0,22.0],far=[40.0,55.0,18.0,90.0,0.0,50.0],floor=[0.55,0.60,0.30,0.85,1.0,0.58]
+   if !attach.is_gun(held) { return 1.0 }
    def f64 a=float(near[held]),b=float(far[held]),f=float(floor[held])
    if distance<=a { return 1.0 }
    if distance>=b { return f }
@@ -853,12 +877,12 @@ fn _falloff(int held,f64 distance) f64 {
    1.0-(1.0-f)*t*t*(3.0-2.0*t)
 }
 
-fn _shot(dict d,ptr q,ptr tree,list start,list dir,bool probe=false) list {
-   mut f64 distance=48.0
+fn _shot(dict d,ptr q,ptr tree,list start,list dir,bool probe=false,list links=[],dict peer={},f64 reach=48.0) list {
+   mut f64 distance=reach
    mut list normal=[0.0,0.0,0.0]
    mut bool solid=false
    mut int owner= -1
-   if cast.sphere(q,tree,start[0],start[1],start[2],48.0*float(dir[0]),48.0*float(dir[1]),48.0*float(dir[2]),0.012) {
+   if cast.sphere(q,tree,start[0],start[1],start[2],reach*float(dir[0]),reach*float(dir[1]),reach*float(dir[2]),0.012) {
       distance*=cast.fraction(q)
       owner=cast.owner(q)
       normal=[cast.normal(q,0),cast.normal(q,1),cast.normal(q,2)]
@@ -907,6 +931,26 @@ fn _shot(dict d,ptr q,ptr tree,list start,list dir,bool probe=false) list {
       def ray=lab.ray(d["loose"],start,dir,distance)
       if int(ray[0])!=0 { box=int(ray[0]) distance=float(ray[1]) hit= -1 keg= -1 guard= -1 solid=false panel=false brick= -1 }
    }
+   ;; Probe in the unfolded sight frame, then pass the actual projectile
+   ;; through the same opening. Do not bend the muzzle toward a remote
+   ;; world coordinate. One hop per shot, including penetrating rounds.
+   if links.len>0 {
+      def crossing=aperture.intersect(links,start,dir,low(reach,distance+(solid ? 0.045 : 0.0)))
+      if crossing.len==3 && (float(crossing[1])<=distance || (hit<0 && keg<0 && guard<0)) {
+         def link=crossing[0],src=link[0],dst=link[1]
+         def bool local=link[2]==""
+         if local || (peer.contains("drill") && peer.get("tree",0)) {
+            def mapped=aperture.direction(src,dst,dir)
+            def exit=vec.vmad(aperture.point(src,dst,crossing[2]),mapped,0.04)
+            def world=local ? d : peer["drill"]
+            def held=world.get("held",-1)
+            world["held"]=d["held"]
+            def end=_shot(world,q,local ? tree : peer["tree"],exit,mapped,probe,[],{},high(0.0,reach-float(crossing[1])-0.04))
+            world["held"]=held
+            return probe ? aperture.point(dst,src,end) : crossing[2]
+         }
+      }
+   }
    ;; In shoulder view find the visible point without applying an impact.
    ;; Resolve the real shot from the character so nearby cover still wins.
    if probe { return vec.vadd(start,vec.vscale(dir,distance)) }
@@ -919,7 +963,7 @@ fn _shot(dict d,ptr q,ptr tree,list start,list dir,bool probe=false) list {
    if brick>=0 {
       def int held=int(d["held"])
       def at=vec.vadd(start,vec.vscale(dir,distance))
-      def f64 harm=(held==3 ? 34.0 : held==2 ? 30.0 : held==1 ? 11.0 : 14.0)*attach.stat(d,held,"damage")*_round_scale(d)
+      def f64 harm=(held==3 ? 34.0 : held==2 ? 30.0 : held==attach.SMG ? 12.0 : held==1 ? 11.0 : 14.0)*attach.stat(d,held,"damage")*_round_scale(d)
       _=glass.wall_damage(d,brick,at,dir,harm)
       ;; Dust, no hole: the panel can fall.
       d["impacts"]=d.get("impacts",[]).append({"p":at,"n":normal,"dir":dir,"steel":false,"room":0.0})
@@ -940,7 +984,7 @@ fn _shot(dict d,ptr q,ptr tree,list start,list dir,bool probe=false) list {
    }
    if guard>=0 {
       def int held=int(d["held"])
-      def f64 harm=(held==2 ? 9.0 : held==3 ? 55.0 : 34.0)*_falloff(held,distance)*attach.stat(d,held,"damage")*_round_scale(d)
+      def f64 harm=(held==2 ? 9.0 : held==3 ? 55.0 : held==attach.SMG ? 32.0 : 34.0)*_falloff(held,distance)*attach.stat(d,held,"damage")*_round_scale(d)
       def str by=held>=0 && held<d["tools"].len ? to_str(d["tools"][held]["name"]) : "Fists"
       def bool broke=turrets.damage(d,guard,harm,by)
       _pop(d,vec.vadd(start,vec.vscale(dir,distance)),harm,false,broke)
@@ -1032,14 +1076,14 @@ fn punch(dict d,f64 dt) list {
 }
 
 fn _recoil(dict d,int tool,f64 dt,bool shot) f64 {
-   def f64 duration=tool==3 ? 0.54 : tool==0 ? 0.32 : (tool==1 ? 0.165 : 0.36)
+   def f64 duration=tool==attach.SMG ? 0.155 : tool==3 ? 0.54 : tool==0 ? 0.32 : (tool==1 ? 0.165 : 0.36)
    def f64 t=shot ? 0.0 : low(1.0,float(d.get("recoil_phase",1.0))+dt/duration)
    if shot { d["residual"]=float(d.get("travel",0.0)) }
    d["recoil_phase"]=t
    if t>=1.0 { d["travel"]=0.0 return 0.0 }
    ;; A sprung mass struck at t=0. It peaks at `rise` seconds, passes the
    ;; rest point by four percent and is still before the next shot.
-   def f64 rise=tool==3 ? 0.042 : tool==0 ? 0.034 : (tool==1 ? 0.017 : 0.030)
+   def f64 rise=tool==attach.SMG ? 0.016 : tool==3 ? 0.042 : tool==0 ? 0.034 : (tool==1 ? 0.017 : 0.030)
    def f64 beat=0.767/rise,age=t*duration
    def f64 sampled=3.20*exp(-1.0375*beat*age)*sin(beat*age)
    def f64 recoil=low(1.16,sampled+float(d.get("residual",0.0))*high(0.0,1.0-4.0*t))
@@ -1080,14 +1124,43 @@ fn _seat(list source,int tool,f64 weight) list {
 ;; One receiver frame drives the mesh, the grip targets and the muzzle.
 ;; The view ray stays level when the receiver rolls during a reload.
 mut any _tunes=0
+
 fn _tune(str k) f64 {
    if !is_dict(_tunes) { _tunes=dict(8) }
    if !_tunes.contains(k) { _tunes[k]=float(cmn.env_int_clamped(k,0,-400,400))/1000.0 }
    float(_tunes[k])
 }
 
+;; First-person hold looking at the floor: it starts to settle at
+;; FP_DOWN_FROM (sine of the look-down angle, about 53 degrees) and ends
+;; FP_DOWN_BELOW under the lens and FP_DOWN_AHEAD in front of it, in view
+;; and within reach of a body that stands back of the lens to keep the
+;; chest out of view (gait `_contacts`, FP_BACK_ARMED). The muzzle points at
+;; most FP_DOWN_MUZZLE (radians, 40 degrees) below the horizon.
+def f64 FP_DOWN_FROM=0.80
+def f64 FP_DOWN_AHEAD=0.0
+def f64 FP_DOWN_BELOW=0.48
+def f64 FP_DOWN_MUZZLE=0.70
+
 fn _receiver(dict d,dict b,int i,bool local,bool shoulder) list {
-   def f=d["forward"],r=d["right"],u=vec.vcross(r,f)
+   mut list f=d["forward"]
+   def r=d["right"]
+   ;; Seen from outside, a rested weapon stops following the view 30
+   ;; degrees above the horizon: looking straight up (the front camera
+   ;; raised over the head) held the pistol out at arm's length pointing
+   ;; at the sky, a crumpled knot of arms from above. Aiming or firing
+   ;; still brings the muzzle onto the view.
+   if shoulder {
+      def f64 follow=high(float(b["aim"]),low(1.0,float(d.get("hot",0.0))))
+      def f64 cap=0.5+0.5*follow*follow*(3.0-2.0*follow)
+      def f64 fy=float(f[1])
+      def f64 flat=sqrt(float(f[0])*float(f[0])+float(f[2])*float(f[2]))
+      if fy>cap && flat>0.0001 {
+         def f64 k=sqrt(1.0-cap*cap)/flat
+         f=[float(f[0])*k,cap,float(f[2])*k]
+      }
+   }
+   def u=vec.vcross(r,f)
    ;; `busy` brings the weapon into the workspace for a magazine change.
    def f64 busy=float(d.get("work",0.0))
    def f64 jolt=float(d.get("jolt",0.0)),wind=service.smooth(float(d.get("wind",0.0)))
@@ -1118,8 +1191,8 @@ fn _receiver(dict d,dict b,int i,bool local,bool shoulder) list {
    def f64 shove=_bash_push(d)
    ;; The third-person stock stays against the firing shoulder. Only
    ;; the first-person projection centers the sights on the optical axis.
-   def f64 stock=shoulder ? (i==0 ? 0.032 : 0.112) : 0.0
-   def f64 side=stock*aim+((i==0 ? 0.105 : 0.146)+(shoulder ? _tune(i==0 ? "NY_TUNE_PSIDE" : "NY_TUNE_RSIDE") : 0.0)-0.012*trail)*(1.0-aim)+0.008*gait-0.037*busy-(shoulder ? (i==0 ? 0.095 : 0.175) : (i==0 ? 0.052 : 0.098))*carry
+   def f64 stock=shoulder ? (i==0 ? 0.010 : 0.112) : 0.0
+   def f64 side=stock*aim+((i==0 ? 0.082 : 0.146)+(shoulder ? _tune(i==0 ? "NY_TUNE_PSIDE" : "NY_TUNE_RSIDE") : 0.0)-0.012*trail)*(1.0-aim)+0.008*gait-0.037*busy-(shoulder ? (i==0 ? 0.095 : 0.175) : (i==0 ? 0.052 : 0.098))*carry
    ;; The fitted optic sets the first-person aiming axis (attachments.ny).
    def int kind=attach.optic_kind(d,i)
    def f64 sight=kind>=2 ? attach.sight_height(d,i) : shoulder ? (i==0 ? 0.074 : 0.102) : local ? attach.sight_height(d,i) : 0.044
@@ -1128,22 +1201,47 @@ fn _receiver(dict d,dict b,int i,bool local,bool shoulder) list {
    def f64 look=shoulder ? 0.0 : low(1.0,high(0.0,(-float(b["pitch"])-28.0)/50.0))
    ;; Seen from outside, a rested weapon hangs at the lower ribs with the
    ;; elbows down. Firing lifts it to the shoulder.
-   def f64 rest=shoulder ? (1.0-low(1.0,float(d.get("hot",0.0))))*(1.0-busy) : 0.0
+   ;; In flight the body lies under the view, so lifting to the shoulder
+   ;; drove the rifle up into the chest on every shot (pose matrix
+   ;; 15-flight-gun: TORSO and POP at the shot): it stays at rest there.
+   def f64 hot=low(1.0,float(d.get("hot",0.0)))*(1.0-low(1.0,high(0.0,float(b.get("fly_w",0.0)))))
+   def f64 rest=shoulder ? (1.0-hot)*(1.0-busy) : 0.0
    def f64 low_tune=shoulder ? _tune(i==0 ? "NY_TUNE_PLOW" : "NY_TUNE_RLOW") : 0.0
-   def f64 low_ready=low_tune+(shoulder ? (i==0 ? 0.179 : 0.197)+(i==0 ? 0.175 : 0.135)*rest : (i==0 ? 0.118 : 0.161))-0.055*look*look*(3.0-2.0*look)
-   def f64 lift=0.42*jolt+0.10*wind-0.024*airborne-0.014*airborne*vertical-low_ready+(low_ready-sight)*aim+0.007*kick-0.17*(lower-busy)+0.052*busy-0.16*ease-0.006*bounce-0.012*rise-0.062*float(d.get("land_ease",float(b["land"])))-(shoulder ? (i==0 ? 0.13 : 0.20) : (i==0 ? 0.070 : 0.105))*carry+0.004*breath
+   def f64 low_ready=low_tune+(shoulder ? (i==0 ? 0.179 : 0.197)+(i==0 ? 0.120 : 0.110)*rest : (i==0 ? 0.085 : 0.161))-0.055*look*look*(3.0-2.0*look)
+   def f64 lift=0.42*jolt+0.10*wind-0.024*airborne-0.014*airborne*vertical-low_ready+(low_ready-sight)*aim+0.007*kick-0.17*(lower-busy)+0.052*busy-0.16*ease-0.006*bounce-0.012*rise-0.062*(1.0-aim)*float(d.get("land_ease",float(b["land"])))-(shoulder ? (i==0 ? 0.13 : 0.20) : (i==0 ? 0.070 : 0.105))*carry+0.004*breath
    ;; The pistol is pushed out to almost straight arms when aimed (an
    ;; isosceles hold, 0.53 m), so the hands frame the sights instead of
    ;; filling the view.
    ;; Seen from outside an aimed rifle draws back until the stock meets the
    ;; firing shoulder (it hung about 8 cm in front of it).
-   def f64 mount=(shoulder && i!=0 ? (i==1 ? 0.677 : 0.698)-0.15*aim : (i==0 ? 0.89+0.22*aim : (i==1 ? 0.84 : 0.805)))+(shoulder ? _tune(i==0 ? "NY_TUNE_PMOUNT" : "NY_TUNE_RMOUNT")*(1.0-aim) : 0.0)
-   def f64 reach= -0.17*wind+float(b["reach"])*mount-0.046*kick-0.038*busy-(shoulder ? (i==0 ? 0.02 : -0.035) : (i==0 ? 0.085 : 0.060))*carry
-   def f64 pitch=1.6*jolt+0.75*wind-airborne*(0.055+0.048*vertical)+(i==0 ? 0.149 : 0.092)*kick+0.21*busy-0.35*ease-0.26*(lower-busy)-0.045*rise-(i==0 ? 0.16 : 0.13)*rest*(1.0-aim)+(i==0 ? (shoulder ? -0.30 : 0.62) : -0.40)*carry+0.018*bounce*carry+0.008*breath-0.12*shove
+   ;; A rested one keeps that contact too.
+   def f64 flat_look=sqrt(float(f[0])*float(f[0])+float(f[2])*float(f[2]))
+   def f64 depression=atan2(-float(f[1]),flat_look)
+   def f64 mount=(shoulder && i!=0 ? (i==1 ? 0.677 : 0.698)-0.15*high(aim,rest) : (i==0 ? 1.02+0.09*aim-(shoulder ? 0.24*rest*(1.0-aim) : 0.0) : (i==1 ? 0.84 : 0.805)))+(shoulder ? _tune(i==0 ? "NY_TUNE_PMOUNT" : "NY_TUNE_RMOUNT")*(1.0-aim) : 0.0)
+   ;; Walking, the trunk counter-rotates against the stride and swept the
+   ;; pistol's support forearm across the chest (pose matrix
+   ;; 32-pistol-walk: TORSO 70 of 206 frames): the pistol rides further out.
+   def f64 reach= -0.17*wind+float(b["reach"])*mount-0.046*kick-0.038*busy-(shoulder ? (i==0 ? 0.02 : -0.035) : (i==0 ? 0.085 : 0.060))*carry+(i==0 ? 0.08 : 0.0)*stride
+   ;; Looking at the floor in first person the hold settles under the lens
+   ;; (below) and the muzzle stops FP_DOWN_MUZZLE below the horizon: pointed
+   ;; straight down, a cupping support hand needed its elbow out level with
+   ;; the hand, and that arm crossed the view.
+   def f64 settle=shoulder ? 0.0 : service.smooth((high(0.0,-float(f[1]))-FP_DOWN_FROM)/(1.0-FP_DOWN_FROM))*(1.0-aim)
+   ;; A low-ready pistol pivots in both hands. Keep the receiver
+   ;; clear of the support wrist until the sights are raised.
+   def f64 low_pistol=i==0 ? (1.0-aim)*(1.0-hot)*(1.0-busy) : 0.0
+   ;; Seen from outside, a rested rifle stays at low ready when the view
+   ;; drops to the floor. Pointed straight down it folded the firing wrist
+   ;; or threw that elbow up to the shoulder.
+   def f64 muzzle_up=i==0 ? high(0.0,depression-(shoulder ? 0.05 : 0.31))*low_pistol : (shoulder ? (1.0-aim)*(1.0-hot)*(1.0-busy)*high(0.0,depression-0.38) : settle*high(0.0,depression-FP_DOWN_MUZZLE))
+   ;; Low ready: the stock stays in the shoulder and the muzzle drops. A
+   ;; view that already looks down needs less of it.
+   def f64 droop=(i==0 ? 0.24 : 0.34)*(1.0-0.75*low(1.0,high(0.0,depression/0.6)))
+   def f64 pitch=1.6*jolt+0.75*wind-airborne*(0.055+0.048*vertical)+(i==0 ? 0.149 : 0.092)*kick+0.21*busy-0.35*ease-0.26*(lower-busy)-0.045*rise-droop*rest*(1.0-aim)+(i==0 ? (shoulder ? -0.30 : 0.62) : -0.40)*carry+0.018*bounce*carry+0.008*breath-0.12*shove+muzzle_up
    def f64 lean=float(b["lean"])
    ;; Crouching cants the weapon in a little, unless aiming down sights.
    def f64 cant=lean*(0.17-0.09*aim)+(shoulder ? 0.0 : 0.11*float(b["crouch"])*(1.0-aim))
-   def f64 tilt=0.35*shove-cant-0.018*kick-0.52*busy-0.095*drag*float(b.get("bank",0.0))-0.05*trail+0.012*gait+(i==0 ? -0.10 : 0.30)*carry
+   def f64 tilt=(shoulder ? 0.06 : 0.38)*low_pistol*service.smooth((depression-0.32)/0.56)+0.35*shove-cant-0.018*kick-0.52*busy-0.095*drag*float(b.get("bank",0.0))-0.05*trail+0.012*gait+(i==0 ? -0.10 : 0.30)*carry
    ;; Swing the muzzle about the view's up axis, then pitch and roll it.
    def f64 swing= -0.055*trail+0.010*gait-(i==0 ? (shoulder ? 0.34 : 0.10) : 0.72)*carry
    def level=_at(vec.vscale(f,cos(swing)),r,sin(swing))
@@ -1152,12 +1250,22 @@ fn _receiver(dict d,dict b,int i,bool local,bool shoulder) list {
    def right=_at(vec.vscale(across,cos(tilt)),vec.vcross(across,ahead),sin(tilt))
    def up=vec.vcross(right,ahead)
    mut list p=_at(_at(_at(d["origin"],r,side-0.05*shove),u,lift+0.02*shove),f,reach+0.17*shove)
-   ;; Through a scope the eyepiece is drawn on the camera axis; the weapon
-   ;; itself sinks 7 cm so the hands leave the lens and hide behind the tube.
+   ;; Set the ocular at the same eye relief for every stock and reach.
+   ;; Only correct the resting mount, so recoil and obstruction still move
+   ;; the lens. During a reload both hands follow the lowered receiver.
    if !shoulder && kind>=2 {
-      def f64 o=float(b.get("optic",0.0))
-      p=_at(p,u,-0.07*o*o)
+      def f64 focus=service.smooth(float(b.get("optic",0.0)))*aim
+      def f64 seat=attach.EYE_RELIEF-attach.OCULAR_AHEAD-attach.scope_ahead(i)
+      p=practice.lens_view() ? _at(p,f,(seat-float(b["reach"])*mount)*focus) : _at(p,u,-0.07*focus)
    }
+   ;; Rifles behind irons or a reflex sight come back into a cheek weld:
+   ;; at the hip reach the eye sat ahead of the butt and the stock filled
+   ;; the lower half of the view with the sight window a speck past it.
+   if !shoulder && kind<2 && i>=1 && attach.is_gun(i) {
+      p=_at(p,f,(attach.cheek(i)-float(b["reach"])*mount)*aim)
+   }
+   ;; Offset the receiver, not the lens, when the rail is off centre.
+   if !shoulder && local { p=_at(p,right,-attach.bore_side(i)*aim) }
    ;; Counter the sight offset when canting so ADS stays registered.
    p=_at(p,r,-sight*aim*sin(cant))
    p=_at(p,u,sight*aim*(1.0-cos(cant)))
@@ -1167,8 +1275,32 @@ fn _receiver(dict d,dict b,int i,bool local,bool shoulder) list {
       ;; Move the mount with the leaning chest before sweeping the barrel.
       def f64 down=high(0.0,-float(f[1])),upward=high(0.0,float(f[1]))
       def horizontal=[float(r[2]),0.0,-float(r[0])]
-      p=_at(p,horizontal,down*(0.26-lift)+0.04*upward)
+      ;; Keep the firing forearm outside the ribs during a steep low
+      ;; ready. Ease the offset away as the stock seats for aimed fire.
+      def f64 clearance=i==0 ? 0.0 : 0.065*down*down*(1.0-aim)
+      p=_at(p,horizontal,down*(0.26+clearance-lift)+0.04*upward)
       p=_at(p,[0.0,1.0,0.0],-0.14*upward)
+      if i==0 && down>0.0 {
+         ;; Support the low-ready pistol from the shoulders. Looking
+         ;; down should not pull the hands all the way to the belt.
+         def relaxed=_at(_at(_at(d["origin"],r,side),horizontal,reach),[0.0,1.0,0.0],lift)
+         p=_at(p,vec.vsub(relaxed,p),service.smooth(down/0.28)*low_pistol)
+      }
+   } else {
+      ;; First person hangs the weapon from the eye along the view. Looking
+      ;; at the floor the view's up axis turns horizontal, so the low-ready
+      ;; drop pulled the weapon back under the eye; clearing the chest then
+      ;; lifted it to eye height, where the forearms filled the lens as open
+      ;; tubes and the hands could not wrap the grip. Past FP_DOWN_FROM the
+      ;; hold settles on a fixed point under the lens instead (`settle`).
+      if settle>0.0 {
+         def o=d["origin"]
+         def horizontal=[float(r[2]),0.0,-float(r[0])]
+         def f64 ahead_now=(float(p[0])-float(o[0]))*float(horizontal[0])+(float(p[2])-float(o[2]))*float(horizontal[2])
+         def f64 below_now=float(o[1])-float(p[1])
+         p=_at(p,horizontal,(FP_DOWN_AHEAD-ahead_now)*settle)
+         p=_at(p,[0.0,1.0,0.0],(below_now-FP_DOWN_BELOW)*settle)
+      }
    }
    def f64 tuck=float(d.get("tuck",0.0))
    if tuck>0.001 {
@@ -1180,7 +1312,9 @@ fn _receiver(dict d,dict b,int i,bool local,bool shoulder) list {
       if shoulder {
          hold=_at(_at(_at(d["origin"],[0.0,1.0,0.0],i==0 ? -0.66 : -0.45),flat,i==0 ? 0.19 : 0.17),r,i==0 ? 0.03 : 0.12)
          nose=vec.vunit(_at(_at(vec.vscale(flat,0.22),[0.0,1.0,0.0],i==0 ? -0.95 : -0.52),r,i==0 ? -0.10 : -0.82))
-         top=flat
+         ;; A rifle lies flat across the belly, its grip hanging down. Top to
+         ;; the wall, both hands were between it and the ribs.
+         top=i==0 ? flat : _at([0.0,1.0,0.0],flat,0.30)
       } else {
          hold=_at(_at(_at(d["origin"],f,i==0 ? 0.20 : 0.17),u,i==0 ? -0.17 : -0.20),r,i==0 ? 0.07 : 0.12)
          nose=vec.vunit(_at(_at(vec.vscale(f,0.10),u,0.80),r,i==0 ? -0.34 : -0.60))
@@ -1210,52 +1344,115 @@ fn _blend_frame(list a,list b,f64 w) list {
    [p,qrotate(q,[1.0,0.0,0.0]),qrotate(q,[0.0,1.0,0.0]),qrotate(q,[0.0,0.0,-1.0])]
 }
 
+;; Pelvis and chest as the last pose left them (gait `_contacts`), moved by
+;; the body's travel since. Read raw, they lag the body by a frame: at
+;; flight speed (30 m/s) an uneven frame threw the rifle and both hands
+;; 30 cm back for one frame (pose matrix 15-flight-gun POP).
+fn _spine_now(dict b) list {
+   def spine=b.get("spine_at",[])
+   if spine.len!=2 { return [] }
+   def from=b.get("spine_from",[])
+   if from.len!=3 { return spine }
+   def moved=[float(b["x"])-float(from[0]),float(b["y"])-float(from[1]),float(b["z"])-float(from[2])]
+   [vec.vadd(spine[0],moved),vec.vadd(spine[1],moved)]
+}
+
+;; Orientation of the body along the glide, kept while the wings fold.
+fn _flight_turn(dict b) list {
+   if b.get("gliding",false) && b.get("glide_q",[]).len==4 { return b["glide_q"] }
+   b.get("flight_pose_q",[])
+}
+
+;; The hold in flight: the level hold set on the chest, then turned with the
+;; whole body. Built from the view and the world's up it swung half a metre
+;; across the lens in a loop and turned over when flying upside down.
+fn _flight_receiver(dict d,dict b,int i,bool local) list {
+   def turn=_flight_turn(b),spine=_spine_now(b)
+   if turn.len!=4 || spine.len!=2 { return [] }
+   def list chest=spine[1]
+   def was_origin=d["origin"],was_right=d["right"],was_forward=d["forward"],wrist=d.get("wrist",0)
+   d["origin"]=[0.0,0.16,-0.42] d["right"]=[1.0,0.0,0.0] d["forward"]=[0.0,0.0,-1.0]
+   if is_list(wrist) { d["wrist"]=qrotate([-float(turn[0]),-float(turn[1]),-float(turn[2]),float(turn[3])],vec.vsub(wrist,chest)) }
+   def list level=_receiver(d,b,i,local,true)
+   d["origin"]=was_origin d["right"]=was_right d["forward"]=was_forward
+   if is_list(wrist) { d["wrist"]=wrist }
+   [vec.vadd(chest,qrotate(turn,level[0])),qrotate(turn,level[1]),qrotate(turn,level[2]),qrotate(turn,level[3])]
+}
+
+;; How far a full left lean carries the mount, with the chest. At the 0.34 m
+;; of a right lean the gun crossed the ribs and took both forearms along.
+def f64 LEAN_LEFT=0.16
 fn _weapon_origin(dict b,list eye,list right,list forward,bool shoulder) list {
    def bool eye_pose=b.get("eye_pose",false) && b.get("head_eye",[]).len==3
    def f64 x=float(b["x"]),y=float(b["y"]),z=float(b["z"])
    def f64 stand=1.42-1.2*float(b["prone"])-0.62*float(b["crouch"])
    def f64 sag=b.contains("torso") && float(b["prone"])<0.02 ? float(b["torso"])-1.045-(stand-1.42)*0.72 : 0.0
-   mut list origin=!shoulder ? (b.get("first_person",false) || !eye_pose ? eye : b["head_eye"]) : _at([x,y+stand+high(-0.45,low(0.12,sag)),z],right,0.34*float(b["lean"]))
+   mut list origin=!shoulder ? (b.get("first_person",false) || !eye_pose ? eye : b["head_eye"]) : _at([x,y+stand+high(-0.45,low(0.12,sag)),z],right,(float(b["lean"])>0.0 ? 0.34 : LEAN_LEFT)*float(b["lean"]))
+   if shoulder && b.contains("stand_off") { origin=vec.vadd(origin,b["stand_off"]) }
    def f64 fly=low(1.0,high(0.0,float(b.get("fly_w",0.0))))
-   if shoulder && (b.get("gliding",false) || fly>0.0) && b.get("spine_at",[]).len==2 {
-      def chest=b["spine_at"][1]
+   def spine=_spine_now(b)
+   if shoulder && (b.get("gliding",false) || fly>0.0) && spine.len==2 {
+      def chest=spine[1]
       mut list up=controller.glide_up(b)
       if !b.get("gliding",false) && b.get("flight_pose_q",[]).len==4 { up=qrotate(b["flight_pose_q"],[0.0,1.0,0.0]) }
-      def mount=_at(chest,up,0.16)
-      origin=b.get("gliding",false) ? mount : _at(origin,vec.vsub(mount,origin),fly)
+      ;; Ahead of the chest along the view: lying along the glide, the
+      ;; view runs along the body, so a mount on the chest pointed the rifle
+      ;; through the head and shoulders (pose matrix 15-flight-gun).
+      def mount=_at(_at(chest,up,0.16),forward,0.42)
+      ;; Eased in with the wings: taking the mount at once when the glide
+      ;; began threw both hands at the takeoff (pose matrix POP).
+      origin=_at(origin,vec.vsub(mount,origin),fly)
    }
    def f64 prone=float(b["prone"])
    if shoulder && prone>0.0 && !b.get("gliding",false) {
       def f64 fx=float(forward[0]),fz=float(forward[2])
       def f64 fl=sqrt(fx*fx+fz*fz)
       if fl>0.05 { origin=[float(origin[0])+fx/fl*0.34*prone,float(origin[1]),float(origin[2])+fz/fl*0.34*prone] }
+      ;; The lying chest, not a fixed height over the feet: the mount rises
+      ;; above it onto the elbows and ahead of it, so an aimed rifle lies
+      ;; along the shoulder instead of through the ribs (pose matrix
+      ;; 31-prone-rifle: WEAPON/TORSO 56 of 343 frames before).
+      if fl>0.05 && spine.len==2 {
+         def chest=spine[1]
+         def mount=[float(chest[0])+fx/fl*0.30,float(chest[1])+0.20,float(chest[2])+fz/fl*0.30]
+         origin=_at(origin,vec.vsub(mount,origin),prone)
+      }
    }
    origin
 }
 
-;; Keep the weapon out of the torso: treat the spine from pelvis to chest as
-;; a capsule and slide the whole weapon out along the deepest overlap. The
-;; stock end is left alone, since it belongs against the shoulder.
-fn _outside_body(list axes,list spine,int tool) list {
+;; Keep a held tool and the hands on it out of the torso: treat the spine
+;; from pelvis to chest as a capsule and slide the whole tool out along the
+;; deepest overlap. Samples run along the barrel (or blade) from the grip,
+;; whose stock end is left alone since it belongs against the shoulder,
+;; plus both hand contacts (receiver space, `_grip_arm`): the elbow swivel
+;; keeps the hands where the tool puts them, so a hand inside the chest
+;; stays there (katana_down wrists 2-8 cm in, pose matrix 2026-12-25).
+def f64 BODY_RADIUS=0.155
+def f64 HAND_RADIUS=0.035
+
+fn _outside_body(list axes,list spine,int tool,list contacts=[]) list {
    if spine.len!=2 || spine[0].len!=3 || spine[1].len!=3 { return axes }
-   def f64 barrel=tool>=4 ? 0.225 : tool==0 ? 0.145 : tool==1 ? 0.402 : 0.603
-   def f64 radius=0.155
+   def f64 barrel=tool==KATANA_SLOT ? 0.225 : nose(tool,true)
    def a=spine[0],b=spine[1]
    def ab=vec.vsub(b,a)
    def f64 len2=max(1e-6,vec.vdot(ab,ab))
+   ;; [offset from the grip point in receiver axes, clearance]
+   mut list samples=[]
+   for i in range(7) { samples=samples.append([[0.0,0.0,-0.06+(barrel+0.06)*float(i)/6.0],BODY_RADIUS]) }
+   if contacts.len>=9 { for k in [0,6] { samples=samples.append([[float(contacts[k]),float(contacts[k+1]),float(contacts[k+2])],BODY_RADIUS+HAND_RADIUS]) } }
    mut list p=axes[0]
    for pass_i in range(2) {
       mut f64 deepest=0.0
       mut list push=[0.0,0.0,0.0]
-      for i in range(7) {
-         def f64 s=-0.06+(barrel+0.06)*float(i)/6.0
-         def pt=_at(p,axes[3],s)
+      for sm in samples {
+         def o=sm[0]
+         def pt=_at(_at(_at(p,axes[1],float(o[0])),axes[2],float(o[1])),axes[3],float(o[2]))
          def f64 u=max(0.0,min(1.0,vec.vdot(vec.vsub(pt,a),ab)/len2))
-         def near=_at(a,ab,u)
-         def off=vec.vsub(pt,near)
+         def off=vec.vsub(pt,_at(a,ab,u))
          def f64 d=sqrt(vec.vdot(off,off))
-         if radius-d>deepest {
-            deepest=radius-d
+         if float(sm[1])-d>deepest {
+            deepest=float(sm[1])-d
             push=d>1e-4 ? vec.vscale(off,1.0/d) : axes[1]
          }
       }
@@ -1265,32 +1462,91 @@ fn _outside_body(list axes,list spine,int tool) list {
    [p,axes[1],axes[2],axes[3]]
 }
 
+fn _weapon_hit(dict d,ptr q,ptr tree,list p,list dir,f64 reach,f64 radius) list {
+   mut f64 best=reach
+   mut list normal=[]
+   if cast.sphere(q,tree,p[0],p[1],p[2],dir[0]*reach,dir[1]*reach,dir[2]*reach,radius) {
+      best=reach*cast.fraction(q)
+      normal=[cast.normal(q,0),cast.normal(q,1),cast.normal(q,2)]
+   }
+   if d.contains("door_open") {
+      def panel=doors.ray(d,p,dir,best,radius)
+      if float(panel[0])<best { best=float(panel[0]) normal=panel[1] }
+   }
+   if d.contains("loose") {
+      def prop=lab.clearance(d["loose"],p,dir,best,radius)
+      if float(prop[0])<best { return prop }
+   }
+   [best,normal]
+}
+
+;; Sweep overlapping columns from the receiver to the top of the optic.
+;; Scope.glb spans -81..122 mm along the rail, and +/-31 mm across it.
+;; The overlap covers its corners even halfway between samples. Starting
+;; below the housing also catches a low ceiling parallel to the barrel.
+fn _clear_optic(dict d,ptr q,ptr tree,list axes,int tool) list {
+   def int kind=attach.optic_kind(d,tool)
+   if kind==0 { return axes }
+   def op=attach.optic_point(tool)
+   def bool scope=kind>=2
+   def f64 r=scope ? 0.039 : 0.031
+   def f64 length=scope ? 0.203 : 0.10
+   def f64 back=scope ? attach.scope_ahead(tool)-0.081 : float(op[2])-0.05
+   def f64 top=scope ? attach.scope_lift(tool)+0.107 : float(op[1])+0.061
+   def int count=scope ? 5 : 3
+   def f64 reach=top-0.017
+   mut f64 push=0.0
+   for i in range(count+1) {
+      def start=_on(axes,[float(op[0]),0.0,back+length*float(i)/float(count)])
+      def hit=_weapon_hit(d,q,tree,start,axes[2],reach,r)
+      if hit[1].len==3 { push=high(push,reach-float(hit[0])+0.002) }
+   }
+   if push>0.0 { axes[0]=_at(axes[0],axes[2],-push) }
+   axes
+}
+
 ;; The camera reach test covers the hands. Extend it to the actual muzzle,
 ;; including yaw, cant and the offset of the receiver from the camera.
-fn _clearance(dict b,ptr q,ptr tree,list eye,list axes,int tool,f64 dt,f64 tuck) list {
-   def f64 barrel=tool>=4 ? 0.225 : tool==0 ? 0.145 : tool==1 ? 0.402 : 0.603
+fn _clearance(dict b,ptr q,ptr tree,list eye,list axes,int tool,f64 dt,f64 tuck,dict d,dict weapon) list {
+   def f64 barrel=nose(tool,true)+attach.length(d,tool)
    ;; A straight eye-to-muzzle chord can miss a jamb next to the stock.
    ;; Sweep to the receiver first, then along the physical barrel.
-   def arm=vec.vsub(axes[0],eye)
-   if cast.sphere(q,tree,eye[0],eye[1],eye[2],arm[0],arm[1],arm[2],0.067) {
-      axes[0]=_at(eye,arm,high(0.0,cast.fraction(q)-0.02))
+   ;; A folded weapon hangs below the eye. Swept down from there, the wall
+   ;; ahead stopped it half way, at the ribs, muzzle down, and the hands ended
+   ;; up inside the chest: sweep out level with it instead.
+   def from=[eye[0],float(eye[1])+(float(axes[0][1])-float(eye[1]))*service.smooth(tuck),eye[2]]
+   def arm=vec.vsub(axes[0],from)
+   if cast.sphere(q,tree,from[0],from[1],from[2],arm[0],arm[1],arm[2],0.067) {
+      axes[0]=_at(from,arm,high(0.0,cast.fraction(q)-0.02))
    }
-   def p=axes[0],forward=axes[3]
+   ;; Use the real rearmost vertex and the fitted stock's travel.
+   def box=weapon.get("hold",{}).get("box",[])
+   def str stock=attach.stock(d,tool)
+   def f64 tail=box.len==6 ? high(0.0,float(box[5])) : 0.0
+   def f64 rear=stock=="Fixed" ? tail : stock=="Collapsed" ? high(0.0,tail-0.06) : low(tail,0.10)
+   def forward=axes[3]
+   if rear>0.05 {
+      def back=_weapon_hit(d,q,tree,axes[0],vec.vscale(forward,-1.0),rear,0.045)
+      if back[1].len==3 { axes[0]=_at(axes[0],forward,rear-float(back[0])+0.003) }
+   }
+   def p=axes[0]
+   def hit=_weapon_hit(d,q,tree,p,forward,barrel,tuck>0.35 ? 0.04 : 0.045)
+   def f64 fraction=float(hit[0])/barrel
    def ray=vec.vscale(forward,barrel)
    if tuck>0.35 {
       ;; A folded weapon keeps its pose. Slide it straight off the surface.
       b["wall_rotation"]=0
-      if cast.sphere(q,tree,p[0],p[1],p[2],ray[0],ray[1],ray[2],0.04) {
-         def n=[cast.normal(q,0),cast.normal(q,1),cast.normal(q,2)]
-         def f64 room=high(0.0,-vec.vdot(vec.vsub(p,eye),n)-0.155)
-         axes[0]=_at(p,n,low(room,high(0.0,-vec.vdot(ray,n)*(1.0-cast.fraction(q)))+0.01))
+      if hit[1].len==3 {
+         def n=hit[1]
+         def f64 room=high(0.0,-vec.vdot(vec.vsub(p,from),n)-0.155)
+         axes[0]=_at(p,n,low(room,high(0.0,-vec.vdot(ray,n)*(1.0-fraction))+0.01))
       }
-      return axes
+      return _clear_optic(d,q,tree,axes,tool)
    }
    mut list rotation=[]
-   if cast.sphere(q,tree,p[0],p[1],p[2],ray[0],ray[1],ray[2],0.045) {
-      def n=[cast.normal(q,0),cast.normal(q,1),cast.normal(q,2)]
-      def f64 available= -vec.vdot(ray,n)*cast.fraction(q)-0.015
+   if hit[1].len==3 {
+      def n=hit[1]
+      def f64 available= -vec.vdot(ray,n)*fraction-0.015
       ;; Keep the pivot outside the wall. Rotate the barrel onto the clear
       ;; side of the contact plane, maintaining its length and wrist roll.
       def f64 limit=low(1.0,high(0.0,available/barrel))
@@ -1308,7 +1564,11 @@ fn _clearance(dict b,ptr q,ptr tree,list eye,list axes,int tool,f64 dt,f64 tuck)
          }
          if vec.vdot(tangent,tangent)>0.000001 {
             def clear=_at(vec.vscale(vec.vunit(tangent),sqrt(high(0.0,1.0-limit*limit))),n,-limit)
-            rotation=qbetween(forward,clear)
+            ;; A ledge too low for the chest sweep gives no warning: the barrel
+            ;; that met it swung both arms 37 cm in one frame. Ease that one.
+            def last=b.get("wall_rotation",0)
+            def f64 quick=float(d.get("crowd",0.0))>0.0 ? 1.0 : 1.0-exp(-24.0*dt)
+            rotation=qslerp(is_list(last) ? last : [0.0,0.0,0.0,1.0],qbetween(forward,clear),quick)
          }
       }
    } elif b.get("wall_rotation",0) {
@@ -1320,13 +1580,13 @@ fn _clearance(dict b,ptr q,ptr tree,list eye,list axes,int tool,f64 dt,f64 tuck)
       b["wall_rotation"]=rotation
       ;; Check the rotated muzzle against a second face (door recesses,
       ;; stair edges). Retract along the corrected axis without scaling.
-      def corrected=vec.vscale(axes[3],barrel)
-      if cast.sphere(q,tree,p[0],p[1],p[2],corrected[0],corrected[1],corrected[2],0.04) {
-         def f64 retreat=low(0.18,barrel*(1.0-cast.fraction(q))+0.006)
-         axes[0]=_at(p,axes[3],-retreat)
+      def corrected=_weapon_hit(d,q,tree,axes[0],axes[3],barrel,0.04)
+      if corrected[1].len==3 {
+         def f64 retreat=low(0.18,barrel-float(corrected[0])+0.006)
+         axes[0]=_at(axes[0],axes[3],-retreat)
       }
    } else { b["wall_rotation"]=0 }
-   axes
+   _clear_optic(d,q,tree,axes,tool)
 }
 
 fn _idle(dict d) {
@@ -1363,7 +1623,7 @@ fn _spill(dict d,dict b,dict weapon,dict job) {
    def list h=a["half"]
    def list half=[float(h[0])*across,float(h[1])*along,float(h[2])*across]
    def at=vec.vsub(p,vec.vscale(y,float(h[1])*(along-1.0)))
-   def int id=loose.toss(d["loose"],"mag"+to_str(model_index(int(d["held"]))),at,loose.quat(x,y,z),half,0.22*along*across,v,vec.vscale(x,1.6),45.0)
+   def int id=loose.toss(d["loose"],"mag"+to_str(model_mesh(int(d["held"]))),at,loose.quat(x,y,z),half,0.22*along*across,v,vec.vscale(x,1.6),45.0)
    if id>0 && (along!=1.0 || across!=1.0) {
       for item in d["loose"]["items"] { if int(item["id"])==id { item["scale"]=[across,along,across] } }
    }
@@ -1406,12 +1666,26 @@ fn _lying(dict item) list {
 
 ;; A weapon just taken travels from where it lay into the hands. The arms
 ;; follow the grip frame, so they carry it up.
+fn _pickup_lift_tick(dict d,f64 dt) {
+   ;; The held slot is a rendering proxy until the lift reaches the hands.
+   ;; Only then is it selectable inventory. This runs for the katana too,
+   ;; which uses its own hand rig instead of _rise.
+   if !d.contains("pickup_pending") { return }
+   def int i=int(d["pickup_pending"])
+   if i<0 || i>=d["tools"].len { d.remove("pickup_pending") d.remove("lift") d.remove("lift_off") return }
+   def f64 t=low(1.0,float(d.get("lift_t",0.0))+dt/RISE)
+   d["lift_t"]=t
+   if t<1.0 { return }
+   d["tools"][i]["owned"]=true
+   d["pickup"]=false
+   d.remove("pickup_pending") d.remove("lift") d.remove("lift_off")
+}
+
 fn _rise(dict d,list axes,f64 dt) list {
    if !d.contains("lift") || axes.len!=4 { return axes }
-   def f64 t=low(1.0,float(d["lift_t"])+dt/RISE)
-   d["lift_t"]=t
+   def f64 t=low(1.0,float(d["lift_t"]))
    def from=d["lift"]
-   if t>=1.0 { d.remove("lift") d.remove("lift_off") return axes }
+   if t>=1.0 { return axes }
    def f64 k=t*t*t*(t*(t*6.0-15.0)+10.0)
    ;; The weapon rides with the hands: keep its offset from the hold as it
    ;; was when the fingers closed and let only that offset shrink, so
@@ -1432,6 +1706,9 @@ fn _mix(list a,list b,f64 k) list {
 
 fn background(dict d,dict b,f64 dt,bool fallen) {
    d["lab_time"]=float(d.get("lab_time",0.0))+dt
+   ;; Notices expire whatever is held. Counted only by the gravity and
+   ;; gate tools, one stayed on screen for good with a gun in hand.
+   d["notice_time"]=high(0.0,float(d.get("notice_time",0.0))-dt)
    if !d.contains("loose") { return }
    if fallen {
       d["carry"]=0 d["cues"]=[] d["flash"]=0.0 d["queued_shot"]=false
@@ -1617,7 +1894,10 @@ fn _katana_hands() list {
 ;; [guard right, up, ahead, blade right, up, ahead] in the view frame: the
 ;; middle guard (key 0), then each cut's wind-up (1) and finish (2).
 fn _katana_key(int kind,int k) list {
-   if k==0 { return [0.10,-0.28,0.40,-0.12,0.55,0.83] }
+   ;; Middle guard: hands centred at the navel, blade up and forward. Higher
+   ;; and to the right (0.07,-0.34) each elbow had to rise and the left
+   ;; forearm ran across the chest at shoulder height (captures 2026-12-26).
+   if k==0 { return [-0.01,-0.48,0.38,0.0,0.82,0.57] }
    if kind==0 { return k==1 ? [0.20,-0.02,0.26,0.35,0.80,-0.45] : [-0.16,-0.40,0.42,-0.65,-0.45,0.62] }
    if kind==1 { return k==1 ? [0.30,-0.22,0.22,0.85,0.15,-0.40] : [-0.24,-0.24,0.40,-0.80,0.05,0.60] }
    k==1 ? [0.06,0.10,0.18,0.05,0.55,-0.83] : [0.02,-0.42,0.45,0.0,-0.55,0.83]
@@ -1657,6 +1937,14 @@ fn _katana_spring(dict d,list origin,list p0,list a0,f64 dt,bool cutting) list {
    def gap=vec.vsub(x,rel)
    def f64 far=sqrt(vec.vdot(gap,gap))
    if far>0.18 { x=vec.vadd(rel,vec.vscale(gap,0.18/far)) v=vec.vscale(v,0.5) }
+   ;; Limit body-relative guard travel even when the lag correction fires.
+   ;; Keep the spring velocity consistent with the accepted displacement.
+   def step=vec.vsub(x,d["kat_x"])
+   def f64 travel=sqrt(vec.vdot(step,step)),budget=3.05*span
+   if travel>budget {
+      v=vec.vscale(step,budget/(travel*span))
+      x=vec.vmad(d["kat_x"],v,span)
+   }
    d["kat_x"]=x d["kat_v"]=v d["kat_a"]=a d["kat_w"]=w
    if cmn.env_truthy("NY_MELEE_TRACE") { def lagv=vec.vsub(rel,x) print("[katana] lag",sqrt(vec.vdot(lagv,lagv)),"turn",vec.vdot(a,a0)) }
    ;; Tip velocity (blade 0.75 m), body-relative.
@@ -1671,6 +1959,18 @@ fn _smooth01(f64 t) f64 {
    def f64 x=low(1.0,high(0.0,t))
    x*x*(3.0-2.0*x)
 }
+
+;; The guard's least room in front of the chest. At 0.22 both forearms lay
+;; against the belly, so they could only clear it with folded wrists.
+def f64 KATANA_ROOM=0.27
+
+;; The farthest the guard sits from the chest looking straight down in first
+;; person, within both arms' reach.
+def f64 KATANA_DOWN_ROOM=0.36
+
+;; Sines of the pitch the sword frame follows: 34 degrees cutting, 12 at guard.
+def f64 KATANA_CUT_PITCH=0.559
+def f64 KATANA_GUARD_PITCH=0.208
 
 fn _katana(dict d,dict b,ptr q,ptr tree,list f,bool tap,f64 dt,list tools) {
    def f64 old=float(d.get("katana",0.0))
@@ -1704,23 +2004,52 @@ fn _katana(dict d,dict b,ptr q,ptr tree,list f,bool tap,f64 dt,list tools) {
    def a=_katana_key(kind,0),c=_katana_key(kind,1),e=_katana_key(kind,2)
    mut list g=[]
    for k in range(6) { g=g.append(float(a[k])*(1.0-w1-w2)+float(c[k])*w1+float(e[k])*w2) }
-   ;; The sword frame follows the look only 34 degrees up or down: at a
-   ;; steep pitch the keyed offsets would carry the hands over the head or
-   ;; behind the back. Strikes still aim along the full look.
-   def r=d["right"]
+   ;; The sword frame follows the look only 34 degrees up or down during a
+   ;; cut, and 12 at the guard: at a steep pitch the keyed offsets carry the
+   ;; hands over the head or back into the body (looking down, the guard
+   ;; at the navel swung under the ribs: katana_down TORSO 83 of 151).
+   ;; Strikes still aim along the full look.
+   mut list r=d["right"]
    def f64 flat=sqrt(float(f[0])*float(f[0])+float(f[2])*float(f[2]))
-   def f64 sp=low(0.559,high(-0.559,float(f[1])))
+   def f64 cutting=low(1.0,w1+w2)
+   def f64 reach=KATANA_CUT_PITCH*cutting+KATANA_GUARD_PITCH*(1.0-cutting)
+   def f64 sp=low(reach,high(-reach,float(f[1])))
    def f64 cp=sqrt(1.0-sp*sp)
    mut list fk=vec.vcross([0.0,1.0,0.0],r)
    if flat>0.01 { fk=[float(f[0])/flat*cp,sp,float(f[2])/flat*cp] }
-   def u=vec.vcross(r,fk)
+   mut list u=vec.vcross(r,fk)
+   ;; In flight the sword's frame is the body's own.
+   def f64 fly=low(1.0,high(0.0,float(b.get("fly_w",0.0))))
+   def turn=_flight_turn(b)
+   def bool flown=fly>0.0 && turn.len==4
+   if flown {
+      def frame=_blend_frame([[0.0,0.0,0.0],r,u,fk],[[0.0,0.0,0.0],qrotate(turn,[1.0,0.0,0.0]),qrotate(turn,[0.0,1.0,0.0]),qrotate(turn,[0.0,0.0,-1.0])],fly)
+      r=frame[1] u=frame[2] fk=frame[3]
+   }
    def bob=sin(float(b["phase"])*12.566370614)*float(b["stride"])*0.012
    ;; In first person the middle guard sits higher and further right, so
    ;; the hands stay in view and the blade crosses toward the centre.
    def f64 rest=1.0-low(1.0,w1+w2)
    def f64 fp=b.get("eye_pose",b.get("first_person",false)) ? rest*(1.0-low(1.0,high(0.0,float(b.get("fly_w",0.0))))) : 0.0
-   def p0=_at(_at(_at(d["origin"],r,float(g[0])+0.05*fp),u,float(g[1])+bob+0.08*fp),fk,float(g[2])+0.02*fp)
-   def ahead0=vec.vunit(_at(_at(vec.vscale(r,float(g[3])),u,float(g[4])),fk,float(g[5])))
+   mut list p0=_at(_at(_at(d["origin"],r,float(g[0])+0.121*fp),u,float(g[1])+bob+0.324*fp),fk,float(g[2])+0.077*fp)
+   ;; Looking down, the pitched keys carried a cut's finish back beside the
+   ;; left hip and the right forearm crossed the belly (pose matrix
+   ;; katana_down TORSO 19 of 136). The hands keep the guard's room in
+   ;; front of the chest, measured level along the body.
+   def spine=_spine_now(b)
+   if spine.len==2 && (flat>0.01 || flown) {
+      def list level=flown ? fk : [float(f[0])/flat,0.0,float(f[2])/flat]
+      def f64 room=vec.vdot(vec.vsub(p0,spine[1]),level)
+      if room<KATANA_ROOM { p0=_at(p0,level,KATANA_ROOM-room) }
+      ;; First person, looking down, the body stands back of the lens (gait
+      ;; `_contacts` anchor) and the eye-hung guard ended 0.56 m out from the
+      ;; chest, 10 cm past both hands (left hand open off the handle).
+      def f64 down=!flown && b.get("eye_pose",b.get("first_person",false)) ? service.smooth((-float(f[1])-FP_DOWN_FROM)/(1.0-FP_DOWN_FROM)) : 0.0
+      if down>0.0 && room>KATANA_DOWN_ROOM { p0=_at(p0,level,(KATANA_DOWN_ROOM-room)*down) }
+   }
+   ;; Clear the reticle at rest and show the flat of the blade. Keep
+   ;; the same finish and reach on every cut in both camera modes.
+   def ahead0=vec.vunit(_at(_at(vec.vscale(r,float(g[3])-0.27*fp),u,float(g[4])-0.14*fp),fk,float(g[5])+0.10*fp))
    def sprung=_katana_spring(d,d["origin"],p0,ahead0,dt,left>0.0)
    def p=sprung[0],ahead=sprung[1]
    ;; The spine (+Y of the model) faces up at rest and away from the cut
@@ -1730,21 +2059,31 @@ fn _katana(dict d,dict b,ptr q,ptr tree,list f,bool tap,f64 dt,list tools) {
    ;; wind-up and keeps it through the cut.
    def cut=vec.vsub(_katana_tip(e,r,u,fk),_katana_tip(c,r,u,fk))
    def away=vec.vdot(cut,cut)>1e-6 ? vec.vscale(vec.vunit(cut),-1.0) : u
-   def f64 swing=left>0.0 && t<0.62 ? low(1.0,w1+w2) : (left>0.0 ? 1.0-_smooth01((t-0.62)/0.38) : 0.0)
-   mut list want=_at(vec.vscale(u,1.0-swing),away,swing)
-   ;; The edge (-Y) leads where the blade really travels: once the tip
-   ;; moves faster than 1 m/s across the blade, the spine turns to trail
-   ;; its velocity, fully past 3 m/s, and eases there over ~30 ms.
+   ;; Follow through the impact and unwind continuously. Switching back
+   ;; to full roll midway through recovery kicked the rear wrist around.
+   def f64 swing=left>0.0 ? _smooth01(t/0.28)*(1.0-_smooth01((t-0.50)/0.50)) : 0.0
+   mut list want=_at(vec.vscale(_at(u,r,0.22*fp),1.0-swing),away,swing)
+   ;; Let the tip steer a little during recovery. Turning the camera
+   ;; while idle must never twist the hilt through a half turn.
    def tipv=sprung[2]
    def across=vec.vsub(tipv,vec.vscale(ahead,vec.vdot(tipv,ahead)))
    def f64 speed=sqrt(vec.vdot(across,across))
-   if speed>1.0 && (left<=0.0 || t>0.62) {
-      def f64 lead=low(1.0,(speed-1.0)/2.0)
+   if speed>1.0 && left>0.0 && t>0.62 {
+      def f64 lead=low(0.24,(speed-1.0)*0.12)*swing
       want=_at(vec.vscale(want,1.0-lead),vec.vunit(across),-lead)
    }
    mut list up=vec.vsub(want,vec.vscale(ahead,vec.vdot(want,ahead)))
-   if vec.vdot(up,up)<1e-6 { up=vec.vsub(u,vec.vscale(ahead,vec.vdot(u,ahead))) }
+   if vec.vdot(up,up)<1e-6 {
+      def fallback=abs(vec.vdot(ahead,u))<0.92 ? u : r
+      up=vec.vsub(fallback,vec.vscale(ahead,vec.vdot(fallback,ahead)))
+   }
    up=vec.vunit(up)
+   ;; In the raised guard the left forearm approaches the hilt from
+   ;; below. Roll both palms with it, then unwind as the cutting edge
+   ;; takes over. The same turn at waist level would fold the other hand.
+   def f64 slicing=_smooth01((t-0.31)/0.08)*(1.0-_smooth01((t-0.46)/0.11))
+   def f64 roll=0.26*rest-1.67*fp-(kind==0 ? 1.24 : 0.96)*swing*(1.0-slicing)
+   up=_at(vec.vscale(up,cos(roll)),vec.vcross(ahead,up),sin(roll))
    ;; Roll the blade about its own axis toward that, at most 30 rad/s, so a
    ;; reversal turns the wrist instead of snapping through the flat.
    def prev=d.get("kat_up",[])
@@ -1761,7 +2100,7 @@ fn _katana(dict d,dict b,ptr q,ptr tree,list f,bool tap,f64 dt,list tools) {
    d["kat_up"]=up
    if cmn.env_truthy("NY_MELEE_TRACE") && speed>1.0 && left>0.0 { print("[katana] edge lead",-vec.vdot(up,vec.vunit(across)),"speed",speed,"t",t) }
    b["grip"]=[p,vec.vcross(ahead,up),up,ahead]
-   ;; The katana's own solved hold (rangeview: grips.load_holds) when it
+   ;; The katana's own solved hold (rangeview: grips.load) when it
    ;; exists; the authored contacts and the rifle's fingers otherwise.
    def own=tools[KATANA_SLOT].get("hold",{})
    b["contacts"]=own.get("contacts",[]).len>=18 ? own["contacts"] : _katana_hands()
@@ -1839,8 +2178,8 @@ fn _inspect_pose(list grip,f64 k0,list base,list forward,int held,f64 cursor) li
    ;; Long guns sit a little further out so the whole length fits.
    ;; The stock trails the grip by 0.3-0.4 m, so a rifle goes further out
    ;; and aside or its butt fills the view.
-   def f64 reach=held==0 ? 0.42 : held==1 ? 0.60 : 0.64
-   def f64 aside=held==0 ? -0.09 : -0.10
+   def f64 reach=held==0 ? 0.42 : held==attach.SMG ? 0.58 : held==1 ? 0.60 : 0.64
+   def f64 aside=held==0 ? -0.19 : -0.16
    def p2=vec.vadd(vec.vadd(vec.vadd(vec.vadd(base,vec.vscale(F,reach)),vec.vscale(U,held==0 ? -0.03 : -0.06)),vec.vscale(R,aside)),vec.vscale(f1,held==0 ? -0.02 : 0.20))
    def p=vec.vadd(vec.vscale(grip[0],1.0-k),vec.vscale(p2,k))
    def f=vec.vunit(vec.vadd(vec.vscale(grip[3],1.0-k),vec.vscale(f1,k)))
@@ -1973,7 +2312,10 @@ fn _mine_update(dict state,dict b,list eye,list right,list forward,f64 dt,int ac
    } elif action==1 || action==2 {
       def bool place=action==2
       def bool changed=material>0 && blocks.edit(state,place,material)
-      if changed { d["mine_pulse"]=1.0 d["mine_aim"]=blocks.aim(state,b,eye,forward,6.0) }
+      if changed {
+         d["mine_pulse"]=1.0 d["mine_aim"]=blocks.aim(state,b,eye,forward,6.0)
+         d["mine_edits"]=int(d.get("mine_edits",0))+1 d["mine_placed"]=place
+      }
       else {
          d["notice"]=to_str(aim.get("hint",place ? "Placement blocked" : "Nothing to break"))
          d["notice_time"]=1.1
@@ -1989,6 +2331,62 @@ fn _mine_update(dict state,dict b,list eye,list right,list forward,f64 dt,int ac
    b["mine_grip"]=[p,r,up,f]
 }
 
+;; Seconds the old weapon takes to go down before the next one comes up, and
+;; seconds the next one takes to rise.
+def f64 STOW_TIME=0.10
+def f64 DRAW_TIME=0.28
+;; The weapon in hand while another is asked for: the old one goes down
+;; first. Dropped, thrown and lifted weapons change hands at once.
+;; Up a wall or over a ledge a weapon goes to the hip or the back, so both
+;; hands can climb. A vault is over too soon: it keeps the weapon in hand.
+fn _climbing(dict b) bool {
+   def f64 m=float(b["mantle"])
+   (m>0.0 && m<0.82 && !b.get("vault",false) && !b.get("ladder_exit",false)) ||
+   (float(b.get("scramble",0.0))>0.08 && !b["ground"] && m<=0.0 && !b.get("on_ladder",false) && !b.get("on_rope",false) && !b.get("hook",false))
+}
+def f64 SLING_TIME=0.28
+def f64 UNSLING_TIME=0.30
+
+;; Room a body needs in front of its centre to hold a weapon against a wall.
+;; The capsule stops at 18 cm, which leaves 6 cm in front of the ribs.
+def f64 STAND_OFF=0.37
+
+;; Seen from outside, the body stands back from a wall it holds a weapon
+;; against. Only the posed body moves, and never into a wall behind it.
+fn _stand_off(dict b,ptr q,ptr tree,list forward,bool on,f64 dt) {
+   mut list want=[0.0,0.0,0.0]
+   def f64 flat=sqrt(float(forward[0])*float(forward[0])+float(forward[2])*float(forward[2]))
+   if on && flat>0.05 {
+      def f64 x=float(b["x"]),y=float(b["y"])+0.85-0.35*float(b["crouch"]),z=float(b["z"])
+      def f64 reach=STAND_OFF+0.10
+      if cast.sphere(q,tree,x,y,z,reach*float(forward[0])/flat,0.0,reach*float(forward[2])/flat,0.07) && abs(cast.normal(q,1))<0.5 {
+         def f64 nx=cast.normal(q,0),nz=cast.normal(q,2)
+         def f64 gap=0.07-reach*cast.fraction(q)*(float(forward[0])*nx+float(forward[2])*nz)/flat
+         mut f64 back=high(0.0,STAND_OFF-gap)
+         if back>0.0 && cast.sphere(q,tree,x,y,z,nx*0.40,0.0,nz*0.40,0.12) { back=low(back,high(0.0,0.40*cast.fraction(q)-0.06)) }
+         want=[nx*back,0.0,nz*back]
+      }
+   }
+   def last=b.get("stand_off",[0.0,0.0,0.0])
+   ;; Critically damped, like a small step back.
+   def next=carry.ease(vec.vsub(last,want),b.get("stand_off_v",[0.0,0.0,0.0]),14.0,dt)
+   b["stand_off"]=vec.vadd(want,next[0]) b["stand_off_v"]=next[1]
+}
+
+fn _stow_old(dict d,dict b,int before,int want,bool stowed,f64 dt) int {
+   if want==before || before<0 || stowed || d.contains("lift") || d.contains("grab") || d.contains("pickup_pending") || !d["tools"][before]["owned"] {
+      if d.contains("stow_to") { _=dict_remove(d,"stow_to") }
+      ;; The next change may come while this one is still rising.
+      b["hand_watch"]=float(d.get("draw",0.0))>0.8
+      return want
+   }
+   ;; One that is still on its way up needs no putting away.
+   if float(d.get("draw",0.0))<(d.contains("stow_to") ? 1.0 : 0.85) { d["stow_to"]=want b["hand_watch"]=true return before }
+   if d.contains("stow_to") { _=dict_remove(d,"stow_to") }
+   b["hand_watch"]=true
+   want
+}
+
 fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    if !state.contains("drill") { state["drill"]=setup() }
    def d=state["drill"]
@@ -2001,11 +2399,18 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    }
    if !d.contains("time_scale") { d["time_scale"]=float(cmn.env_int_clamped("NY_TIME_SCALE_PCT",100,1,400))/100.0 }
    def f64 dt=low(0.1,high(elapsed,0.0))*float(d["time_scale"])
-   if !d.contains("loose") { d["loose"]=loose.create(tree) _trace_pickup=cmn.env_truthy("NY_PICKUP_TRACE") }
+   if !d.contains("loose") {
+      d["loose"]=loose.create(tree)
+      ;; Crates thrown into the lab pool float (or sink, if heavy).
+      if island.halls() {
+         d["loose"]["water"]=plan.pool_bounds()
+      }
+      _trace_pickup=cmn.env_truthy("NY_PICKUP_TRACE")
+   }
    if state.get("lab",false) && !d.get("stocked",false) { lab.stock(d["loose"]) d["stocked"]=true }
    background(d,b,dt,false)
    ;; The save: read once, then written a second after it changes. Play
-   ;; always starts at the entrance hatch; the saved checkpoint is kept for
+   ;; always starts at the scene's entry; the saved checkpoint is kept for
    ;; the pause menu's Return to checkpoint and for respawns.
    if !d.get("save_loaded",false) {
       d["save_loaded"]=true
@@ -2023,6 +2428,12 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
       d["post_msg"]="Progress reset" d["post_msg_time"]=1.6
    }
    pickups.update(d,b,dt)
+   ;; Stop the transaction clock while a fall, traversal or construction
+   ;; hides the hand lift. Resume where the animation left off.
+   if !b.get("recovery",0) && float(b["mantle"])<=0.0 && float(b["roll"])<=0.0 &&
+      float(b.get("flip",0.0))<=0.0 && !d.get("mine_active",false) {
+      _pickup_lift_tick(d,dt)
+   }
    vault.update(d,dt)
    savegame.tick(d,dt)
    ;; NY_POWER=1 starts with Power running for good (captures). Default off.
@@ -2082,16 +2493,20 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
          best=dist near=i
       }
    }
+   if d.contains("pickup_pending") { near= -1 }
    def f64 a=float(b["yaw"])*0.01745329252,pitch=float(b["pitch"])*0.01745329252
    def forward=[sin(a)*cos(pitch),sin(pitch),-cos(a)*cos(pitch)]
    def right=[cos(a),0.0,sin(a)]
    d["right"]=right d["forward"]=forward d["eye"]=eye
+   ;; The frame the hands move in: the eye, or the body from outside.
+   b["hold_was"]=b.get("hold_view",[])
+   b["hold_view"]=[b.get("eye_pose",b.get("first_person",false)) ? eye : [x,y,z],right,vec.vcross(right,forward),forward]
    def int mine_action=mine_context(state,b,sim,eye,forward,true)
    sim["mine_sampled"]=false
    ;; The Light rail part throws a spot along the view while its gun is
    ;; held; the runtime hands it to the renderer (scene runtime_lights).
    def int lit_held=int(d.get("held",-1))
-   if lit_held>=0 && lit_held<4 && to_str(attach.fitted(d,lit_held,"Rail").get("name",""))=="Light" {
+   if attach.is_gun(lit_held) && to_str(attach.fitted(d,lit_held,"Rail").get("name",""))=="Light" {
       ;; The beam starts 0.9 m out along the view, past the muzzle, so the
       ;; held gun sits behind its cone instead of washing out white.
       d["flashlight"]=[[float(eye[0])+right[0]*0.16+float(forward[0])*0.9,float(eye[1])-0.10+float(forward[1])*0.9,float(eye[2])+right[2]*0.16+float(forward[2])*0.9],forward]
@@ -2100,7 +2515,7 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    _rockets(state,d,b,q,tree,dt)
    ;; N (or R3 while aiming on a pad) swaps FMJ and AP rounds.
    def bool swap=sim.get("key_n",false)
-   if swap && !d.get("swap_held",false) && int(d["held"])>=0 && int(d["held"])<4 {
+   if swap && !d.get("swap_held",false) && attach.is_gun(int(d["held"])) {
       d["ap"]=!d.get("ap",false)
       d["notice"]=d["ap"] ? "AP rounds: through thin walls" : "FMJ rounds"
       d["notice_time"]=1.2
@@ -2128,18 +2543,25 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    ;; Control posts at the physics exhibits take F first.
    controls.update(state,d,b,eye,d["forward"],dt)
    gallery.update(state,d,b,eye,d["forward"],dt)
+   ;; Travel only on crossing. Leave Use available to nearby objects.
+   portals.update(state,b,eye,forward,elapsed)
    mut str action=state.get("action","")
    state["action"]=""
    if d.get("mine_active",false) && action=="reload" { action="" }
+   ;; The weapon is in the lifting hand, but not yet part of inventory:
+   ;; don't change slots, throw it, shoot or begin another pickup mid-lift.
+   if d.contains("pickup_pending") { action="" }
    ;; F next to a closed loot crate opens it instead of picking up.
    if action=="use" && vault.open_near(d,b) { action="" }
    ;; At a locked keypad door Use asks the runtime for the keypad.
    if action=="use" && doors.keypad_near(d)>=0 { d["keypad_request"]=true action="" }
-   def bool stowed=b.get("recovery",0) || float(b["mantle"])>0.0 || float(b["roll"])>0.0 || float(b.get("flip",0.0))>0.0
-   d["draw"]=stowed ? 1.0 : high(0.0,float(d.get("draw",0.0))-dt/0.32)
+   def bool stowed=b.get("recovery",0) || float(b["mantle"])>0.0 || _climbing(b) || float(b["roll"])>0.0 || float(b.get("flip",0.0))>0.0
+   ;; Climbing, the sling moves the weapon: ease the draw underneath it.
+   d["draw"]=_climbing(b) && !b.get("recovery",0) ? low(1.0,float(d.get("draw",0.0))+dt/SLING_TIME) : stowed ? 1.0 : d.contains("stow_to") ? low(1.0,float(d.get("draw",0.0))+dt/STOW_TIME) : high(0.0,float(d.get("draw",0.0))-dt/DRAW_TIME)
    if stowed { d["pickup"]=false }
    b["holster"]=high(0.0,float(b.get("holster",0.0))-dt)
    def int before=held
+   if d.contains("stow_to") { held=int(d["stow_to"]) }
    if action=="cycle" {
       def int delta=int(state.get("cycle_steps",0))
       state["cycle_steps"]=0
@@ -2171,8 +2593,11 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    } elif action=="fit" {
       ;; The inspect view fits an attachment on the held gun.
       ;; Credits unlock an attachment the first time (attachments.buy).
-      d["notice"]=attach.buy(d,held,to_str(state.get("fit_mount","")),to_str(state.get("fit_name","")))
-      d["notice_time"]=1.6
+      ;; The panel already shows what is fitted; only a refusal or a
+      ;; purchase needs words.
+      def str said=attach.buy(d,held,to_str(state.get("fit_mount","")),to_str(state.get("fit_name","")))
+      d["fits"]=int(d.get("fits",0))+1 d["fit_ok"]=said==to_str(state.get("fit_name","")) || str_contains(said," removed") || str_contains(said,"Unlocked")
+      if said!=to_str(state.get("fit_name","")) && !str_contains(said," removed") { d["notice"]=said d["notice_time"]=1.6 }
    } elif action=="select" {
       def int slot=int(state.get("slot",-1))
       if slot== -1 || (slot>=0 && slot<tools.len && tools[slot]["owned"]) { held=slot }
@@ -2230,8 +2655,10 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
             d.remove("grab") b["stoop"]=false
             d["missed"]=1.2
          } elif t>=GRAB {
-            item["owned"]=true
+            ;; Move the physical body into the animated hand, but transfer
+            ;; ownership only when the following lift finishes.
             if int(item.get("body",0))!=0 { loose.take(set,int(item["body"])) item["body"]=0 }
+            d["pickup_pending"]=i
             d["lift"]=at d["lift_t"]=0.0 d.remove("lift_off")
             d.remove("grab") b["stoop"]=false
             held=i near= -1
@@ -2241,17 +2668,22 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
       _throw(d,b,tools[held],held)
       near=held held= -1
    }
+   held=_stow_old(d,b,before,held,stowed,dt)
    ;; Holding the key winds up for a throw.
-   d["wind"]=held>=0 && state.get("winding",false) ? low(1.0,float(d.get("wind",0.0))+dt/0.75) : high(0.0,float(d.get("wind",0.0))-dt*6.0)
+   d["wind"]=held>=0 && !d.contains("pickup_pending") && state.get("winding",false) ? low(1.0,float(d.get("wind",0.0))+dt/0.75) : high(0.0,float(d.get("wind",0.0))-dt*6.0)
    ;; The magazine lives on the item. Everything describing a gesture
    ;; belongs to the current draw and must never leak across a swap.
    if before!=held {
+      b["trigger_pressure"]= -1.0
+      b["trigger_poses"]=[]
       if held>=0 { d["last_weapon"]=held }
       if before>=0 && d.get("job",{}).len>0 { service.cancel(tools[before],d["job"]) }
       _idle(d)
       b["holster"]=held<0 ? 0.45 : 0.0
       b["wall_rotation"]=0 b["service"]=0.0 b["tracked"]=false b["contacts"]=[]
+      b["hand_swap"]=held>=0 && !d.contains("lift") b["hand_off"]=[]
       b["trigger_plane"]=[] b["support_plane"]=[]
+      d["kat_seen"]= -1.0 d["katana"]=0.0 d["katana_stop"]=0.0
       ;; A weapon lifted from the floor is already in the hands: no draw.
       d["pickup"]=d.contains("lift")
       d["draw"]=held>=0 && !d.contains("lift") ? 1.0 : 0.0
@@ -2262,6 +2694,10 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    d["missed"]=high(0.0,float(d.get("missed",0.0))-dt)
    d["near"]=near d["held"]=held
    b["armed"]=held>=0
+   def f64 slung=before!=held || held<0 || b.get("recovery",0) ? 0.0 : float(d.get("sling",0.0))
+   d["sling"]=held<0 || b.get("recovery",0) ? 0.0 : _climbing(b) ? low(1.0,slung+dt/SLING_TIME) : high(0.0,slung-dt/UNSLING_TIME)
+   b["sling"]=d["sling"]
+   _stand_off(b,q,tree,forward,held>=0 && !stowed && b["ground"] && float(b["prone"])<0.02 && !b.get("swimming",false) && !b.get("first_person",false),dt)
    ;; Reach over the first 80 % of the grab, then hold while it closes.
    b["pickup"]=d.contains("grab") ? low(1.0,float(d["grab"]["t"])/(0.8*GRAB)) : 0.0
    if !d.contains("grab") && b.get("approach",[]).len>0 { b["approach"]=[] }
@@ -2270,6 +2706,7 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    d["cycle"]=0.0
    ;; One press survives a short cooldown or the end of a draw.
    d["buffer"]=before!=held || b.get("recovery",0) ? 0.0 : state.get("trigger",false) ? 0.14 : high(0.0,float(d.get("buffer",0.0))-dt)
+   if d.contains("pickup_pending") { d["buffer"]=0.0 }
    def bool tap=float(d["buffer"])>0.0
    state["trigger"]=false
    def bool secondary=sim.get("secondary",false)
@@ -2288,7 +2725,7 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    if drive==attach.LAUNCHER && !stowed && float(d["draw"])<0.30 && tap {
       _launch(d,b,eye,forward)
    }
-   if drive>=attach.GRAVITY && drive!=attach.LAUNCHER && !stowed && float(d["draw"])<0.30 {
+   if drive>=attach.GRAVITY && drive!=attach.LAUNCHER && !d.contains("pickup_pending") && !stowed && float(d["draw"])<0.30 {
       lab.operate(d,b,sim,q,tree,eye,forward,tap,alt,dt)
       if tap || alt { d["buffer"]=0.0 d["hot"]=1.0 }
       if d.contains("punt") {
@@ -2322,17 +2759,20 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    if held<0 { b["lower"]=0.0 b["grip"]=[] d["hot"]=0.0 d["bash"]=0.0 return }
    ;; Hold the ready position briefly after each shot.
    d["ready"]=high(0.0,float(d.get("ready",0.0))-dt)
+   ;; It comes up on a curve with no first jerk: a plain exponential threw a
+   ;; hip-carried rifle 17 cm in the first frame.
    def f64 hot=float(d["ready"])>0.0 ? 1.0 : 0.0
-   d["hot"]=float(d.get("hot",0.0))+(hot-float(d.get("hot",0.0)))*(hot>0.0 ? 34.0 : 7.0)*dt/(1.0+(hot>0.0 ? 34.0 : 7.0)*dt)
+   def raise_=carry.ease([float(d.get("hot",0.0))-hot,0.0,0.0],[float(d.get("hot_v",0.0)),0.0,0.0],hot>0.0 ? 36.0 : 11.0,dt)
+   d["hot"]=low(1.0,high(0.0,hot+float(raise_[0][0]))) d["hot_v"]=raise_[1][0]
    def weapon=tools[held]
    d["flash"]=high(0.0,float(d["flash"])-dt)
    d["wait"]=high(0.0,float(d["wait"])-dt)
-   _bash(d,b,q,tree,forward,sim.get("key_x",false) && !stowed && float(d["reload"])<=0.0 && float(b["mantle"])==0.0 && !b.get("on_ladder",false),dt)
+   _bash(d,b,q,tree,forward,held!=KATANA_SLOT && sim.get("key_x",false) && !d.contains("pickup_pending") && !stowed && float(d["reload"])<=0.0 && float(b["mantle"])==0.0 && !b.get("on_ladder",false),dt)
    def solved=weapon.get("hold",{})
    if solved.contains("anatomy") { weapon["anatomy"]=solved["anatomy"] }
    ;; A swap, a fall or a climb clears the timer and drops the job.
    if d.get("job",{}).len>0 && float(d["reload"])<=0.0 { service.cancel(weapon,d["job"]) _idle(d) }
-   if d.get("job",{}).len==0 && (action=="reload" || int(weapon["rounds"])==0) && weapon["rounds"]!=weapon["capacity"] && !stowed && float(d["draw"])<0.25 {
+   if d.get("job",{}).len==0 && !d.contains("pickup_pending") && (action=="reload" || int(weapon["rounds"])==0) && weapon["rounds"]!=weapon["capacity"] && !stowed && float(d["draw"])<0.25 {
       d["job"]=service.begin(weapon,model_index(held))
       d["reload"]=1.0
    }
@@ -2396,21 +2836,32 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    if !shoulder && fly>0.0 { origin=_at(origin,vec.vsub(_weapon_origin(b,eye,right,forward,true),origin),fly) }
    d["origin"]=origin
    if held==KATANA_SLOT {
-      if !stowed && !b.get("swimming",false) { _katana(d,b,q,tree,forward,tap,dt,tools) } else { b["grip"]=[] }
+      if !stowed && !b.get("swimming",false) { _katana(d,b,q,tree,forward,tap,dt,tools) }
+      elif float(d["sling"])>0.0 && d.contains("sling_from") {
+         ;; No swing to solve while climbing: carry on from the last hold.
+         def was=d["sling_from"]
+         b["grip"]=[vec.vadd(was[0],[float(b["x"]),float(b["y"]),float(b["z"])]),was[1],was[2],was[3]]
+      } else { b["grip"]=[] }
+      if b["grip"].len==4 { b["grip"]=_rise(d,b["grip"],dt) }
+      if b["grip"].len==4 && b.contains("spine_at") { b["grip"]=_outside_body(b["grip"],_spine_now(b),held,b.get("contacts",[])) }
+      ;; Down and up again on a change of weapon, like the guns.
+      if b["grip"].len==4 && float(d["draw"])>0.0 { b["grip"][0]=_at(b["grip"][0],b["hold_view"][2],-0.16*service.smooth(float(d["draw"]))) }
+      if !stowed && b["grip"].len==4 { d["sling_from"]=[vec.vsub(b["grip"][0],[float(b["x"]),float(b["y"]),float(b["z"])]),b["grip"][1],b["grip"][2],b["grip"][3]] }
       return
    }
    mut bool shot=false
-   if held<4 && drive==held && !stowed && int(weapon["rounds"])>0 && float(d["draw"])<0.30 && float(d.get("bash",0.0))<=0.0 && (tap || (held==1 && sim.get("fire",false))) && float(d["wait"])<=0.0 && float(d["reload"])<=0.0 && float(b["mantle"])==0.0 && float(b["roll"])==0.0 {
+   if attach.is_gun(held) && drive==held && !d.contains("pickup_pending") && !stowed && int(weapon["rounds"])>0 && float(d["draw"])<0.30 && float(d.get("bash",0.0))<=0.0 && (tap || ((held==1 || held==attach.SMG) && sim.get("fire",false))) && float(d["wait"])<=0.0 && float(d["reload"])<=0.0 && float(b["mantle"])==0.0 && float(b["roll"])==0.0 {
       shot=true
-      d["hot"]=1.0
+      ;; A third of the way up on the shot itself, the rest within 60 ms.
+      d["hot"]=high(float(d.get("hot",0.0)),0.3) d["hot_v"]=high(float(d.get("hot_v",0.0)),22.0)
       d["flash"]=0.085 d["wait"]=weapon["delay"] d["ready"]=0.55
       weapon["rounds"]=int(weapon["rounds"])-1
       def f64 tame=attach.stat(d,held,"recoil")
-      controller.kick(b,(held==3 ? 0.58 : held==1 ? 0.12 : (held==2 ? 0.52 : 0.30))*(1.0-0.5*float(b["aim"]))*tame)
+      controller.kick(b,(held==3 ? 0.58 : held==attach.SMG ? 0.11 : held==1 ? 0.12 : (held==2 ? 0.52 : 0.30))*(1.0-0.5*float(b["aim"]))*tame)
       d["queued_shot"]=true
       ;; Push the view up and a little to one side. Aiming braces it.
       def f64 brace=1.0-0.42*float(b["aim"])-0.18*float(b["crouch"])
-      def f64 climb=(held==3 ? 3.1 : held==1 ? 0.62 : (held==2 ? 2.7 : 1.25))*tame
+      def f64 climb=(held==3 ? 3.1 : held==attach.SMG ? 0.56 : held==1 ? 0.62 : (held==2 ? 2.7 : 1.25))*tame
       d["shake"]=(int(d.get("shake",17))*1103515245+12345)&0x7fffffff
       def f64 wander=float((int(d["shake"])>>10)&0xfff)/2047.5-1.0
       d["punch_vp"]=float(d.get("punch_vp",0.0))+climb*brace*59.8
@@ -2421,7 +2872,7 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    ;; One sweep from the chest decides how far the weapon folds away. A dead
    ;; band and a slow release keep it still while the player shuffles.
    def int rig=held
-   def f64 need=(rig==0 ? 0.145 : (held==1 ? 0.402 : 0.603))+0.46
+   def f64 need=nose(rig,true)+attach.length(d,held)+0.46
    mut f64 crowd=0.0
    ;; Prone, the chest is 22 cm up: a sweep 33 cm under it would run through
    ;; the floor and fold the rifle muzzle-up. Keep it above the ground.
@@ -2435,22 +2886,30 @@ fn update(dict state,dict b,list eye,ptr q,ptr tree,dict sim,f64 elapsed) {
    def f64 fold=float(d.get("tuck",0.0)),gap=float(d["crowd"])-fold
    d["tuck"]=fold+gap*(1.0-exp(-(gap>0.0 ? 15.0 : 6.5)*dt))
    if float(d["tuck"])<0.002 { d["tuck"]=0.0 }
+   b["folded"]=d["tuck"]
    mut list axes=_receiver(d,b,rig,weapon.get("imported",false),shoulder)
-   if !shoulder && fly>0.0 { axes=_blend_frame(axes,_receiver(d,b,rig,weapon.get("imported",false),true),fly) }
-   b["grip"]=_rise(d,_clearance(b,q,tree,origin,axes,held,dt,float(d["tuck"])),dt)
-   if (shoulder || fly>0.0) && b.contains("spine_at") && b["grip"].len==4 {
-      def clear=_outside_body(b["grip"],b["spine_at"],held)
-      b["grip"]=shoulder ? clear : _blend_frame(b["grip"],clear,fly)
+   if fly>0.0 {
+      def flown=_flight_receiver(d,b,rig,weapon.get("imported",false))
+      if flown.len==4 { axes=_blend_frame(axes,flown,fly) }
+      elif !shoulder { axes=_blend_frame(axes,_receiver(d,b,rig,weapon.get("imported",false),true),fly) }
    }
+   b["grip"]=_rise(d,_clearance(b,q,tree,origin,axes,held,dt,float(d["tuck"]),d,weapon),dt)
+   ;; Every view: the first-person body is the same body (pose matrix
+   ;; fp_relay_floor), so the weapon stays out of it there as well.
+   if b.contains("spine_at") && b["grip"].len==4 { b["grip"]=_outside_body(b["grip"],_spine_now(b),held,b.get("contacts",[])) }
    if b["grip"].len==4 { b["grip"]=_along_line(d,b,b["grip"],held,dt) }
    ;; Inspect (T): ease the gun out left of the view centre, muzzle to the
    ;; left and the top tipped toward the eye, so both mounts show.
    mut dict inspecting={}
    if is_dict(state.get("inspect",nil)) { inspecting=state["inspect"] }
-   def bool looking=bool(inspecting.get("open",false)) && held<4
+   def bool looking=bool(inspecting.get("open",false)) && attach.is_gun(held)
    def f64 cursor=float(inspecting.get("x",0.0))
    def f64 ins_t=float(d.get("inspect_t",0.0))
    d["inspect_t"]=ins_t+((looking ? 1.0 : 0.0)-ins_t)*(1.0-exp(-9.0*dt))
+   b["trigger_poses"]=solved.get("trigger",[])
+   def bool safe=stowed || looking || float(d["reload"])>0.0 || float(d["draw"])>=0.30 || float(d.get("bash",0.0))>0.0
+   b["trigger_pressure"]=finger.pressure(float(b.get("trigger_pressure",-1.0)),dt,
+      high(float(b["aim"]),float(d["hot"])),float(d["flash"]),(held==1 || held==attach.SMG) && drive==held && d["fire_held"],safe)
    if float(d["inspect_t"])>0.002 && b["grip"].len==4 { b["grip"]=_inspect_pose(b["grip"],float(d["inspect_t"]),origin,forward,held,cursor) }
    if _trace_pickup { print("[pickup] lift",float(d.get("lift_t",-1.0)),"held",held,"pickup",float(b["pickup"]),"crouch",float(b["crouch"])) }
    if shot && !state.get("defer_shot",false) { resolve_shot(state,b,q,tree) }
@@ -2550,15 +3009,16 @@ fn _along_line(dict d,dict b,list grip,int held,f64 dt) list {
 }
 
 fn nose(int i,bool imported) f64 {
-   i>=4 ? 0.200 : i==0 ? 0.145 : imported ? (i==1 ? 0.402 : 0.603) : (i==1 ? 0.245 : 0.19)
+   i==attach.SMG ? 0.559 : i>=4 ? 0.200 : i==0 ? 0.145 : imported ? (i==1 ? 0.402 : 0.603) : (i==1 ? 0.245 : 0.19)
 }
 
 ;; Centre of the bore at the crown, as right, up and ahead of the receiver
 ;; frame. Measured from the front ring of each mesh.
 fn _bore(int i,bool imported) list {
+   if i==attach.SMG { return [0.0,0.0065,nose(i,imported)] }
    if i>=4 { return [0.0,0.018,nose(i,imported)] }
    if !imported { return [0.0,0.0,nose(i,false)] }
-   [[0.0,0.0206,0.145],[-0.002,0.0271,0.402],[0.0,0.0103,0.603]][model_index(i)]
+   [[0.0,0.0206,0.145],[attach.bore_side(1),0.0271,0.402],[0.0,0.0103,0.603]][model_index(i)]
 }
 
 fn _on(list axes,list at) list {
@@ -2568,7 +3028,33 @@ fn _on(list axes,list at) list {
 ;; World position of the muzzle and of the ejection port for a weapon frame.
 fn muzzle(list axes,int i,bool imported) list { _on(axes,_bore(i,imported)) }
 
-fn port(list axes,int i) list { _on(axes,[[0.014,0.024,-0.012],[0.024,0.030,0.010],[0.024,0.018,0.030]][model_index(i)]) }
+fn port(list axes,int i) list { _on(axes,i==attach.SMG ? [0.018,0.018,0.095] : ([[0.014,0.024,-0.012],[0.024,0.030,0.010],[0.024,0.018,0.030]][model_index(i)])) }
+
+;; The mesh, PIP and target query share the final post-IK receiver frame.
+fn scope_origin(list axes,int slot) list {
+   _on(axes,[attach.bore_side(slot),attach.scope_lift(slot),attach.scope_ahead(slot)])
+}
+
+fn objective(list axes,int slot) list {
+   _at(_at(scope_origin(axes,slot),axes[2],attach.SCOPE_AXIS),axes[3],attach.OBJECTIVE_AHEAD+0.004)
+}
+
+fn _sight_ray(dict d,dict b,list axes,int held) list {
+   def int kind=attach.optic_kind(d,held)
+   if b.get("first_person",false) && float(b.get("aim",0.0))>0.9 {
+      if kind>=2 && float(b.get("optic",0.0))>=0.30 && practice.lens_view() {
+         return [objective(axes,held),axes[3],axes[1]]
+      }
+      ;; The collimated reflex dot is the eye ray parallel to the tube.
+      if kind==1 { return [d["eye"],axes[3],axes[1]] }
+   }
+   [d["eye"],d["forward"],d["right"]]
+}
+
+fn _converge(list tip,list point,list axis) list {
+   def offset=vec.vsub(point,tip)
+   vec.vdot(offset,axis)>0.025 ? vec.vunit(offset) : axis
+}
 
 fn resolve_shot(dict state,dict b,ptr q,ptr tree) {
    ;; Wait for the final grip fit. The camera only chooses a point. The
@@ -2579,13 +3065,15 @@ fn resolve_shot(dict state,dict b,ptr q,ptr tree) {
    def int held=int(d["held"])
    def axes=b.get("grip",[])
    if held<0 || axes.len!=4 { return }
-   def forward=d["forward"],right=d["right"]
+   def sight=_sight_ray(d,b,axes,held)
+   def forward=sight[1],right=sight[2]
    def bool imported=d["tools"][held].get("imported",false)
-   def f64 length=nose(held,imported)
-   def tip=muzzle(axes,held,imported)
+   def f64 length=nose(held,imported)+attach.length(d,held)
+   def tip=_at(muzzle(axes,held,imported),axes[3],attach.length(d,held))
    d["muzzle"]=tip
    d["blocked"]=false
    d["impacts"]=[] d["shots"]=int(d.get("shots",0))+1
+   d["shot_noise"]=float(attach.fitted(d,held,"Muzzle").get("noise",0.0))
    ;; A thin rail can lie between the fitted receiver and the tip even
    ;; when both ends are clear. Stop at the near face in that case.
    def base=_at(tip,axes[3],-length),barrel=vec.vsub(tip,base)
@@ -2604,14 +3092,14 @@ fn resolve_shot(dict state,dict b,ptr q,ptr tree) {
    def offsets=_pattern(d,b,held)
    mut list ends=[]
    mut list goal=[]
+   def links=portals.views(state),peer=state.get("gate_peer",{})
    for o in offsets {
       def aim=vec.vunit(_at(_at(forward,right,float(o[0])),up,float(o[1])))
-      def point=_shot(d,q,tree,d["eye"],aim,true)
+      def point=_shot(d,q,tree,sight[0],aim,true,links,peer)
       if goal.len==0 { goal=point }
-      def offset=vec.vsub(point,tip)
       ;; Never reverse a projectile into the player at point-blank range.
-      def direction=vec.vdot(offset,forward)>0.025 ? vec.vunit(offset) : axes[3]
-      ends=ends.append(_shot(d,q,tree,tip,direction))
+      def direction=_converge(tip,point,axes[3])
+      ends=ends.append(_shot(d,q,tree,tip,direction,false,links,peer))
    }
    d["ends"]=ends
    if cmn.env_truthy("NY_TARGET_TRACE") { print("[shot] held",held,"burst",d.get("burst",0),"offsets",offsets,"goal",goal,"tip",tip) }
@@ -2635,9 +3123,9 @@ fn _pattern(dict d,dict b,int held) list {
    def f64 ads=low(1.0,high(0.0,float(b.get("aim",0.0))))
    def f64 pace=sqrt(float(b["vx"])*float(b["vx"])+float(b["vz"])*float(b["vz"]))
    def bool air=!b["ground"]
-   def list hip=[1.4,2.2,1.0,5.0],tight=[0.22,0.32,0.75,0.0]
+   def list hip=[1.4,2.2,1.0,5.0,0.0,2.0],tight=[0.22,0.32,0.75,0.0,0.0,0.30]
    def f64 cone_deg=float(hip[held])*(1.0-ads)+float(tight[held])*ads+pace*(0.25-0.17*ads)+(air ? 2.5-1.3*ads : 0.0)+
-   (held==1 ? low(1.5,0.18*float(burst))*(1.0-0.66*ads) : 0.0)
+   ((held==1 || held==attach.SMG) ? low(1.5,0.18*float(burst))*(1.0-0.66*ads) : 0.0)
    def f64 rad=0.01745329252
    def f64 n=float(int(d.get("shots",0)))
    mut list out=[]
@@ -2652,11 +3140,14 @@ fn _pattern(dict d,dict b,int held) list {
       return out
    }
    mut f64 px=0.0,py=0.0
-   if held==1 && burst>2 {
+   if (held==1 || held==attach.SMG) && burst>2 {
       def f64 m=float(burst-2)
       px=0.55*sin(0.55*m)*rad
       py=0.14*low(6.0,m)*rad
    }
+   ;; A settled first Relay round registers on the dot. Retain the
+   ;; authored moving, airborne, hip and sustained burst dispersion.
+   if held==1 && ads>=0.999 && !air && pace<0.05 && burst==0 { return [[0.0,0.0]] }
    ;; Uniform point in the cone.
    def f64 r=cone_deg*rad*sqrt(_hash(n,3.0)),a=_hash(n,5.0)*6.2831853
    [[px+r*cos(a),py+r*sin(a)]]

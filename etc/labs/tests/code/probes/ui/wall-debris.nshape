@@ -14,9 +14,19 @@ use core
 use core.math (sqrt,abs)
 use core.os.render.viewer.geometry.quaternion (qrotate)
 use core.os.render.viewer.engine.world.glass as glass
+use core.os.render.viewer.engine.world.island as island
+;; The training halls (walls, turrets) exist only in the lab scene; the
+;; runtime enables them there, so a fixture has to as well.
+island.set_halls(true)
 
 def dict d={}
 def dict b={"x":40.0,"y":-12.3,"z":31.5,"vx":0.0,"vz":0.0}
+def panes=glass.panes(d,0,0)
+assert(panes.len==3 && abs(float(panes[1]["c"][1])-2.0)<0.001,"two vault lane windows at sill height")
+assert(glass.pierce(d,[43.0,2.0,2.0],[1.0,0.0,0.0],5.0,1.0)==1,"one pane before stop")
+assert(glass.pierce(d,[43.0,2.0,2.0],[1.0,0.0,0.0],10.0,1.0)==1,"second shot continues through the gap")
+glass.tick(d,b,0,0,glass.GLAZE)
+assert(panes[1]["broken"]==0.0 && panes[2]["shards"].len==0,"windows reglaze")
 def walls=glass.walls(d,0,0)
 def w=walls[0]
 mut bool broke=false
@@ -56,6 +66,15 @@ for i in range(all.len) {
 }
 def f64 topmost=0.0
 print("broken",broke,"chunks",chunks,"rest",rest,"worst sink",worst,"overlap pairs",pairs,"same layer",same,"largest",maxsize,"pile",pile)
-print(broke && rest==chunks && worst<0.01 && same<=pairs/10 && pile<0.9 ? "WALL-DEBRIS-OK" : "WALL-DEBRIS-FAIL")
+;; Rebuild: held while the player stands in the opening, then the wall
+;; stands again whole, solid to rounds, with its chunks cleared.
+def dict inside={"x":float(w["c"][0]),"y":floor,"z":float(w["c"][2]),"vx":0.0,"vz":0.0}
+glass.tick(d,inside,0,0,glass.REBUILD+1.0)
+def bool held=float(w["broken"])>0.0
+glass.tick(d,b,0,0,1.0)
+def list ray=glass.wall_ray(d,[40.0,1.2,31.5],[1.0,0.0,0.0],30.0)
+def bool rebuilt=float(w["broken"])==0.0 && float(w["hp"])==100.0 && w["shards"].len==0 && int(ray[0])==0
+print("rebuild held",held,"rebuilt",rebuilt)
+print(broke && rest==chunks && worst<0.01 && same<=pairs/10 && pile<0.9 && held && rebuilt ? "WALL-DEBRIS-OK" : "WALL-DEBRIS-FAIL")
 NY
 }

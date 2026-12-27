@@ -1,0 +1,16 @@
+shape platform_count_provider {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+;; Fixture for qualified-enum-parameter.nshape: a different enum called Tone.
+module platform.sound (Tone, high)
+use core
+
+enum Tone { Low, High(int hertz) }
+
+fn high(int hertz) Tone { Tone.High(hertz) }
+NY
+}

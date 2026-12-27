@@ -25,12 +25,23 @@ fn _summary_import_category(str name) str {
    if (n == "ptrace" || n == "prctl" || n == "sysctl" || n == "uname" ||
       n == "getauxval" || n == "dlopen" || n == "dlsym" || n == "isdebuggerpresent" ||
       str.find(n, "debug") >= 0){ return "anti_analysis" }
+   if (n == "execve" || n == "execvp" || n == "execl" || n == "fork" || n == "vfork" ||
+      n == "posix_spawn" || n == "system" || n == "popen" || n == "createprocess" ||
+      n == "createprocessa" || n == "createprocessw"){ return "process_exec" }
+   if (n == "socket" || n == "connect" || n == "bind" || n == "listen" || n == "accept" ||
+      n == "send" || n == "sendto" || n == "sendmsg" || n == "recv" || n == "recvfrom" ||
+      n == "recvmsg" || n == "getaddrinfo" || str.find(n, "curl") >= 0 ||
+      str.find(n, "ssl_") >= 0 || str.find(n, "tls_") >= 0){ return "network" }
    if (n == "strcmp" || n == "strncmp" || n == "memcmp" || n == "memchr" || n == "strstr" ||
       n == "strlen" || n == "atoi" || n == "strtol" || n == "sscanf"){ return "compare_parse" }
    if n == "memcpy" || n == "memmove" || n == "memset" || n == "memfrob" { return "memory_transform" }
+   if n == "malloc" || n == "calloc" || n == "realloc" || n == "free" || n == "brk" || n == "sbrk" { return "allocator" }
    if n == "uncompress" || n == "compress" || n == "crc32" || str.find(n, "zlib") >= 0 { return "compression" }
    if (str.find(n, "crypto") >= 0 || str.find(n, "aes") >= 0 || str.find(n, "sha") >= 0 ||
-      str.find(n, "md5") >= 0 || str.find(n, "evp") >= 0){ return "crypto" }
+      str.find(n, "md5") >= 0 || str.find(n, "evp") >= 0 || str.find(n, "blake") >= 0 ||
+      str.find(n, "chacha") >= 0 || str.find(n, "curve25519") >= 0 || str.find(n, "ed25519") >= 0 ||
+      str.find(n, "hmac") >= 0 || str.find(n, "pbkdf2") >= 0 || str.find(n, "bcrypt") >= 0 ||
+      str.find(n, "rsa") >= 0){ return "crypto" }
    if (n == "open" || n == "openat" || n == "read" || n == "write" || n == "close" ||
       n == "stat" || n == "fstat" || n == "mmap" || n == "ioctl"){ return "os" }
    "other"

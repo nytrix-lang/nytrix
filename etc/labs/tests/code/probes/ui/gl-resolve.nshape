@@ -1,0 +1,52 @@
+shape gl_resolve {
+  family "runtime/ui"
+  generator "regression"
+  features [ui opengl framebuffer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "GL-RESOLVE"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.os.render as gfx
+use core.os.render.backend.gl.resolve as resolve
+
+assert(gfx.apply_backend_name("gl"), "select OpenGL")
+def win = gfx.init_window(128, 80, "GL resolve", 0, false, false, 4)
+if !win || gfx.get_active_backend_name() != "opengl" {
+   assert(!common.env_truthy("NYTRIX_TEST_ALLOW_DISPLAY"), gfx.window_error())
+   if win { gfx.close_window() }
+   print("GL-RESOLVE-SKIP")
+} else {
+   ;; Alternate channels to catch stale pixels and leaked read targets.
+   for frame in range(2) {
+      assert(gfx.request_frame_capture(), "request GL pixels")
+      assert(gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0]), "start frame")
+      gfx.set_ortho_2d(0.0, 128.0, 80.0, 0.0)
+      def color = frame == 0 ? gfx.color_pack(1.0, 0.0, 0.0, 1.0) : gfx.color_pack(0.0, 1.0, 0.0, 1.0)
+      assert(gfx.draw_triangle([4.0, 4.0], [124.0, 16.0], [4.0, 74.0], color), "sloped edges")
+      assert(gfx.end_frame(), "finish frame")
+      def fb = gfx.read_framebuffer()
+      def ptr pixels = __ffi_untag_ptr(fb.get("data", 0))
+      def count = int(fb.get("width", 0)) * int(fb.get("height", 0))
+      assert(pixels && count > 0, "GL pixels")
+      mut solid = 0
+      mut partial = 0
+      mut i = 0
+      while i < count {
+         def value = load8(pixels, i * 4 + frame) & 255
+         if value == 255 { solid += 1 }
+         elif value > 0 { partial += 1 }
+         i += 1
+      }
+      free(pixels)
+      assert(solid > count / 8 && solid < count / 2, "fresh frame with solid interior and clear background")
+      if resolve.samples() > 1 { assert(partial > 10, "capture must include partial edge coverage") }
+   }
+   gfx.close_window()
+   assert(resolve.samples() == 1, "reset sample count when closing a context")
+   print("GL-RESOLVE-OK")
+}
+NY
+}

@@ -19,6 +19,7 @@
 ;;   GRIP   a wrist more than 15 mm off its grip target (needs NY_HAND_DEBUG=1)
 ;;   WEAPON the barrel (grip to 40 cm ahead) inside the torso or the head
 ;;   WRIST  the hand bent more than 50 degrees off the forearm line
+;;   TURN   a hand turned more than 25 degrees off its hold orientation (NY_HAND_DEBUG=1)
 ;;   POP    a bone direction swinging more than 50 degrees in one frame
 module core.os.render.viewer.player.diagnostics.posecheck(load,marks,moves,audit,draw,report)
 use core
@@ -31,6 +32,9 @@ use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.geometry as geometry
 use core.tbuf (f64buf_new,f64buf_load,f64buf_store,i32buf_new,i32buf_store)
 use core.os.render.viewer.player.rig.geometry as geo
+
+;; Degrees a hand may turn off its hold orientation before TURN.
+def f64 TURN_LIMIT=25.0
 
 ;; Body joint names, in skin order (riggeometry.joint_names).
 fn _body_names() list { geo.joint_names() }
@@ -60,7 +64,10 @@ fn load(str file) dict {
          for q in range(4) { hd=hd.append([float(h[q*3])*0.001,float(h[q*3+1])*0.001,float(h[q*3+2])*0.001]) }
          f["hd"]=hd
       }
-      if row.contains("fl") { f["fl"]=[float(row["fl"][0])*0.001,float(row["fl"][1])*0.001] }
+      if row.contains("hr") && row["hr"].len==2 {
+         f["hr"]=[float(row["hr"][0]),float(row["hr"][1])]
+      }
+      if row.contains("fl") && row["fl"].len==4 { mut list fl=[] for v in row["fl"] { fl=fl.append(float(v)*0.001) } f["fl"]=fl }
       if row.contains("gp") {
          def g=row["gp"]
          f["gp"]=[[float(g[0])*0.001,float(g[1])*0.001,float(g[2])*0.001],[float(g[3])*0.001,float(g[4])*0.001,float(g[5])*0.001]]
@@ -202,23 +209,14 @@ fn audit(dict dump,list mv) list {
       ;; height and the lowest sole over grounded frames, so stairs, slopes
       ;; and decks keep their own floor.
       mut list soles=[]
-      ;; With per-foot floor probes ("fl") each sole is measured against the
-      ;; tread under it: the calibration is the median lowest sole over its
-      ;; own floor, so stairs are not one floor height for the whole move.
-      mut list treads=[]
       for k in range(first,last+1) {
          def f=frames[k]
          if int(f["ground"])!=1 { continue }
          def pts=f["j"]
          def f64 low=_sole(pts,ix,0)<_sole(pts,ix,1) ? _sole(pts,ix,0) : _sole(pts,ix,1)
          soles=soles.append(float(f["y"])-low)
-         if f.contains("fl") {
-            def f64 a=_sole(pts,ix,0)-float(f["fl"][0]),b=_sole(pts,ix,1)-float(f["fl"][1])
-            treads=treads.append(a<b ? a : b)
-         }
       }
       def f64 gap=_median(soles)
-      def f64 lift=_median(treads)
       for k in range(first,last+1) {
          def f=frames[k]
          def pts=f["j"]
@@ -259,6 +257,14 @@ fn audit(dict dump,list mv) list {
             if sl>0.015 && _len(hd[0])>0.001 { out=out.append(["GRIP",int(ix["Hand.L"]),sl]) }
             if tr>0.015 && _len(hd[2])>0.001 { out=out.append(["GRIP",int(ix["Hand.R"]),tr]) }
          }
+         ;; A hand turned off its hold: the wrist is on the grip but the palm
+         ;; no longer wraps it (the wrist range pass flipped the support palm
+         ;; out over the handguard looking up).
+         if f.contains("hr") {
+            def hr=f["hr"]
+            if float(hr[0])>TURN_LIMIT { out=out.append(["TURN",int(ix["Hand.L"]),float(hr[0])]) }
+            if float(hr[1])>TURN_LIMIT { out=out.append(["TURN",int(ix["Hand.R"]),float(hr[1])]) }
+         }
          ;; The weapon through the body: barrel samples from the grip
          ;; forward against the torso profile and a head sphere. The stock
          ;; belongs at the shoulder, so it is not tested.
@@ -296,15 +302,19 @@ fn audit(dict dump,list mv) list {
          ;; Feet against the move's ground.
          def f64 ground=float(f["y"])-gap
          if soles.len>0 && int(f["ground"])==1 && int(f["swimming"])==0 {
-            def bool tread=f.contains("fl") && treads.len>0
-            mut list under=[ground,ground]
-            if tread { under=[float(f["fl"][0])+lift,float(f["fl"][1])+lift] }
+            ;; Each sole's height over its floor. With floor probes under each
+            ;; heel and toe ("fl") each part of a sole is measured against the
+            ;; tread under it, directly: a median calibration over the move
+            ;; took the hovering stance of a stair climb as the zero, so feet
+            ;; that touched a tread read as sunk. Without probes, against the
+            ;; move's ground.
+            mut list over=[]
+            for side in [0,1] { over=over.append(f.contains("fl") ? _sole_gap(pts,ix,side,f["fl"]) : _sole(pts,ix,side)-ground) }
             for side in [0,1] {
-               def f64 s=_sole(pts,ix,side)
-               if s<float(under[side])-0.05 { out=out.append(["SINK",_toe(ix,side),float(under[side])-s]) }
+               if float(over[side])< -0.05 { out=out.append(["SINK",_toe(ix,side),0.0-float(over[side])]) }
             }
             if int(f["prone"])<500 {
-               def f64 a=_sole(pts,ix,0)-float(under[0]),b=_sole(pts,ix,1)-float(under[1])
+               def f64 a=float(over[0]),b=float(over[1])
                def f64 low=a<b ? a : b
                if low>0.08 { out=out.append(["FLOAT",_toe(ix,0),low]) }
             }
@@ -345,11 +355,38 @@ fn audit(dict dump,list mv) list {
 }
 
 fn _sole(list pts,dict ix,int side) f64 {
+   "Lowest point of a shoe: heel and ball a sole's depth under the ankle and toe along the foot's own down axis, or the ankle and toe joints themselves."
+   def parts=_sole_parts(pts,ix,side)
+   float(parts[0])<float(parts[1]) ? float(parts[0]) : float(parts[1])
+}
+
+;; [heel, ball]: the lowest point of the shoe under the ankle and under the toe.
+fn _sole_parts(list pts,dict ix,int side) list {
    mut str s="L"
    if side==1 { s="R" }
-   def f64 toe=float(pts[int(ix["Toe."+s])][1])-0.056
-   def f64 heel=float(pts[int(ix["Foot."+s])][1])-0.104
-   toe<heel ? toe : heel
+   def knee=pts[int(ix["Shin."+s])],ankle=pts[int(ix["Foot."+s])],toe=pts[int(ix["Toe."+s])]
+   ;; Down out of the sole: across the shin and the foot, then back
+   ;; through the foot. Upright it is straight down; a foot lying on its
+   ;; instep (kneeling, prone) points it sideways or up, where the old
+   ;; straight-down offsets read 5 cm into the floor.
+   def along=_norm(_sub(toe,ankle))
+   def hinge=_cross(_sub(ankle,knee),along)
+   mut list down=[0.0,-1.0,0.0]
+   if _len(hinge)>0.0001 { down=_norm(_cross(along,_norm(hinge))) }
+   mut f64 heel=float(ankle[1])+float(down[1])*0.104
+   mut f64 ball=float(toe[1])+float(down[1])*0.056
+   if float(ankle[1])-0.05<heel { heel=float(ankle[1])-0.05 }
+   if float(toe[1])-0.035<ball { ball=float(toe[1])-0.035 }
+   [heel,ball]
+}
+
+;; Lowest height of a sole over the floor under it: the heel over the floor
+;; under the ankle, the ball over the floor under the toe ("fl": left
+;; ankle, left toe, right ankle, right toe).
+fn _sole_gap(list pts,dict ix,int side,list fl) f64 {
+   def parts=_sole_parts(pts,ix,side)
+   def f64 a=float(parts[0])-float(fl[side*2]),b=float(parts[1])-float(fl[side*2+1])
+   a<b ? a : b
 }
 
 fn _toe(dict ix,int side) int {

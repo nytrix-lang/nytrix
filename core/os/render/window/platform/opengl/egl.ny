@@ -53,6 +53,25 @@ fn wayland_window_resize(any window, int width, int height) any {
    0
 }
 
+#if comptime { os() == "web" } {
+   fn wl_egl_window_create(any _surface, int _width, int _height) any { 0 }
+   fn wl_egl_window_destroy(any _window) {}
+   fn wl_egl_window_resize(any _window, int _width, int _height, int _dx, int _dy) {}
+   fn eglGetDisplay(any _native_display) any { 0 }
+   fn eglInitialize(any _display, any _major, any _minor) int { 0 }
+   fn eglChooseConfig(any _display, any _attrs, any _configs, int _config_size, any _num_configs) int { 0 }
+   fn eglBindAPI(any _api) int { 0 }
+   fn eglCreateContext(any _display, any _config, any _share, any _attrs) any { 0 }
+   fn eglCreateWindowSurface(any _display, any _config, any _native_window, any _attrs) any { 0 }
+   fn eglDestroySurface(any _display, any _surface) int { 0 }
+   fn eglGetConfigAttrib(any _display, any _config, any _attrib, any _value) int { 0 }
+   fn eglDestroyContext(any _display, any _ctx) int { 0 }
+   fn eglMakeCurrent(any _display, any _draw, any _read, any _ctx) int { 0 }
+   fn eglSwapBuffers(any _display, any _surface) int { 0 }
+   fn eglQuerySurface(any _display, any _surface, any _attribute, any _value) int { 0 }
+   fn eglSwapInterval(any _display, any _interval) int { 0 }
+   fn eglGetProcAddress(any _name) any { 0 }
+} #endif
 #windows {
    fn eglGetDisplay(any _native_display) any {
       "Runs the eglGetDisplay operation."

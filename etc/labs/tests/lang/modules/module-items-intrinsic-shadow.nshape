@@ -1,0 +1,33 @@
+shape module_items_source_call_beats_dict_intrinsic {
+  ci windows-skip
+  family "runtime/modules"
+  generator "embedded"
+  features ["ny", "modules", "calls", "intrinsics", "shadowing"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect compile_and_run
+  expect_message "MODULE-ITEMS-SOURCE-CALL-OK"
+  source ny <<'NY'
+use core
+
+module cntmod(count, items) {
+   fn items(dict s) list { s.get("x", []) }
+   fn count(dict s) int { items(s).len }
+}
+use cntmod as m
+
+def s = {"x": [1, 2]}
+assert(m.count(s) == 2, "unqualified items resolves to module function")
+assert(m.items(s).len == 2, "qualified items resolves to module function")
+assert(dict_items(s).len == 1, "dict_items builtin still produces pairs")
+module special(dict_items, internal) {
+   fn dict_items(dict value) list { [7, 8] }
+   fn internal(dict value) int { dict_items(value).len }
+}
+use special as sp
+assert(sp.dict_items(s) == [7, 8], "qualified source dict_items beats builtin")
+assert(sp.internal(s) == 2, "unqualified source dict_items beats builtin")
+assert(dict_items(s).len == 1, "builtin remains reachable outside source module")
+print("MODULE-ITEMS-SOURCE-CALL-OK")
+NY
+}

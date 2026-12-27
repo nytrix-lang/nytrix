@@ -1,0 +1,17 @@
+shape platform_count_provider {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+module platform.counts (step, slot)
+use core
+
+;; Shares its names with the locals and globals of the test program.
+fn _count(int a) int { a + 1 }
+fn _slot(int a) int { a + 2 }
+fn step() int { _count(1) }
+fn slot() int { _slot(1) }
+NY
+}

@@ -6,11 +6,11 @@
 ;; menu's Return to checkpoint and respawns), written
 ;; a second after anything in it changes. NY_SAVE=0 turns it off;
 ;; NY_SAVE_FILE=<path> uses another file (headless tests use a scratch one).
-module core.os.render.viewer.engine.world.savegame(file,load,tick)
+module core.os.render.viewer.engine.world.savegame(file,load,tick,flush)
 use core
 use core.common as cmn
-use core.os (file_read,file_write)
-use core.os.fs as fs
+use core.os (file_read)
+use core.os.render.viewer.shared.sessionfile as sessionfile
 use core.os.path as path
 use core.str as str
 use core.os.render.viewer.engine.world.attachments as attach
@@ -23,14 +23,6 @@ fn file() str {
    path.config_dir()+"/nytrix/museum-save.txt"
 }
 
-fn _ensure_dir(str dir) bool {
-   if fs.is_dir(dir) { return true }
-   def parent=path.dirname(dir)
-   if parent==dir || !_ensure_dir(parent) { return false }
-   _=fs.make_dir(dir)
-   fs.is_dir(dir)
-}
-
 fn _text(dict d) str {
    mut str out="credits="+to_str(int(d.get("credits",0)))+"\n"
    out=out+"xp="+to_str(int(d.get("xp",0)))+"\n"
@@ -41,7 +33,7 @@ fn _text(dict d) str {
    ;; Read through dict .get: indexing these with [] read them as lists.
    def dict fits=d.get("fit",{})
    for name in d.get("owned_parts",{}).keys() { out=out+"own="+to_str(name)+"\n" }
-   for slot in ["0","1","2","3"] {
+   for slot in ["0","1","2","3",to_str(attach.SMG)] {
       def dict mounts=fits.get(to_str(slot),{})
       for mount in attach.MOUNTS() {
          def str name=to_str(mounts.get(to_str(mount),""))
@@ -99,10 +91,17 @@ fn tick(dict d,f64 dt) {
    d["save_wait"]=wait
    if wait<1.0 { return }
    d["save_wait"]=0.0
-   d["save_text"]=now
-   if !_ensure_dir(path.dirname(at)) { return }
-   match file_write(at,now) {
-      ok(_) -> { if cmn.env_truthy("NY_TARGET_TRACE") { print("[save] wrote",at) } }
-      err(_) -> {}
+   if sessionfile.write_text(at,now) {
+      d["save_text"]=now
+      if cmn.env_truthy("NY_TARGET_TRACE") { print("[save] wrote",at) }
    }
+}
+
+fn flush(dict d) {
+   "Write a pending change now (before the play state is replaced, e.g. a world gate)."
+   def str at=file()
+   if at=="" { return }
+   def str now=_text(d)
+   if now==to_str(d.get("save_text","")) { return }
+   if sessionfile.write_text(at,now) { d["save_text"]=now d["save_wait"]=0.0 }
 }

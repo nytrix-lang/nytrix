@@ -40,14 +40,15 @@ static int64_t rt_hot_now_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
 }
 
-/* ------------------------------------------------------------------ */
-/* File watches                                                        */
-/* ------------------------------------------------------------------ */
+/*
+ * File watches
+ */
 
 typedef struct {
   char *path;
   int64_t mtime, size;
   bool dirty;      /* for __hot_changed */
+  bool source;     /* may also be watched by __hot_changed */
   bool src_dirty;  /* for the swap driver */
   int dir;         /* index into g_rt_hot_dirs, -1 when stat-polled */
 } rt_hot_file_t;
@@ -55,6 +56,8 @@ typedef struct {
 static rt_hot_file_t *g_rt_hot_files;
 static size_t g_rt_hot_file_count, g_rt_hot_file_cap;
 static int64_t g_rt_hot_file_scan;
+static bool g_rt_hot_sources_dirty;
+static size_t g_rt_hot_sources;
 
 static void rt_hot_file_stat(const char *path, int64_t *mtime,
                              int64_t *size) {
@@ -71,13 +74,16 @@ static void rt_hot_file_stat(const char *path, int64_t *mtime,
 static void rt_hot_file_touched(rt_hot_file_t *f) {
   int64_t mtime, size;
   rt_hot_file_stat(f->path, &mtime, &size);
-  /* A file mid-save (missing or empty) waits for the next event or scan. */
+  /*
+   * A file mid-save (missing or empty) waits for the next event or scan.
+   */
   if (size <= 0 || (mtime == f->mtime && size == f->size))
     return;
   f->mtime = mtime;
   f->size = size;
   f->dirty = true;
-  f->src_dirty = true;
+  if (f->source)
+    f->src_dirty = g_rt_hot_sources_dirty = true;
 }
 
 #if defined(__linux__)
@@ -110,7 +116,7 @@ static int rt_hot_dir_for(const char *file) {
   for (size_t i = 0; i < g_rt_hot_dir_count; ++i)
     if (strlen(g_rt_hot_dirs[i].path) == len &&
         strncmp(g_rt_hot_dirs[i].path, file, len) == 0)
-      return (int)i;
+      return g_rt_hot_dirs[i].wd < 0 ? -1 : (int)i;
   if (g_rt_hot_dir_count == g_rt_hot_dir_cap) {
     size_t cap = g_rt_hot_dir_cap ? g_rt_hot_dir_cap * 2 : 32;
     rt_hot_dir_t *grown = realloc(g_rt_hot_dirs, cap * sizeof(*grown));
@@ -122,10 +128,13 @@ static int rt_hot_dir_for(const char *file) {
   char *dir = strndup(file, len);
   if (!dir)
     return -1;
-  /* Editors save by writing in place (close_write) or by renaming a
-   * finished temporary over the file (moved_to). */
+  /*
+   * Editors save by writing in place (close_write) or by renaming a
+   * finished temporary over the file (moved_to).
+   */
   int wd = inotify_add_watch(g_rt_hot_inotify, dir,
-                             IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+                             IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE |
+                                 IN_MOVE_SELF | IN_DELETE_SELF);
   if (wd < 0) {
     free(dir);
     return -1;
@@ -145,8 +154,11 @@ static void rt_hot_files_pump(void) {
     for (ssize_t off = 0; off < n;) {
       const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
       off += (ssize_t)sizeof(*ev) + ev->len;
-      if (!ev->len)
+      if (ev->mask & IN_Q_OVERFLOW) {
+        for (size_t i = 0; i < g_rt_hot_file_count; ++i)
+          rt_hot_file_touched(&g_rt_hot_files[i]);
         continue;
+      }
       size_t dir = SIZE_MAX;
       for (size_t i = 0; i < g_rt_hot_dir_count; ++i)
         if (g_rt_hot_dirs[i].wd == ev->wd) {
@@ -154,6 +166,19 @@ static void rt_hot_files_pump(void) {
           break;
         }
       if (dir == SIZE_MAX)
+        continue;
+      if (ev->mask & (IN_IGNORED | IN_MOVE_SELF | IN_DELETE_SELF)) {
+        /*
+         * A replaced directory invalidates the descriptor. Keep following
+         * its original paths via the periodic fallback scan.
+         */
+        g_rt_hot_dirs[dir].wd = -1;
+        for (size_t i = 0; i < g_rt_hot_file_count; ++i)
+          if (g_rt_hot_files[i].dir == (int)dir)
+            g_rt_hot_files[i].dir = -1;
+        continue;
+      }
+      if (!ev->len)
         continue;
       size_t dlen = strlen(g_rt_hot_dirs[dir].path);
       for (size_t i = 0; i < g_rt_hot_file_count; ++i) {
@@ -190,13 +215,16 @@ static int64_t rt_hot_file_add(const char *path) {
     return -1;
   rt_hot_file_stat(path, &f->mtime, &f->size);
   f->dirty = false;
+  f->source = false;
   f->src_dirty = false;
   f->dir = rt_hot_dir_for(f->path);
   return (int64_t)g_rt_hot_file_count++;
 }
 
-/* Bring every watch up to date: inotify events, or a stat sweep of the
- * files no directory watch covers at most every 200 ms. */
+/*
+ * Bring every watch up to date: inotify events, or a stat sweep of the
+ * files no directory watch covers at most every 200 ms.
+ */
 static void rt_hot_files_update(void) {
   rt_hot_files_pump();
   int64_t now = rt_hot_now_ns();
@@ -227,9 +255,9 @@ int64_t rt_hot_changed(int64_t id_value) {
   return rt_tag_v(dirty ? 1 : 0);
 }
 
-/* ------------------------------------------------------------------ */
-/* Swap driver                                                         */
-/* ------------------------------------------------------------------ */
+/*
+ * Swap driver
+ */
 
 #if defined(__linux__) && defined(__x86_64__)
 #include <elf.h>
@@ -249,7 +277,6 @@ static struct {
   char root[4096];
   char base[4096];
   char **argv; /* the compiler command for a rebuild */
-  size_t first_src, src_count; /* watch ids of the program's sources */
   int64_t dirty_since;
   bool requested;
   pid_t child;
@@ -260,6 +287,14 @@ static struct {
   char modules[8192]; /* changed modules of the pending build */
   bool whole;         /* a change outside any module: build it all */
 } g_hot;
+
+static void rt_hot_add_source(const char *path) {
+  int64_t id = rt_hot_file_add(path);
+  if (id >= 0 && !g_rt_hot_files[id].source) {
+    g_rt_hot_files[id].source = true;
+    ++g_rt_hot_sources;
+  }
+}
 
 static bool rt_hot_trace(void) {
   static int trace = -1;
@@ -281,8 +316,10 @@ static void rt_hot_say(const char *fmt, ...) {
     fprintf(stderr, "[hot] %s\n", g_hot.status);
 }
 
-/* `ny_fn_core.os.render.mod.draw` (or `core.os...`) lives in
- * core/os/render/mod.ny, or core/os/render/mod/mod.ny for a package. */
+/*
+ * `ny_fn_core.os.render.mod.draw` (or `core.os...`) lives in
+ * core/os/render/mod.ny, or core/os/render/mod/mod.ny for a package.
+ */
 static void rt_hot_watch_module(const char *symbol, void *ud) {
   (void)ud;
   const char *name = strncmp(symbol, "ny_fn_", 6) == 0 ? symbol + 6 : symbol;
@@ -298,8 +335,10 @@ static void rt_hot_watch_module(const char *symbol, void *ud) {
     return;
   memcpy(last, name, len);
   last[len] = '\0';
-  /* Symbols of one module are not contiguous in the symbol table: resolve
-   * each module once (the path probes are syscalls, ~42k symbols). */
+  /*
+   * Symbols of one module are not contiguous in the symbol table: resolve
+   * each module once (the path probes are syscalls, ~42k symbols).
+   */
   static char *seen[16384];
   uint64_t h = 1469598103934665603ull;
   for (size_t i = 0; i < len; ++i)
@@ -332,7 +371,7 @@ static void rt_hot_watch_module(const char *symbol, void *ud) {
       }
     }
   }
-  (void)rt_hot_file_add(path);
+  rt_hot_add_source(path);
 }
 
 static char *rt_hot_read_cmdline(size_t *len) {
@@ -349,7 +388,9 @@ static char *rt_hot_read_cmdline(size_t *len) {
   return buf;
 }
 
-/* The program's own .ny arguments are sources too. */
+/*
+ * The program's own .ny arguments are sources too.
+ */
 static void rt_hot_watch_args(void) {
   size_t n = 0;
   char *buf = rt_hot_read_cmdline(&n);
@@ -357,13 +398,15 @@ static void rt_hot_watch_args(void) {
     size_t l = strlen(buf + i);
     char full[4096];
     if (l > 3 && strcmp(buf + i + l - 3, ".ny") == 0 && realpath(buf + i, full))
-      (void)rt_hot_file_add(full);
+      rt_hot_add_source(full);
   }
   free(buf);
 }
 
-/* The rebuild command. A JIT run is the compiler: rerun this process's own
- * command. An AOT run uses what the launcher left in the environment. */
+/*
+ * The rebuild command. A JIT run is the compiler: rerun this process's own
+ * command. An AOT run uses what the launcher left in the environment.
+ */
 static bool rt_hot_build_argv(bool jit) {
   size_t cap = 256, argc = 0;
   char **argv = calloc(cap + 2, sizeof(char *));
@@ -392,8 +435,10 @@ static bool rt_hot_build_argv(bool jit) {
       return false;
     }
     argv[argc++] = strdup(ny);
-    /* The image comes from the native backend: the same code an AOT build
-     * links, loadable without a linker. */
+    /*
+     * The image comes from the native backend: the same code an AOT build
+     * links, loadable without a linker.
+     */
     argv[argc++] = (char *)"--run=native";
     char *save = NULL;
     bool first = true;
@@ -413,7 +458,9 @@ static bool rt_hot_build_argv(bool jit) {
   return true;
 }
 
-/* Module name of a watched source file, or NULL (the program file). */
+/*
+ * Module name of a watched source file, or NULL (the program file).
+ */
 static bool rt_hot_module_of_root(const char *root, const char *path,
                                   char *out, size_t out_len) {
   if (!root || !*root)
@@ -459,9 +506,11 @@ static bool rt_hot_spawn(void) {
   static char emit[4300], only[8300];
   snprintf(emit, sizeof(emit), "NYTRIX_HOT_EMIT=%s", g_hot.out);
   snprintf(only, sizeof(only), "NYTRIX_HOT_ONLY=%s", g_hot.modules);
-  /* The launcher wrote its option settings (GC off, heap policy, fast
+  /*
+   * The launcher wrote its option settings (GC off, heap policy, fast
    * paths) into the environment this program inherited; the compiler must
-   * not inherit them back. Keep only the NYTRIX_* names the user set. */
+   * not inherit them back. Keep only the NYTRIX_* names the user set.
+   */
   const char *user = getenv("NYTRIX_HOT_USER_ENV");
   size_t k = 0;
   for (size_t i = 0; i < envc; ++i) {
@@ -488,14 +537,18 @@ static bool rt_hot_spawn(void) {
     envp[k++] = e;
   }
   envp[k++] = emit;
-  /* Which modules changed: a compiler that can build part of a program
-   * emits just what they affect; one that cannot ignores it. */
+  /*
+   * Which modules changed: a compiler that can build part of a program
+   * emits just what they affect; one that cannot ignores it.
+   */
   if (g_hot.modules[0] && !g_hot.whole)
     envp[k++] = only;
   envp[k] = NULL;
-  /* The child is a compiler with its own threads and collector: it must not
+  /*
+   * The child is a compiler with its own threads and collector: it must not
    * inherit this program's blocked or ignored signals (the runtime parks
-   * and suspends threads with signals; a blocked one corrupts its GC). */
+   * and suspends threads with signals; a blocked one corrupts its GC).
+   */
   posix_spawnattr_t attr;
   posix_spawnattr_init(&attr);
   sigset_t none, all;
@@ -516,7 +569,9 @@ static bool rt_hot_spawn(void) {
       fclose(f);
     }
   }
-  /* Nor this program's descriptors: GPU, display socket, file watches. */
+  /*
+   * Nor this program's descriptors: GPU, display socket, file watches.
+   */
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
@@ -535,7 +590,9 @@ static bool rt_hot_spawn(void) {
   return true;
 }
 
-/* ---- AOT: link a native image against this executable -------------- */
+/*
+ * AOT: link a native image against this executable
+ */
 
 typedef struct {
   const char *name;
@@ -653,7 +710,9 @@ static bool rt_hot_sym_entry(rt_hot_sym_t *s, uintptr_t at) {
   return true;
 }
 
-/* Read this executable's .symtab (kept mapped: names point into it). */
+/*
+ * Read this executable's .symtab (kept mapped: names point into it).
+ */
 static bool rt_hot_exe_symbols(void) {
   int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
   if (fd < 0)
@@ -672,7 +731,9 @@ static bool rt_hot_exe_symbols(void) {
   if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || !eh->e_shoff ||
       eh->e_shoff + (size_t)eh->e_shnum * sizeof(Elf64_Shdr) > (size_t)st.st_size)
     return false;
-  /* A position-independent executable is loaded at a bias. */
+  /*
+   * A position-independent executable is loaded at a bias.
+   */
   uintptr_t bias = 0;
   if (eh->e_type == ET_DYN) {
     const Elf64_Phdr *ph = (const Elf64_Phdr *)(map + eh->e_phoff);
@@ -755,9 +816,11 @@ static void *rt_hot_alloc_near(uintptr_t anchor, size_t size) {
   return NULL;
 }
 
-/* Redirect `from` to `to` with a 5-byte jmp. The 8 aligned bytes holding
+/*
+ * Redirect `from` to `to` with a 5-byte jmp. The 8 aligned bytes holding
  * it are stored at once when they lie in one word, so a thread entering the
- * function sees the old or the new entry, never half of each. */
+ * function sees the old or the new entry, never half of each.
+ */
 static bool rt_hot_jump(uintptr_t from, uintptr_t to) {
   int32_t disp;
   if (!rt_hot_rel32(to, from + 5, &disp))
@@ -778,7 +841,9 @@ static bool rt_hot_jump(uintptr_t from, uintptr_t to) {
     memcpy((void *)from, jmp, 5);
   }
   __builtin___clear_cache((char *)from, (char *)from + 5);
-  /* Executable pages of this program are never writable otherwise. */
+  /*
+   * Executable pages of this program are never writable otherwise.
+   */
   mprotect((void *)page, span, PROT_READ | PROT_EXEC);
   return true;
 }
@@ -848,7 +913,9 @@ static bool rt_hot_aot_swap(const char *image, size_t *patched, char *err,
       data_end = defs[i].off + defs[i].size;
     have_data = true;
   }
-  /* A new module variable has no live cell and no initialiser run. */
+  /*
+   * A new module variable has no live cell and no initialiser run.
+   */
   for (size_t i = 0; i < h.def_count; ++i) {
     const char *name = strs + defs[i].name_off;
     if (defs[i].is_data && rt_hot_is_state(name, defs[i].size)) {
@@ -891,7 +958,9 @@ static bool rt_hot_aot_swap(const char *image, size_t *patched, char *err,
     const char *name = strs + r->sym_off;
     bool call = r->type == RT_HOT_RELOC_PLT32;
     uintptr_t target = 0;
-    /* Defined in the image (linear: images are small or built once). */
+    /*
+     * Defined in the image (linear: images are small or built once).
+     */
     long def = -1;
     for (size_t k = 0; k < h.def_count; ++k)
       if (strcmp(strs + defs[k].name_off, name) == 0) {
@@ -942,7 +1011,9 @@ static bool rt_hot_aot_swap(const char *image, size_t *patched, char *err,
     snprintf(err, err_len, "could not seal the image");
     goto fail_mapped;
   }
-  /* Point every earlier version of each function at the new one. */
+  /*
+   * Point every earlier version of each function at the new one.
+   */
   size_t count = 0;
   for (size_t i = 0; i < h.def_count; ++i) {
     if (defs[i].is_data)
@@ -953,8 +1024,10 @@ static bool rt_hot_aot_swap(const char *image, size_t *patched, char *err,
     uintptr_t now = (uintptr_t)(mem + defs[i].off);
     rt_hot_sym_t *s = rt_hot_sym(name, false);
     if (!s) {
-      /* New function added in this swap: record it so later swaps can both
-       * resolve calls to it and re-patch its entry. */
+      /*
+       * New function added in this swap: record it so later swaps can both
+       * resolve calls to it and re-patch its entry.
+       */
       if (g_sym_count + 1 < g_sym_cap) {
         char *owned = strdup(name);
         if (owned) {
@@ -1003,7 +1076,9 @@ bad:
   return false;
 }
 
-/* ---- the driver -------------------------------------------------- */
+/*
+ * the driver
+ */
 
 static void rt_hot_arm(void) {
   int64_t arm_t0 = rt_hot_now_ns();
@@ -1027,15 +1102,13 @@ static void rt_hot_arm(void) {
   }
   if (!rt_hot_build_argv(jit))
     return;
-  g_hot.first_src = g_rt_hot_file_count;
   rt_hot_watch_args();
   if (g_hot.root[0] && g_hot.backend.each_function)
     g_hot.backend.each_function(rt_hot_watch_module, NULL);
-  g_hot.src_count = g_rt_hot_file_count - g_hot.first_src;
-  if (!g_hot.src_count)
+  if (!g_rt_hot_sources)
     return;
   g_hot.state = 1;
-  rt_hot_say("watching %zu files (%s, armed in %.1f ms)", g_hot.src_count,
+  rt_hot_say("watching %zu files (%s, armed in %.1f ms)", g_rt_hot_sources,
              jit ? "jit" : "aot", (double)(rt_hot_now_ns() - arm_t0) / 1e6);
 }
 
@@ -1099,8 +1172,13 @@ int64_t rt_hot_poll(void) {
   }
   rt_hot_files_update();
   int64_t now = rt_hot_now_ns();
-  for (size_t i = 0; i < g_hot.src_count; ++i) {
-    rt_hot_file_t *f = &g_rt_hot_files[g_hot.first_src + i];
+  /*
+   * No source table walk on idle frames, including during debounce.
+   */
+  size_t dirty_end = g_rt_hot_sources_dirty ? g_rt_hot_file_count : 0;
+  g_rt_hot_sources_dirty = false;
+  for (size_t i = 0; i < dirty_end; ++i) {
+    rt_hot_file_t *f = &g_rt_hot_files[i];
     if (!f->src_dirty)
       continue;
     f->src_dirty = false;
@@ -1110,13 +1188,18 @@ int64_t rt_hot_poll(void) {
     size_t used = strlen(g_hot.modules);
     if (!rt_hot_module_of(f->path, mod, sizeof(mod)))
       g_hot.whole = true; /* the program file itself */
-    else if (!rt_hot_modules_has(g_hot.modules, mod) &&
-             used + strlen(mod) + 2 < sizeof(g_hot.modules))
-      snprintf(g_hot.modules + used, sizeof(g_hot.modules) - used, "%s%s",
-               used ? "," : "", mod);
+    else if (!rt_hot_modules_has(g_hot.modules, mod)) {
+      if (used + strlen(mod) + 2 > sizeof(g_hot.modules))
+        g_hot.whole = true;
+      else
+        snprintf(g_hot.modules + used, sizeof(g_hot.modules) - used, "%s%s",
+                 used ? "," : "", mod);
+    }
     g_hot.dirty_since = now;
   }
-  /* A burst of saves settles for 150 ms before one build. */
+  /*
+   * A burst of saves settles for 150 ms before one build.
+   */
   bool settled = g_hot.dirty_since && now - g_hot.dirty_since >= 150000000ll;
   if (!settled && !g_hot.requested)
     return rt_tag_v(0);
@@ -1154,9 +1237,11 @@ int64_t rt_hot_status(void) { return rt_alloc_string("off"); }
 
 #endif
 
-/* A rebuild child exists to write an image. If its compiler took a route
+/*
+ * A rebuild child exists to write an image. If its compiler took a route
  * that runs the program instead, stop before the program opens a window or
- * plays sound. */
+ * plays sound.
+ */
 void rt_hot_child_guard(void) {
   const char *emit = getenv("NYTRIX_HOT_EMIT");
   if (emit && *emit) {

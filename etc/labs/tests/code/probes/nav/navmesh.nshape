@@ -1,0 +1,317 @@
+shape nav_navmesh {
+  family "nav"
+  generator "regression"
+  features [nav navmesh funnel raycast voxel obstacles graph crowd]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_stdout "NAV-MESH-OK"
+  source ny <<'NY'
+use core
+use core.math (abs, sqrt, cos, sin)
+use core.math.nav.mesh as M
+use core.math.nav.build as B
+use core.math.nav.vec as V
+use core.math.nav.graph as GR
+use core.math.nav.steer as S
+
+mut int _seed = 4242
+fn rnd(int n) int {
+   _seed = (_seed*1103515245+12345) & 0x7fffffff
+   (_seed >> 8) % n
+}
+
+fn quad(list t, f64 x0, f64 z0, f64 x1, f64 z1, f64 y) list {
+   ;; Two triangles, alternating diagonals and windings on purpose.
+   mut list o = t
+   o = o.append(x0).append(y).append(z0).append(x1).append(y).append(z0).append(x1).append(y).append(z1)
+   o = o.append(x0).append(y).append(z1).append(x1).append(y).append(z1).append(x0).append(y).append(z0)
+   o
+}
+
+;; Floor quad wound counter-clockwise seen from above (normal +y), as the voxel builder expects.
+fn quad_up(list t, f64 x0, f64 z0, f64 x1, f64 z1, f64 y) list {
+   mut list o = t
+   o = o.append(x0).append(y).append(z0).append(x0).append(y).append(z1).append(x1).append(y).append(z1)
+   o = o.append(x0).append(y).append(z0).append(x1).append(y).append(z1).append(x1).append(y).append(z0)
+   o
+}
+
+;; Every segment sample lies on the mesh.
+fn on_mesh(ptr m, list p) bool {
+   mut int k = 0
+   while k+5 < p.len {
+      def f64 ax = p[k], ay = p[k+1], az = p[k+2], bx = p[k+3], bz = p[k+5]
+      mut int s = 0
+      while s <= 16 {
+         def f64 x = ax+(bx-ax)*float(s)/16.0, z = az+(bz-az)*float(s)/16.0
+         if M.mesh_locate(m, x, ay, z, 1.0) < 0 { return false }
+         s += 1
+      }
+      k += 3
+   }
+   true
+}
+
+;; 4-connected BFS distance between cells on a board (-1 when unreachable).
+fn bfs(list open, int w, int h, int s, int t) int {
+   mut list d = list(w*h)
+   mut int i = 0
+   while i < w*h { d = d.append(-1) i += 1 }
+   d[s] = 0
+   mut list q = [s]
+   mut int head = 0
+   while head < q.len {
+      def int c = q[head]
+      head += 1
+      def int cx = c % w, cy = c / w
+      def int dc = d[c]
+      mut int k = 0
+      while k < 4 {
+         def int nx = k == 0 ? cx+1 : (k == 1 ? cx-1 : cx)
+         def int ny = k == 2 ? cy+1 : (k == 3 ? cy-1 : cy)
+         k += 1
+         if nx < 0 || ny < 0 || nx >= w || ny >= h { continue }
+         def int nb = ny*w+nx
+         def bool o = open[nb]
+         def int dn = d[nb]
+         if o && dn < 0 { d[nb] = dc+1 q = q.append(nb) }
+      }
+   }
+   def int r = d[t]
+   r
+}
+
+;; --- Random boards of unit squares: reachability, paths inside, never longer than the cell walk.
+mut int trial = 0
+mut int paths = 0
+mut int unreachable = 0
+while trial < 12 {
+   def int w = 8+rnd(10), h = 8+rnd(10)
+   mut list open = list(w*h)
+   mut list t = []
+   mut int c = 0
+   while c < w*h {
+      def bool o = rnd(100) >= 30
+      open = open.append(o)
+      if o {
+         def int cx = c % w, cy = c / w
+         t = quad(t, float(cx), float(cy), float(cx+1), float(cy+1), 0.0)
+      }
+      c += 1
+   }
+   def ptr m = M.mesh_from_triangles(t)
+   mut int k = 0
+   while k < 15 {
+      def int s = rnd(w*h), g = rnd(w*h)
+      def bool os = open[s]
+      def bool og = open[g]
+      if os && og {
+         def int sc = s % w, sr = s / w, gc = g % w, gr = g / w
+         def f64 sx = float(sc)+0.5, sz = float(sr)+0.5, gx = float(gc)+0.5, gz = float(gr)+0.5
+         def list p = M.mesh_find_path(m, sx, 0.0, sz, gx, 0.0, gz, 0.0, 0.1)
+         def int d = bfs(open, w, h, s, g)
+         assert((d < 0) == (p.len == 0), "mesh reachability matches the board")
+         if p.len > 0 {
+            def f64 x0 = p[0], z0 = p[2], x1 = p[p.len-3], z1 = p[p.len-1]
+            assert(abs(x0-sx)+abs(z0-sz)+abs(x1-gx)+abs(z1-gz) < 1e-9, "endpoints")
+            assert(on_mesh(m, p), "funnel path stays inside the mesh")
+            def f64 len = M.mesh_path_length(p)
+            assert(len <= float(d)+1e-6, "no longer than the cell walk")
+            assert(len >= sqrt((gx-sx)*(gx-sx)+(gz-sz)*(gz-sz))-1e-9, "no shorter than straight")
+            paths += 1
+         } else {
+            unreachable += 1
+         }
+      }
+      k += 1
+   }
+   M.mesh_free(m)
+   trial += 1
+}
+assert(paths > 40 && unreachable > 3, "board coverage")
+
+;; --- T-junctions and steps: one tall rectangle beside two short ones, a 0.3 m step, a 0.6 m ledge.
+def ptr vb = V.vec_new(), pb = V.vec_new()
+fn rect(ptr vb, ptr pb, f64 x0, f64 z0, f64 x1, f64 z1, f64 y) {
+   def int v = V.vec_len(vb)/3
+   V.vec_pushf(vb, x0) V.vec_pushf(vb, y) V.vec_pushf(vb, z0)
+   V.vec_pushf(vb, x1) V.vec_pushf(vb, y) V.vec_pushf(vb, z0)
+   V.vec_pushf(vb, x1) V.vec_pushf(vb, y) V.vec_pushf(vb, z1)
+   V.vec_pushf(vb, x0) V.vec_pushf(vb, y) V.vec_pushf(vb, z1)
+   V.vec_pushi(pb, v)
+   V.vec_pushi(pb, 4)
+}
+rect(vb, pb, 0.0, 0.0, 2.0, 4.0, 0.0)
+rect(vb, pb, 2.0, 0.0, 4.0, 1.0, 0.0)
+rect(vb, pb, 2.0, 3.0, 4.0, 4.0, 0.3)
+rect(vb, pb, 4.0, 0.0, 6.0, 1.0, 0.9)
+def ptr tm = M.mesh_from_polys(vb, pb, 0.4)
+assert(M.mesh_links(tm) == 4, "two T-junction portals and no ledge link")
+assert(M.mesh_find_path(tm, 3.0, 0.0, 0.5, 3.0, 0.3, 3.5).len > 0, "through the T-junctions and up the step")
+assert(M.mesh_find_path(tm, 1.0, 0.0, 0.5, 5.0, 0.9, 0.5).len == 0, "ledge too high")
+def list near = M.mesh_nearest(tm, 3.0, 0.0, 1.8, 2.0)
+def f64 nx = near[1], nz = near[3]
+def int np = near[0]
+assert(near.len == 4 && np == 1 && abs(nx-3.0) < 1e-9 && abs(nz-1.0) < 1e-9, "nearest point snaps to the closest rectangle")
+assert(abs(M.mesh_height(tm, 2, 3.0, 3.5)-0.3) < 1e-9, "plane height")
+M.mesh_free(tm)
+
+;; --- Agent radius: a 0.5 m gap passes a 0.2 m agent but not a 0.3 m one.
+mut list gt = []
+gt = quad(gt, 0.0, 0.0, 3.0, 3.0, 0.0)
+gt = quad(gt, 3.0, 1.25, 4.0, 1.75, 0.0)
+gt = quad(gt, 4.0, 0.0, 7.0, 3.0, 0.0)
+def ptr gm = M.mesh_from_triangles(gt)
+def list thin = M.mesh_find_path(gm, 1.0, 0.0, 1.0, 6.0, 0.0, 2.0, 0.2)
+assert(thin.len > 0, "narrow agent fits")
+assert(M.mesh_find_path(gm, 1.0, 0.0, 1.0, 6.0, 0.0, 2.0, 0.3).len == 0, "wide agent does not")
+M.mesh_free(gm)
+
+;; --- Voxel builder: a floor with a raised deck (ramp up), a wall, and an unreachable island.
+mut list w = []
+w = quad_up(w, 0.0, 0.0, 30.0, 20.0, 0.0)
+w = quad_up(w, 40.0, 0.0, 45.0, 5.0, 0.0)
+;; Deck at 1.0 from x 20..30, z 0..8, reached by a ramp from x 12..20 (7 degrees).
+w = quad_up(w, 20.0, 0.0, 30.0, 8.0, 1.0)
+w = w.append(12.0).append(0.0).append(0.0).append(12.0).append(0.0).append(4.0).append(20.0).append(1.0).append(4.0)
+w = w.append(12.0).append(0.0).append(0.0).append(20.0).append(1.0).append(4.0).append(20.0).append(1.0).append(0.0)
+;; Deck side walls so the deck is not entered from the floor except over the ramp.
+w = w.append(20.0).append(0.0).append(4.0).append(20.0).append(1.0).append(4.0).append(20.0).append(1.0).append(8.0)
+w = w.append(20.0).append(0.0).append(4.0).append(20.0).append(1.0).append(8.0).append(20.0).append(0.0).append(8.0)
+w = w.append(20.0).append(0.0).append(8.0).append(20.0).append(1.0).append(8.0).append(30.0).append(1.0).append(8.0)
+w = w.append(20.0).append(0.0).append(8.0).append(30.0).append(1.0).append(8.0).append(30.0).append(0.0).append(8.0)
+mut ptr bm = B.nav_from_triangles(w, 0.2, 0.3, 1.8, 0.35, 40.0)
+def list onto = M.mesh_find_path(bm, 2.0, 0.0, 15.0, 25.0, 1.0, 4.0)
+assert(onto.len > 0, "up the ramp onto the deck")
+assert(on_mesh(bm, onto), "deck path on the mesh")
+mut bool used_ramp = false
+mut int k2 = 0
+while k2+2 < onto.len {
+   def f64 x = onto[k2], z = onto[k2+2]
+   if x > 11.0 && x < 21.0 && z < 4.5 { used_ramp = true }
+   k2 += 3
+}
+assert(used_ramp, "the path climbs the ramp")
+assert(M.mesh_find_path(bm, 2.0, 0.0, 15.0, 42.0, 0.0, 2.0).len == 0, "island unreachable")
+;; Erosion: nothing walkable within the agent radius of the open floor's edge.
+assert(M.mesh_locate(bm, 0.1, 0.0, 10.0, 0.5) < 0 && M.mesh_locate(bm, 0.5, 0.0, 10.0, 0.5) >= 0, "eroded edge")
+;; Dynamic obstacle wall across the floor, leaving the deck route.
+def int o1 = B.nav_obstacle_add(bm, 6.0, 15.0, 6.0, -1.0, 0.5)
+bm = B.nav_rebuild(bm)
+assert(M.mesh_locate(bm, 6.0, 0.0, 15.0, 0.5) < 0, "obstacle carved")
+def list around = M.mesh_find_path(bm, 2.0, 0.0, 4.0, 2.0, 0.0, 19.0)
+assert(around.len == 0 || on_mesh(bm, around), "path avoids the obstacle")
+assert(B.nav_obstacle_remove(bm, o1) && B.nav_obstacles(bm) == 0, "obstacle removed")
+bm = B.nav_rebuild(bm)
+assert(M.mesh_locate(bm, 6.0, 0.0, 15.0, 0.5) >= 0, "floor back")
+;; Polygon-level blocking without a rebuild.
+def f64 before = M.mesh_path_length(M.mesh_find_path(bm, 2.0, 0.0, 2.0, 28.0, 0.0, 18.0))
+M.mesh_block_circle(bm, 15.0, 10.0, 1.0, 1, 0.0, 0.5)
+def list detour = M.mesh_find_path(bm, 2.0, 0.0, 2.0, 28.0, 0.0, 18.0)
+M.mesh_block_circle(bm, 15.0, 10.0, 1.0, -1, 0.0, 0.5)
+def list again = M.mesh_find_path(bm, 2.0, 0.0, 2.0, 28.0, 0.0, 18.0)
+assert(abs(M.mesh_path_length(again)-before) < 1e-9, "unblocking restores the path")
+assert(detour.len == 0 || M.mesh_path_length(detour) >= before-1e-9, "blocked polygons only lengthen paths")
+M.mesh_free(bm)
+
+;; --- Generic graphs: Dijkstra / A* / bidirectional against Bellman-Ford on random graphs.
+trial = 0
+while trial < 10 {
+   def int n = 20+rnd(60)
+   def ptr g = GR.graph_new(n)
+   mut list px = [], pz = []
+   mut int i = 0
+   while i < n {
+      def f64 x = float(rnd(1000))/10.0, z = float(rnd(1000))/10.0
+      px = px.append(x)
+      pz = pz.append(z)
+      GR.graph_pos(g, i, x, z, 0.0)
+      i += 1
+   }
+   mut list ea = [], eb = [], ec = []
+   def int m = n*(2+rnd(3))
+   i = 0
+   while i < m {
+      def int a = rnd(n), b = rnd(n)
+      def f64 ax = px[a], az = pz[a], bx = px[b], bz = pz[b]
+      ;; Costs never below the straight line, so the Euclidean heuristic stays admissible.
+      def f64 cst = sqrt((ax-bx)*(ax-bx)+(az-bz)*(az-bz))*(1.0+float(rnd(100))/50.0)
+      GR.graph_edge(g, a, b, cst)
+      ea = ea.append(a)
+      eb = eb.append(b)
+      ec = ec.append(cst)
+      i += 1
+   }
+   def int src = rnd(n)
+   mut list d = list(n)
+   i = 0
+   while i < n { d = d.append(1e300) i += 1 }
+   d[src] = 0.0
+   mut int it = 0
+   while it < n {
+      mut int e = 0
+      while e < m {
+         def int a = ea[e], b = eb[e]
+         def f64 da = d[a], db = d[b], ce = ec[e]
+         if da+ce < db { d[b] = da+ce }
+         e += 1
+      }
+      it += 1
+   }
+   GR.graph_dijkstra(g, src)
+   i = 0
+   while i < n {
+      def f64 want = d[i]
+      def f64 got = GR.graph_dist(g, i)
+      if want > 1e299 { assert(got < 0.0, "graph unreachable") } else { assert(abs(got-want) < 1e-6, "dijkstra matches") }
+      i += 1
+   }
+   mut int k = 0
+   while k < 10 {
+      def int t = rnd(n)
+      def f64 want = d[t]
+      def list p = GR.graph_astar(g, src, t)
+      def f64 ca = GR.graph_last_cost(g)
+      def list q = GR.graph_bidirectional(g, src, t)
+      def f64 cb = GR.graph_last_cost(g)
+      if want > 1e299 {
+         assert(p.len == 0 && q.len == 0, "no route")
+      } else {
+         def int p0 = p[0], q0 = q[0], pl = p[p.len-1], ql = q[q.len-1]
+         assert(abs(ca-want) < 1e-6 && abs(cb-want) < 1e-6, "astar and bidirectional optimal")
+         assert(p0 == src && q0 == src && pl == t && ql == t, "route endpoints")
+      }
+      k += 1
+   }
+   GR.graph_free(g)
+   trial += 1
+}
+
+;; --- Crowd: a ring of agents swaps to the opposite side without overlapping much.
+def ptr cr = S.crowd_new(16)
+mut int a = 0
+while a < 12 {
+   def f64 ang = 6.283185307179586*float(a)/12.0
+   S.crowd_add(cr, 6.0*cos(ang), 6.0*sin(ang), 0.35, 1.4)
+   S.crowd_target(cr, a, -6.0*cos(ang), -6.0*sin(ang))
+   a += 1
+}
+mut f64 worst = 1e300
+mut int step = 0
+while step < 900 {
+   S.crowd_step(cr, 1.0/30.0)
+   def f64 gap = S.crowd_min_gap(cr)
+   if gap < worst { worst = gap }
+   step += 1
+}
+mut int done = 0
+a = 0
+while a < 12 { if S.crowd_arrived(cr, a, 0.6) { done += 1 } a += 1 }
+assert(done >= 11, "crowd crosses")
+assert(worst > -0.25, "crowd keeps its distance")
+S.crowd_free(cr)
+print("NAV-MESH-OK")
+NY
+}

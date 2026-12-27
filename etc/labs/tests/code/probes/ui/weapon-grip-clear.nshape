@@ -9,6 +9,7 @@ shape weapon_grip_clear {
   source ny <<'NY'
 use core
 use core.os.path as path
+use core.os.render.viewer.player.trigger as finger
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.geometry as geometry
 use core.math.physics.grasp as grasp
@@ -30,25 +31,251 @@ for i in range(nodes.len) {
 assert(a>=0 && b>=0,"rig hands")
 def right=grasp.hand(nodes,a),left=grasp.hand(nodes,b)
 
-def gun=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Mk18.glb"))
-def s=geometry.soup(gun)
-def ptr tree=geometry.collide(s)
-def g=grasp.trigger_hold(right,left,tree,geometry.bounds(s),false)
-def int r=grasp.clips(right,tree,g["right"]),l=grasp.clips(left,tree,g["left"])
-print("Mk18 clips",r,l)
-assert(r==0 && l==0,"Mk18 hold clear")
-tri.destroy(tree)
-
-def blade=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Katana.glb"))
-def ks=geometry.soup(blade)
-def ptr kt=geometry.collide(ks)
-def sp=grips.hold_specs("Katana.glb")
-def rs=sp["right"],ls=sp["left"]
-def one=grasp.hold(right,kt,rs[0],rs[1],rs[2],[],[],float(rs[3]))
-def two=grasp.hold(left,kt,ls[0],ls[1],ls[2],one["spheres"],[],float(ls[3]))
-def int kr=grasp.clips(right,kt,one),kl=grasp.clips(left,kt,two)
-print("Katana clips",kr,kl)
-assert(kr==0 && kl==0,"Katana hold clear")
+def f64 shot=finger.pressure(-1.0,0.016,1.0,0.085,false,false)
+assert(shot==1.0 && finger.pressure(shot,0.016,1.0,0.0,true,false)==0.8,"shot and automatic hold")
+assert(finger.pressure(0.8,0.1,1.0,0.0,false,false)<0.02,"release on target")
+assert(finger.pressure(shot,0.1,1.0,0.0,true,true)< -0.95,"clear the guard during reload")
+def f64 SLACK=0.0065
+for name in ["Mk18.glb","Mk23.glb","FAL.glb","Katana.glb","Ak12.glb"] {
+   def model=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/"+name))
+   def s=geometry.soup(model)
+   def ptr tree=geometry.collide(s)
+   def g=grasp.spec_hold(right,left,tree,grips.hold_specs(name))
+   ;; A bone capsule is fatter than the skin over it, so it may sink SLACK
+   ;; into a surface the skin only rests on.
+   def int r=grasp.clips(right,tree,g["right"],SLACK),l=grasp.clips(left,tree,g["left"],SLACK)
+   print(name,"clips",r,l)
+   ;; The same hands closed 25 degrees further go into the metal: the
+   ;; count has to see that, or a clear result means nothing.
+   mut int caught=0
+   for side in [[right,g["right"]],[left,g["left"]]] {
+      mut list tight=[]
+      for bend in side[1]["bends"] { tight=tight.append([float(bend[0])+25.0,float(bend[1])+25.0,bend[2]]) }
+      caught+=grasp.clips(side[0],tree,{"position":side[1]["position"],"rotation":side[1]["rotation"],"bends":tight},SLACK)
+   }
+   assert(caught>0,name+" over-closed fingers are caught")
+   def support=g["left"]["position"],firing=g["right"]["position"]
+   ;; Two hands on a pistol bring the firing wrist in behind the backstrap.
+   assert(support[0]< -0.019 && firing[0]>(name=="Mk23.glb" ? 0.0 : 0.009),name+" wrists stay on their respective sides")
+   if name=="Katana.glb" { assert(firing[2]<support[2]-0.08,"right at guard, left at pommel") }
+   elif name!="Mk23.glb" { assert(support[2]<firing[2]-0.20,name+" left under handguard, right on trigger") }
+   assert(r==0 && l==0,name+" hold clear")
+   if name=="Katana.glb" {
+      assert(!g["right"].contains("trigger"),"sword keeps its two-handed grip")
+   } else {
+      def poses=g["right"]["trigger"]
+      def joints=g["right"]["joints"]
+      assert(poses.len==2 && poses[0].len==3 && poses[1].len==3,"three index joints")
+      assert(poses[0]!=poses[1] && poses[1]!=[joints[3],joints[4],joints[5]],name+" distinct trigger poses")
+      for k in range(joints.len) {
+         def contact=joints[k]
+         def fired=finger.joint(contact,poses,k,shot)
+         assert(fired==(k>=3 && k<=5 ? poses[1][k-3] : contact),"pull moves only the index")
+         assert(finger.joint(contact,poses,k,0.0)==contact,"ready uses solved contact")
+      }
+   }
+   tri.destroy(tree)
+   geometry.release(s)
+   gltf.gltf_free_data(model)
+}
+grasp.release(right) grasp.release(left)
+gltf.gltf_free_data(body)
 print("GRIP-CLEAR-OK")
+NY
+}
+
+shape weapon_motion {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation grasp]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "WEAPON-MOTION-OK"
+  source ny <<'NY'
+;; Measure the final joint rotation, after elbow swivel and torso clearance.
+;; Exercise both cameras, the reload, alternating cuts and looking down.
+use core
+use core.math (abs,acos,sqrt)
+use core.os.render.viewer.player.locomotion as body
+use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.geometry.quaternion (qrotate,qinverse,qmul,bound)
+use core.os.path as path
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.os.render.viewer.engine.world.training as drill
+use core.os.render.viewer.engine.world.service as service
+use core.os.render.viewer.engine.world.grips as grips
+use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.geometry.vector as vec
+fn swing(dict pose,list nodes,list ids,int j) f64 {
+   def id=ids[j],n=nodes[id]
+   def rest=n.get("rotation",[0.0,0.0,0.0,1.0])
+   def axis=vec.vunit(qrotate(qinverse(rest),n["translation"]))
+   def delta=qmul(qinverse(rest),pose.get(id)["R"])
+   acos(bound(vec.vdot(axis,qrotate(delta,axis)),-1.0,1.0))*57.29578
+}
+def rig=path.resolve_repo_asset("etc/assets/models/Player.glb")
+def data=gltf.load_gltf_file(rig)
+def q=cast.query()
+def pad=tri.create(2)
+tri.add(pad,69.0,0.10,17.0,69.0,0.10,22.0,75.0,0.10,22.0)
+tri.add(pad,69.0,0.10,17.0,75.0,0.10,22.0,75.0,0.10,17.0)
+tri.build(pad)
+def d=drill.setup()
+d["save_loaded"]=true
+d["time_scale"]=1.0
+def belt=d["tools"]
+def models=["Mk23","Mk18","FAL","FAL","Katana","Ak12"]
+;; Height of each handguard's middle above the receiver origin.
+def GUARD=[0.0,-0.00171,-0.00993,-0.00993,0.0,-0.021]
+assert(models.len==belt.len,"every belt slot has a motion fixture")
+for index in range(belt.len) {
+   def file=path.resolve_repo_asset("etc/assets/models/"+models[index]+".glb")
+   def gun=gltf.load_gltf_file(file)
+   belt[index]["hold"]=grips.load(file,rig,gun,[0.0,0.0,0.0],1.0)
+   belt[index]["imported"]=true
+   if index==5 {
+      def a=belt[index]["hold"]["anatomy"]
+      assert(a["mag"].len==1 && a["pull"] && a["bolt"]>=0 && a["latch"]>=0,"independent AK-12 service parts")
+   }
+   gltf.gltf_free_data(gun)
+}
+for view in [0,1] {
+   def state={"shoulder":view,"drill":d}
+   def b=controller.spawn(71.8,0.28,19.0,-90.0)
+   b["ground"]=true b["first_person"]=view==0
+   def bind=gait.player_binding(data["gltf"])
+   for index in range(belt.len) {
+      mut bool moved=false
+      mut bool carried=false
+      mut list seat=[0.0,0.0,0.0]
+      mut list bent=[[],[]]
+      def int relay=int(belt[1]["rounds"])
+      state["slot"]=index state["action"]="select"
+      for i in range(244) {
+         b["clock"]=float(i+index*244)/60.0
+         b["aim"]=i>=32 && i<72 ? 1.0 : 0.0
+         if i==60 || (index==4 && i==108) { state["trigger"]=true }
+         if i==84 && index!=4 { state["action"]="reload" }
+         if i>166 { b["pitch"]= -0.75*float(i-166) }
+         else { b["pitch"]=0.0 }
+         _=controller.view(b,q,pad,view)
+         drill.update(state,b,[71.8,1.7,19.0],q,pad,{"fire":index==5 && i>=60 && i<80},1.0/60.0)
+         if index==5 && i==80 {
+            assert(int(belt[5]["rounds"])<=27 && int(belt[1]["rounds"])==relay,"SMG automatic fire uses its own magazine")
+            assert(drill._pattern(d,b,5).len==1 && drill._falloff(5,50.0)>0.5 && drill._falloff(5,50.0)<drill._falloff(1,50.0),"AK-12 rifle-range fire profile")
+         }
+         def pose=gait.player_pose(bind,b,data)
+         def job=d.get("job",{})
+         if float(job.get("t",0.0))>0.50 && float(job.get("t",0.0))<0.70 {
+            def palm=b["service_hand"],hold=belt[index]["hold"]
+            def mag=service.magazine_pose(job,hold,palm)
+            def grab=hold["mag"]
+            def seat=service.place(mag,[grab[0],grab[1],grab[2]])
+            for k in range(3) { assert(abs(float(seat[k])-float(palm[k]))<0.0001,"spare stays on the solved wrist") }
+            carried=true
+         }
+         def axes=b.get("grip",[])
+         assert(axes.len==4 && b.get("tracked",false),"model provides both contact frames")
+         assert(abs(vec.vdot(axes[1],axes[3]))<0.0001 && abs(vec.vdot(axes[3],axes[3])-1.0)<0.0001,"unit blade or barrel frame")
+         if float(b.get(index!=4 ? "service" : "katana_phase",0.0))>0.1 { moved=true }
+         for hand in [7,11] {
+            ;; Check the actual Hand.L / Hand.R after all IK, including
+            ;; the steep look-down where the firing wrist crossed the FAL.
+            if i>=24 && (hand==11 || float(b.get("service",0.0))<0.01) {
+               def arm=body.bone_chain(pose,data["gltf"]["nodes"],bind["ids"],bind["arm"],[1,2,3,hand-3,hand-2,hand-1,hand])
+               def wrist=vec.vsub(arm[0][6],axes[0])
+               if index==4 {
+                  ;; Measure the final joints across both alternating cuts,
+                  ;; including the return to guard, at 60 Hz.
+                  def int which=hand==7 ? 0 : 1
+                  def bend=arm[0][5]
+                  if bent[which].len==3 {
+                     def hop=vec.vsub(bend,bent[which])
+                     assert(vec.vdot(hop,hop)<0.0064,"katana elbow step "+to_str([view,i,hand,sqrt(vec.vdot(hop,hop))]))
+                  }
+                  bent[which]=bend
+               } else {
+                  if view==1 && hand==7 && (index==2 || index==3 || index==5) && i==31 {
+                     def f64 drop=float(arm[0][4][1])-float(arm[0][5][1])
+                     assert(drop>0.19,"long rifle support arm locked "+to_str([index,drop]))
+                  }
+                  ;; An elbow walks to its next place: at most 28 mm a frame
+                  ;; here (it was 49 when each frame picked afresh).
+                  def int which=hand==7 ? 0 : 1
+                  def bend=arm[0][5]
+                  if i>=168 && bent[which].len==4 && int(bent[which][3])==i-1 {
+                     def hop=vec.vsub(bend,bent[which])
+                     assert(vec.vdot(hop,hop)<0.0013,"elbow jumped "+to_str([index,view,i,hand,sqrt(vec.vdot(hop,hop))]))
+                  }
+                  bent[which]=[bend[0],bend[1],bend[2],i]
+                  if hand==7 && i==58 && index!=0 {
+                     ;; Folded under the gun, the support forearm vanished
+                     ;; behind the receiver of the aimed Relay and AK-12.
+                     def f64 aside=vec.vdot(vec.vsub(arm[0][6],bend),axes[1])
+                     assert(aside>0.04,"support elbow crossed under the gun "+to_str([index,view,aside]))
+                  }
+               }
+               def f64 side=vec.vdot(wrist,axes[1])*(hand==7 ? -1.0 : 1.0)
+               assert(side>(index==0 && hand==11 ? 0.0 : 0.009),"wrist on wrong side of weapon "+to_str([index,view,i,hand,side]))
+               if hand==11 && index!=4 {
+                  ;; The hand stays put on the gun while the arm bends. A
+                  ;; folded wrist used to drag the index finger up to 50 mm
+                  ;; off the trigger. Follow a point at its first joint, so
+                  ;; the pull itself does not count.
+                  def base=data["gltf"]["nodes"][bind["fingers_right"]["ids"][3]]["translation"]
+                  def rel=vec.vsub(vec.vadd(arm[0][6],qrotate(arm[1][6],vec.vscale(base,1.6))),axes[0])
+                  def local=[vec.vdot(rel,axes[1]),vec.vdot(rel,axes[2]),vec.vdot(rel,axes[3])]
+                  if i==26 { seat=local }
+                  elif i>26 {
+                     def off=vec.vsub(local,seat)
+                     assert(vec.vdot(off,off)<0.0004,"finger left the trigger "+to_str([index,view,i,sqrt(vec.vdot(off,off))]))
+                  }
+               }
+               if hand==7 && i==40 && index!=0 && index!=4 {
+                  ;; The palm bears on the near face and the fingers pass
+                  ;; under the guard. A wrist on the left with the fingers
+                  ;; hooked over the top rail is the wrong hold.
+                  def set=bind["fingers_left"]
+                  def heel=vec.vsub(vec.vadd(arm[0][6],qrotate(arm[1][6],set["centre"])),axes[0])
+                  assert(vec.vdot(heel,axes[1])< -0.010,"support palm off the near face "+to_str([index,view,vec.vdot(heel,axes[1])]))
+                  for digit in range(1,int(set["ids"].len/3)) {
+                     mut list tip=arm[0][6],turn=arm[1][6]
+                     for k in range(3) {
+                        def id=set["ids"][digit*3+k]
+                        tip=vec.vadd(tip,qrotate(turn,data["gltf"]["nodes"][id]["translation"]))
+                        turn=qmul(turn,pose.get(id)["R"])
+                     }
+                     def f64 rise=vec.vdot(vec.vsub(tip,axes[0]),axes[2])-GUARD[index]
+                     assert(rise<0.030,"support finger over the top rail "+to_str([index,view,digit,rise]))
+                  }
+                  ;; The fingers curl around the guard, the thumb runs
+                  ;; forward along its left face. Check all three joints.
+                  def nodes=data["gltf"]["nodes"]
+                  mut list at=arm[0][6],rot=arm[1][6]
+                  for k in range(3) {
+                     def id=bind["fingers_left"]["ids"][k]
+                     at=vec.vadd(at,qrotate(rot,nodes[id]["translation"]))
+                     assert(vec.vdot(vec.vsub(at,axes[0]),axes[1])<0.0,"support thumb crossed handguard")
+                     rot=qmul(rot,pose.get(id)["R"])
+                  }
+               }
+            }
+            assert(swing(pose,data["gltf"]["nodes"],bind["ids"],hand)<70.0,"wrist stays in range after torso clearance "+to_str([index,view,i,hand]))
+         }
+      }
+      if index==5 { assert(int(belt[5]["rounds"])==30,"SMG reload completes") }
+      assert(index==4 || carried,"exercise the spare handoff")
+      assert(moved,"exercise magazine exchange and sword cuts")
+   }
+}
+loose.destroy(d["loose"])
+tri.destroy(pad)
+gltf.gltf_free_data(data)
+print("WEAPON-MOTION-OK")
 NY
 }

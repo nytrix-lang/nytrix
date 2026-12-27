@@ -276,12 +276,16 @@ fn app_preferred_zoom() f64 {
    "Current logical interface zoom, shared across workspaces and launches."
    def int gen=ui_profile.env_generation()
    def int now=ticks()
-   if _shared_zoom_loaded && gen==_shared_zoom_env_gen {
+   ;; Read the override and the preference path before trusting the cache:
+   ;; a direct setenv does not bump the env generation, so a new NY_UI_SCALE
+   ;; or config directory was ignored behind a local change or for the
+   ;; 500 ms poll window.
+   def str override=common.env_trim("NY_UI_SCALE")
+   def str file=ospath.join(ospath.config_dir(),"nytrix/ui-scale.txt")
+   if _shared_zoom_loaded && gen==_shared_zoom_env_gen && override==_shared_zoom_override && file==_shared_zoom_path {
       if _shared_zoom_has_override || _shared_zoom_local { return _shared_ui_zoom }
       if _shared_zoom_poll>0 && now>=_shared_zoom_poll && now-_shared_zoom_poll<500000000 { return _shared_ui_zoom }
    }
-   def str file=ospath.join(ospath.config_dir(),"nytrix/ui-scale.txt")
-   def str override=common.env_trim("NY_UI_SCALE")
    _shared_zoom_env_gen=gen
    if !_shared_zoom_loaded || file!=_shared_zoom_path || override!=_shared_zoom_override {
       _shared_zoom_path=file _shared_zoom_override=override

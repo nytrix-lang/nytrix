@@ -1,0 +1,77 @@
+shape gl_lit_program {
+  family "runtime-ui"
+  generator "regression"
+  features ["ny", "render", "opengl", "vulkan", "meadow", "gltf"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "GL-LIT-PROGRAM-OK"
+  source ny <<'NY'
+;; OpenGL runs Vulkan's own lit.frag.glsl and meadow.glsl, rewritten as text
+;; when they load (gl/lit.ny, gl/meadow.ny). Check without a GPU that
+;;  1. every rewrite still finds its line in the five lit programs, and each
+;;     program is fixed to one geometry pass,
+;;  2. a sampler is only ever picked by a constant unit,
+;;  3. the meadow reads the three-tile sun atlas of gl/shadow.ny,
+;;  4. a morph rebuild hands vertices to the part they came from, whatever
+;;     order the scene draws in (a wrong pair overflowed the skin buffer).
+use core
+use core.mem
+use core.str as text
+use core.os (file_read)
+use core.os.path as ospath
+use core.os.render.backend.gl.lit as lit
+use core.os.render.backend.gl.meadow as meadow
+use core.os.render.viewer.shared.utils as utils
+
+fn src(str file) str {
+   match file_read(ospath.resolve_repo_asset("etc/assets/shaders/"+file)) {
+      ok(s) -> { return s }
+      err(e) -> { assert(false,file+" readable") }
+   }
+   ""
+}
+fn has(str s,str part) bool { text.find(s,part)>=0 }
+
+mut str frag=src("lit.frag.glsl")
+for part in ["display.glsl","portal.glsl","sunfilter.glsl","suncascade.glsl"] { frag=replace(frag,"#include \""+part+"\"",src(part)) }
+def passes=[0,0,2,3,3]
+for kind in range(5) {
+   def str out=lit.gl_source(frag,kind)
+   assert(!lit.failed,"every rewrite found its line, program "+to_str(kind))
+   assert(has(out,"const int geometryPass = "+to_str(passes[kind])+" ;"),"program "+to_str(kind)+" is one pass")
+   assert(has(out,"#define NY_LIT_FAST 1")==(kind==1 || kind==2 || kind==4),"plain material program "+to_str(kind))
+   assert(has(out,"uniform uvec4 nyWords[8] ;") && has(out,"pc = nyPush() ;"),"material words arrive as uniforms")
+   ;; An indexed sampler costs llvmpipe minutes of compile time.
+   mut int at=text.find(out,"texSamplers[")
+   while at>=0 {
+      def int unit=int(load8(out,at+12))
+      ;; '0'..'9', or the slot parameter of the nyTex macro.
+      assert((unit>=48 && unit<=57) || has(text._substr(out,at,at+18),"slot]"),"constant sampler: "+text._substr(out,at,at+40))
+      at=text.find_from(out,"texSamplers[",at+12)
+   }
+}
+
+def str grass=src("meadow.glsl")
+assert(has(grass,"bool quarter=planeHeight!=3*full.y;"),"meadow atlas layout line")
+assert(has(src("sky.frag.glsl"),"rayBase+rayRight*screen.x+rayUp*screen.y"),"the GL sky takes a whole camera, so portals can roll")
+
+;; Drawn order: skin (source 1), rigid (2), morph (0). Counts are equal.
+def ptr skin_v=zalloc(64*3)
+def ptr morph_v=zalloc(64*24)
+def ptr old_v=zalloc(64*24)
+def parts=[
+   {"node_idx":7,"skin_idx":0,"vptr":skin_v,"vcnt":3,"mesh":{"ptr":skin_v,"count":3}},
+   {"node_idx":8,"vptr":skin_v,"vcnt":3,"mesh":{"ptr":skin_v,"count":3}},
+   {"node_idx":6,"morph_source":0,"vptr":old_v,"vcnt":24,"mesh":{"ptr":old_v,"count":24}}]
+def raw=[
+   {"node_idx":6,"vptr":morph_v,"vcnt":24,"iptr":0,"icnt":0},
+   {"node_idx":7,"vptr":skin_v,"vcnt":3,"iptr":0,"icnt":0},
+   {"node_idx":8,"vptr":skin_v,"vcnt":3,"iptr":0,"icnt":0}]
+assert(utils.gltf_sync_morph_parts_from_raw(parts,raw)==1,"only the morphing part takes new vertices")
+assert(int(parts[0]["vcnt"])==3 && to_int(parts[0]["vptr"])==to_int(skin_v),"the skin keeps its own buffer")
+assert(int(parts[2]["vcnt"])==24 && to_int(parts[2]["vptr"])==to_int(morph_v),"the morph gets the rebuilt one")
+print("GL-LIT-PROGRAM-OK")
+NY
+}

@@ -26,7 +26,7 @@
 ;; Every effect is off until enabled and has one `amount` (set_amount); tint,
 ;; glow and fade also take a color (set_effect_color).
 module core.os.render.viewer.effects.postfx(
-   prepare_scene, render_peel_composite, render_scene_transparency, scene_peel_requested, prepare_voxel_shadow, EFFECTS, effect_index, enable, toggle, enabled, enabled_mask, set_mask, disable_all,
+   prepare_scene, sun_key, render_peel_composite, render_scene_transparency, scene_peel_requested, prepare_voxel_shadow, EFFECTS, effect_index, enable, toggle, enabled, enabled_mask, set_mask, disable_all,
    set_amount, amount, set_effect_color, effect_color, apply, last_passes
 )
 
@@ -44,6 +44,7 @@ use core.os.render as gfx
 use core.os.render.viewer.environment.daylight as daylight
 use core.str as str
 use core.os.render.viewer.engine.editor.voxel as voxel_edit
+use core.os.render.viewer.engine.game as game
 use core.os.render.viewer.shared as shared
 
 def EFFECTS = ["tint", "glow", "invert", "fade", "grain", "scanlines", "vignette", "letterbox"]
@@ -573,7 +574,61 @@ fn _fit_sun_bounds(list low,list high,f64 dx,f64 dy,f64 dz) {
    matrices.mat4_mul_into(_sun_projection,_sun_view,_sun_vp)
 }
 
-fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface,int prepared_revision=0,bool screen_hierarchy=false,int cascade=-1,bool variance=false) bool {
+mut bool _sc_valid=false
+mut dict _sc_casters={}
+mut int _sc_w=0
+mut int _sc_h=0
+mut bool _sc_variance=false
+mut int _sc_parts=0
+mut int _sc_frames=0
+mut list _sc_sun_vp=[]
+mut list _sc_mid_vp=[]
+mut list _sc_near_vp=[]
+mut f64 _sc_px=0.0
+mut f64 _sc_py=0.0
+mut f64 _sc_pz=0.0
+mut f64 _sc_pyaw=0.0
+mut f64 _sc_ppitch=0.0
+mut int _sc_pheld= -99
+mut bool _sc_pfirst=false
+mut int _sc_pactive=0
+mut int _sc_near_age=0
+mut bool _dp_valid=false
+mut dict _dp_casters={}
+mut int _dp_w=0
+mut int _dp_h=0
+mut int _dp_parts=0
+mut list _dp_vp=[]
+mut f64 _dp_px=0.0
+mut f64 _dp_py=0.0
+mut f64 _dp_pz=0.0
+mut f64 _dp_pyaw=0.0
+mut f64 _dp_ppitch=0.0
+mut int _dp_pheld= -99
+mut bool _dp_pfirst=false
+mut int _dp_pactive=0
+mut int _dp_age=0
+def dict _sc_empty_d={}
+
+fn _mat4_max_diff(list a,list b) f64 {
+   if a.len!=18 || b.len!=18 { return 1e9 }
+   mut f64 best=0.0
+   mut int i=2
+   while i<18 {
+      def f64 d=abs(float(a[i])-float(b[i]))
+      if d>best { best=d }
+      i+=1
+   }
+   best
+}
+
+fn _copy_mat4_into(list src,list dst) {
+   if dst.len!=18 { return }
+   mut int i=2
+   while i<18 { dst[i]=float(src[i]) i+=1 }
+}
+
+fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface,int prepared_revision=0,bool screen_hierarchy=false,int cascade=-1,bool variance=false,bool keep_cached=false,int flush_shadow=-1) bool {
    if pass_id==2 { hiz.set_active_revision(0) hiz.set_previous_revision(0) }
    if !vk_pass.begin_geometry_pass(pass_id) { return false }
    gfx.set_view_proj(vp,true,pass_id==1)
@@ -584,10 +639,18 @@ fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface,int pr
    prepared_revision==hiz.group_revision()
    if certified_group { hiz.set_previous_revision(prepared_revision) }
    def drawn = is_dict(surface) ? gfx.draw_mesh(surface) : gfx.draw_mesh_group(mesh)
+   if pass_id==1 && cascade<2 && drawn && mesh.contains("cast_world") && mesh.contains("physics") {
+      gfx.reset_overlay_state()
+      gfx.set_view_proj(vp,true,true)
+      gfx.set_unlit(false)
+      game.draw_shadow(mesh,mesh["cast_world"])
+      gfx.set_unlit(false)
+      gfx.set_model_matrix(model)
+   }
    def bool valid_group=!certified_group || hiz.previous_revision()==prepared_revision
    hiz.set_previous_revision(0)
    def revision=pass_id==2 && drawn && valid_group ? (prepared_revision>0 ? prepared_revision : int(mesh.get("occlusion_revision",0))) : 0
-   def completed=vk_pass.finish_geometry_pass(revision,screen_hierarchy && drawn,cascade,variance) && drawn
+   def completed=vk_pass.finish_geometry_pass(revision,screen_hierarchy && drawn,cascade,variance,keep_cached,flush_shadow) && drawn
    if pass_id==2 && pass_profile.env_truthy_cached("NYTRIX_VK_HIZ_TRACE") {
       print("HZB-PASS",certified_group,valid_group,drawn,revision,completed)
    }
@@ -595,7 +658,55 @@ fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface,int pr
    completed
 }
 
-fn prepare_scene(dict mesh, list model, list view_proj, any background,any surface=0,bool static_hiz=false) bool {
+fn sun_key(dict mesh) list {
+   "The scene's sun for this frame: [dx, dy, dz, cast, energy, sky fill, exposure lift].
+   Advances the island clock and writes the daylight key into light 0 of the
+   scene light slab, as the Vulkan pass does; the GL backend shares it."
+   def a = lighting.azimuth * PI / 180.0
+   def e = lighting.elevation * PI / 180.0
+   mut dx, dy, dz = sin(a)*cos(e), sin(e), cos(a)*cos(e)
+   mut cast = lighting.shadows
+   if !lighting.override_sun {
+      def lights = mesh.get("scene_lights", [])
+      if lights.len == 0 {
+         dx, dy, dz = -0.40, 0.82, 0.42
+      } elif lights[0].get("type", "") == "directional" {
+         def dir = lights[0].get("direction")
+         dx, dy, dz = -float(dir[0]), -float(dir[1]), -float(dir[2])
+      } else { cast = false }
+   }
+   ;; The island's clock moves the authored sun, and the moon at night.
+   mut f64 energy=lighting.override_sun ? lighting.intensity : -1.0
+   mut f64 fill=1.0
+   mut f64 lift=0.0
+   if !lighting.override_sun && !lighting.sun_blocked && daylight.live() && pass_profile.env_trim_cached("NY_DAY")!="0" {
+      def list keys=mesh.get("scene_lights",[])
+      def any slab=mesh.get("scene_lights_slab",0)
+      if keys.len>0 && slab && to_str(keys[0].get("type",""))=="directional" {
+         def str hour=pass_profile.env_trim_cached("NY_DAY_HOUR")
+         def str span=pass_profile.env_trim_cached("NY_DAY_MINUTES")
+         def f64 f=daylight.advance(hour=="" ? 13.968 : str.atof(hour),span=="" ? 24.0 : str.atof(span))
+         def list k=daylight.key(f)
+         dx, dy, dz = float(k[0]), float(k[1]), float(k[2])
+         def ptr base=__ffi_untag_ptr(slab)
+         store32_f32(base,float(k[3]),12)
+         store32_f32(base,float(k[4]),16)
+         store32_f32(base,float(k[5]),20)
+         store32_f32(base,float(k[6]),24)
+         store32_f32(base,-dx,36)
+         store32_f32(base,-dy,40)
+         store32_f32(base,-dz,44)
+         if float(k[6])<=0.0 { cast=false }
+         energy= -2.0-f
+         fill=float(k[7])
+         lift=float(k[8])
+      }
+   }
+   if lighting.sun_blocked { cast = false }
+   [dx,dy,dz,cast,energy,fill,lift]
+}
+
+fn prepare_scene(dict mesh, list model, list view_proj, any background,any surface=0,bool static_hiz=false,bool outdoor_meadow=false) bool {
    "Render optional depth and emission inputs before the sky and opaque buckets."
    hiz.set_active_revision(0)
    hiz.set_previous_revision(0)
@@ -634,6 +745,7 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
          mesh.get("has_blend",false),mesh.get("has_optical",false))
    }
    if !active && !_studio_active {
+      _sc_valid=false
       ;; An opt-in, single-view static glTF light prepass. Optical/blended
       ;; buckets, editing/deformation, studio effects and other auxiliary
       ;; pass configurations keep the ordinary forward renderer.
@@ -677,74 +789,107 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
       return captured || surfels
    }
    _studio_active = active
-   def a = lighting.azimuth * PI / 180.0
-   def e = lighting.elevation * PI / 180.0
-   mut dx, dy, dz = sin(a)*cos(e), sin(e), cos(a)*cos(e)
-   mut cast = lighting.shadows
-   if !lighting.override_sun {
-      def lights = mesh.get("scene_lights", [])
-      if lights.len == 0 {
-         dx, dy, dz = -0.40, 0.82, 0.42
-      } elif lights[0].get("type", "") == "directional" {
-         def dir = lights[0].get("direction")
-         dx, dy, dz = -float(dir[0]), -float(dir[1]), -float(dir[2])
-      } else { cast = false }
-   }
-   ;; The island's clock moves the authored sun, and the moon at night.
-   mut f64 energy=lighting.override_sun ? lighting.intensity : -1.0
-   mut f64 fill=1.0
-   mut f64 lift=0.0
-   if !lighting.override_sun && !lighting.sun_blocked && daylight.live() && pass_profile.env_trim_cached("NY_DAY")!="0" {
-      def list keys=mesh.get("scene_lights",[])
-      def any slab=mesh.get("scene_lights_slab",0)
-      if keys.len>0 && slab && to_str(keys[0].get("type",""))=="directional" {
-         def str hour=pass_profile.env_trim_cached("NY_DAY_HOUR")
-         def str span=pass_profile.env_trim_cached("NY_DAY_MINUTES")
-         def f64 f=daylight.advance(hour=="" ? 13.968 : str.atof(hour),span=="" ? 24.0 : str.atof(span))
-         def list k=daylight.key(f)
-         dx, dy, dz = float(k[0]), float(k[1]), float(k[2])
-         def ptr base=__ffi_untag_ptr(slab)
-         store32_f32(base,float(k[3]),12)
-         store32_f32(base,float(k[4]),16)
-         store32_f32(base,float(k[5]),20)
-         store32_f32(base,float(k[6]),24)
-         store32_f32(base,-dx,36)
-         store32_f32(base,-dy,40)
-         store32_f32(base,-dz,44)
-         if float(k[6])<=0.0 { cast=false }
-         energy= -2.0-f
-         fill=float(k[7])
-         lift=float(k[8])
-      }
-   }
-   if lighting.sun_blocked { cast = false }
+   def list key=sun_key(mesh)
+   mut dx, dy, dz = float(key[0]), float(key[1]), float(key[2])
+   mut cast = bool(key[3])
+   def f64 energy,fill,lift=float(key[4]),float(key[5]),float(key[6])
    mut shadow, depth = false, false
    mut any cascades=0
+   def int sw=vk_pass.get_swapchain_width(),sh=vk_pass.get_swapchain_height()
+   def int parts=int(mesh.get("gpu_parts_count",0))+int(mesh.get("parts_count",0))*65536
+   def dict phys_d=mesh.get("physics",_sc_empty_d)
+   def dict pl_d=phys_d.get("player",_sc_empty_d)
+   def dict dr_d=phys_d.get("drill",_sc_empty_d)
+   def int p_active=int(phys_d.get("active",0))
+   def f64 px=float(pl_d.get("x",0.0)),py=float(pl_d.get("y",0.0)),pz=float(pl_d.get("z",0.0))
+   def f64 pyaw=float(pl_d.get("yaw",0.0)),ppitch=float(pl_d.get("pitch",0.0))
+   def int pheld=int(dr_d.get("held",-1))
+   def bool pfirst=bool(pl_d.get("first_person",false))
+   def bool anim_on=bool(mesh.get("anim_playing",false)) || bool(mesh.get("anim_time_override",false))
    def length = sqrt(dx*dx+dy*dy+dz*dz)
    if cast && length > 0.00001 {
       _fit_sun(mesh, dx/length, dy/length, dz/length)
       if lighting.shadow_mode>0 {
+         def bool first=mesh.contains("cast_world") && pfirst
          cascades=shadow_cascades.plan(_sun_vp,view_proj,
             mesh.get("fit_world_min",mesh.get("min")),mesh.get("fit_world_max",mesh.get("max")),
-            vk_pass.get_swapchain_width(),vk_pass.get_swapchain_height())
+            sw,sh,first)
       }
       if is_dict(cascades) {
          def variance=lighting.shadow_mode==2
-         def n=_geometry_pass(mesh,model,cascades["near"],1,surface,0,false,0,variance)
-         def m=_geometry_pass(mesh,model,cascades["mid"],1,surface,0,false,1,variance)
-         shadow=_geometry_pass(mesh,model,_sun_vp,1,surface,0,false,2,variance)
-         if !n || !m || !shadow { cascades=0 }
-      } else { shadow = _geometry_pass(mesh, model, _sun_vp, 1,surface) }
-   }
+         def bool cache_on=!pass_profile.env_present_cached("NY_SHADOW_CACHE") || pass_profile.env_truthy_cached("NY_SHADOW_CACHE")
+         def bool sc_match=cache_on && _sc_valid && _sc_w==sw && _sc_h==sh && _sc_variance==variance && _sc_parts==parts &&
+         shadow_cascades.same_casters(_sc_casters,mesh,model,surface)
+         def bool dyn_changed=anim_on || p_active>0 || _sc_pactive>0 ||
+            abs(px-_sc_px)>0.0005 || abs(py-_sc_py)>0.0005 || abs(pz-_sc_pz)>0.0005 ||
+            abs(pyaw-_sc_pyaw)>0.0005 || abs(ppitch-_sc_ppitch)>0.0005 ||
+            pheld!=_sc_pheld || pfirst!=_sc_pfirst
+         def far_vp=cascades.get("far",_sun_vp)
+         def bool need_far=!sc_match || _mat4_max_diff(far_vp,_sc_sun_vp)>0.0001
+         def bool need_mid=need_far || _mat4_max_diff(cascades["mid"],_sc_mid_vp)>0.0001 || p_active>0 || _sc_pactive>0 || (_sc_frames&63)==0
+         def bool need_near=need_mid || dyn_changed || _mat4_max_diff(cascades["near"],_sc_near_vp)>0.0001 || _sc_near_age>=16
+         def bool keep_cached=sc_match && !need_far
+         def int flush0=(!need_mid && !need_far) ? 1 : 0
+         def int flush1=!need_far ? 1 : 0
+         def n=need_near ? _geometry_pass(mesh,model,cascades["near"],1,surface,0,false,0,variance,keep_cached,flush0) : true
+         def m=need_mid ? _geometry_pass(mesh,model,cascades["mid"],1,surface,0,false,1,variance,true,flush1) : true
+         shadow=need_far ? _geometry_pass(mesh,model,far_vp,1,surface,0,false,2,variance,true,1) : true
+         if !n || !m || !shadow {
+            ;; The far tile no longer holds the whole sun map, so the single
+            ;; map fallback cannot read it: no sun shadow this frame.
+            _sc_valid=false
+            cascades=0
+            shadow=false
+         } else {
+            if _sc_sun_vp.len!=18 { _sc_sun_vp=matrices.mat4_identity() }
+            if _sc_mid_vp.len!=18 { _sc_mid_vp=matrices.mat4_identity() }
+            if _sc_near_vp.len!=18 { _sc_near_vp=matrices.mat4_identity() }
+            if need_far { _copy_mat4_into(far_vp,_sc_sun_vp) }
+            if need_mid { _copy_mat4_into(cascades["mid"],_sc_mid_vp) }
+            if need_near { _copy_mat4_into(cascades["near"],_sc_near_vp) _sc_near_age=0 } else { _sc_near_age+=1 }
+            if !sc_match { shadow_cascades.record_casters(_sc_casters,mesh,model,surface) }
+            _sc_px=px _sc_py=py _sc_pz=pz _sc_pyaw=pyaw _sc_ppitch=ppitch _sc_pheld=pheld _sc_pfirst=pfirst _sc_pactive=p_active
+            _sc_w=sw _sc_h=sh _sc_variance=variance _sc_parts=parts _sc_valid=true _sc_frames+=1
+         }
+      } else { _sc_valid=false shadow = _geometry_pass(mesh, model, _sun_vp, 1,surface) }
+   } else { _sc_valid=false }
    def contact = lighting.display == 3 && lighting.contact == 0.0 ? 1.0 : lighting.contact
    def reflect = lighting.reflections && lighting.display == 0
    ;; The bounce is mostly sunlight: with the sun blocked (buried halls) it
    ;; changed a capture by 0.6/255 on average yet cost 26 ms a frame, so skip it.
-   def gain = lighting.display == 4 ? 1.0 : (lighting.display == 0 && !lighting.sun_blocked ? lighting.indirect : 0.0)
+   ;; On the outdoor meadow surface, the Museum is buried beneath the turf
+   ;; and meadow.glsl uses its own 8000-probe GI rather than the Museum's
+   ;; screen-space outgoing buffer. Skipping mode 3 saves ~3.8 ms GPU at 1440x920.
+   ;; NY_OUTDOOR_SSGI=1 restores it for A/B.
+   def bool skip_outdoor_gi=outdoor_meadow && !reflect && lighting.display==0 && !pass_profile.env_truthy_cached("NY_OUTDOOR_SSGI")
+   def gain = lighting.display == 4 ? 1.0 : (lighting.display == 0 && !lighting.sun_blocked && !skip_outdoor_gi ? lighting.indirect : 0.0)
    def radiance = reflect || gain > 0.0
    if contact > 0.0 || lighting.bloom > 0.0 || radiance || hiz_pass || peel {
-      depth = _geometry_pass(mesh, model, view_proj, 2,surface,peel ? 0 : revision,reflect)
-   }
+      def bool dp_cache_on=!pass_profile.env_present_cached("NY_DEPTH_CACHE") || pass_profile.env_truthy_cached("NY_DEPTH_CACHE")
+      def bool dp_dyn_changed=anim_on || p_active>0 || _dp_pactive>0 ||
+         abs(px-_dp_px)>0.0005 || abs(py-_dp_py)>0.0005 || abs(pz-_dp_pz)>0.0005 ||
+         abs(pyaw-_dp_pyaw)>0.0005 || abs(ppitch-_dp_ppitch)>0.0005 ||
+         pheld!=_dp_pheld || pfirst!=_dp_pfirst
+      def bool dp_reuse=dp_cache_on && !peel && !hiz_pass && !reflect && _dp_valid &&
+         _dp_w==sw && _dp_h==sh && _dp_parts==parts && !dp_dyn_changed &&
+         _dp_age<64 && _mat4_max_diff(view_proj,_dp_vp)<=0.00001 &&
+         shadow_cascades.same_casters(_dp_casters,mesh,model,surface)
+      if dp_reuse {
+         depth=true
+         _dp_age+=1
+      } else {
+         depth = _geometry_pass(mesh, model, view_proj, 2,surface,peel ? 0 : revision,reflect)
+         if depth && !peel && !hiz_pass && !reflect {
+            if _dp_vp.len!=18 { _dp_vp=matrices.mat4_identity() }
+            _copy_mat4_into(view_proj,_dp_vp)
+            shadow_cascades.record_casters(_dp_casters,mesh,model,surface)
+            _dp_w=sw _dp_h=sh _dp_parts=parts
+            _dp_px=px _dp_py=py _dp_pz=pz _dp_pyaw=pyaw _dp_ppitch=ppitch
+            _dp_pheld=pheld _dp_pfirst=pfirst _dp_pactive=p_active
+            _dp_valid=true _dp_age=0
+         } else { _dp_valid=false }
+      }
+   } else { _dp_valid=false }
    def outgoing = (want_gibs || (radiance && depth)) && _geometry_pass(mesh,model,view_proj,3,surface)
    def captured = radiance && depth && outgoing
    def surfels=want_gibs && outgoing && _geometry_pass(mesh,model,view_proj,4,surface)
@@ -754,7 +899,9 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background,any surfa
    }
    if pass_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] passes", shadow, depth, lighting.tone, lighting.display, dx, dy, dz, _sun_vp) }
    if peel { hiz.set_active_revision(0) }
-   vk_pass.configure_lighting(_sun_vp, shadow, depth, contact, lighting.bloom,
+   ;; The far tile holds the cropped far view (cascades.plan), not the
+   ;; whole fitted sun map: the shader reads that tile through sunVP.
+   vk_pass.configure_lighting(is_dict(cascades) && _sc_sun_vp.len==18 ? _sc_sun_vp : _sun_vp, shadow, depth, contact, lighting.bloom,
       lighting.exposure+lift, lighting.tone, lighting.display, dx, dy, dz,
       lighting.sun_blocked ? 0.0 : energy, lighting.red, lighting.green, lighting.blue, lighting.overcast, captured, gain, reflect, lighting.radius, lighting.sun_diameter, lighting.ao_mode,cascades,lighting.shadow_mode,peel && depth,
       lighting.sun_blocked && lighting.display == 0 ? float(pass_profile.env_int_cached("NY_HALL_SKY_FILL",35,0,100))*0.01 : fill)
@@ -916,6 +1063,7 @@ fn render_peel_composite(dict scene,list model,list vp,any background,dict surfa
 ;; Dynamic voxel geometry uses its live bounds and a fresh orthographic
 ;; sun map. Do not feed this moving geometry into static Hi-Z or TAA.
 fn prepare_voxel_shadow(dict mesh,list model,list receiver_model,list view_proj,any background) bool {
+   _sc_valid=false
    hiz.set_active_revision(0)
    if !gfx.vk_available() { return false }
    def a=lighting.azimuth*PI/180.0

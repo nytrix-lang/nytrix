@@ -13,9 +13,10 @@ use core.os.sys as sys
 use core.math.hash as digest
 use core.str as str
 
-;; 256 direct-mapped slots, each with at most 256 KiB of SPIR-V.
+;; 256 direct-mapped slots, each with at most 1 MiB of SPIR-V so large
+;; PBR/meadow fragment shaders (260-350 KiB) stay cached on disk.
 ;; Fixed scratch and lock names keep even interrupted publications bounded.
-def _max_binary = 262144
+def _max_binary = 1048576
 def _max_source = 1048576
 def _header = 128
 def _nofollow = 0xA0800 ;; O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK

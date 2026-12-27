@@ -13,7 +13,7 @@ use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
 use core.os.render.viewer.museum.session as session
-def path = museum.chamber
+def path = museum.lab
 mut data = session.load(path)
 data["scene_index"] = museum.embedded_scene
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
@@ -23,7 +23,7 @@ use core.math.physics.trace as t
 use core.math.physics.collider as c
 def q=t.query()
 use core.math (abs)
-assert(parts.len>0,"Motion Lab must contain collision geometry")
+assert(parts.len>0,"the lab must contain collision geometry")
 use core.math.physics.sdf as sdf
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
@@ -74,7 +74,7 @@ while i<360 {
 assert(read_f(w,st.body(3))>2.79 && st.active_count(w)==0,"settled after 0.8m motion")
 st.destroy(w)
 sdf.release(fields)
-;; The contact bay as built: three rings hang from the chrome peg in front
+;; The lab's contact bay as built (museum/bay.ny): three rings hang from the chrome peg in front
 ;; of the bronze mount. Shoved hard along the peg, and then pressed there
 ;; every step (a walker leaning on them), they stack against the mount
 ;; without entering it or each other, and keep hanging from the bore.
@@ -93,7 +93,8 @@ mut int outer=int(rings[0])
 for r in rings { def int a=int(r) if read_f(bw,a+2)>read_f(bw,outer+2) { outer=a } }
 fn _clear(ptr w,int a,int b) f64 {
    ;; Least field value of a's surface samples in b, or the mount face's
-   ;; clearance (b 0; mount flange: axis z through 8.24, 1.87; face z -1.72, r 0.40).
+   ;; clearance (b 0; the lab bay's mount flange: axis z through 14.44, 1.97;
+   ;; face z -12.94, r 0.40).
    def ptr g=st.shape(w,a)
    def q=st.scratch(w)
    mut f64 least=1e9
@@ -101,7 +102,7 @@ fn _clear(ptr w,int a,int b) f64 {
       gjk.rotate(w,a,q,16,sdf.surface(g,i,0),sdf.surface(g,i,1),sdf.surface(g,i,2))
       def px,py,pz=read_f(w,a)+read_f(q,16),read_f(w,a+1)+read_f(q,17),read_f(w,a+2)+read_f(q,18)
       if b==0 {
-         if (px-8.24)*(px-8.24)+(py-1.87)*(py-1.87)<0.40*0.40 { least=min(least,pz+1.72) }
+         if (px-14.44)*(px-14.44)+(py-1.97)*(py-1.97)<0.40*0.40 { least=min(least,pz+12.94) }
       } else {
          gjk.rotate(w,b,q,16,px-read_f(w,b),py-read_f(w,b+1),pz-read_f(w,b+2),true)
          least=min(least,sdf.sample(st.shape(w,b),read_f(q,16),read_f(q,17),read_f(q,18)))
@@ -123,8 +124,8 @@ for k in range(480) {
 }
 for ra in rings {
    def int a=int(ra)
-   assert(abs(read_f(bw,a+1)-1.688)<0.02 && read_f(bw,a+26)>0.999,"rings hang plumb from the bore")
-   assert(read_f(bw,a+2)> -1.66 && read_f(bw,a+2)< -1.2,"stacked along the peg against the mount")
+   assert(abs(read_f(bw,a+1)-1.788)<0.02 && read_f(bw,a+26)>0.999,"rings hang plumb from the bore")
+   assert(read_f(bw,a+2)> -12.88 && read_f(bw,a+2)< -12.42,"stacked along the peg against the mount")
 }
 world.release(bay)
 print("PHYSICS-OK")

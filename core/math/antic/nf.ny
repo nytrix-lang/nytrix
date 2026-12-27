@@ -162,7 +162,9 @@ fn _pinv(int a, int p) int {
 }
 
 fn _pdivmod(list a0, list b, int p) list {
-   mut a = a0
+   ;; `set` mutates in place; work on a copy so the dividend survives
+   ;; (_pnorm can hand back the caller's own list).
+   mut a = clone(a0)
    def db = b.len - 1
    def inv = _pinv(_gi(b, db), p)
    mut q = []

@@ -1,0 +1,56 @@
+shape texture_mock_positive_id {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "MOCK-TEXTURE-CPU-OK"
+  source ny <<'NY'
+;; Positive mock handles are descriptors only; a readable source must still
+;; paint actual sampled pixels rather than silently selecting the GPU path.
+use core
+use core.os.render as gfx
+use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.toolkit.texture as texture
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
+def win=gfx.init_window(320,220,"mock texture")
+assert(win,"mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+def any pixels=bytes(16)
+def ptr data=__ffi_untag_ptr(pixels)
+for i in range(4) { store32(data,0xff336699,i*4) }
+def int tex=gfx.texture_create_rgba(2,2,pixels,37,0,33071,33071,false)
+assert(tex>0,"mock positive handle")
+def dict source={"width":2,"height":2,"pixels":pixels,"tex":tex}
+def dict state=texture.create()
+gui.prepare_input(0,320.0,220.0)
+assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"frame")
+gfx.set_ortho_2d(0.0,320.0,220.0,0.0)
+gui.begin_frame(0,0,320.0,220.0)
+assert(gui.begin_window("mock-inspector","",0.0,0.0,320.0,220.0,
+   {"pinned":true,"titlebar":false,"movable":false,"resizable":false,"scrollable":false}),"window")
+texture.draw("source",state,source,130.0)
+gui.end_window()
+gui.end_frame()
+assert(gfx.end_frame(),"frame submitted")
+assert(int(state["sample_step"])==1 && !bool(state["texture_drawn"]),
+   "positive mock texture ID still draws real CPU source")
+;; Confirm that the fallback actually painted the authored opaque texel,
+;; rather than merely selecting the CPU route without submitting pixels.
+def dict fb=gfx.read_framebuffer()
+def ptr fb_data=__ffi_untag_ptr(fb.get("data",0))
+def list rect=state["geometry"]["rect"]
+def int px=int(float(rect[0])+float(rect[2])*0.25)
+def int py=int(float(rect[1])+float(rect[3])*0.25)
+assert(fb_data && int(fb["width"])==320 && int(fb["height"])==220,
+   "mock readback is real framebuffer pixels")
+assert((load32(fb_data,(py*320+px)*4)&0xffffff)==0x336699,
+   "CPU fallback displays the authored RGBA sample")
+free(fb_data)
+gfx.shutdown()
+print("MOCK-TEXTURE-CPU-OK")
+NY
+}

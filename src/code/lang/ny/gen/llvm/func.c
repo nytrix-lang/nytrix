@@ -3332,10 +3332,18 @@ void gen_func(codegen_t *cg, stmt_t *fn, const char *name, scope *scopes,
       if (base && *base && strcmp(base, "void") != 0 &&
           strcmp(base, "any") != 0 && strcmp(base, "nil") != 0 &&
           fn->tok.line > 0) {
-        ny_diag_error_code(fn->tok, 2006,
-                           "function '%s' falls off the end without "
-                           "returning a %s value",
-                           fn->as.fn.name, base);
+        if (strcmp(base, "dict") == 0) {
+          ny_diag_error_code(fn->tok, 2006,
+                             "function '%s' falls off the end without "
+                             "returning a %s value (hint: a trailing '{}' parses "
+                             "as an empty block; use dict() for an empty dict)",
+                             fn->as.fn.name, base);
+        } else {
+          ny_diag_error_code(fn->tok, 2006,
+                             "function '%s' falls off the end without "
+                             "returning a %s value",
+                             fn->as.fn.name, base);
+        }
       }
       ny_cg_emit_trace_return_void(cg);
       ny_cg_emit_trace_exit(cg);

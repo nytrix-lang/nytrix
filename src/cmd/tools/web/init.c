@@ -63,6 +63,35 @@ static char *ny_doc_meta_keywords_json(const char *source) {
   return out.data;
 }
 
+/* C still owns JSON escaping and field order on both routes. */
+static char *ny_worker_metadata(const char *source) {
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  char *data = NULL;
+  if (strlen(source) < 1048576 && !strpbrk(source, "\f\v") &&
+      ny_read_field(batch, source))
+    data = ny_read_run(batch, "meta", 2048);
+  fclose(batch);
+  if (!data) return NULL;
+  sb_t out = {0};
+  char *next = strchr(data, '\n');
+  if (next) *next++ = 0;
+  int ok = strlen(data) < 256 && sb_add(&out, "{\"title\":") &&
+           sb_add_json_str(&out, data) && sb_add(&out, ",\"keywords\":[");
+  int count = 0;
+  while (ok && next) {
+    char *word = next;
+    next = strchr(word, '\n');
+    if (next) *next++ = 0;
+    ok = *word && strlen(word) < 128 && (!count++ || sb_add(&out, ",")) &&
+         sb_add_json_str(&out, word);
+  }
+  free(data);
+  if (ok && sb_add(&out, "]}")) return out.data;
+  free(out.data);
+  return NULL;
+}
+
 static int ny_web_meta_request(const char *path, int mode, char **result_json) {
   if (result_json) *result_json = NULL;
   if (!path || !*path || !result_json) return 2;
@@ -71,6 +100,8 @@ static int ny_web_meta_request(const char *path, int mode, char **result_json) {
   if (mode == 0) {
     char *source = ny_read_file_raw(path, NULL);
     if (!source) { nyt_err("ny-doc", "metadata: cannot read %s", path); return 2; }
+    *result_json = ny_worker_metadata(source);
+    if (*result_json) { free(source); return 0; }
     char *title = ny_doc_meta_title_from_source(source);
     char *keywords = ny_doc_meta_keywords_json(source);
     ok = keywords && sb_add(&out, "{\"title\":") &&

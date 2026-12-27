@@ -27,6 +27,24 @@ assert(slice(["x", "y", "z"], 0, 2, 1) == ["x", "y"], "string elements survive")
 assert(slice([[1, 2], [3]], 1, 2, 1) == [[3]], "nested lists survive")
 assert(slice((4, 5, 6), 0, 2, 1) == (4, 5), "tuple slice keeps values")
 assert(slice("hello", 1, 4, 1) == "ell", "string slicing is unchanged")
+;; Bracket slices must lower before scalar indexing, including a dynamic
+;; stop and a following append. The lab timeline used to panic at capacity.
+mut list window=[3,5,7,9]
+window=window[1:window.len]
+window=window.append(11)
+assert(window==[5,7,9,11],"append after bracket slice")
+assert(window[1:3]==[7,9] && window[2:2]==[],"bounds and empty result")
+assert(window[1:-1]==[7,9],"negative stop")
+mut list mixed=[1,"two",3.5,[4]]
+def list part=mixed[1:4]
+assert(part==["two",3.5,[4]],"descriptor slots keep their tags")
+assert(window[1]==7,"ordinary index stays scalar")
+mut inferred=[1,3,5,7]
+inferred=inferred[1:inferred.len]
+assert(inferred[1]==5,"inferred slice keeps the list type")
+def list<int> typed=[1,3,5,7]
+def list<int> tail=typed[2:4]
+assert(tail[0]==5 && tail[1]==7,"parameterized slice keeps integer elements")
 print("LIST-SLICE-OK")
 NY
 }

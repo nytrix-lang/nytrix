@@ -2467,6 +2467,10 @@ fn set_input_mode(dict win, int mode, int value) dict {
       win["warp_cursor_y"] = center_y
       win["ignore_warp_motion"] = true
       win["raw_motion_nonzero_seen"] = false
+      ;; Until the warp is seen, motion is measured from where the pointer
+      ;; really was when the lock began.
+      win["motion_last_x"] = int(pos[0])
+      win["motion_last_y"] = int(pos[1])
       win["mouse_x"] = center_x
       win["mouse_y"] = center_y
       win["virtual_cursor_x"] = win.get("restore_cursor_x", center_x)
@@ -4961,12 +4965,14 @@ fn _translate_button_release_event(any win, any event_ptr, list events, any mous
 }
 
 fn _x11_sync_mouse_buttons_from_state(any win, int state) any {
+   ;; The crossing's state is the whole truth about held buttons: keep only
+   ;; those (a drag handoff still holds Button1) and drop every other entry,
+   ;; including side buttons, so a real leave releases the pointer.
    if !is_dict(win) { return win }
-   mut mb = win.get("mouse_buttons", 0)
-   if !is_dict(mb) { mb = dict(8) }
-   mb[0] = band(state, Button1Mask) != 0
-   mb[1] = band(state, Button3Mask) != 0
-   mb[2] = band(state, Button2Mask) != 0
+   mut mb = dict(8)
+   if band(state, Button1Mask) != 0 { mb[0] = true }
+   if band(state, Button3Mask) != 0 { mb[1] = true }
+   if band(state, Button2Mask) != 0 { mb[2] = true }
    win["mouse_buttons"] = mb
    win
 }
@@ -4986,25 +4992,26 @@ fn _translate_motion_event(
          }
          return [win, events]
       }
-      if ignore_warp {
+      def center_x, center_y = int(win_w / 2), int(win_h / 2)
+      ;; Measure each motion from the last pointer position the server
+      ;; reported, not from the centre: a motion generated before the
+      ;; recentring warp lands (or under a server that ignores the warp,
+      ;; such as Xwayland without a grab) still carries the old position,
+      ;; and measuring it from the centre counted the same travel again on
+      ;; every event (four 300 px moves read as 2225 px).
+      if ignore_warp && x == warp_x && y == warp_y {
          win["ignore_warp_motion"] = false
          win["mouse_x"] = float(warp_x)
          win["mouse_y"] = float(warp_y)
+         win["motion_last_x"] = warp_x
+         win["motion_last_y"] = warp_y
          return [win, events]
       }
-      def center_x, center_y = int(win_w / 2), int(win_h / 2)
-      def dx, dy = x - center_x, y - center_y
-      if abs(float(dx)) <= 1.0 && abs(float(dy)) <= 1.0 {
-         win["mouse_x"] = float(center_x)
-         win["mouse_y"] = float(center_y)
-         win["warp_cursor_x"] = center_x
-         win["warp_cursor_y"] = center_y
-         if dx != 0 || dy != 0 {
-            win["ignore_warp_motion"] = true
-            _set_cursor_pos_raw(display, window_handle, center_x, center_y)
-         }
-         return [win, events]
-      }
+      def last_x, last_y = int(win.get("motion_last_x", center_x)), int(win.get("motion_last_y", center_y))
+      win["motion_last_x"] = x
+      win["motion_last_y"] = y
+      def dx, dy = x - last_x, y - last_y
+      if dx == 0 && dy == 0 { return [win, events] }
       if dx != 0 || dy != 0 {
          def fb_dbg_count = int(win.get("motion_fallback_debug_count", 0))
          if fb_dbg_count < 8 {

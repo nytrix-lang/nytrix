@@ -63,7 +63,7 @@ fn populate(dict r) {
       def str key=bay[1],label=bay[2]
       _part(r,key+" / Plinth","bevel","stone",[23.43+_ax(),0.49,z],[1.29,0.78,2.79],[],true)
       _part(r,key+" / Top","box","dark",[23.43+_ax(),0.895,z],[1.30,0.03,2.80])
-      _part(r,key+" / Recess","box","mineral",[24.03+_ax(),1.705,z],[0.1,1.61,2.79],[],true)
+      _part(r,key+" / Recess","box","mineral",[24.03+_ax(),1.71,z],[0.1,1.60,2.79],[],true)
       _part(r,key+" / Soffit","box","wall",[23.68+_ax(),2.55,z],[0.81,0.08,2.79])
       _part(r,key+" / Reveal","box","cove",[23.55+_ax(),2.499,z],[0.09,0.018,2.56])
       def str sign="Legend / "+label

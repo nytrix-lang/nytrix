@@ -111,14 +111,29 @@ static bool nyr_devirt_swap_call_args(nyr_inst_t *call, size_t a, size_t b) {
  * Scans for CALL instructions with function pointer arguments and replaces
  * them with direct calls when the target is known.
  */
-bool nyr_devirtualize(nyr_func_t *f) {
+bool nyr_devirtualize_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0)
+    return true;
+
+  bool has_candidate = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *call = &f->data[i];
+    if (call->op == NYIR_CALL && !call->symbol &&
+        !(call->flags & NYIR_INST_F_INDIRECT)) {
+      has_candidate = true;
+      break;
+    }
+  }
+  if (!has_candidate)
     return true;
 
   int *defs = nyr_build_defs(f);
   if (!defs)
     return false;
 
+  bool changed = false;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *call = &f->data[i];
     if (call->op != NYIR_CALL)
@@ -166,6 +181,7 @@ bool nyr_devirtualize(nyr_func_t *f) {
       }
       nyr_devirt_trace(f, i, "devirtualize", fname);
       call->symbol = fname;
+      changed = true;
     } else {
       nyr_devirt_trace(f, i, "keep-indirect",
                        "no call argument resolves to a function symbol "
@@ -174,5 +190,12 @@ bool nyr_devirtualize(nyr_func_t *f) {
   }
 
   free(defs);
+  if (any_change)
+    *any_change = changed;
   return true;
+}
+
+bool nyr_devirtualize(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_devirtualize_with_changes(f, &changed);
 }

@@ -40,14 +40,12 @@ fn supported() bool {
 }
 
 fn enabled() bool { requested() && supported() }
-
 def _vertex = """#version 450
 
 layout(location=1) in vec2 uv ;
 
 void main() { gl_Position = vec4(uv.x*2.0-1.0, 1.0-uv.y*2.0, 0.0, 1.0) ; }
 """
-
 def _fragment = """#version 450
 #extension GL_EXT_nonuniform_qualifier : require
 
@@ -107,7 +105,6 @@ weight += w ;
 outColor = vec4(sum/weight,1.0) ;
 }
 """
-
 mut ?handle _device = 0
 mut ?handle _pass = 0
 mut ?handle _pipe = 0

@@ -71,15 +71,41 @@ shape test_renderer_3d {
   expect compile_and_run
   source ny <<'NY'
 ;; Keywords: browser webgl renderer 3d portability fixture
-;; Shared 3D renderer baseline: a depth-tested cube must not silently fall back.
+use core
 use core.os.render as gfx
+use core.os.render.viewer.geometry.matrix as matrix
+use core.os.render.viewer.engine.world.gateview as gateview
+use core.os.render.viewer.lighting as lighting
 
 def win = gfx.init_window(320, 180, "Nytrix browser 3d", 0, true, false, 1)
 def cam = gfx.camera_init([0.0, 0.0, 4.0], 0.0, 0.0, 16.0 / 9.0)
+cam[3]=60.0
+lighting.game_look()
 gfx.begin_frame_clear(gfx.BLACK)
+gfx.draw_rect(2, 14, 8, 8, gfx.WHITE)
 gfx.begin_mode_3d(cam)
+;; An indexed wall behind the cube receives its directional shadow.
+def ptr wall=zalloc(4*64),idx=zalloc(12)
+for i in range(4) {
+   gfx.push_vertex(wall+i*64,i%2==0 ? -1.52 : 1.52,i<2 ? -1.9 : 1.9,-1.0,
+      0.0,0.0,0xffffffff,0,0.0,0.0,1.0)
+}
+store16(idx,0,0) store16(idx,1,2) store16(idx,2,4)
+store16(idx,2,6) store16(idx,1,8) store16(idx,3,10)
+def mesh=gfx.mesh_create_indexed(wall,4,idx,6,{"storage":"cpu"})
+mesh["base_color_u32"]=0xff998877
+gfx.draw_mesh(mesh)
 gfx.draw_cube([0.0, 0.0, 0.0], 1.0, gfx.WHITE)
 gfx.draw_cube([0.35, 0.0, 0.5], 0.5, [0.2, 0.6, 1.0, 0.5])
+for i in range(2) {
+   def ptr window=gateview.create(i)
+   def model=matrix.mat4_identity()
+   model[14]=i==0 ? -2.35 : 2.35
+   model[15]= -1.5
+   gfx.set_model_matrix(model)
+   gfx.draw_effect_vertices(window,gateview.COUNT,true)
+   free(window)
+}
 gfx.end_mode_3d()
 gfx.draw_rect(2, 2, 8, 8, gfx.WHITE)
 gfx.end_frame()

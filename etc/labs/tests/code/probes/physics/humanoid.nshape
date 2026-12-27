@@ -13,7 +13,8 @@ use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
 use core.os.render.viewer.museum.session as session
-def path = museum.chamber
+use core.os.render.viewer.engine.world.plan as plan
+def path = museum.lab
 mut data = session.load(path)
 data["scene_index"] = museum.embedded_scene
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
@@ -23,14 +24,18 @@ use core.math.physics.trace as t
 use core.math.physics.collider as c
 def q=t.query()
 use core.math (abs)
-assert(parts.len>0,"Motion Lab must contain collision geometry")
+assert(parts.len>0,"the lab must contain collision geometry")
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
 use core.math.physics.bvh (read_f,write_f)
 use core.math.physics.ragdoll as rig
 fn drop(ptr tree,dict data) int {
    def w=st.create(32,tree)
-   assert(rig.bind(w,data,-1,-12.15,1.45,1.52)==21 && st.joint_count(w)==20,"skin auto-bind")
+   ;; Lift the lab's motion rig from its stage (root at the skin's first
+   ;; joint) and hold it 1.45 m up over the calibrated stair's third tread.
+   def root=gltf.gltf_rebuild_animated_mats(data,{}).get(int(data["gltf"]["skins"][rig.preferred_skin(data)]["joints"][0]))
+   def f64 x=plan.STAIR_X-float(root[12]),y=1.45-float(root[13]),z=plan.STAIR_Z+1.52-float(root[14])
+   assert(rig.bind(w,data,-1,x,y,z)==21 && st.joint_count(w)==20,"skin auto-bind")
    mut i=1
    while i<st.joint_count(w) {
       assert(read_f(w,st.joint(w,i-1)+3)>=read_f(w,st.joint(w,i)+3),"root-first")

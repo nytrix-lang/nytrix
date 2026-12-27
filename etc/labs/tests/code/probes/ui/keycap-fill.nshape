@@ -1,0 +1,41 @@
+shape keycap_fill {
+  family "runtime/ui"
+  generator "regression"
+  features [ui input software color]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "KEYCAP-FILL-OK"
+  source ny <<'NY'
+;; An idle keycap is filled with the theme surface. The local that holds the
+;; colour once took the integer tag of another module's global with the same
+;; name, so the address of the list was drawn as a packed colour.
+use core
+use core.os.render as gfx
+use core.os.render.viewer.events.keyboard as keyboard
+use core.os.render.viewer.toolkit.widgets as widgets
+
+@effects(all)
+fn pixel(int x, int y) int {
+   def fb = gfx.read_framebuffer()
+   def ptr data = __ffi_untag_ptr(fb.get("data", 0))
+   assert(data, "software pixels")
+   load32(data, (y * int(fb.get("width", 0)) + x) * 4) & 0xffffff
+}
+
+assert(gfx.apply_backend_name("mock"), "select the software renderer")
+def win = gfx.init_window(200, 60, "keycap", 0, false, false, 1)
+assert(win, "software window")
+widgets.apply_colors({"surface": [0.2, 0.4, 0.6, 1.0], "surface_hover": [1.0, 0.0, 0.0, 1.0],
+   "press": [0.0, 1.0, 0.0, 1.0], "border": [1.0, 1.0, 1.0, 1.0], "text": [1.0, 1.0, 1.0, 1.0]})
+assert(gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0]), "start frame")
+gfx.set_ortho_2d(0.0, 200.0, 60.0, 0.0)
+gfx.draw_rect(0.0, 0.0, 80.0, 60.0, widgets.C_KEY_IDLE)
+_ = keyboard.draw_keycap(win, 0, [65, 1.0, ""], 100.0, 0.0, 80.0, 60.0, 40.0, 30.0)
+def int direct = pixel(40, 30)
+def int key = pixel(140, 40)
+assert(direct != 0 && key == direct, "keycap fill " + to_str(key) + " is not the surface " + to_str(direct))
+gfx.close_window()
+print("KEYCAP-FILL-OK")
+NY
+}

@@ -1,0 +1,14 @@
+shape platform_path_alias_reader {
+  family "runtime/modules/use"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+module platform.reader (go)
+use core
+use "./guarded.ny" as inner
+
+fn go() list { inner.rows() }
+NY
+}

@@ -1099,6 +1099,14 @@ fn cards() any {
 
 fn pid_label(any v) str { is_int(v) && int(v) >= 0 ? to_str(int(v)) : "N/A" }
 
+mut str focus_filter=""
+
+fn _filter(str id,str value,str hint) str {
+   def bool requested=focus_filter==id
+   if requested { focus_filter="" }
+   gui.query_field(id,value,hint,requested)
+}
+
 fn process_page() any {
    def f64 z = gui.scale()
    def bool tiny = narrow(760.0)
@@ -1106,8 +1114,10 @@ fn process_page() any {
    mut int per_page = int(page_sizes.get(page_size_index,50))
    mut int pages = int(max(1,(visible.len+per_page-1)/per_page))
    process_page_index = int(min(process_page_index,pages-1))
-   gui.layout_row(tiny ? [0.0,30.0*z,30.0*z,54.0*z,30.0*z,30.0*z] : [0.0,105.0*z,100.0*z,75.0*z,32.0*z,32.0*z],4.0*z)
-   def str q = gui.input_text("search","",query,"Search process, PID or user")
+   def bool stacked=narrow(456.0)
+   if !stacked { gui.layout_row(tiny ? [0.0,30.0*z,30.0*z,54.0*z,30.0*z,30.0*z] : [0.0,105.0*z,100.0*z,75.0*z,32.0*z,32.0*z],4.0*z) }
+   def str q=_filter("search",query,"Process, PID or user")
+   if stacked { gui.layout_row([32.0*z,32.0*z,0.0,32.0*z,32.0*z],4.0*z) }
    if q != query { query = own(q) filter_changed() }
    def bool filtered = tree_mode || own_only || state_filter != 0 || query.len > 0
    if ibtn("options","gear",tiny ? "" : "Options",filtered || table_mode != 0,26.0) { menu_anchor("process_options") }
@@ -1302,20 +1312,21 @@ fn performance_page() any {
       graph("cpu_freq", "CPU frequency "+metric(frequency,"MHz"), freq_hist, 0.0, blue, 118.0,"MHz")
       gui.text_colored("Available " + fmt.fmt_bytes(float(max(0, val(memory_details, "MemAvailable"))) * 1024.0) + "  |  Cached " + fmt.fmt_bytes(float(max(0, val(memory_details, "Cached"))) * 1024.0) + "  |  Buffers " + fmt.fmt_bytes(float(max(0, val(memory_details, "Buffers"))) * 1024.0), "text_dim")
       gui.spacing(0.5)
-      gui.text("Logical processors / " + to_str(logical))
-      gui.separator()
-      def int columns = narrow(400.0) ? 1 : (narrow(720.0) ? 2 : (narrow(1120.0) ? 4 : 6))
-      mut int i = 0
-      while i < cpu_rows.len {
-         gui.layout_row(columns == 1 ? [0.0] : (columns == 2 ? [0.0,0.0] : (columns == 4 ? [0.0,0.0,0.0,0.0] : [0.0,0.0,0.0,0.0,0.0,0.0])), 8.0 * gui.scale())
-         mut int j = 0
-         while j < columns {
-            if i < cpu_rows.len {
-               def c = cpu_rows.get(i, [])
-               core_meter(i,c)
-               i += 1
-            } else { gui.text("") }
-            j += 1
+      def bool show_cores=gui.collapsing_header("cores","Logical processors  ·  "+to_str(logical),logical<=16)
+      if show_cores {
+         def int columns = narrow(400.0) ? 1 : (narrow(720.0) ? 2 : (narrow(1120.0) ? 4 : 6))
+         mut int i = 0
+         while i < cpu_rows.len {
+            gui.layout_row(columns == 1 ? [0.0] : (columns == 2 ? [0.0,0.0] : (columns == 4 ? [0.0,0.0,0.0,0.0] : [0.0,0.0,0.0,0.0,0.0,0.0])), 8.0 * gui.scale())
+            mut int j = 0
+            while j < columns {
+               if i < cpu_rows.len {
+                  def c = cpu_rows.get(i, [])
+                  core_meter(i,c)
+                  i += 1
+               } else { gui.text("") }
+               j += 1
+            }
          }
       }
       if temperature >= 0.0 { graph("cpu_temp","CPU temperature "+metric(temperature,"C"),temp_hist,100.0,orange,100.0,"C") }
@@ -1351,7 +1362,7 @@ fn io_page(bool disk) any {
    if !narrow(640.0) { gui.layout_row([0.0, 0.0]) }
    graph("read", (disk ? "Read " : "Receive ") + fmt.fmt_rate(last_rate(a)), a, 0.0, green, 170.0)
    graph("write", (disk ? "Write " : "Transmit ") + fmt.fmt_rate(last_rate(b)), b, 0.0, blue, 170.0)
-   if disk { gui.text_colored("Whole block devices; stacked devices can count the same I/O twice.", "text_dim") }
+   if disk { gui.text_colored("Stacked devices count I/O twice.", "text_dim") }
    else { gui.text_colored("All interfaces; aggregate history excludes loopback.", "text_dim") }
    if disk && ix > 0 { graph("busy","Device busy",hh.get(2,[]),100.0,orange,100.0) }
    if ix > 0 {
@@ -1392,7 +1403,7 @@ fn mount_table() any {
    gui.begin_disabled(mount_choice.len == 0)
    if ibtn("mount_analyze", "folder", "Analyze usage") { space_start(mount_choice) }
    gui.end_disabled()
-   if gui.begin_table("mounts", ["Mount point", "Filesystem", "Total", "Available", "Used"], [2.4, 1.0, 1.0, 1.0, 0.9]) {
+   if gui.begin_table("mounts", ["Mount point", "Filesystem", "Total", "Available", "Used"], [1.9, 1.0, 1.15, 1.15, 0.8]) {
       mut int i = 0
       while i < mount_rows.len {
          def r = mount_rows.get(i, [])
@@ -1905,8 +1916,8 @@ fn space_page() str {
    if space_dirty || (space_running && os.ticks()-space_last_ui > 350000000) { space_rebuild() }
    mut int pages = int(max(1,(space_display.len+99)/100))
    space_offset = int(min(space_offset,pages-1))
-   gui.layout_row(tiny ? [0.0,100.0*z,96.0*z] : (compact ? [0.0,94.0*z,90.0*z,58.0*z,30.0*z,30.0*z] : [0.0,145.0*z,145.0*z,80.0*z,32.0*z,32.0*z]),4.0*z)
-   def str q = gui.input_text("space_filter","",space_filter,"Filter results")
+   gui.layout_row(tiny ? [0.0,100.0*z,96.0*z] : (compact ? [0.0,108.0*z,118.0*z,50.0*z,30.0*z,30.0*z] : [0.0,145.0*z,145.0*z,80.0*z,32.0*z,32.0*z]),4.0*z)
+   def str q=_filter("space_filter",space_filter,"Filter results")
    if q != space_filter { space_filter = own(q) space_dirty = true space_offset = 0 }
    def int v = gui.combo_box("space_view","",compact ? ["Folders","Largest","Types"] : ["Folder items","Largest files","Extensions"],space_view)
    if v != space_view { space_view = v space_dirty = true space_offset = 0 space_choice = "" }
@@ -2166,8 +2177,10 @@ fn connections_page() any {
    if socket_dirty { socket_rebuild() }
    mut int pages = int(max(1,(socket_display.len+99)/100))
    socket_page = int(min(socket_page,pages-1))
-   gui.layout_row(compact ? [0.0,98.0*z,30.0*z,58.0*z,30.0*z,30.0*z] : [0.0,150.0*z,105.0*z,82.0*z,32.0*z,32.0*z],4.0*z)
-   def str q = gui.input_text("socket_query","",socket_query,"Filter sockets")
+   def bool stacked=narrow(476.0)
+   if !stacked { gui.layout_row(compact ? [0.0,98.0*z,30.0*z,58.0*z,30.0*z,30.0*z] : [0.0,150.0*z,105.0*z,82.0*z,32.0*z,32.0*z],4.0*z) }
+   def str q=_filter("socket_query",socket_query,"Filter sockets")
+   if stacked { gui.layout_row([0.0,30.0*z,54.0*z,30.0*z,30.0*z],4.0*z) }
    if q != socket_query { socket_query = own(q) socket_dirty = true socket_page = 0 }
    def int k = gui.combo_box("socket_kind","",["All sockets","TCP","UDP","Listening"],socket_kind)
    if k != socket_kind { socket_kind = k socket_dirty = true socket_page = 0 }
@@ -2204,6 +2217,7 @@ fn connections_page() any {
       }
    }
    gui.end_scroll_area()
+   if socket_display.len==0 { gui.text_colored(socket_query!="" ? "No matching connections" : "No visible connections","text_dim") }
    if row_context { gui.open_popup("socket_context") }
    if gui.begin_popup("socket_context",float(min(210.0*z,view_w-12.0*z))) {
       if gui.menu_item("copy","Copy socket","",false,socket_selected.len > 0) { set_tool_message(os.set_clipboard_text(socket_selected) ? "Socket copied" : "Clipboard unavailable") }
@@ -2340,6 +2354,11 @@ fn system_input(int typ, any data) {
    if typ == EVENT_FOCUS_OUT { secondary_pressed = false menu_key = false gui.close_all_popups() }
    if typ == EVENT_KEY_PRESSED {
       def int key = int(data.get("key", 0))
+      def bool ctrl=(int(data.get("mods",data.get("mod",0))) & MOD_CONTROL)!=0
+      if ctrl && key==KEY_F && !inspector_open && !gui.any_popup_open() {
+         if system_page()!=1 { focus_filter=system_page()==2 ? "socket_query" : "search" }
+         return
+      }
       if key == KEY_MENU { menu_key = true }
       elif key == KEY_F5 { refresh_requested = true }
       elif key == KEY_F8 { paused = !paused }
@@ -2348,9 +2367,15 @@ fn system_input(int typ, any data) {
             inspector_open = false
             gui.show_window("inspector",false)
             gui.focus_window("main")
-         } else { gui.clear_focus() }
+         } else {
+            if system_page()==0 && query!="" { query="" filter_changed() }
+            if system_page()==2 && socket_query!="" { socket_query="" socket_dirty=true socket_page=0 }
+            focus_filter=""
+            gui.clear_focus()
+         }
       }
       elif !gui.any_popup_open() && !inspector_open {
+         if key==KEY_F1 || key==KEY_F2 || key==KEY_F4 || key==KEY_F10 { gui.clear_focus() focus_filter="" }
          if key==KEY_F1 { navigation_state["page"]=0 }
          elif key==KEY_F2 || key==KEY_F6 || key==KEY_F7 || key==KEY_F11 { navigation_state["page"]=1 }
          elif key==KEY_F4 { navigation_state["page"]=2 }
@@ -2373,6 +2398,7 @@ fn system_input(int typ, any data) {
 
 fn system_suspend() {
    if !initialized { return }
+   focus_filter=""
    collect_cancel()
    manual_scan = false
    secondary_pressed = false
@@ -2423,9 +2449,15 @@ fn system_draw(f64 y,f64 sw,f64 sh,int body,int small,f64 left=0.0) {
       def bool compact=narrow(620.0)
       def str status=scan_active ? "Scanning "+to_str(scan_index)+"/"+to_str(scan_pids.len) : (paused ? "Paused" : "Live")
       def int active=system_page()
-      gui.text(system_tabs.get(active,"Processes"))
-      gui.layout_row([0.0,30.0*dpi,30.0*dpi,30.0*dpi],4.0*dpi)
-      aligned_label(status+" / "+to_str(round(sample_ms,1))+" ms")
+      def bool tight=narrow(440.0)
+      def str title=system_tabs.get(active,"Processes")
+      if tight { gui.layout_row([0.0,30.0*dpi,30.0*dpi,30.0*dpi],4.0*dpi) }
+      else { gui.layout_row([0.0,205.0*dpi,30.0*dpi,30.0*dpi,30.0*dpi],4.0*dpi) }
+      gui.text_cell(tight ? title+" · "+(paused ? "Paused" : "Live") : title)
+      if !tight {
+         gui.text_cell(scan_active ? status : status+"  ·  "+to_str(intervals.get(interval,1000))+" ms")
+         gui.tooltip("Sampling interval · Last collection "+to_str(round(sample_ms,1))+" ms")
+      }
       if ibtn("pause",paused ? "play" : "pause","",paused,26.0) { paused=!paused }
       gui.tooltip("Pause or resume sampling (F8)")
       if ibtn("refresh","refresh","",false,26.0) { refresh_requested=true }
@@ -2454,13 +2486,27 @@ fn system_draw(f64 y,f64 sw,f64 sh,int body,int small,f64 left=0.0) {
    menu_key = false
 }
 
-fn storage_input(int typ,any data) {
+fn storage_input(int typ,any data) bool {
+   if typ==EVENT_KEY_PRESSED && !gui.any_popup_open() {
+      def k=int(data.get("key",0))
+      if k==KEY_F && (int(data.get("mods",data.get("mod",0))) & MOD_CONTROL)!=0 {
+         focus_filter="space_filter"
+         return true
+      }
+      if k==KEY_ESCAPE && (space_filter!="" || gui.focused_id()=="storageAnalysis::space_filter") {
+         space_filter="" space_dirty=true space_offset=0 focus_filter=""
+         gui.clear_focus()
+         return true
+      }
+   }
    if typ==EVENT_MOUSE_BUTTON_PRESSED && int(data.get("button",-1))==1 { secondary_pressed=true }
    if typ==EVENT_FOCUS_OUT { secondary_pressed=false gui.close_all_popups() }
    if typ==EVENT_KEY_PRESSED && int(data.get("key",0))==KEY_F5 { refresh_requested=true _=storage_mounts(true) }
+   false
 }
 
 fn storage_suspend() {
+   focus_filter=""
    collect_cancel()
    manual_scan=false
    if space_running { space_finish("Stopped; partial results retained.") }
@@ -2478,7 +2524,7 @@ fn storage_draw(f64 y,f64 sw,f64 sh,int body,int small,str folder,f64 left=0.0) 
    def room=max(1.0,sw-left)
    def wide=room>=760.0*z
    def gap=4.0*z
-   def dw=wide ? min(490.0*z,room*0.36) : room
+   def dw=wide ? min(560.0*z,room*0.42) : room
    def dh=wide ? h : min(200.0*z,h*0.31)
    def ax=wide ? left+dw+gap : left
    def ay=wide ? y : y+dh+gap

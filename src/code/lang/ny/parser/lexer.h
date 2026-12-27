@@ -128,6 +128,8 @@ typedef struct lexer_t {
   const char *split_filename;
   bool skipped_newline;
   bool intern_identifiers;
+  bool scan_fast;
+  bool loop_fast;
   bool quiet;
   bool had_error;
   int error_count;

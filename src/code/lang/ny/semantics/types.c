@@ -303,6 +303,11 @@ static const char *type_member_module_alias_global_type(codegen_t *cg,
     target_len = strlen(target_name);
   const char *module_name = ny_lookup_module_alias(
       cg, scopes, depth, target_name, target_len, target->as.ident.hash);
+  char resolved_module[1024];
+  if ((!module_name || !*module_name) &&
+      ny_resolve_module_expr_path(cg, scopes, depth, target, resolved_module,
+                                  sizeof(resolved_module)))
+    module_name = resolved_module;
   if (!module_name || !*module_name)
     return NULL;
   char dotted[512];
@@ -316,7 +321,21 @@ static const char *type_member_module_alias_global_type(codegen_t *cg,
     if (resolved && *resolved && strcmp(resolved, dotted) != 0)
       gb = lookup_global(cg, resolved);
   }
-  return type_name_from_binding(gb);
+  const char *type = type_name_from_binding(gb);
+  if (type)
+    return type;
+  /*
+   * Folded module `def` values have no runtime global cell. Their exported
+   * declaration must still beat an attached property on `any` with the same
+   * leaf (for example `rack.first` versus `core.any.first`).
+   */
+  char resolved_fun[1280];
+  if (ny_module_declares_exported_member(cg, module_name,
+                                        e->as.member.name) &&
+      !ny_resolve_module_function_path(cg, module_name, e->as.member.name,
+                                       resolved_fun, sizeof(resolved_fun)))
+    return "any";
+  return NULL;
 }
 
 static const char *type_enum_member_owner_name(codegen_t *cg, expr_t *e) {
@@ -713,6 +732,43 @@ bool ny_lookup_tagged_type(codegen_t *cg, const char *name) {
   return false;
 }
 
+/* Signature collection can visit an importer before the module defining a
+ * payload enum. Resolve through the importer's own use declarations while
+ * the enum table and alias cache are still being built. */
+static bool imported_enum_declared(codegen_t *cg, const char *name) {
+  const stmt_t *owner = ny_module_lookup_stmt_by_name(cg, cg->current_module_name);
+  if (!owner || owner->kind != NY_S_MODULE)
+    return false;
+  for (size_t i = 0; i < owner->as.module.body.len; ++i) {
+    const stmt_t *use = owner->as.module.body.data[i];
+    if (!use || use->kind != NY_S_USE || !use->as.use.module)
+      continue;
+    const char *member = NULL;
+    for (size_t j = 0; j < use->as.use.imports.len; ++j) {
+      const use_item_t *item = &use->as.use.imports.data[j];
+      const char *visible = item->alias ? item->alias : item->name;
+      if (visible && !strcmp(visible, name)) {
+        member = item->name;
+        break;
+      }
+    }
+    if (!member)
+      continue;
+    const stmt_t *mod = ny_module_lookup_stmt_by_name(cg, use->as.use.module);
+    if (!mod || mod->kind != NY_S_MODULE ||
+        (!mod->as.module.export_all &&
+         !ny_module_declares_exported_member(cg, use->as.use.module, member)))
+      continue;
+    for (size_t j = 0; j < mod->as.module.body.len; ++j) {
+      const stmt_t *decl = mod->as.module.body.data[j];
+      if (decl && decl->kind == NY_S_ENUM && decl->as.enu.name &&
+          !strcmp(ny_name_leaf(decl->as.enu.name), member))
+        return true;
+    }
+  }
+  return false;
+}
+
 /*
  * Unit enums use raw integer discriminants; payload enums use tagged values.
  * Both still have named types at declared ABI and layout boundaries.
@@ -745,7 +801,8 @@ static bool ny_lookup_enum_type(codegen_t *cg, const char *name) {
         return true;
     }
   }
-  return cg->comptime && cg->parent && ny_lookup_enum_type(cg->parent, base);
+  return imported_enum_declared(cg, base) ||
+         (cg->comptime && cg->parent && ny_lookup_enum_type(cg->parent, base));
 }
 
 static bool is_nullable_type_name(const char *name) {

@@ -21,6 +21,7 @@
  *     exactly when control leaves the loop.
  */
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -683,10 +684,18 @@ static int lgp_try_loop(nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
   return r;
 }
 
-bool nyr_loop_global_promote(nyr_func_t *f) {
-  if (!f || !f->len || !nyr_has_loop(f) ||
-      getenv("NYTRIX_NO_LOOP_GLOBAL_PROMOTE"))
+bool nyr_loop_global_promote_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
+  static _Atomic int disabled_cached = -1;
+  int disabled = atomic_load_explicit(&disabled_cached, memory_order_relaxed);
+  if (disabled < 0) {
+    disabled = getenv("NYTRIX_NO_LOOP_GLOBAL_PROMOTE") != NULL ? 1 : 0;
+    atomic_store_explicit(&disabled_cached, disabled, memory_order_relaxed);
+  }
+  if (!f || !f->len || !nyr_has_loop(f) || disabled)
     return true;
+  bool changed = false;
   for (int round = 0; round < LGP_MAX_ROUNDS; ++round) {
     nyr_cfg_t cfg = {0};
     if (!nyr_cfg_build(f, &cfg))
@@ -712,8 +721,20 @@ bool nyr_loop_global_promote(nyr_func_t *f) {
     free(member);
     free(defs);
     nyr_cfg_free(&cfg);
-    if (done <= 0)
+    if (done > 0)
+      changed = true;
+    if (done <= 0) {
+      if (any_change)
+        *any_change = changed;
       return done == 0;
+    }
   }
+  if (any_change)
+    *any_change = changed;
   return true;
+}
+
+bool nyr_loop_global_promote(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_loop_global_promote_with_changes(f, &changed);
 }

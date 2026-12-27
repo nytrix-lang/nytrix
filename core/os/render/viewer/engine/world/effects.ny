@@ -532,9 +532,9 @@ fn burn(list p,f64 dt) {
 fn showcase(f64 time) {
    for i in range(4) {
       def f64 a=time*5.0+1.570796*float(i),x=cos(a),z=sin(a)
-      _add(1,32.8+island.LAB_DX+0.12*x,0.61+island.DEPTH,16.0+island.LAB_DZ+0.12*z,x,4.0,z,1.25,0.12,0.38,0.86,1.0,0.42)
-      _add(0,32.8+island.LAB_DX,0.62+island.DEPTH,18.0+island.LAB_DZ,x,5.6+sin(a*2.0),z,0.75,0.014,1.0,0.66,0.12,0.95)
-      _add(3,32.8+island.LAB_DX+0.29*x,0.62+island.DEPTH,20.0+island.LAB_DZ+0.29*z,-1.7*z,6.0,1.7*x,0.86,0.055,0.87,0.35,1.0,0.92,1.3)
+      _add(1,32.8+island.LAB_DX+0.12*x,0.61,16.0+island.LAB_DZ+0.12*z,x,4.0,z,1.25,0.12,0.38,0.86,1.0,0.42)
+      _add(0,32.8+island.LAB_DX,0.62,18.0+island.LAB_DZ,x,5.6+sin(a*2.0),z,0.75,0.014,1.0,0.66,0.12,0.95)
+      _add(3,32.8+island.LAB_DX+0.29*x,0.62,20.0+island.LAB_DZ+0.29*z,-1.7*z,6.0,1.7*x,0.86,0.055,0.87,0.35,1.0,0.92,1.3)
    }
 }
 
@@ -656,6 +656,9 @@ fn _marks_mesh(list eye) {
       ;; same pixels and stays clear of the wall's depth when far away.
       x+=(ex-x)*0.0012 y+=(ey-y)*0.0012 z+=(ez-z)*0.0012
       def f64 r=read_f(_fx_marks,o+10),spin=read_f(_fx_marks,o+11)
+      ;; The dust ring reaches 3.6 r (plus its 16% bump): off screen, skip it.
+      def f64 reach=r*4.5
+      if !gfx.world_box_visible(x,y,z,reach,reach,reach) { continue }
       ;; Dust, chipped rim, crater wall and the bore.
       _ring(x,y,z,ax,ay,az,bx,by,bz,r*1.5,r*3.6,0.16,spin,18,0.30,0.0,0.42*fade,0.0)
       _ring(x,y,z,ax,ay,az,bx,by,bz,r*0.95,r*1.75,0.24,spin,18,0.60,-0.30,0.92*fade,0.55*fade)

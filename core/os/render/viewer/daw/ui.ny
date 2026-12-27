@@ -1,6 +1,7 @@
 ;; Studio-style transport, pattern grid, arrangement and instrument inspector.
 module core.os.render.viewer.daw.ui(draw,event)
 use core
+use core.os.render.viewer.daw.drops as drops
 use core.os.render.viewer.daw.modulation as mod_ui
 use core.os.sound.daw.patterns as patterns
 use core.os.render.viewer.daw.tracker as tracker
@@ -9,9 +10,14 @@ use core.os.render.viewer.daw.design as design
 use core.os.render.viewer.daw.piano as piano
 use core.os.render.viewer.daw.waveforms as waveforms
 use core.os.render.viewer.daw.clips as clips
+use core.os.render.viewer.daw.selection as selection
+use core.os.render.viewer.daw.browser as browser
 use core.os.sound.daw.curves as curves
 use core.str as str
-use core.os.sound.daw.monitor as monitor
+use core.os.render.viewer.daw.workspace as workspace
+use core.os.render.viewer.daw.guide as guide
+use core.os.render.viewer.daw.devices as devices
+use core.os.render.viewer.daw.mixer as mixer
 use core.math (max,min)
 use core.os.path as path
 use core.os.render.viewer.files.browser.picker as picker
@@ -55,37 +61,21 @@ fn _browse(dict s,bool soundfonts=false) {
    synth.release_workspace(s)
    session.release_keys(s)
    if !is_dict(s.get("browser")) { s["browser"]=picker.create(path.dirname(s["file"]),"library",true) }
-   def browser=s["browser"]
-   if browser.get("soundfonts",false)!=soundfonts {
-      browser["soundfonts"]=soundfonts
-      browser["models"]=true
-      browser["dirty"]=true
-      browser["query"]=""
-      browser["message"]=""
+   def browser_state=s["browser"]
+   if browser_state.get("soundfonts",false)!=soundfonts {
+      browser_state["soundfonts"]=soundfonts
+      browser_state["models"]=true
+      browser_state["dirty"]=true
+      browser_state["query"]=""
+      browser_state["message"]=""
    }
    s["browser"]["focus"]=true
-}
-
-fn _select_view(dict s,int requested) {
-   mut int view=requested
-   if s.get("studio",false) {
-      if view==4 && !session.enable_arrangement(s) { return }
-      if view==3 && !session.enable_session(s) { return }
-   } elif s.get("session_mode",false) && view==4 { view=3 }
-   if view>=0 && view<=2 { s["note_workspace"]=view }
-   if int(s.get("tab",0))==1 && view!=1 { piano.cancel(s) }
-   if int(s.get("tab",0))==7 && view!=7 {
-      synth.release_workspace(s)
-      s["synth_pointer_capture"]=false
-   }
-   if view!=6 && view!=8 { s["last_workspace"]=view }
-   s["tab"]=view
 }
 
 fn _soundfont_imported(dict s) {
    s["synth_graph"]=0 s["synth_node"]="soundfont" s["synth_edit"]=true
    s["synth_scroll_reset"]=true s["synth_presets"]=false
-   _select_view(s,7)
+   workspace.select_view(s,7)
 }
 
 fn _soundfont_file(str file) bool {
@@ -102,11 +92,11 @@ fn _session_main_tab(int tab) int {
 }
 
 fn _select_session_page(dict s,int choice) {
-   if choice==0 { _select_view(s,3) }
-   elif choice==1 { _select_view(s,int(s.get("note_workspace",1))) }
-   elif choice==2 { _select_view(s,7) }
-   elif choice==3 { _select_view(s,5) }
-   elif choice==4 { _select_view(s,6) }
+   if choice==0 { workspace.select_view(s,3) }
+   elif choice==1 { workspace.select_view(s,int(s.get("note_workspace",1))) }
+   elif choice==2 { workspace.select_view(s,7) }
+   elif choice==3 { workspace.select_view(s,5) }
+   elif choice==4 { workspace.select_view(s,6) }
 }
 
 fn _studio_index(int tab) int {
@@ -119,35 +109,100 @@ fn _studio_index(int tab) int {
    -1
 }
 
+;; The Studio tab strip: Session lives inside the Arrangement page (its
+;; launcher and Live button), so the strip has four destinations. The
+;; F-keys keep the old five-way mapping in _studio_select.
+def list _NAV_FROM=[0,-1,1,2,3]
+def list _NAV_TO=[0,2,3,4]
+
+fn _nav_index(int tab) int {
+   def int old=_studio_index(tab)
+   old<0 ? -1 : int(_NAV_FROM[old])
+}
+
 fn _studio_select(dict s,int choice) {
-   if choice==0 { _select_view(s,4) }
-   elif choice==1 { _select_view(s,3) }
-   elif choice==2 { _select_view(s,int(s.get("note_workspace",1))) }
-   elif choice==3 { _select_view(s,7) }
-   elif choice==4 { _select_view(s,5) }
-   elif choice==5 { _select_view(s,8) }
+   if choice==0 { workspace.select_view(s,4) }
+   elif choice==1 { workspace.select_view(s,3) }
+   elif choice==2 { workspace.select_view(s,int(s.get("note_workspace",1))) }
+   elif choice==3 { workspace.select_view(s,7) }
+   elif choice==4 { workspace.select_view(s,5) }
+   elif choice==5 { workspace.select_view(s,8) }
+}
+
+fn _focus_track(dict s,int lane) {
+   if lane==int(s["track"]) { return }
+   piano.cancel(s)
+   synth.release_workspace(s)
+   s["synth_pointer_capture"]=false
+   _=session.select_track(s,lane)
+}
+
+fn _track_switcher(dict s,f64 z,bool named=false) {
+   def int selected=int(s["track"])
+   for i in range(tl.TRACKS) {
+      def str name=to_str(s["doc"]["tracks"][i]["name"])
+      def str caption=named ? to_str(i+1)+" "+(str.utf8_len(name)>7 ? str.utf8_slice(name,0,6)+"…" : name) : to_str(i+1)
+      if gui.button("trackFocus"+to_str(i),caption,0.0,28.0*z,design.track_style(i,i==selected)) {
+         _focus_track(s,i)
+      }
+      drops.track_target(s,i)
+      gui.tooltip(name+"   Alt+"+to_str(i+1))
+      def list cell=gui.last_item_rect()
+      gui.paint_rect(float(cell[0])+2.0*z,float(cell[1])+float(cell[3])-4.0*z,max(1.0,float(cell[2])-4.0*z),2.0*z,design.track_color(i))
+   }
+}
+
+fn _toggle_devices(dict s) {
+   if guide.active(s) { guide.close(s) }
+   if s.get("browse",false) { _browse(s) }
+   s["devices"]=!s.get("devices",false)
+   if s["devices"] && int(s["tab"])==6 { workspace.select_view(s,int(s.get("last_workspace",4))) }
+   gui.clear_focus()
 }
 
 fn _studio_nav(dict s,f64 width,f64 scale) {
    def int tab=int(s["tab"])
-   def int selected=_studio_index(tab)
+   def int selected=_nav_index(tab)
    if tab>=0 && tab<=2 { s["note_workspace"]=tab }
+   ;; Make destinations available even when the persistent number row
+   ;; would crowd out the workspace tabs. Keep the nav height unchanged.
+   if width<955.0*scale && (gui.drag_active("daw_device") || gui.drag_active("daw_patch")) {
+      gui.layout_row([0.0,0.0,0.0,0.0,0.0,0.0],3.0*scale)
+      _track_switcher(s,scale)
+      gui.finish_layout_row()
+      return
+   }
    ;; Full words at ordinary desktop sizes, two short rows at narrow widths.
-   if width<330.0*scale {
-      def int a=gui.tab_strip("studioViewTop",["Arrange","Session","Notes"],selected<3 ? selected : -1,0.0,25.0*scale)
-      def int b=gui.tab_strip("studioViewBottom",["Instrument","Mixer"],selected>=3 && a<0 ? selected-3 : -1,0.0,25.0*scale)
-      def int choice=b>=0 ? b+3 : a
-      if choice>=0 && choice!=selected { _studio_select(s,choice) }
+   if width<292.0*scale {
+      def int a=gui.tab_strip("studioViewTop",["Arrange","Notes"],selected<2 ? selected : -1,0.0,25.0*scale)
+      def int b=gui.tab_strip("studioViewBottom",["Instrument","Mixer"],selected>=2 && a<0 ? selected-2 : -1,0.0,25.0*scale)
+      def int choice=b>=0 ? b+2 : a
+      if choice>=0 && choice!=selected { _studio_select(s,int(_NAV_TO[choice])) }
    } else {
-      def list labels=width<560.0*scale ? ["Song","Live","Notes","Synth","Mix"] : ["Arrangement","Session","Notes","Instrument","Mixer"]
+      def list labels=width<640.0*scale ? ["Song","Notes","Synth","Mix"] : ["Arrangement","Notes","Instrument","Mixer"]
+      def bool switcher=width>=955.0*scale
+      def bool named=width>=1360.0*scale
+      def f64 edge=(named ? 96.0 : 32.0)*scale
+      def f64 help_w=(width>=665.0*scale ? 86.0 : 28.0)*scale
+      def f64 device_w=(width>=665.0*scale ? 86.0 : 38.0)*scale
+      gui.layout_row(switcher ? [0.0,edge,edge,edge,edge,edge,edge,device_w,help_w] : [0.0,device_w,help_w],4.0*scale)
       def int choice=gui.tab_strip("studioView",labels,selected,0.0,28.0*scale)
-      if choice>=0 && choice!=selected { _studio_select(s,choice) }
+      if switcher { _track_switcher(s,scale,named) }
+      if gui.segment("devices",width>=665.0*scale ? "Devices" : "FX",s.get("devices",false),0.0,28.0*scale,true) { _toggle_devices(s) }
+      gui.tooltip("Edit effects without leaving this workspace · Ctrl J")
+      def find=width>=665.0*scale ? actions.button("find","search","Guide","Find tasks, shortcuts and visible controls · Ctrl K",0.0,28.0*scale,guide.active(s)) :
+         actions.icon("find","search","Guide","Find tasks and shortcuts · Ctrl K",0.0,28.0*scale,guide.active(s))
+      if find {
+         if guide.active(s) { guide.close(s) } else { s["guide_pending"]=true }
+      }
+      gui.finish_layout_row()
+      if choice>=0 && choice!=selected { _studio_select(s,int(_NAV_TO[choice])) }
    }
 }
 
 fn _studio_nav_height(f64 width,f64 scale) f64 {
    def f64 inner=max(1.0,width-2.0*gui._pad())
-   def f64 rows=inner<330.0*scale ? 50.0*scale+gui._gap() : 28.0*scale
+   def f64 rows=inner<292.0*scale ? 50.0*scale+gui._gap() : 28.0*scale
    rows+2.0*gui._pad()+gui._gap()
 }
 
@@ -166,6 +221,7 @@ fn _workspace_scroll(dict s) {
 
 fn event(dict s,int typ,any data) bool {
    if typ==key.EVENT_FOCUS_OUT {
+      if drops.active() { gui.cancel_drag() }
       piano.cancel(s)
       synth.release_workspace(s)
       s["synth_pointer_capture"]=false
@@ -173,7 +229,19 @@ fn event(dict s,int typ,any data) bool {
       return false
    }
    if !is_dict(data) { return false }
-   if typ!=key.EVENT_KEY_PRESSED && typ!=key.EVENT_KEY_RELEASED && piano.event(s,typ,data) { return true }
+   if drops.active() && typ==key.EVENT_KEY_PRESSED {
+      if int(data.get("key",0))==key.KEY_ESCAPE { gui.cancel_drag() }
+      return true
+   }
+   if typ==key.EVENT_KEY_PRESSED && s.get("studio",false) && int(data.get("key",0))==key.KEY_K && (int(data.get("mods",data.get("mod",0)))&key.MOD_CONTROL)!=0 {
+      if int(data.get("action",0))!=ACTION_REPEAT {
+         if guide.active(s) { guide.close(s) } else { guide.open(s) }
+      }
+      return true
+   }
+   if guide.active(s) { return gui.any_popup_open() ? false : guide.event(s,typ,data) }
+   def full=s.get("device_full",false)
+   if !full && typ!=key.EVENT_KEY_PRESSED && typ!=key.EVENT_KEY_RELEASED && piano.event(s,typ,data) { return true }
    if typ==key.EVENT_DATA_DROP {
       mut track=int(s["track"])
       def y=float(data.get("y",-1))
@@ -197,41 +265,55 @@ fn event(dict s,int typ,any data) bool {
       if k==key.KEY_ESCAPE && !gui.any_popup_open() { _browse(s) return true }
       return picker.shortcut(s["browser"],k,ctrl,(mods & key.MOD_ALT)!=0)
    }
-   if down && (gui.any_popup_open() || gui.editing_text()) { return false }
+   if down && gui.any_popup_open() { return false }
+   if down && s.get("studio",false) && ctrl && k==key.KEY_J {
+      if int(data.get("action",0))!=ACTION_REPEAT { _toggle_devices(s) }
+      return true
+   }
+   if down && gui.editing_text() { return false }
+   if down && full && (k==key.KEY_ESCAPE || (k>=key.KEY_F1 && k<=key.KEY_F8) || (ctrl && (k==key.KEY_I || k==key.KEY_P || k==key.KEY_G || k==key.KEY_TAB))) {
+      s["devices"]=false
+      if k==key.KEY_ESCAPE { gui.clear_focus() return true }
+   }
+   if down && s.get("studio",false) && mods==key.MOD_ALT && k>=key.KEY_1 && k<=key.KEY_6 {
+      _focus_track(s,k-key.KEY_1)
+      return true
+   }
    if down && k>=key.KEY_F1 && k<=key.KEY_F6 {
       if s.get("studio",false) {
-         if k==key.KEY_F6 { _select_view(s,2) }
+         if k==key.KEY_F6 { workspace.select_view(s,2) }
          else { _studio_select(s,k-key.KEY_F1) }
       } elif s.get("session_mode",false) {
-         if k==key.KEY_F5 { _select_view(s,0) }
-         elif k==key.KEY_F6 { _select_view(s,2) }
+         if k==key.KEY_F5 { workspace.select_view(s,0) }
+         elif k==key.KEY_F6 { workspace.select_view(s,2) }
          else { _select_session_page(s,k-key.KEY_F1) }
-      } else { _select_view(s,k-key.KEY_F1) }
+      } else { workspace.select_view(s,k-key.KEY_F1) }
       return true
    }
    if down && k==key.KEY_F7 {
       s["inspector_page"]=0
       s["inspector_open"]=true
-      if !s.get("can_dock",false) { _select_view(s,6) }
-      else { if int(s["tab"])==6 { _select_view(s,int(s.get("last_workspace",s.get("session_mode",false) ? 3 : 4))) } _=gui.focus_window("instrument") }
+      if !s.get("can_dock",false) { workspace.select_view(s,6) }
+      else { if int(s["tab"])==6 { workspace.select_view(s,int(s.get("last_workspace",s.get("session_mode",false) ? 3 : 4))) } _=gui.focus_window("instrument") }
       return true
    }
-   if down && k==key.KEY_F8 { _select_view(s,7) return true }
+   if down && k==key.KEY_F8 { workspace.select_view(s,7) return true }
    def focused=gui.focused_id()
    ;; Every workspace tab strip keeps its own keyboard navigation, including
    ;; nested instrument/creative-tool pages. Do not steal Space or arrows.
-   def tab_focused=(str.startswith(focused,"studioNav::") || str.startswith(focused,"sequencer::") || str.startswith(focused,"instrument::")) && str.str_contains(focused,"#tab")
+   def tab_focused=(str.startswith(focused,"studioNav::") || str.startswith(focused,"sequencer::") || str.startswith(focused,"instrument::") || str.startswith(focused,"deviceStrip::")) && str.str_contains(focused,"#tab")
    if down && tab_focused && (k==key.KEY_LEFT || k==key.KEY_RIGHT || k==key.KEY_HOME || k==key.KEY_END || k==key.KEY_SPACE) { return false }
-   if piano.event(s,typ,data) { return true }
-   if down && s["tab"]==2 && tracker.shortcut(s,k,ctrl,(mods&key.MOD_SHIFT)!=0) { return true }
+   if !full && piano.event(s,typ,data) { return true }
+   if !full && down && s["tab"]==2 && tracker.shortcut(s,k,ctrl,(mods&key.MOD_SHIFT)!=0) { return true }
    if down && ctrl {
       if k==key.KEY_S { _save(s) return true }
       if k==key.KEY_Z || k==key.KEY_Y { _=session.history(s,k==key.KEY_Y || (mods&key.MOD_SHIFT)!=0) return true }
       if k==key.KEY_E { _=session.export_mix(s) return true }
       if k==key.KEY_I { _panel_toggle_key(s) return true }
-      if k==key.KEY_P { _select_view(s,7) s["synth_presets"]=!s.get("synth_presets",false) return true }
-      if s.get("studio",false) && k==key.KEY_G { _select_view(s,int(s["tab"])==8 ? int(s.get("last_workspace",4)) : 8) return true }
-      if s.get("studio",false) && k==key.KEY_TAB { _select_view(s,s.get("session_mode",false) ? 4 : 3) return true }
+      if k==key.KEY_P { workspace.select_view(s,7) s["synth_presets"]=!s.get("synth_presets",false) return true }
+      if s.get("studio",false) && k==key.KEY_G { workspace.select_view(s,int(s["tab"])==8 ? int(s.get("last_workspace",4)) : 8) return true }
+      if s.get("studio",false) && k==key.KEY_TAB { workspace.select_view(s,s.get("session_mode",false) ? 4 : 3) return true }
+      if full { return false }
       if int(s["tab"])==4 {
          if k==key.KEY_LEFT || k==key.KEY_RIGHT {
             session.select_bar(s,max(0,min(s["doc"]["bars"].len-1,int(s["bar"])+(k==key.KEY_LEFT ? -1 : 1))))
@@ -243,18 +325,34 @@ fn event(dict s,int typ,any data) bool {
          }
       }
       if int(s["tab"])==3 || int(s["tab"])==4 {
-         def op=k==key.KEY_C ? "copy" : (k==key.KEY_X ? "cut" : (k==key.KEY_V ? "paste" : ""))
-         if op!="" { _=session.clip_action(s,int(s["track"]),session.active_clip(s),op) return true }
+         if k==key.KEY_C { _=selection.copy_cells(s) return true }
+         if k==key.KEY_X { _=selection.cut_cells(s) return true }
+         if k==key.KEY_V { _=selection.paste_cells(s) return true }
       }
-      if !s.get("session_mode",false) && int(s["tab"])==4 && k==key.KEY_D { _=session.bar_action(s,int(s["bar"]),"duplicate") return true }
+      if _clip_grid(s) {
+         if k==key.KEY_D { _=selection.duplicate_cells(s) return true }
+         if k==key.KEY_A { selection.select_all(s) return true }
+         if int(s["tab"])==4 && (k==key.KEY_DELETE || k==key.KEY_BACKSPACE) { _=session.bar_action(s,int(s["bar"]),"delete") return true }
+      }
       return false
    }
-   if down && int(s["tab"])==3 && (k==key.KEY_DELETE || k==key.KEY_BACKSPACE) {
-      _=session.clip_action(s,int(s["track"]),session.active_clip(s),"clear")
-      return true
+   if !full && down && _clip_grid(s) {
+      if k==key.KEY_DELETE || k==key.KEY_BACKSPACE { _=selection.clear_cells(s) return true }
+      if k==key.KEY_ESCAPE && selection.total(s)>1 { selection.collapse(s) return true }
+      if k==key.KEY_LEFT || k==key.KEY_RIGHT || k==key.KEY_UP || k==key.KEY_DOWN {
+         def int h=k==key.KEY_LEFT ? -1 : (k==key.KEY_RIGHT ? 1 : 0)
+         def int v=k==key.KEY_UP ? -1 : (k==key.KEY_DOWN ? 1 : 0)
+         ;; Session: columns are tracks, rows are slots. Arrangement: rows are tracks, columns are bars.
+         def bool live=s.get("session_mode",false)
+         def int dl=live ? h : v,ds=live ? v : h
+         if (mods&key.MOD_ALT)!=0 { _=selection.nudge(s,dl,ds) }
+         elif (mods&key.MOD_SHIFT)!=0 { selection.extend(s,dl,ds) }
+         else { selection.step(s,dl,ds) }
+         return true
+      }
    }
-   if down && !s.get("session_mode",false) && int(s["tab"])==4 && k==key.KEY_DELETE {
-      _=session.bar_action(s,int(s["bar"]),"delete")
+   if !full && down && int(s["tab"])==3 && (k==key.KEY_DELETE || k==key.KEY_BACKSPACE) {
+      _=session.clip_action(s,int(s["track"]),session.active_clip(s),"clear")
       return true
    }
    if down && k==key.KEY_SPACE { _transport(s) return true }
@@ -263,12 +361,60 @@ fn event(dict s,int typ,any data) bool {
    if down && k==key.KEY_X { synth.release_workspace(s) s["octave"]=min(8,int(s["octave"])+1) return true }
    for i in range(piano_keys.len) {
       if piano_keys[i]!=k { continue }
-      if down && s["tab"]==2 && !is_list(s["held"].get(to_str(i))) && int(data.get("action",0))!=ACTION_REPEAT {
+      if !full && down && s["tab"]==2 && !is_list(s["held"].get(to_str(i))) && int(data.get("action",0))!=ACTION_REPEAT {
          _=tracker.enter(s,(int(s["octave"])+1)*12+i)
       }
       return session.key_note(s,i,down)
    }
    false
+}
+
+;; Views whose cells use the shared clip selection (Session grid, Arrangement).
+fn _clip_grid(dict s) bool {
+   def int tab=int(s["tab"])
+   (tab==3 && s.get("session_mode",false)) || (tab==4 && !s.get("session_mode",false))
+}
+
+fn _detail_shown(dict s,f64 body,f64 scale) bool {
+   s.get("studio",false) && int(s["tab"])==4 && !s.get("session_mode",false) && s.get("detail_open",true) && body>=500.0*scale
+}
+
+fn _devices(dict s,f64 scale,bool embedded) {
+   devices.draw(s,scale,embedded)
+   if int(s.get("device_track",-1))>=0 {
+      _focus_track(s,int(s["device_track"]))
+      s["device_track"]=-1
+   }
+   if s.get("device_graph",false) {
+      s["device_graph"]=false s["devices"]=false
+      workspace.select_view(s,7)
+      s["synth_workspace_lane"]=int(s["track"]) s["synth_lane"]=int(s["track"])
+      s["synth_sf_library"]=0
+      s["synth_front"]=false s["synth_presets"]=false
+      s["synth_graph"]=3 s["synth_edit"]=s["synth_node"]!=""
+      s["synth_scroll_reset"]=true
+   }
+}
+
+fn _detail(dict s,f64 scale) {
+   def list modes=["Notes","Devices","Generate","Mixer"]
+   def int mode=max(0,min(3,int(s.get("detail_mode",0))))
+   gui.layout_row([0.0,96.0*scale],4.0*scale)
+   def int choice=gui.tab_strip("detailMode",modes,mode,0.0,25.0*scale)
+   if actions.button("detailHide","arrow_down","Hide","Hide the editor (more room for the timeline)",96.0*scale,25.0*scale) {
+      s["detail_open"]=false
+      piano.cancel(s)
+   }
+   gui.finish_layout_row()
+   if choice>=0 && choice!=mode {
+      if mode==0 { piano.cancel(s) }
+      s["detail_mode"]=choice
+   }
+   def int now=max(0,min(3,int(s.get("detail_mode",0))))
+   if now==0 { piano.draw(s,scale) }
+   elif now==1 { _devices(s,scale,true) }
+   elif now==2 { generate.draw(s,scale,true) }
+   else { mixer.draw(s,scale) }
 }
 
 fn _save(dict s) {
@@ -323,7 +469,7 @@ fn _project_title(dict s,f64 width,f64 height,f64 scale) {
    def f64 x=float(rect[0]),y=float(rect[1]),w=float(rect[2]),h=float(rect[3])
    def bool dirty=session.changed(s)
    def str file=path.basename(to_str(s.get("file","Untitled.nydaw")))
-   def str status=dirty ? "Unsaved changes" : (s.get("loaded",false) ? "Saved project" : "New project")
+   def str status=dirty ? "Unsaved changes" : (s.get("loaded",false) ? "Saved project" : (s.get("example",false) ? "Example project" : "New project"))
    def str label=(w>=250.0*scale ? "STUDIO  /  " : "")+file
    gui.push_clip_rect(x,y,w,h)
    gui.paint_rect(x,y+3.0*scale,3.0*scale,max(1.0,h-6.0*scale),gui.theme_color(dirty ? "warn" : "accent"))
@@ -343,7 +489,7 @@ fn _transport_readout(dict s,int pos,f64 height,f64 scale) {
    mut str counter="SESSION"
    if !live {
       def list bars=s["doc"]["bars"]
-      def int playing=int(clips.timeline_position(bars,pos,rate,int(s.get("clockBpm",0)))[0])
+      def int playing=s.get("playing",false) ? int(clips.timeline_position(bars,pos,rate,int(s.get("clockBpm",0)))[0]) : -1
       def int index=s.get("playing",false) && playing>=0 ? playing : int(s["bar"])
       def list bar=bars[index]
       counter="Bar "+to_str(index+1)+(w>=100.0*scale ? " · "+to_str(bar[2])+"/"+to_str(bar[3]) : "")
@@ -355,12 +501,13 @@ fn _transport_readout(dict s,int pos,f64 height,f64 scale) {
 }
 
 fn _panel_toggle_key(dict s) {
+   if s.get("device_full",false) { s["devices"]=false }
    if !s.get("can_dock",false) {
-      _select_view(s,int(s.get("tab",0))==6 ? int(s.get("last_workspace",s.get("session_mode",false) ? 3 : 4)) : 6)
+      workspace.select_view(s,int(s.get("tab",0))==6 ? int(s.get("last_workspace",s.get("session_mode",false) ? 3 : 4)) : 6)
       return
    }
    s["inspector_open"]=!_panel_open(s)
-   if int(s.get("tab",0))==6 { _select_view(s,int(s.get("last_workspace",s.get("session_mode",false) ? 3 : 4))) }
+   if int(s.get("tab",0))==6 { workspace.select_view(s,int(s.get("last_workspace",s.get("session_mode",false) ? 3 : 4))) }
 }
 
 fn _panel_toggle(dict s,f64 scale,f64 height=0.0) {
@@ -438,15 +585,16 @@ fn _tempo_fields(dict s,dict song,list b,bool live_session) {
       else { b[1]=tempo session.edit(s) }
    }
    _=gui.tooltip(live_session ? "Session tempo · does not change saved song bars" : "Tempo of the selected arrangement bar")
-   def int swing=gui.drag_int("swing","Swing %",int(float(song["swing"])*100.0+0.5),0.25,0,48,0.0,{"axis":false})
-   session.update(s,song,"swing",float(swing)*0.01)
+   def int percent=int(float(song["swing"])*100.0+0.5)
+   def int swing=gui.drag_int("swing","Swing %",percent,0.25,0,48,0.0,{"axis":false})
+   if swing!=percent { session.update(s,song,"swing",float(swing)*0.01) }
    _=gui.tooltip("Timing swing · percentage")
 }
 
 fn _studio_transport_mode(f64 width,f64 scale) int {
    def f64 inner=max(1.0,width-2.0*gui._pad())
    if inner>=780.0*scale { return 0 }
-   if inner>=480.0*scale { return 1 }
+   if inner>=370.0*scale { return 1 }
    2
 }
 
@@ -456,6 +604,7 @@ fn _transport_height(dict s,f64 width,f64 scale) f64 {
    def f64 line=max(34.0*scale,gui._item_h())
    def f64 field=max(line,gui._labelled_h("BPM"))
    def f64 outer=2.0*gui._pad()+gui._gap()
+   if s.get("short_transport",false) { return line+outer }
    if mode==0 { return field+outer }
    if mode==1 { return line+field+gui._gap()+outer }
    line*2.0+field+2.0*gui._gap()+outer
@@ -464,14 +613,11 @@ fn _transport_height(dict s,f64 width,f64 scale) f64 {
 ;; Project commands do not change the workspace or song unless explicitly
 ;; requested. Settings use the existing inspector, not a second set of forms.
 fn _project_settings(dict s,str section) {
-   s["inspector_page"]=3
+   s["devices"]=false
    s["project_section"]=section
    if section=="save" { s["save_path"]=s["file"] }
    if s.get("browse",false) { _browse(s) }
-   if s.get("can_dock",false) {
-      s["inspector_open"]=true
-      _=gui.reset_window_scroll("instrument")
-   } else { _select_view(s,6) }
+   workspace.inspect(s,3)
 }
 
 fn _project_menu(dict s,f64 height,f64 scale) {
@@ -479,12 +625,13 @@ fn _project_menu(dict s,f64 height,f64 scale) {
    def f64 x=float(rect[0]),y=float(rect[1]),w=float(rect[2]),h=float(rect[3])
    def bool dirty=session.changed(s)
    def str file=path.basename(to_str(s.get("file","Untitled.nydaw")))
-   def str status=dirty ? "Unsaved changes" : (s.get("loaded",false) ? "Saved project" : "New project")
+   def str status=dirty ? "Unsaved changes" : (s.get("loaded",false) ? "Saved project" : (s.get("example",false) ? "Example project" : "New project"))
    def bool hit=gui.button_at("projectMenu","",rect,nil,false,gui.popup_open("projectCommands"),false,"Project menu · "+file+" · "+status)
    gui.push_clip_rect(x+1.0,y+1.0,max(1.0,w-23.0*scale),max(1.0,h-2.0))
    gui.paint_rect(x+2.0*scale,y+4.0*scale,2.0*scale,max(1.0,h-8.0*scale),gui.theme_color(dirty ? "warn" : "accent"))
    gui.paint_text(x+9.0*scale,y+2.0*scale,file,gui.theme_color("text"))
-   gui.paint_text(x+9.0*scale,y+max(16.0*scale,h-15.0*scale),status,gui.theme_color(dirty ? "warn" : "text_dim"),true)
+   def str summary=w<158.0*scale ? (dirty ? "Unsaved" : (s.get("loaded",false) ? "Saved" : (s.get("example",false) ? "Demo" : "New"))) : status
+   gui.paint_text(x+9.0*scale,y+max(16.0*scale,h-15.0*scale),summary,gui.theme_color(dirty ? "warn" : "text_dim"),true)
    gui.pop_clip_rect()
    gui.paint_line(x+w-15.0*scale,y+h*0.5-2.0*scale,x+w-11.0*scale,y+h*0.5+2.0*scale,gui.theme_color("text_dim"),1.2*scale)
    gui.paint_line(x+w-11.0*scale,y+h*0.5+2.0*scale,x+w-7.0*scale,y+h*0.5-2.0*scale,gui.theme_color("text_dim"),1.2*scale)
@@ -502,12 +649,15 @@ fn _project_menu(dict s,f64 height,f64 scale) {
       gui.menu_separator()
       if gui.menu_item("settings","Project settings…") { command="settings" }
       if gui.menu_item("midi","MIDI devices…") { command="midi" }
+      if gui.menu_item("find","Find a task…","Ctrl K") { command="find" }
       if gui.menu_item("guide","Keyboard shortcuts") { command="guide" }
       gui.end_popup()
    }
    ;; Dispatch only after unwinding the popup, so a newly opened inspector
    ;; or browser cannot inherit the transient menu's layout/focus state.
-   if command=="open" { if !s.get("browse",false) { _browse(s) } }
+   if command!="" && guide.active(s) { guide.close(s) }
+   if command=="find" { s["guide_pending"]=true }
+   elif command=="open" { if !s.get("browse",false) { _browse(s) } }
    elif command=="save" { _save(s) }
    elif command=="saveAs" { _project_settings(s,"save") }
    elif command=="export" { _=session.export_mix(s) }
@@ -515,7 +665,10 @@ fn _project_menu(dict s,f64 height,f64 scale) {
    elif command=="undo" || command=="redo" { _=session.history(s,command=="redo") }
    elif command=="settings" { _project_settings(s,"") }
    elif command=="midi" { _project_settings(s,"midi") }
-   elif command=="guide" { _=gui.open_popup("studioGuide",x,y+h) }
+   elif command=="guide" || s.get("show_shortcuts",false) {
+      s["show_shortcuts"]=false
+      _=gui.open_popup("studioGuide",x,y+h)
+   }
    _=gui._popup_anchor(gui._popup_key("studioGuide"),rect)
    _guide(s,scale)
 }
@@ -536,13 +689,39 @@ fn _studio_playback(dict s,int mode,f64 height,f64 scale) {
    if play { _transport(s) }
    if stop { _=session.playback(s,engine.STOP) }
    def ptr e=s.get("engine",0)
-   _transport_readout(s,e ? engine.position(e) : 0,height,scale)
+   if mode!=3 { _transport_readout(s,e ? engine.position(e) : 0,height,scale) }
+}
+
+fn _short_bar(dict s,f64 line,f64 z) {
+   ;; One toolbar on shallow docks. Keep playback one tap away while
+   ;; tempo, swing and position share an anchored timing popover.
+   gui.layout_row([0.0,31.0*z,35.0*z,31.0*z,82.0*z,34.0*z],3.0*z)
+   _project_menu(s,line,z)
+   _studio_playback(s,3,line,z)
+   def song=s["doc"]
+   def b=song["bars"][int(s["bar"])]
+   def live=s.get("session_mode",false)
+   def bpm=live ? int(session.session_bpm(s)) : int(b[1])
+   def hit=gui.button("timing",to_str(bpm)+" BPM",gui.remaining_w(),line)
+   def rect=gui.last_item_rect()
+   gui.tooltip("Tempo, swing and playback position")
+   def requested=s.get("open_timing",false)
+   s["open_timing"]=false
+   if actions.popup_at("studioTiming",rect,hit || requested,245.0*z,false) {
+      def ptr e=s.get("engine",0)
+      _transport_readout(s,e ? engine.position(e) : 0,line,z)
+      _tempo_fields(s,song,b,live)
+      gui.end_popup()
+   }
+   if actions.icon("inspector","inspector","Panel","Track and project settings",0.0,line,_panel_open(s)) { _panel_toggle_key(s) }
+   gui.finish_layout_row()
 }
 
 fn _bar(dict s,f64 width,f64 scale) {
    if !s.get("studio",false) { _legacy_bar(s,width,scale) return }
    def int mode=_studio_transport_mode(width,scale)
    def f64 line=max(34.0*scale,gui._item_h())
+   if s.get("short_transport",false) { _short_bar(s,line,scale) return }
    def f64 field=max(line,gui._labelled_h("BPM"))
    ;; At normal widths the whole transport is a single row. File history,
    ;; export and settings are intentionally not permanent toolbar buttons.
@@ -554,7 +733,8 @@ fn _bar(dict s,f64 width,f64 scale) {
    if overview { clips.song_map(s,field,scale) }
    if mode!=0 {
       _panel_toggle(s,scale,line)
-      if mode==1 { gui.layout_row([38.0*scale,46.0*scale,38.0*scale,0.0,76.0*scale,76.0*scale],4.0*scale) }
+      if mode==1 && width<480.0*scale { gui.layout_row([32.0*scale,34.0*scale,32.0*scale,0.0,59.0*scale,66.0*scale],3.0*scale) }
+      elif mode==1 { gui.layout_row([38.0*scale,46.0*scale,38.0*scale,0.0,76.0*scale,76.0*scale],4.0*scale) }
       else { gui.layout_row([38.0*scale,46.0*scale,38.0*scale,0.0],4.0*scale) }
    }
    _studio_playback(s,mode,mode==2 ? line : field,scale)
@@ -591,10 +771,10 @@ fn _editor_context(dict s,f64 scale) {
       elif int(s["tab"])==0 { current=1 }
       def int mode=gui.tab_strip("noteMode",["Piano","Steps","Tracker","Generate"],current)
       if mode!=current {
-         if mode==0 { _select_view(s,1) }
-         elif mode==1 { _select_view(s,0) }
-         elif mode==2 { _select_view(s,2) }
-         elif mode==3 { _select_view(s,8) }
+         if mode==0 { workspace.select_view(s,1) }
+         elif mode==1 { workspace.select_view(s,0) }
+         elif mode==2 { workspace.select_view(s,2) }
+         elif mode==3 { workspace.select_view(s,8) }
       }
       return
    }
@@ -621,10 +801,10 @@ fn _editor_context(dict s,f64 scale) {
       elif int(s["tab"])==0 { current=1 }
       def int mode=gui.tab_strip("noteMode",["Piano","Steps","Tracker","Generate"],current)
       if mode!=current {
-         if mode==0 { _select_view(s,1) }
-         elif mode==1 { _select_view(s,0) }
-         elif mode==2 { _select_view(s,2) }
-         elif mode==3 { _select_view(s,8) }
+         if mode==0 { workspace.select_view(s,1) }
+         elif mode==1 { workspace.select_view(s,0) }
+         elif mode==2 { workspace.select_view(s,2) }
+         elif mode==3 { workspace.select_view(s,8) }
       }
    }
 }
@@ -782,194 +962,10 @@ fn _grid(dict s,f64 scale,bool piano) {
       gui.layout_row([0.0,0.0,0.0],4.0*scale)
       if actions.button("stepPitch","piano","Toggle pitch","Toggle the selected pitch at this step",0.0,25.0*scale) { _=note_blocks.toggle(s,int(s["track"]),edit_clip,at,int(s["note"])) }
       if actions.button("stepClear","remove","Clear onset","Remove notes starting at the selected step",0.0,25.0*scale) { _=note_blocks.transform(s,int(s["track"]),edit_clip,at,1,"clear") }
-      if actions.button("stepPiano","piano_roll","Piano roll","Open the selected clip in the piano roll",0.0,25.0*scale) { _select_view(s,1) return }
+      if actions.button("stepPiano","piano_roll","Piano roll","Open the selected clip in the piano roll",0.0,25.0*scale) { workspace.select_view(s,1) return }
    }
    if !piano { tracker.velocity(s,selected_track,edit_clip,first,number,gutter,unit,scale) }
    tracker.tools(s,selected_track,edit_clip,count,scale)
-}
-
-fn _slider(dict s,dict target,str id,str name,str field,f64 lo=0.0,f64 hi=1.0) {
-   def v=gui.slider_float(id+field,name,float(target.get(field)),lo,hi)
-   session.update(s,target,field,v)
-}
-
-fn _mix_switches(dict s,dict t,str id,int lane,f64 scale) {
-   gui.layout_row([0.0,0.0,0.0],2.0*scale)
-   if actions.icon(id+"mute","mute","M","Mute "+t["name"],0.0,23.0*scale,t["mute"]) { session.update(s,t,"mute",!t["mute"]) }
-   if actions.icon(id+"solo","solo","S","Solo "+t["name"],0.0,23.0*scale,t["solo"]) { session.update(s,t,"solo",!t["solo"]) }
-   def armed=s.get("arm",-1)==lane
-   if actions.icon(id+"arm","record","R","Arm "+t["name"]+" for note recording",0.0,23.0*scale,armed) {
-      session.release_keys(s)
-      if (s.get("studio",false) || s.get("session_mode",false)) && !armed { _=session.select_track(s,lane) }
-      s["arm"]=armed ? -1 : lane
-   }
-}
-
-fn _mix_fader(str id,f64 gain,int peak,f64 height,f64 scale) f64 {
-   ;; A real peak meter sits next to the gain control instead of being
-   ;; mistaken for a second gain readout. Both extend with the workspace.
-   gui.begin_columns([2.35,1.0],4.0*scale)
-   def f64 next=gui.fader(id,"Gain",gain,0.0,1.0,height)
-   gui.next_column()
-   def f64 head=gui.text_line_height()
-   gui.spacer_px(height*scale+head)
-   def rect=gui.last_item_rect()
-   def f64 x=float(rect[0]),y=float(rect[1])+head+7.0*scale
-   def f64 w=float(rect[2]),h=max(1.0,(height-34.0)*scale)
-   if w>=46.0*scale { waveforms.meter_scale([x,y,w,h],peak,true) }
-   else {
-      def f64 mw=min(w,16.0*scale)
-      waveforms.meter([x+(w-mw)*0.5,y,mw,h],peak,true)
-   }
-   gui.end_columns()
-   next
-}
-
-fn _analysis(dict s,f64 scale) {
-   def ptr meter=s["driver"].get("meter",0)
-   mut list samples=[],bins=[]
-   mut str loudness="No audio stream"
-   if s.get("analysis_meter",0)!=meter {
-      s["analysis_meter"]=meter s["analysis_ready"]=false
-   }
-   if meter {
-      if !s.contains("analyzer") { s["analyzer"]=monitor.analyzer() }
-      def dict analyzer=s["analyzer"]
-      if monitor.read(analyzer,meter) { s["analysis_ready"]=true }
-      if s.get("analysis_ready",false) {
-         samples=analyzer["scope"] bins=analyzer["bins"]
-         def f64 level=float(analyzer["lufs"])
-         loudness=(level< -99.0 ? "-inf" : str.to_fixed(level,1))+" LUFS M · 400 ms"
-      } else { loudness="Waiting for audio" }
-   } else { s["analysis_ready"]=false }
-   gui.text_colored("Master analysis","accent")
-   gui.text_colored(loudness,"text_dim")
-   def bool wide=gui.remaining_w()>=480.0*scale
-   def f64 height=min(172.0,max(78.0,(gui.remaining_h()/scale-32.0)/(wide ? 1.0 : 2.0)))
-   if wide { gui.begin_columns(2,8.0*scale) }
-   gui.text_colored("Waveform · mono sum","text_dim")
-   gui.spacer_px(height*scale)
-   waveforms.scope(gui.last_item_rect(),samples,gui.theme_color("accent"))
-   if wide { gui.next_column() }
-   gui.text_colored("Spectrum · 48 kHz","text_dim")
-   gui.spacer_px(height*scale)
-   waveforms.spectrum(gui.last_item_rect(),bins,gui.theme_color("accent"))
-   if wide { gui.end_columns() }
-}
-
-fn _mix_channel(dict s,f64 scale) {
-   def int lane=int(s["track"])
-   def dict t=s["doc"]["tracks"][lane]
-   def bool wide=gui.remaining_w()>=480.0*scale
-   if s.get("studio",false) {
-      gui.layout_row([0.0,118.0*scale],4.0*scale)
-      gui.text_cell(t["name"]+" · Channel")
-      mut str op=""
-      if actions.menu("mixActions","Actions","mixCommands",gui.remaining_w(),gui._item_h(),272.0*scale) {
-         if gui.menu_item("mixInstrument","Open instrument") { op="instrument" }
-         if gui.menu_item("mixNotes","Edit notes") { op="notes" }
-         if gui.menu_item("mixRack","Effects rack") { op="rack" }
-         if gui.menu_item("mixRouting","Routing and sends","",s.get("mix_routing_open",false)) { op="routing" }
-         gui.end_popup()
-      }
-      if op=="instrument" { _select_view(s,7) }
-      elif op=="notes" { _select_view(s,1) }
-      elif op=="rack" {
-         s["strip"]=0 s["inspector_page"]=1
-         if s.get("can_dock",false) { s["inspector_open"]=true }
-         else { _select_view(s,6) }
-      } elif op=="routing" { s["mix_routing_open"]=!s.get("mix_routing_open",false) }
-   } else {
-      gui.text_colored(t["name"]+" · Channel",design.track_color(lane))
-      if wide { gui.layout_row([0.0,0.0,0.0,0.0],4.0*scale) }
-      else { gui.layout_row([0.0,0.0],4.0*scale) }
-      if actions.button("mixInstrument","oscillator","Instrument","Open this channel's instrument",0.0,26.0*scale) { _select_view(s,7) }
-      if actions.button("mixNotes","piano_roll","Edit notes","Edit this channel's selected clip",0.0,26.0*scale) { _select_view(s,1) }
-      if !wide { gui.layout_row([0.0,0.0],4.0*scale) }
-      if actions.button("mixRack","rack","Rack","Edit inserts on this channel",0.0,26.0*scale) {
-         s["strip"]=0 s["inspector_page"]=1
-         if s.get("can_dock",false) { s["inspector_open"]=true }
-         else { _select_view(s,6) }
-      }
-      if actions.button("mixRouting","routing","Routing","Show this channel's modulation and sends",0.0,26.0*scale,s.get("mix_routing_open",false)) { s["mix_routing_open"]=!s.get("mix_routing_open",false) }
-   }
-   if wide { gui.layout_row([0.0,0.0],5.0*scale) }
-   session.update(s,t,"group",gui.combo_box("mixroute","Output",["Master","Group A","Group B"],int(t["group"])))
-   _slider(s,t,"mixdetail","Delay send","send")
-   if s.get("mix_routing_open",false) {
-      _slider(s,t,"mixdetail","Pan LFO","pan_depth")
-      if float(t["pan_depth"])>0.0 { _slider(s,t,"mixdetail","Rate · Hz","pan_hz",0.05,16.0) }
-      _routing(s,t,false)
-   }
-}
-
-fn _mixer(dict s,f64 scale) {
-   def dict song=s["doc"]
-   def list tracks=song["tracks"]
-   def ptr e=s.get("engine",0)
-   def int master_peak=e ? engine.peak(e) : 0
-   def f64 width=gui.remaining_w()
-   ;; Keep a master strip visible while paging actual tracks. Never compress
-   ;; seven strips into a phone-width row or silently change track selection.
-   def f64 strip=width>=640.0*scale ? 118.0 : 104.0
-   def int fit=int(width/(strip*scale))-1
-   def int visible=fit<1 ? 1 : (fit>tl.TRACKS ? tl.TRACKS : fit)
-   def int last=tl.TRACKS-visible
-   def int selected=int(s["track"])
-   mut int first=int(s.get("mix_first",0))
-   if int(s.get("mix_last_track",-1))!=selected || int(s.get("mix_visible",0))!=visible {
-      if selected<first || selected>=first+visible { first=(selected/visible)*visible }
-   }
-   first=first<0 ? 0 : (first>last ? last : first)
-   if visible<tl.TRACKS {
-      gui.layout_row([0.0,48.0*scale,48.0*scale],4.0*scale)
-      gui.text_cell("Tracks "+to_str(first+1)+"–"+to_str(first+visible)+" / "+to_str(tl.TRACKS))
-      gui.begin_disabled(first==0)
-      if actions.icon("mixPrev","shot_prev","Prev","Previous channels",0.0,26.0*scale) { first=first<visible ? 0 : first-visible }
-      gui.end_disabled()
-      gui.begin_disabled(first>=last)
-      if actions.icon("mixNext","shot_next","Next","Next channels",0.0,26.0*scale) { first=first+visible>last ? last : first+visible }
-      gui.end_disabled()
-   }
-   s["mix_first"]=first s["mix_visible"]=visible s["mix_last_track"]=selected
-   def f64 height=min(320.0,max(100.0,gui.remaining_h()/scale*0.44))
-   gui.begin_columns(visible+1,6.0*scale)
-   for col in range(visible) {
-      if col>0 { gui.next_column() }
-      def int i=first+col
-      def dict t=tracks[i]
-      def str id="mix"+to_str(i)
-      if gui.button(id,t["name"],gui.remaining_w(),28.0*scale,design.track_style(i,int(s["track"])==i)) { _=session.select_track(s,i) }
-      _=gui.tooltip(t["name"]+" · "+tl.patches.get(int(t["patch"]),"Instrument"))
-      gui.text_colored(tl.patches.get(int(t["patch"]),"Instrument"),"text_dim")
-      session.update(s,t,"pan",gui.drag_float(id+"pan","Pan",float(t["pan"]),0.01,-1.0,1.0,2,0.0,{"axis":!s.get("studio",false)}))
-      def list pan=gui.last_item_rect()
-      def f64 middle=float(pan[0])+0.5*float(pan[2]),base=float(pan[1])+float(pan[3])-2.0*scale
-      def f64 offset=float(t["pan"])*(float(pan[2])*0.5-2.0*scale)
-      gui.paint_rect(middle+min(0.0,offset),base,max(2.0*scale,abs(offset)),2.0*scale,design.track_color(i))
-      def int level=e ? engine.track_peak(e,i) : 0
-      session.update(s,t,"gain",_mix_fader(id+"volume",float(t["gain"]),level,height,scale))
-      gui.text_colored(design.level_text(level),level>32767 ? "danger" : "text_dim")
-      _mix_switches(s,t,id,i,scale)
-      gui.text_colored("→ "+["Master","Group A","Group B"][int(t["group"])],"text_dim")
-   }
-   gui.next_column()
-   if gui.button("mixMaster","Master",gui.remaining_w(),28.0*scale,tracker.style("surface_active","accent")) { s["mix_panel"]=1 }
-   gui.text_colored("Output bus","text_dim")
-   gui.spacer_px(gui.text_line_height()+2.0*scale)
-   gui.text_cell("Peak meter")
-   session.update(s,song,"master",_mix_fader("master_gain",float(song["master"]),master_peak,height,scale))
-   gui.text_colored(design.level_text(master_peak),master_peak>32767 ? "danger" : "text_dim")
-   if actions.button("mixAnalysis","meter","Analyze","Open master analysis",gui.remaining_w(),23.0*scale) { s["mix_panel"]=1 }
-   gui.text_colored(e ? "Audio engine" : "Offline","text_dim")
-   gui.end_columns()
-   gui.separator()
-   ;; Analysis is an explicit view. Do not allocate an FFT analyzer or
-   ;; transform a fresh audio snapshot on every mixer frame by default.
-   def int panel=gui.tab_strip("mixPanel",["Channel","Master analysis"],int(s.get("mix_panel",0)),0.0,26.0*scale)
-   if panel>=0 && panel<=1 { s["mix_panel"]=panel }
-   if int(s.get("mix_panel",0))==0 { _mix_channel(s,scale) }
-   else { _analysis(s,scale) }
 }
 
 fn _native_slot_label(dict s,dict entry,int index) str {
@@ -1037,6 +1033,11 @@ fn _plugin_automation(dict s) {
 }
 
 fn _arrange(dict s,f64 scale) {
+   if s.get("studio",false) && !s.get("detail_open",true) && s.get("detail_room",true) {
+      if actions.button("detailOpen","piano_roll","Show editor","Show the notes, devices and generator below the timeline",0.0,24.0*scale) {
+         s["detail_open"]=true
+      }
+   }
    clips.arrangement(s,scale)
    def song=s["doc"]
    def bars=song["bars"]
@@ -1049,7 +1050,8 @@ fn _arrange(dict s,f64 scale) {
       def str context=track["name"]+"  /  Bar "+to_str(current+1)+"  /  Pattern "+["A","B","C","D"][int(b[0])]
       gui.layout_row([0.0,98.0*scale],4.0*scale)
       def str caption=gui.remaining_w()>=540.0*scale ? context+" · Properties" : track["name"]+" · "+to_str(current+1)+"/"+["A","B","C","D"][int(b[0])]+" · Details"
-      def bool expanded=gui.collapsing_header("arrBarProperties",caption,false)
+      def bool expanded=gui.collapsing_header("arrBarProperties",caption,false,nil,s.get("show_properties",false))
+      s["show_properties"]=false
       _=gui.tooltip(context+" · Marker, meter, linked pattern and automation")
       s["arr_properties_open"]=expanded
       if clips.arrangement_actions(s,scale) { return }
@@ -1084,7 +1086,8 @@ fn _arrange(dict s,f64 scale) {
       if gui.button("remove","Remove bar",0.0,27.0*scale) { _=session.bar_action(s,current,"delete") }
       gui.end_disabled()
    }
-   if !s.get("studio",false) || gui.collapsing_header("arrAutomation","Plug-in automation",false) { _plugin_automation(s) }
+   if !s.get("studio",false) || gui.collapsing_header("arrAutomation","Plug-in automation",false,nil,s.get("show_automation",false)) { _plugin_automation(s) }
+   s["show_automation"]=false
 }
 
 fn _ports(dict s) {
@@ -1365,7 +1368,7 @@ fn _curve(dict s,dict track,bool warp,bool envelope=false) {
 }
 
 fn _zones(dict s,dict t) {
-   _slider(s,t,"","Stretch","stretch",0.25,4.0)
+   mixer.slider(s,t,"","Stretch","stretch",0.25,4.0)
    _curve(s,t,true)
    if !gui.collapsing_header("keyzones","Key zones",false) { return }
    gui.text_colored("Nearest root plays","text_dim")
@@ -1410,9 +1413,9 @@ fn _sound(dict s) {
    def int patch=int(t["patch"])
    if int(t["patch"])==13 {
       sfui.draw(s,lane)
-      _slider(s,t,"","Volume","gain")
+      mixer.slider(s,t,"","Volume","gain")
       _curve(s,t,false)
-      _slider(s,t,"","Pan","pan",-1.0,1.0)
+      mixer.slider(s,t,"","Pan","pan",-1.0,1.0)
       return
    }
    if t["sample"]!="" && (patch==11 || patch==8 || patch==12) {
@@ -1420,8 +1423,8 @@ fn _sound(dict s) {
       gui.spacer_px(78.0*gui.scale())
       _=waveforms.inspector(s,t,gui.last_item_rect(),design.track_color(int(s["track"])))
       session.update(s,t,"reverse",gui.toggle("reverse","Reverse",t["reverse"]))
-      _slider(s,t,"","Start","start",0.0,float(t["end"])-0.001)
-      _slider(s,t,"","End","end",float(t["start"])+0.001,1.0)
+      mixer.slider(s,t,"","Start","start",0.0,float(t["end"])-0.001)
+      mixer.slider(s,t,"","End","end",float(t["start"])+0.001,1.0)
       if patch==11 {
          session.update(s,t,"one_shot",gui.toggle("shot","One shot",t.get("one_shot",false)))
          _=gui.tooltip("Play the slice through on key release. Choke groups still cut it short.")
@@ -1432,65 +1435,36 @@ fn _sound(dict s) {
       if gui.button("import_sample","Import sample",gui.remaining_w(),26.0*gui.scale()) { _browse(s) }
       gui.tooltip("Choose an audio file for the selected track")
    }
-   _slider(s,t,"","Volume","gain")
+   mixer.slider(s,t,"","Volume","gain")
    _curve(s,t,false)
-   _slider(s,t,"","Pan","pan",-1.0,1.0)
-   _slider(s,t,"","Cutoff","tone")
+   mixer.slider(s,t,"","Pan","pan",-1.0,1.0)
+   mixer.slider(s,t,"","Cutoff","tone")
    mod_ui.assign(s,t,0)
    if gui.collapsing_header("amplitude","Amplitude",true) {
-      _slider(s,t,"","Attack","attack")
-      _slider(s,t,"","Decay","decay")
-      _slider(s,t,"","Sustain","sustain")
-      _slider(s,t,"","Release","release")
+      mixer.slider(s,t,"","Attack","attack")
+      mixer.slider(s,t,"","Decay","decay")
+      mixer.slider(s,t,"","Sustain","sustain")
+      mixer.slider(s,t,"","Release","release")
    }
    if patch!=0 && patch!=9 && patch!=10 && patch!=11 && gui.collapsing_header("voices","Unison",false) {
       session.update(s,t,"unison",gui.slider_int("count","Voices",t["unison"],1,8))
-      _slider(s,t,"","Detune","detune",0.0,0.05)
-      _slider(s,t,"","Stereo width","width")
+      mixer.slider(s,t,"","Detune","detune",0.0,0.05)
+      mixer.slider(s,t,"","Stereo width","width")
       mod_ui.assign(s,t,3)
    }
    if patch!=0 && patch!=9 && patch!=10 && patch!=11 && gui.collapsing_header("modulation","Oscillator",false) {
       session.update(s,t,"modulation",gui.combo_box("modType","Mode",["Off","FM","PM","Ring","AM"],t["modulation"]))
       if t["modulation"]>0 {
-         _slider(s,t,"","Depth","depth")
-         _slider(s,t,"","Ratio","ratio",0.25,8.0)
+         mixer.slider(s,t,"","Depth","depth")
+         mixer.slider(s,t,"","Ratio","ratio",0.25,8.0)
       }
-      _slider(s,t,"","Phase warp","warp")
+      mixer.slider(s,t,"","Phase warp","warp")
    }
    _curve(s,t,false,true)
    mod_ui.matrix(s,t)
    if gui.collapsing_header("fx","Voice drive",false) {
-      _slider(s,t,"","Drive","drive")
+      mixer.slider(s,t,"","Drive","drive")
       mod_ui.assign(s,t,1)
-   }
-}
-
-fn _routing(dict s,dict t,bool basic=true) {
-   def song=s["doc"]
-   if basic { _slider(s,t,"","Delay send","send") }
-   if gui.collapsing_header("delay","Delay return",false) {
-      _slider(s,song,"","Time (ms)","delay_ms",1.0,1000.0)
-      _slider(s,song,"","Feedback","feedback",0.0,0.96)
-   }
-   if gui.collapsing_header("routing","Routing",false) {
-      if basic { session.update(s,t,"group",gui.combo_box("group","Route",["Master","Group A","Group B"],t["group"])) }
-      session.update(s,t,"choke",gui.combo_box("choke","Choke group",["Off","1","2","3","4","5","6","7","8"],t["choke"]))
-      session.update(s,t,"phase",gui.checkbox("phase","Invert phase",t["phase"]))
-      session.update(s,t,"pre",gui.checkbox("pre","Pre-fader sends",t["pre"]))
-      if gui.collapsing_header("auxiliary","Additional sends",false) {
-         def sends=t["sends"]
-         for i in range(8) {
-            if i==s["track"] { continue }
-            def target=i<6 ? song["tracks"][i]["name"] : (i==6 ? "Group A" : "Group B")
-            def old=float(sends[i])
-            def next=gui.slider_float("aux"+to_str(i),target,old,0.0,1.0)
-            if next!=old {
-               sends[i]=next
-               if tl.order(song["tracks"]).len!=tl.TRACKS { sends[i]=old gui.toast("This send would create a feedback loop",true) }
-               else { session.edit(s) }
-            }
-         }
-      }
    }
 }
 
@@ -1501,7 +1475,7 @@ fn _project_file_controls(dict s) {
       gui.toast(ok ? "Saved "+path.basename(s["file"]) : to_str(s["message"]),!ok)
    }
    gui.spacing(2.0)
-   _slider(s,s["doc"],"","Master","master")
+   mixer.slider(s,s["doc"],"","Master","master")
 }
 
 fn _project_controls(dict s) {
@@ -1534,7 +1508,8 @@ fn _inspector(dict s) {
    s["inspector_page"]=page
    if page<2 {
       gui.text_colored("Track "+to_str(int(s["track"])+1)+"  /  "+t["name"],design.track_color(int(s["track"])))
-      if gui.collapsing_header("trackIdentity","Track identity",false) {
+      if gui.collapsing_header("trackIdentity","Track identity",false,nil,s.get("show_identity",false)) {
+         s["show_identity"]=false
          mut names=[]
          for lane in song["tracks"] { names=names.append(lane["name"]) }
          def selected=gui.combo_box("inspectorTrack","Track",names,int(s["track"]))
@@ -1548,22 +1523,22 @@ fn _inspector(dict s) {
          def z=gui.scale()
          gui.text_colored(tl.patches.get(int(t["patch"]),"Instrument"),"text_dim")
          if actions.button("track_device","oscillator","Open instrument","Edit the selected track's device and modulation",0.0,28.0*z) {
-            _select_view(s,7)
+            workspace.select_view(s,7)
             s["inspector_open"]=false
          }
-         if actions.button("track_notes","piano_roll","Edit clip","Open the selected clip in the note editor",0.0,27.0*z) { _select_view(s,1) }
+         if actions.button("track_notes","piano_roll","Edit clip","Open the selected clip in the note editor",0.0,27.0*z) { workspace.select_view(s,1) }
          _mix_switches(s,t,"trackQuick",int(s["track"]),z)
-         if gui.collapsing_header("track_sound","Sound and automation",false) { _sound(s) }
+         if gui.collapsing_header("track_sound","Sound and automation",false,nil,s.get("show_sample",false)) { s["show_sample"]=false _sound(s) }
          else {
-            _slider(s,t,"trackQuick","Volume","gain")
-            _slider(s,t,"trackQuick","Pan","pan",-1.0,1.0)
+            mixer.slider(s,t,"trackQuick","Volume","gain")
+            mixer.slider(s,t,"trackQuick","Pan","pan",-1.0,1.0)
          }
       } else { _sound(s) }
    }
    elif page==1 {
       _rack(s,t)
       gui.separator()
-      _routing(s,t)
+      mixer.routing(s,t)
    } elif page==2 { _native_insert(s) }
    else { _project_controls(s) }
 }
@@ -1654,6 +1629,64 @@ fn _native_insert(dict s) {
    if saved.len>0 && gui.button("insert_forget","Remove from project") { session.forget_insert(s) }
 }
 
+fn _open_topic(dict s,str task) {
+   guide.close(s)
+   if task=="back" || task=="focus" { return }
+   if task=="shortcuts" { s["show_shortcuts"]=true return }
+   if s.get("browse",false) { _browse(s) }
+   if task=="devices" { s["devices"]=false _toggle_devices(s) return }
+   s["devices"]=false
+   if task=="browser" {
+      workspace.select_view(s,4)
+      s["browser_open"]=true s["inspector_open"]=false
+      return
+   }
+   if task=="import" { _browse(s) return }
+   if task=="timing" {
+      if s.get("short_transport",false) { s["open_timing"]=true }
+      else { s["guide_target"]="transport::tempo" }
+      return
+   }
+   if task=="mpe" { _project_settings(s,"midi") return }
+   if task=="bar" || task=="automation" {
+      workspace.select_view(s,4)
+      s["show_properties"]=true s["show_automation"]=task=="automation"
+      return
+   }
+   if task=="save" || task=="export" || task=="midi" { _project_settings(s,task) return }
+   if task=="track" || task=="plugins" || task=="sample" || task=="identity" {
+      s["show_identity"]=task=="identity" s["show_sample"]=task=="sample"
+      workspace.inspect(s,task=="plugins" ? 2 : 0)
+      return
+   }
+   if task=="arp" || task=="generate" {
+      if !is_dict(s.get("generate_state")) { s["generate_state"]={} }
+      s["generate_state"]["tool"]=task=="arp" ? 1 : 0
+      workspace.select_view(s,8)
+      return
+   }
+   if task=="mix" || task=="analyze" {
+      s["mix_panel"]=task=="analyze" ? 1 : 0
+      workspace.select_view(s,5)
+      return
+   }
+   def pages={"song":4,"session":3,"piano":1,"steps":0,"tracker":2,"independent":4}
+   if pages.contains(task) { workspace.select_view(s,int(pages[task])) return }
+   workspace.select_view(s,7)
+   def graph_pages={"signal":0,"mod":1,"routing":2,"rack":3,"grid":4}
+   s["synth_presets"]=task=="preset"
+   s["synth_front"]=!graph_pages.contains(task)
+   if s.get("synth_piano_only",false) { s["synth_keys"]=false }
+   if !s["synth_front"] {
+      s["synth_node"]="" s["synth_graph"]=graph_pages[task]
+      s["synth_edit"]=false s["synth_scroll_reset"]=true
+   } else {
+      s["synth_front_page"]=int({"envelope":1,"motion":2,"filter":4,"fx":3}.get(task,0))
+      if task=="record" { s["synth_keys"]=true }
+      s["synth_front_reset"]=true
+   }
+}
+
 fn _guide(dict s,f64 scale) {
    if gui.begin_popup("studioGuide",300.0*scale) {
       gui.text_colored("STUDIO · Quick guide","accent")
@@ -1700,14 +1733,22 @@ fn _status(dict s,f64 x,f64 y,f64 w,f64 h,f64 scale) {
    else { gui.layout_row(wide ? [84.0*scale,0.0,106.0*scale,116.0*scale,52.0*scale] : (medium ? [78.0*scale,0.0,52.0*scale] : [0.0,44.0*scale]),3.0*scale) }
    if medium {
       def state=s["playing"] ? "Playing" : (s.get("startup_audio_pending",false) ? "Connecting" : (e ? "Ready" : "Offline"))
-      gui.text_cell(state)
+      def tone=s["playing"] ? "ok" : (s.get("startup_audio_pending",false) ? "warn" : (e ? "accent" : "text_dim"))
+      def rect=gui._layout_rect(gui.remaining_w(),gui._item_h())
+      def f64 dot=6.0*scale
+      gui.paint_rounded_rect(float(rect[0])+2.0*scale,float(rect[1])+(float(rect[3])-dot)*0.5,dot,dot,3.0*scale,gui.theme_color_u32(tone))
+      gui.paint_centered_text([float(rect[0])+9.0*scale,rect[1],max(1.0,float(rect[2])-9.0*scale),rect[3]],state,gui.theme_color(tone),true)
    }
-   def str message=to_str(s.get("message","Ready"))
+   def str hint=gui.hover_hint()
+   def str message=studio ? (hint!="" ? hint : workspace.status_hint(s)) : to_str(s.get("message","Ready"))
    gui.text_cell(message)
    _=gui.tooltip(message)
    if wide {
-      gui.text_cell(design.level_text(peak))
-      gui.progress_bar("level",min(1.0,float(peak)/32767.0),peak>32767 ? "CLIP" : "Master")
+      gui.text_cell(peak>32767 ? "CLIP" : design.level_text(peak))
+      def rect=gui._layout_rect(gui.remaining_w(),gui._item_h())
+      def f64 meter_h=8.0*scale
+      waveforms.meter([rect[0],float(rect[1])+(float(rect[3])-meter_h)*0.5,rect[2],meter_h],peak)
+      gui.tooltip("Master peak · −60 to 0 dBFS")
    }
    if !studio {
       if gui.button("guide","Keys",0.0,23.0*scale) { gui.open_popup("studioGuide") }
@@ -1718,24 +1759,27 @@ fn _status(dict s,f64 x,f64 y,f64 w,f64 h,f64 scale) {
 
 fn draw(dict s,f64 w,f64 h,f64 ox=0.0,f64 oy=0.0) {
    def scale=gui.scale()
+   drops.begin_frame()
    if s.get("synth_browse_soundfont",false) {
       s["synth_browse_soundfont"]=false
       if !s.get("browse",false) { _browse(s,true) }
    }
    performance.poll(s)
+   s["short_transport"]=s.get("studio",false) && h<490.0*scale && _studio_transport_mode(w,scale)!=0
    def f64 bar=_transport_height(s,w,scale)
    def f64 gap=4.0*scale
    def f64 nav=s.get("studio",false) ? _studio_nav_height(w,scale) : 0.0
    def f64 top=bar+gap+(nav>0.0 ? nav+gap : 0.0)
-   def f64 footer=h>=320.0*scale ? max(23.0*scale,gui._item_h())+2.0*gui._pad()+gui._gap() : 0.0
-   def body=max(1.0,h-top-footer-(footer>0.0 ? gap : 0.0))
+   def f64 status_min=s.get("studio",false) ? 465.0 : 320.0
+   def f64 footer=h>=status_min*scale ? max(23.0*scale,gui._item_h())+2.0*gui._pad()+gui._gap() : 0.0
+   mut f64 body=max(1.0,h-top-footer-(footer>0.0 ? gap : 0.0))
    def can_dock=w>=980.0*scale
    s["can_dock"]=can_dock
    if s.get("studio",false) || s.get("session_mode",false) {
-      if !s.get("studio",false) && int(s["tab"])==4 { _select_view(s,3) }
+      if !s.get("studio",false) && int(s["tab"])==4 { workspace.select_view(s,3) }
       if can_dock && int(s["tab"])==6 {
          s["inspector_open"]=true
-         _select_view(s,int(s.get("last_workspace",s.get("studio",false) ? 4 : 3)))
+         workspace.select_view(s,int(s.get("last_workspace",s.get("studio",false) ? 4 : 3)))
       }
    }
    s["lanes"]=[]
@@ -1750,39 +1794,105 @@ fn draw(dict s,f64 w,f64 h,f64 ox=0.0,f64 oy=0.0) {
          ;; browser rather than leaving a hidden selection behind it.
          def int previous=int(s["tab"])
          _studio_nav(s,gui.remaining_w(),scale)
+         if previous!=int(s["tab"]) && s.get("device_full",false) { s["devices"]=false }
+         if previous!=int(s["tab"]) && guide.active(s) { guide.close(s) }
          if previous!=int(s["tab"]) && s.get("browse",false) { _browse(s) }
          gui.end_window()
       }
    } elif gui.window_visible("studioNav") { gui.show_window("studioNav",false) }
    _workspace_scroll(s)
-   def side=can_dock && _panel_open(s) && !s.get("browse",false) ? min(310.0*scale,w*0.27) : 0.0
+   if guide.active(s) {
+      for id in ["sequencer","library","instrument","studioStatus","deviceStrip","browser","detail"] {
+         if gui.window_visible(id) { gui.show_window(id,false) }
+      }
+      mut str task=""
+      if _window("studioFind",ox,oy+top,w,max(1.0,h-top)) {
+         task=guide.draw(s,scale)
+         gui.end_window()
+      }
+      if task!="" { _open_topic(s,task) }
+      session.flush(s,gui.mouse_down())
+      return
+   }
+   if gui.window_visible("studioFind") { gui.show_window("studioFind",false) }
+   def show_devices=s.get("studio",false) && s.get("devices",false) && !s.get("browse",false) && int(s["tab"])!=6
+   def f64 dock_h=(w>=660.0*scale ? 168.0 : 228.0)*scale
+   def f64 min_body=(w<660.0*scale ? 402.0 : (int(s["tab"])==1 ? 330.0 : 268.0))*scale
+   def bool full=show_devices && body<dock_h+min_body
+   if full && !s.get("device_full",false) {
+      piano.cancel(s)
+      synth.release_workspace(s)
+      s["synth_pointer_capture"]=false
+      session.release_keys(s)
+   }
+   s["device_full"]=full
+   if show_devices {
+      def f64 dh=full ? body : dock_h
+      if _window("deviceStrip",ox,oy+top+body-dh,w,dh) {
+         _devices(s,scale,false)
+         gui.end_window()
+      }
+      body=max(1.0,body-dh-gap)
+   } elif gui.window_visible("deviceStrip") { gui.show_window("deviceStrip",false) }
+   def side=!full && can_dock && _panel_open(s) && !s.get("browse",false) ? min(310.0*scale,w*0.27) : 0.0
    def main=max(1.0,w-side-(side>0.0 ? gap : 0.0))
    s["narrow"]=side<=0.0
-   if s.get("browse",false) {
+   if full || s.get("browse",false) {
+      for id in ["browser","detail"] { if gui.window_visible(id) { gui.show_window(id,false) } }
+   }
+   if full {
+      if gui.window_visible("sequencer") { gui.show_window("sequencer",false) }
+      if gui.window_visible("library") { gui.show_window("library",false) }
+   } elif s.get("browse",false) {
       if gui.window_visible("sequencer") { gui.show_window("sequencer",false) }
       if _window("library",ox,oy+top,main,body) {
          gui.layout_row([72.0*scale,0.0],4.0*scale)
          if gui.button("back","Back",0.0,26.0*scale) { _browse(s) }
          gui.text_cell((s.get("browse_soundfont",false) ? "SoundFont for " : (s.get("add_zone",false) ? "Add zone to " : "Open project / import into "))+s["doc"]["tracks"][int(s["track"])]["name"])
          if s.get("browse",false) {
-            def browser=s["browser"]
-            def file=picker.draw(browser,0)
+            def browser_state=s["browser"]
+            def file=picker.draw(browser_state,0)
             if file!="" {
                if session.drop(s,{"paths":[file]},s["track"],s.get("add_zone",false)) {
                   _browse(s)
                   if _soundfont_file(file) { _soundfont_imported(s) }
                }
-               else { browser["message"]=s["message"] }
+               else { browser_state["message"]=s["message"] }
             }
          }
          gui.end_window()
       }
    } else {
       if gui.window_visible("library") { gui.show_window("library",false) }
-      if _window("sequencer",ox,oy+top,main,body) {
+      ;; One page: the Arrangement keeps a docked editor for the selected
+      ;; clip (notes), the track's devices, or the pattern generator.
+      def bool detail=_detail_shown(s,body,scale) && !show_devices
+      ;; Reserve enough space for the piano controls, a pitch row and velocity.
+      ;; In shallow windows the Notes tab opens the full editor instead.
+      def f64 min_detail=(int(s.get("detail_mode",0))==0 ? 276.0 : 210.0)*scale
+      def f64 detail_h=detail ? max(min_detail,min(body*0.42,420.0*scale)) : 0.0
+      s["detail_room"]=body>=500.0*scale && !show_devices
+      ;; Left browser: instruments, effects and chains to drag onto tracks.
+      def bool room=s.get("studio",false) && int(s["tab"])==4 && !s.get("session_mode",false) && main>=900.0*scale
+      s["browser_room"]=room
+      def f64 lw=room && s.get("browser_open",true) ? min(208.0*scale,main*0.2) : 0.0
+      if lw>0.0 {
+         if _window("browser",ox,oy+top,lw,body) {
+            browser.draw(s,scale)
+            gui.end_window()
+         }
+      } elif gui.window_visible("browser") { gui.show_window("browser",false) }
+      def f64 mx=ox+(lw>0.0 ? lw+gap : 0.0),mw=max(1.0,main-(lw>0.0 ? lw+gap : 0.0))
+      if detail {
+         if _window("detail",mx,oy+top+body-detail_h,mw,detail_h) {
+            _detail(s,scale)
+            gui.end_window()
+         }
+      } elif gui.window_visible("detail") { gui.show_window("detail",false) }
+      if _window("sequencer",mx,oy+top,mw,body-(detail ? detail_h+gap : 0.0)) {
          if s.get("studio",false) {
             if int(s["tab"])==6 && gui.button("panelBack","Back to workspace",0.0,26.0*scale) {
-               _select_view(s,int(s.get("last_workspace",4)))
+               workspace.select_view(s,int(s.get("last_workspace",4)))
             }
          } elif s.get("session_mode",false) {
             def int tab=int(s["tab"])
@@ -1793,7 +1903,7 @@ fn draw(dict s,f64 w,f64 h,f64 ox=0.0,f64 oy=0.0) {
             if main<390.0*scale && !can_dock {
                def int choice=gui.tab_strip("view",slice(pages,0,4),selected==4 ? -1 : selected)
                if choice>=0 && choice!=selected { _select_session_page(s,choice) }
-               if int(s["tab"])==6 && gui.button("panelBack","Back to workspace") { _select_view(s,int(s.get("last_workspace",3))) }
+               if int(s["tab"])==6 && gui.button("panelBack","Back to workspace") { workspace.select_view(s,int(s.get("last_workspace",3))) }
             } else {
                def int choice=gui.tab_strip("view",pages,selected)
                if choice>=0 && choice!=selected { _select_session_page(s,choice) }
@@ -1809,7 +1919,7 @@ fn draw(dict s,f64 w,f64 h,f64 ox=0.0,f64 oy=0.0) {
                def int lower=gui.tab_strip("viewBottom",slice(pages,4,pages.len),selected>=4 && upper<0 ? selected-4 : -1)
                choice=lower>=0 ? lower+4 : (upper>=0 ? upper : selected)
             } else { choice=gui.tab_strip("view",pages,selected) }
-            _select_view(s,side>0.0 && choice==6 ? 7 : choice)
+            workspace.select_view(s,side>0.0 && choice==6 ? 7 : choice)
          }
          gui.spacing(1.0)
          if int(s["tab"])<=2 { _editor_context(s,scale) }
@@ -1819,12 +1929,12 @@ fn draw(dict s,f64 w,f64 h,f64 ox=0.0,f64 oy=0.0) {
             else { clips.matrix(s,scale) }
          }
          elif s["tab"]==4 { _arrange(s,scale) }
-         elif s["tab"]==5 { _mixer(s,scale) }
+         elif s["tab"]==5 { mixer.draw(s,scale) }
          elif s["tab"]==6 { _inspector(s) }
          elif s["tab"]==7 { synth.draw_workspace(s) }
          elif s["tab"]==8 {
             if actions.button("generateBack","back","Back","Return to previous workspace",96.0*scale,24.0*scale) {
-               _select_view(s,int(s.get("last_workspace",4)))
+               workspace.select_view(s,int(s.get("last_workspace",4)))
             } else { generate.draw(s,scale) }
          }
          elif s["tab"]==1 { piano.draw(s,scale) }
@@ -1843,6 +1953,11 @@ fn draw(dict s,f64 w,f64 h,f64 ox=0.0,f64 oy=0.0) {
    if s["tab"]!=7 || s.get("browse",false) {
       synth.release_workspace(s)
       s["synth_pointer_capture"]=false
+   }
+   guide.restore(s)
+   if s.get("guide_pending",false) {
+      s["guide_pending"]=false
+      guide.open(s)
    }
    session.flush(s,gui.mouse_down())
 }

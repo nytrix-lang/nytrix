@@ -170,6 +170,39 @@ fn _stat_card(any id, any title, any value, any subtitle, any w, any h, list col
    gui.stat_card(id, title, value, subtitle, float(w), float(h), color)
 }
 
+mut int _hdr_fps_last = -1
+mut str _hdr_fps_str = ""
+mut int _hdr_draws_last = -1
+mut str _hdr_draws_str = ""
+mut int _hdr_fms_q_last = -1
+mut str _hdr_fms_str = ""
+
+fn _hdr_fps_text(any fps_value) str {
+   def int fi = int(fps_value)
+   if fi != _hdr_fps_last {
+      _hdr_fps_last = fi
+      _hdr_fps_str = to_str(fi) + " fps"
+   }
+   _hdr_fps_str
+}
+
+fn _hdr_draws_text(int draws) str {
+   if draws != _hdr_draws_last {
+      _hdr_draws_last = draws
+      _hdr_draws_str = to_str(draws) + " draws"
+   }
+   _hdr_draws_str
+}
+
+fn _hdr_frame_ms_text(f64 frame_ms) str {
+   def int q = int(frame_ms * 100.0 + 0.5)
+   if q != _hdr_fms_q_last {
+      _hdr_fms_q_last = q
+      _hdr_fms_str = f"{frame_ms:.2f}ms frame"
+   }
+   _hdr_fms_str
+}
+
 fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, any tab, any editor_w, any editor_h, any card_w, any scene_icon, any hierarchy_icon, any theme_icon, any console_icon, dict renderer_stats, any renderer_hotspot) int {
    "Draws draw header."
    def w, h = float(editor_w), float(editor_h)
@@ -183,11 +216,12 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
    def shown_scene = (raw_scene.len > 0) ? raw_scene : "No scene"
    def layout_now = to_str(layout_name)
    mut selected = int(tab)
+   def fps_txt = _hdr_fps_text(fps_value)
    if compact_header {
-      gui.text_colored(shown_scene + "  " + to_str(int(fps_value)) + " fps", gui.theme_color("text_dim"))
+      gui.text_colored(shown_scene + "  " + fps_txt, gui.theme_color("text_dim"))
    } else {
       gui.text_colored("Nytrix Editor", gui.theme_color("text"))
-      gui.text_colored(shown_scene + "  " + to_str(int(fps_value)) + " fps  " + layout_now, gui.theme_color("text_dim"))
+      gui.text_colored(shown_scene + "  " + fps_txt + "  " + layout_now, gui.theme_color("text_dim"))
    }
    if _toolbar_button("toolbar_catalog", scene_icon, dense ? "" : "Catalog", dense ? toolbar_w : 76.0, selected == 0) { selected = 0 }
    gui.same_line()
@@ -202,7 +236,7 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
    if dense {
       def hotspot = _txt(renderer_hotspot, "steady")
       gui.text_colored(
-         to_str(int(renderer_stats.get("draws", 0))) + " draws  " +
+         _hdr_draws_text(int(renderer_stats.get("draws", 0))) + "  " +
          hotspot + "  " +
          _ellipsize_middle(active_shot, 28),
          gui.theme_color("text_dim"))
@@ -218,8 +252,8 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
    def frame_ms = float(renderer_stats.get("frame_ms", 0.0))
    _stat_card("editor_runtime_card",
       "Runtime",
-      to_str(int(fps_value)) + " fps",
-      f"{frame_ms:.2f}ms frame",
+      fps_txt,
+      _hdr_frame_ms_text(frame_ms),
       float(card_w), 50.0,
       gui.theme_color("text_dim"))
    if summary_cols > 2 { gui.same_line() }
@@ -227,7 +261,7 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
       def hotspot = _txt(renderer_hotspot, "steady")
       _stat_card("editor_renderer_card",
          "Renderer",
-         to_str(int(renderer_stats.get("draws", 0))) + " draws",
+         _hdr_draws_text(int(renderer_stats.get("draws", 0))),
          hotspot,
          float(card_w), 50.0,
          gui.theme_color("ok"))

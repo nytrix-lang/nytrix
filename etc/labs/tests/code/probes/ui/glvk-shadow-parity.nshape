@@ -1,0 +1,128 @@
+shape glvk_shadow_parity {
+  family "runtime-ui"
+  generator "regression"
+  features ["ny", "render", "opengl", "vulkan", "shadow"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "GLVK-SHADOW-PARITY-OK"
+  source ny <<'NY'
+;; OpenGL draws the sun cascades through gl/shadow.ny gl_tile (GL clip);
+;; Vulkan rasterises the same cascades.plan matrices in its own clip space.
+;; Rasterise a small scene (a box over a floor) into each tile both ways and
+;; shade the floor with the shared shader's texel mapping: the two shadow
+;; masks must agree pixel for pixel (within a tolerance), and both shaders
+;; must share suncascade.glsl.
+use core
+use core.math (abs,floor,sqrt)
+use core.str as text
+use core.os (file_read)
+use core.os.path as ospath
+use core.os.render.viewer.geometry.matrix as m
+use core.os.render.viewer.lighting.cascades as cascades
+use core.os.render.backend.gl.shadow as gl_shadow
+
+def int W=64
+def int H=40
+def low=[-6.0,0.0,-6.0]
+def high=[6.0,2.0,6.0]
+def f64 sx=-0.40,sy=0.82,sz=0.42
+def f64 sl=sqrt(sx*sx+sy*sy+sz*sz)
+def sun=cascades.fit_sun(low,high,sx/sl,sy/sl,sz/sl)
+assert(sun.len==18,"fitted sun")
+def view=m.mat4_identity()
+m.mat4_look_at_into_xyz(0.0,3.0,7.0,0.0,0.0,0.0,0.0,1.0,0.0,view)
+def vp=m.mat4_mul(m.mat4_perspective(1.0,float(W)/float(H),0.1,200.0),view)
+def plan=cascades.plan(sun,vp,low,high,W,H,false)
+assert(is_dict(plan),"cascade plan")
+
+;; Texel and depth of a world point in one tile. Vulkan: the shader's
+;; uv=q.xy*(0.5,-0.5)+0.5 and depth q.z. GL: window coordinates of gl_tile.
+fn vk_texel(list t,list p) list {
+   def q=m.mat4_mul_vec4(t,[float(p[0]),float(p[1]),float(p[2]),1.0])
+   [(float(q[0])*0.5+0.5)*float(W),(0.5-0.5*float(q[1]))*float(H),float(q[2])]
+}
+fn gl_texel(list g,list p) list {
+   def c=m.mat4_mul_vec4(g,[float(p[0]),float(p[1]),float(p[2]),1.0])
+   def f64 w=float(c[3])
+   [(float(c[0])/w*0.5+0.5)*float(W),(float(c[1])/w*0.5+0.5)*float(H),float(c[2])/w*0.5+0.5]
+}
+
+;; Box surface samples (0.04 m apart) over the floor.
+mut list caster=[]
+def int N=26
+for i in range(N) {
+   for j in range(N) {
+      def f64 a=-0.5+float(i)/float(N-1),b=-0.5+float(j)/float(N-1)
+      caster=caster.append([a,1.5,b]).append([a,0.5,b])
+      caster=caster.append([a,0.5+float(j)/float(N-1),-0.5]).append([a,0.5+float(j)/float(N-1),0.5])
+      caster=caster.append([-0.5,0.5+float(j)/float(N-1),a]).append([0.5,0.5+float(j)/float(N-1),a])
+   }
+}
+
+fn raster(list t,bool gl) list {
+   mut list depth=[]
+   for k in range(W*H) { depth=depth.append(1.0) }
+   def g=gl_shadow.gl_tile(t)
+   for p in caster {
+      def s=gl ? gl_texel(g,p) : vk_texel(t,p)
+      def int x=int(floor(float(s[0]))),y=int(floor(float(s[1])))
+      if x<0 || y<0 || x>=W || y>=H { continue }
+      if float(s[2])<float(depth[y*W+x]) { depth[y*W+x]=float(s[2]) }
+   }
+   depth
+}
+
+mut int checked=0
+mut int differ=0
+mut int shadowed=0
+mut f64 worst=0.0
+for name in ["near","mid","far"] {
+   def list t=plan.get(name,sun)
+   def g=gl_shadow.gl_tile(t)
+   ;; The mapping itself: identical texel and depth for any point.
+   for p in [[0.3,0.0,-1.2],[-2.0,1.0,2.5],[4.0,0.2,-3.0],[0.0,1.5,0.0]] {
+      def a=vk_texel(t,p)
+      def b=gl_texel(g,p)
+      for k in range(3) { worst=float(max(worst,abs(float(a[k])-float(b[k])))) }
+   }
+   def vk_map=raster(t,false)
+   def gl_map=raster(t,true)
+   ;; Floor receivers: compare against each map at the same texel.
+   for i in range(48) {
+      for j in range(48) {
+         def p=[-3.0+6.0*float(i)/47.0,0.0,-3.0+6.0*float(j)/47.0]
+         def s=vk_texel(t,p)
+         def int x=int(floor(float(s[0]))),y=int(floor(float(s[1])))
+         if x<0 || y<0 || x>=W || y>=H { continue }
+         def f64 z=float(s[2])-0.0005
+         def bool a=z>float(vk_map[y*W+x])
+         def bool b=z>float(gl_map[y*W+x])
+         checked+=1
+         if a { shadowed+=1 }
+         if a!=b { differ+=1 }
+      }
+   }
+}
+assert(worst<0.0002,"GL tile mapping equals the Vulkan texel mapping")
+assert(checked>1000,"receivers inside the tiles")
+assert(shadowed>20,"the box casts a shadow")
+assert(float(differ)<=0.005*float(checked),"GL and Vulkan shadow masks agree")
+
+;; Both shaders share the cascade code.
+fn source(str name) str {
+   match file_read(ospath.resolve_repo_asset("etc/assets/shaders/"+name)) {
+      ok(s) -> { return s }
+      err(e) -> { return "" }
+   }
+}
+def lit=source("lit.frag.glsl")
+def compat=source("compat.frag.glsl")
+def shared=source("suncascade.glsl")
+assert(text.find(lit,"#include \"suncascade.glsl\"")>=0,"lit.frag includes suncascade.glsl")
+assert(text.find(compat,"#include \"suncascade.glsl\"")>=0,"compat.frag includes suncascade.glsl")
+assert(text.find(shared,"bool sunTileSetup(")>=0 && text.find(lit,"bool sunTileSetup(")<0 && text.find(compat,"bool sunTileSetup(")<0,"one sunTileSetup")
+print("GLVK-SHADOW-PARITY-OK",checked,shadowed,differ)
+NY
+}

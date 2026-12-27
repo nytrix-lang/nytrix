@@ -107,7 +107,7 @@ fn draw_static_buffer_raw(any buf, any voff, int count, bool is_lines=false, f64
       if is_points { _soft_draw_points(base, count, use_material) }
       elif is_lines { _soft_draw_lines(base, int(count / 2), width, use_material) }
       else { _soft_draw_vertices(base, count, -1, use_material) }
-      _record_draw(count, true, false)
+      _record_draw(count, true, false, !is_lines && !is_points)
       return true
    }
    _enable_draw_state(-2, use_material)
@@ -116,7 +116,7 @@ fn draw_static_buffer_raw(any buf, any voff, int count, bool is_lines=false, f64
    _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0)
    _setup_arrays_vbo(voff, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
    _ny_glDrawArrays(_draw_mode(is_lines, is_points), 0, count)
-   _record_draw(count, true, false)
+   _record_draw(count, true, false, !is_lines && !is_points)
    _bind_buffer(GL_ARRAY_BUFFER, 0)
 }
 
@@ -132,7 +132,7 @@ fn draw_static_buffer_indexed_raw(any buf, any voff, any idx_buf, any ioff, int 
    if !buf || !idx_buf || index_count <= 0 { return false }
    if _soft_enabled() {
       _soft_draw_indexed(buf + int(voff), 0, idx_buf + int(ioff), index_count, index_type, -1, is_lines, width, is_points, use_material)
-      _record_draw(index_count, true, true)
+      _record_draw(index_count, true, true, !is_lines && !is_points)
       return true
    }
    _enable_draw_state(-2, use_material)
@@ -143,7 +143,7 @@ fn draw_static_buffer_indexed_raw(any buf, any voff, any idx_buf, any ioff, int 
    def idx_ty = index_type == 1 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT
    _ny_glDrawElementsOffset(_draw_mode(is_lines, is_points), index_count, idx_ty, int(ioff))
    if _gl_finish_each_draw() { _ny_glFinish() }
-   _record_draw(index_count, true, true)
+   _record_draw(index_count, true, true, !is_lines && !is_points)
    _bind_buffer(GL_ARRAY_BUFFER, 0)
    _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0)
 }

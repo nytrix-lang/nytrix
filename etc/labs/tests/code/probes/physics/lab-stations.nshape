@@ -1,0 +1,30 @@
+shape lab_stations {
+  family "physics"
+  generator "regression"
+  features [physics stations replay]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 300
+  expect compile_and_run
+  expect_stdout "LAB-STATIONS-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.physics.stations as stn
+;; Every lab station as a take: recorded on a tape, judged by its own
+;; physical measure, then replayed from the tape tick for tick.
+for n in stn.names() {
+   def r=stn.take(n)
+   print("[take]",n,r.get("pass",false) ? "PASS" : "FAIL",r.get("value",0.0),r.get("note",""))
+   assert(bool(r.get("verdict",false)),n+" verdict")
+   assert(int(r.get("replay",-9))==0,n+" replays exactly")
+   assert(bool(r.get("pass",false)),n+" take")
+   def str path="etc/assets/dict/takes/"+n+".take"
+   match file_read(path) {
+      ok(text) -> { assert(to_str(text).strip()==to_str(int(r["hash"])),n+" fingerprint") }
+      err(e) -> { assert(false,"cannot read "+path) }
+   }
+}
+print("LAB-STATIONS-OK")
+NY
+}

@@ -56,11 +56,26 @@ A manifest contains package metadata and direct dependencies:
   "schema": "ny.pkg.v1",
   "name": "myapp",
   "version": "0.1.0",
+  "capabilities": ["ffi"],
   "dependencies": {
     "helper": {"source": "./deps/helper"}
   }
 }
 ```
+
+### Capabilities
+
+Pure Ny packages do not need to declare any capabilities. Packages that use
+host FFI (`extern fn`, `link "..."`, or `ffi_*`) or callbacks (`@callback`)
+can declare them explicitly in `capabilities` (`"ffi"`, `"callback"`).
+
+- When a package manifest declares `"capabilities"` (including `[]`),
+  `ny pkg add`/`install`/`sync` verifies that its `.ny` sources do not use
+  undeclared host FFI or callbacks.
+- Existing manifests that omit `"capabilities"` stay backward-compatible by
+  default; pass `--strict-caps` (or set `NYTRIX_PKG_STRICT_CAPS=1`) to enforce
+  declarations on all dependencies.
+- Run `ny pkg audit [dir]` to audit a package directory directly.
 
 The package name is the import name:
 

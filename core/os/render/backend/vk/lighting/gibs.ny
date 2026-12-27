@@ -18,6 +18,7 @@ def int _gibs_max_pool=4096
 def int _gibs_stack_off=64
 def int _gibs_surfel_off=64+4096*4
 def int _gibs_transform_off=64+4096*4+4096*80
+
 ;; Four frame slots x 256 owner transforms, written directly by the host into
 ;; the coherent pool buffer so no per-owner compute dispatch is needed.
 def int _gibs_transform_slots=1024
@@ -209,7 +210,9 @@ void main() {
         vec3 energy=gatherGrid(pos,normal,radius,innerCoord(pos),ivec3(reachInner),INNER,0u,support);
         energy+=gatherGrid(pos,normal,radius,outerCoord(pos),ivec3(reachOuter,1),OUTER,OUTER_BASE,support);
         energy=clamp(energy/max(1.0,support),vec3(0),vec3(16));
-        atlasWrite(i,vec4(energy,1));
+        // Preserve the actual winning receiver pixel. The centre of a
+        // partially covered tile can belong to a different depth layer.
+        atlasWrite(i,vec4(energy,float(1u+(candidate&255u))));
         atlasWrite(i+gl_NumWorkGroups.x,vec4(normal,depth));
         if(any(greaterThan(energy,vec3(0.00001)))) atomicAdd(pool.gatherCount,1);
         return;
@@ -254,7 +257,6 @@ void main() {
     }
 }
 """
-
 mut ?handle _gibs_device=0
 mut ?handle _gibs_view=0
 mut ?handle _gibs_source=0
@@ -475,7 +477,7 @@ fn owner_id(int key,int subkey,ptr model,?ptr joint=0,bool deforming=false) int 
    def id=_gibs_count
    def ptr p=_gibs_owners+96*id
    if load64(p,0)!=key || load64(p,8)!=subkey || load32(p,16)!=_gibs_epoch-1 ||
-      load32(p,24)!=(joint ? 1 : 0) || (deforming && !joint) {
+   load32(p,24)!=(joint ? 1 : 0) || (deforming && !joint) {
       store32(p,load32(p,20)+1,20)
    }
    store64(p,key,0) store64(p,subkey,8)
@@ -581,9 +583,9 @@ fn snapshot(bool inspect=false) dict {
          if slot<0 || slot>=_gibs_cap { continue }
          def ptr p=_gibs_mapped+_gibs_surfel_off+80*slot
          entries=entries.append({"tile":t,"slot":slot,"owner":load32(p,64),"birth":load32(p,76),
-            "local":[load32_f32(p,0),load32_f32(p,4),load32_f32(p,8)],
-            "world":[load32_f32(p,32),load32_f32(p,36),load32_f32(p,40)],
-            "normal":[load32_f32(p,48),load32_f32(p,52),load32_f32(p,56)],"radius":load32_f32(p,44)})
+               "local":[load32_f32(p,0),load32_f32(p,4),load32_f32(p,8)],
+               "world":[load32_f32(p,32),load32_f32(p,36),load32_f32(p,40)],
+               "normal":[load32_f32(p,48),load32_f32(p,52),load32_f32(p,56)],"radius":load32_f32(p,44)})
       }
       mut list indexed=[]
       mut list cells=[]

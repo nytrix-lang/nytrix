@@ -2636,6 +2636,27 @@ int rt_addr_probe_copy(uintptr_t p) {
   return ok;
 }
 
+/*
+ * Rare fallback for header reads. A private pipe keeps concurrent probes
+ * isolated. A partial write, an unreadable page or an exhausted fd table
+ * simply fails classification.
+ */
+int rt_probe_read_copy(uintptr_t p, void *out, size_t n) {
+  if (!out || !n || n > sizeof(uint64_t))
+    return 0;
+  int saved_errno = errno;
+  int fds[2];
+  int ok = 0;
+  if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
+    ok = write(fds[1], (const void *)p, n) == (ssize_t)n &&
+         read(fds[0], out, n) == (ssize_t)n;
+    close(fds[0]);
+    close(fds[1]);
+  }
+  errno = saved_errno;
+  return ok;
+}
+
 _Atomic pid_t g_rt_cached_pid = 0;
 
 static void rt_reset_cached_pid(void) {
@@ -3504,7 +3525,21 @@ int64_t rt_fill_strided32_raw(int64_t dst, int64_t dst_stride, int64_t count,
  * The arithmetic matches the scalar Ny code it replaces bit for bit: squares
  * and their sum in f32, square root and division in f64, rounded to f32.
  * Contraction to FMA would change the rounding, so it is disabled here.
+ *
+ * IEEE square root without a libm call: libm is bound lazily (lazym.c) and
+ * AOT -O0 links no -lm, so a plain sqrt() here left the symbol undefined.
+ * sqrtsd and libm's sqrt are both correctly rounded: same bits.
  */
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+static inline double rt_norm_sqrt(double x) {
+  return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));
+}
+#else
+double rt_libm_sqrt(double x);
+static inline double rt_norm_sqrt(double x) { return rt_libm_sqrt(x); }
+#endif
+
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("fp-contract=off")))
 #endif
@@ -3521,7 +3556,7 @@ int64_t rt_normalize_strided3_f32_raw(int64_t dst, int64_t dst_stride,
       memcpy(v, d, 12);
       float x = v[0], y = v[1], z = v[2];
       float sum = (x * x + y * y) + z * z;
-      double len = sqrt((double)sum);
+      double len = rt_norm_sqrt((double)sum);
       if (len > 0.00001) {
         double inv = 1.0 / len;
         v[0] = (float)((double)x * inv);
@@ -3541,7 +3576,7 @@ int64_t rt_normalize_strided3_f32_raw(int64_t dst, int64_t dst_stride,
     float zz = v[2] * v[2];
     float sum = xx + yy;
     sum = sum + zz;
-    double len = sqrt((double)sum);
+    double len = rt_norm_sqrt((double)sum);
     if (len > 0.00001) {
       double inv = 1.0 / len;
       v[0] = (float)((double)v[0] * inv);
@@ -8153,7 +8188,9 @@ static size_t fc_bg_cut_jobs(uint32_t what) {
           uintptr_t ex_s = 0, ex_e = 0;
           bool have_ex = false;
           while (x < fc_exclude_n) {
-            /* Only subtract full 4 KiB pages so partial pages stay scanned. */
+            /*
+             * Only subtract full 4 KiB pages so partial pages stay scanned.
+             */
             uintptr_t cs = (fc_excludes[x][0] + 4095u) & ~(uintptr_t)4095u;
             uintptr_t ce = fc_excludes[x][1] & ~(uintptr_t)4095u;
             if (ce <= cs || ce <= cur) {
@@ -8760,6 +8797,9 @@ static bool fc_env_falsey(const char *s) {
          strcmp(s, "false") == 0 || strcmp(s, "no") == 0;
 }
 
+/* Set by mode 4: the program itself asked for collection (see below). */
+static bool fc_requested;
+
 static bool fc_start(void) {
   /*
    * The frame collector is an opt-in experimental feature and stays off by
@@ -8775,7 +8815,8 @@ static bool fc_start(void) {
   bool trace_on = trace && *trace && strcmp(trace, "0") != 0;
   bool sites_on = sites && *sites;
   bool opt_in = !fc_env_falsey(hc) &&
-                (fc_env_truthy(hc) || fc_env_truthy(gc) || trace_on || sites_on);
+                (fc_requested || fc_env_truthy(hc) || fc_env_truthy(gc) ||
+                 trace_on || sites_on);
   if (!opt_in) {
     fc_state = -1;
     return false;
@@ -8854,6 +8895,9 @@ static bool fc_start(void) {
  * mode 0: frame boundary; starts recording on the first call and collects
  *         when enough young objects have accumulated.
  * mode 1: collect young objects now.  mode 2: full collection now.
+ * mode 4: start recording although the environment did not ask for it (a long
+ *         session under memory pressure); NYTRIX_HEAP_COLLECT=0 still wins.
+ *         Objects made before this call are never collected. 1 when active.
  * mode 3: start a full collection in the background now (a loading screen:
  *         the work then runs beside the program instead of stopping it);
  *         a full collection now when the background path is unavailable.
@@ -8913,6 +8957,12 @@ int64_t rt_heap_collect_raw(int64_t mode) {
   case 24: /* write the NYTRIX_HEAP_SITES table now; 1 when written */
     fc_sites_dump();
     return fc_sites ? 1 : 0;
+  case 4:
+    if (fc_state <= 0) {
+      fc_requested = true;
+      (void)fc_start();
+    }
+    return fc_state > 0 ? 1 : 0;
   default:
     break;
   }

@@ -3,15 +3,19 @@
 ;; The foot lock limits and the turn delay follow the Advanced Locomotion
 ;; System (ALS-Community and ALS-Refactored, MIT). The stepping, reach and
 ;; momentum solvers are written for this rig.
-module core.os.render.viewer.player.locomotion(hips,clear,momentum,plant,anchor,traverse,cradle,stow,chest,stance,bone_chain,bone_limb,bone_turn)
+module core.os.render.viewer.player.locomotion(crawl,hips,clear,momentum,plant,anchor,traverse,cradle,stow,chest,stance,stair_lean,bone_chain,arm_chains,bone_limb,bone_turn)
 use core
 use core.math (sin,cos,sqrt,abs,exp)
 use core.math.physics.trace as cast
+use core.math.physics.controller as controller
 use core.common as cmn
 use core.os.render.viewer.geometry.vector as geo
 use core.os.render.viewer.geometry.quaternion (qmul,qnorm,qslerp,qaxis,qrotate,qinverse,qbetween,bound)
 
+def f64 HEEL_DEPTH=0.104
+def f64 BALL_DEPTH=0.056
 def f64 STEP_TIME=0.27
+def f64 TREAD_EASE=45.0
 def f64 STEP_LIFT=0.062
 def f64 STEP_ANGLE=27.0
 def f64 STEP_REACH=0.15
@@ -37,6 +41,24 @@ fn _spring(f64 x,f64 v,f64 target,f64 half,f64 dt) list {
 }
 
 fn _smooth(f64 t) f64 { t*t*(3.0-2.0*t) }
+
+fn crawl(dict b,f64 side) list {
+   "Signed travel along the stroke, palm clearance and knee draw. Left is -1."
+   mut f64 p=float(b["phase"])+(side>0.0 ? 0.5 : 0.0)
+   p-=float(int(p))
+   if p<0.0 { p+=1.0 }
+   def f64 w=bound(float(b["stride"])*1.95,0.0,1.0)
+   def f64 reach=0.25*controller.crawl_stride*w
+   def f64 draw=(0.5-0.5*cos(6.28318530718*p))*w
+   if p<0.5 {
+      ;; Match the planted hand's velocity at lift-off and touchdown.
+      ;; The knuckles clear the ground before the arm swings through.
+      def f64 u=p*2.0
+      def f64 lift=sin(3.14159265359*u)
+      return [reach*(4.0*_smooth(u)-2.0*u-1.0),lift*lift*w,draw]
+   }
+   [reach*(3.0-4.0*p),0.0,draw]
+}
 
 fn momentum(dict binding,dict b,f64 dt) dict {
    "Track the lag between the body's mass and its velocity. Drives lean, look and bounce."
@@ -89,17 +111,43 @@ fn momentum(dict binding,dict b,f64 dt) dict {
 
 ;; Walk the chain down to `last`. Returns joint origins and world rotations.
 fn _chain(dict pose,list nodes,list ids,int arm,list joints) list {
-   mut list p=pose.get(arm)["T"],r=pose.get(arm)["R"]
+   ;; Written out in scalars: this runs about twenty times a frame and the
+   ;; vector helpers made five short-lived lists for every joint.
+   def root=pose.get(arm)
+   def p=root["T"],r=root["R"]
+   mut f64 px=float(p[0]),py=float(p[1]),pz=float(p[2])
+   mut f64 x=float(r[0]),y=float(r[1]),z=float(r[2]),w=float(r[3])
    mut list points=[]
    mut list turns=[]
    for j in joints {
-      def rec=pose.get(ids[j])
-      p=geo.vadd(p,qrotate(r,rec.get("T",nodes[ids[j]]["translation"])))
-      r=qmul(r,rec["R"])
-      points=points.append(p)
-      turns=turns.append(r)
+      def int id=int(ids[j])
+      def rec=pose.get(id)
+      def t=rec.contains("T") ? rec["T"] : nodes[id]["translation"]
+      def f64 tx=float(t[0]),ty=float(t[1]),tz=float(t[2])
+      def f64 cx=2.0*(y*tz-z*ty),cy=2.0*(z*tx-x*tz),cz=2.0*(x*ty-y*tx)
+      px=px+tx+w*cx+y*cz-z*cy
+      py=py+ty+w*cy+z*cx-x*cz
+      pz=pz+tz+w*cz+x*cy-y*cx
+      def q=rec["R"]
+      def f64 a=float(q[0]),b=float(q[1]),c=float(q[2]),d=float(q[3])
+      def f64 nx=w*a+x*d+y*c-z*b,ny_=w*b-x*c+y*d+z*a,nz=w*c+x*b-y*a+z*d,nw=w*d-x*a-y*b-z*c
+      x=nx y=ny_ z=nz w=nw
+      points=points.append([px,py,pz])
+      turns=turns.append([x,y,z,w])
    }
    [points,turns]
+}
+
+fn arm_chains(dict pose,list nodes,list ids,int arm) list {
+   "The left arm, the right arm and the neck, each as `bone_chain` from the hips; the spine is walked once."
+   def left=_chain(pose,nodes,ids,arm,[1,2,3,4,5,6,7])
+   def at=left[0],turn=left[1]
+   ;; Hang the other branches from the chest.
+   def chest={0:{"T":at[2],"R":turn[2]}}
+   for j in [8,9,10,11,12] { chest[ids[j]]=pose.get(ids[j]) }
+   def right=_chain(chest,nodes,ids,0,[8,9,10,11]),neck=_chain(chest,nodes,ids,0,[12])
+   def rp=right[0],rt=right[1]
+   [left,[[at[0],at[1],at[2],rp[0],rp[1],rp[2],rp[3]],[turn[0],turn[1],turn[2],rt[0],rt[1],rt[2],rt[3]]],neck[0][0]]
 }
 
 fn _turned(dict pose,int id,list world,list parent,f64 weight) list {
@@ -183,8 +231,8 @@ fn _tread_h(any q,any tree,dict b,f64 x,f64 z) f64 {
    def f64 y=float(b["y"])
    ;; No normal test: on a tread nose the sphere meets the edge at a slant,
    ;; and that height (the upper tread) is the right answer there.
-   if !cast.sphere(q,tree,x,y+0.33,z,0.0,-0.70,0.0,0.012) { return -9.0 }
-   0.498-0.70*cast.fraction(q)
+   if !cast.sphere(q,tree,x,y+0.33,z,0.0,-0.90,0.0,0.012) { return -9.0 }
+   0.498-0.90*cast.fraction(q)
 }
 
 ;; Stairs: a shoe touching down across a tread edge (heel on one step and
@@ -224,6 +272,56 @@ fn _tread(dict b,f64 x,f64 z,f64 fx,f64 fz) list {
    if _tread_trace { print("[tread] at",x,z,"heights",hs,"edge",edge) }
    if edge+0.08>=0.18-edge { return [edge-0.02-0.18,near] }
    [edge+0.02+0.08,float(hs[e+1])]
+}
+
+;; `_tread` for a planted foot, kept while the foot stays within 1 cm and
+;; 3 degrees of where it was fitted: a standing foot costs no probes.
+fn _planted_tread(dict foot,dict b,f64 x,f64 z,f64 heading) list {
+   def last=foot.get("tread_fit",[])
+   if last.len==4 && abs(x-float(last[0]))<0.01 && abs(z-float(last[1]))<0.01 && abs(heading-float(last[2]))<0.05 { return last[3] }
+   def fit=_tread(b,x,z,sin(heading),-cos(heading))
+   foot["tread_fit"]=[x,z,heading,fit]
+   fit
+}
+
+;; Climbing stairs the trunk leans into the flight, about 9 degrees on
+;; foot and 5 with a weapon up (an upright trunk read as a backward lean
+;; against the lifted knee). Smoothed over a quarter second.
+fn stair_lean(dict binding,dict pose,list nodes,dict b,f64 dt) {
+   def f64 up=b["ground"] && float(b["prone"])<0.02 && float(b["mantle"])==0.0 && float(b["roll"])==0.0 ?
+   bound(float(b.get("treads",0.0)),0.0,1.0) : 0.0
+   def f64 was=float(binding.get("stair_lean",0.0))
+   def f64 lean=was+(up-was)*bound(dt*4.0,0.0,1.0)
+   binding["stair_lean"]=lean
+   if lean<0.002 { return }
+   def ids=binding["ids"]
+   def f64 deg=(b.get("armed",false) ? 5.0 : 9.0)*lean
+   def f64 a=float(b["feet"])*0.017453292519943295
+   def f64 h= -0.5*deg*0.017453292519943295
+   ;; About the body's right axis; negative pitches the chest forward.
+   def tilt=[cos(a)*sin(h),0.0,sin(a)*sin(h),cos(h)]
+   def chain=_chain(pose,nodes,ids,binding["arm"],[1,2,3])
+   _=_turned(pose,ids[2],qmul(tilt,chain[1][1]),chain[1][0],1.0)
+}
+
+;; Keep the toe above its contact plane by changing pitch, preserving
+;; the horizontal heading and the imported foot length. A raised ankle
+;; gets the full authored toe-off as soon as the shoe clears the floor.
+fn _toe_clearance(list rotation,list offset,f64 minimum,f64 heading) list {
+   def tip=qrotate(rotation,offset)
+   def f64 x=float(tip[0]),y=float(tip[1]),z=float(tip[2])
+   if y>=minimum { return rotation }
+   ;; At vertical toe-off the horizontal projection changes sign.
+   ;; Recover the planted heading instead of pitching the shoe backwards.
+   def f64 length2=x*x+y*y+z*z
+   if length2<1e-10 { return rotation }
+   def f64 height=bound(minimum,y,0.0)
+   def f64 fx=sin(heading),fz= -cos(heading)
+   def f64 along=x*fx+z*fz
+   def f64 bias=bound(0.35*sqrt(length2)-along,0.0,1.0)
+   def f64 u=x+fx*bias,v=z+fz*bias
+   def f64 scale=sqrt((length2-height*height)/(u*u+v*v))
+   qnorm(qmul(qbetween(tip,[u*scale,height,v*scale]),rotation))
 }
 
 fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) {
@@ -275,6 +373,7 @@ fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) 
       def f64 stagger=(k==0 ? 0.085 : -0.125)*bound(spread,0.0,1.0)
       def f64 open_toe=(k==0 ? -5.0 : 13.0)*bound(spread+0.25,0.0,1.0)
       def f64 heading=feet*0.017453292519943295
+      def f64 sin_h=sin(heading),cos_h=cos(heading)
       ;; The clip's own sole path over the probed ground. Lowering the
       ;; pelvis bends the knees and never moves the contact.
       def f64 ground=lowered+float(b.get(k==0 ? "left" : "right",0.0))
@@ -282,24 +381,28 @@ fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) 
       ;; Bring the feet under a crouched pelvis, or the rear knee and the
       ;; top of its foot end up on the floor.
       def f64 shift=still ? stagger+0.10*low : 0.0
-      def rest=geo.vadd(chain[0][3],[sin(heading)*shift,ground,-cos(heading)*shift])
+      def rest=geo.vadd(chain[0][3],[sin_h*shift,ground,-cos_h*shift])
       def f64 aimed=still ? feet+open_toe : feet
       ;; A landing clip lifts a shoe while it absorbs the drop. Both soles
       ;; belong on the floor once the body is at rest.
       if still && binding.contains("ankles") {
          def f64 sole=float(b["y"])-0.18+float(binding["ankles"][k])+float(b.get(k==0 ? "left" : "right",0.0))
-         if float(rest[1])>sole+0.012 { rest[1]=sole }
+         rest[1]=sole
       }
       if walking {
          ;; Rotate the clip excursion about each hip. Retain the original
          ;; stance width and limit inward travel on cross steps.
          def stride=geo.vsub(chain[0][3],chain[0][1])
-         def f64 along=float(stride[0])*sin(heading)-float(stride[2])*cos(heading)
+         def f64 along=float(stride[0])*sin_h-float(stride[2])*cos_h
          def f64 sign=b.get("gait_mode","")=="back" ? -1.0 : 1.0
          def f64 across=bound(along*sideways*sign,k==0 ? -0.21 : -0.045,k==0 ? 0.045 : 0.21)
-         def f64 shorten=along*(0.66*lateral+0.38*(1.0-bound(float(b["stride"]),0.0,1.0))+0.36*low)
-         rest[0]=float(rest[0])+across*cos(heading)-shorten*sin(heading)
-         rest[2]=float(rest[2])+across*sin(heading)+shorten*cos(heading)
+         ;; On stairs the controller shortens the stride to two treads; the
+         ;; clip's reach comes in to match, so the rear leg is not left
+         ;; trailing three treads down in a lunge.
+         def f64 flight=abs(float(b.get("treads",0.0)))
+         def f64 shorten=along*bound(0.66*lateral+0.38*(1.0-bound(float(b["stride"]),0.0,1.0))+0.36*low+0.34*flight,0.0,0.8)
+         rest[0]=float(rest[0])+across*cos_h-shorten*sin_h
+         rest[2]=float(rest[2])+across*sin_h+shorten*cos_h
       }
       ;; Use ankle clearance as the contact curve. Hysteresis prevents
       ;; repeated planting on the same step. Let go before dragging a leg.
@@ -310,8 +413,8 @@ fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) 
          ;; Touch down on the tread under the ankle, not the filtered height.
          mut f64 raw=float(b.get(k==0 ? "left_raw" : "right_raw",b.get(k==0 ? "left" : "right",0.0)))
          mut f64 sx=0.0,sz=0.0
-         def fix=_tread(b,float(rest[0]),float(rest[2]),sin(heading),-cos(heading))
-         if fix.len==2 { sx=sin(heading)*float(fix[0]) sz= -cos(heading)*float(fix[0]) raw=float(fix[1]) }
+         def fix=_tread(b,float(rest[0]),float(rest[2]),sin_h,-cos_h)
+         if fix.len==2 { sx=sin_h*float(fix[0]) sz= -cos_h*float(fix[0]) raw=float(fix[1]) }
          foot["p"]=[float(rest[0])+sx,float(rest[1])-ground+lowered+raw,float(rest[2])+sz] foot["yaw"]=feet foot["w"]=1.0
          foot["tread"]=[sx,sz]
       }
@@ -339,7 +442,8 @@ fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) 
          }
          ;; Lower a shoe that stopped in mid-air. Contacts stay put.
          def f64 hang=float(foot["p"][1])-float(rest[1])
-         if hang>0.02 { foot["p"]=[float(foot["p"][0]),float(rest[1])+hang*exp(-16.0*bound(dt,0.0,0.1)),float(foot["p"][2])] }
+         if hang<0.0 { foot["p"]=[foot["p"][0],rest[1],foot["p"][2]] }
+         elif hang>0.002 { foot["p"]=[float(foot["p"][0]),float(rest[1])+hang*exp(-16.0*bound(dt,0.0,0.1)),float(foot["p"][2])] }
          def gap=geo.vsub(rest,foot["p"])
          def f64 off=sqrt(float(gap[0])*float(gap[0])+float(gap[2])*float(gap[2]))
          def f64 twist=abs(_turn(aimed-float(foot["yaw"])))
@@ -405,23 +509,69 @@ fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) 
          def f64 ahead=float(b.get(k==0 ? "left_ahead" : "right_ahead",0.0))+lowered
          if ahead>ground { held_y=held_y+(ahead-ground)*(1.0-w) }
       }
-      ;; Never below the tread under the shoe. Releasing a planted foot
-      ;; blends it back to the clip, which on a descent follows the body down
-      ;; through the step it stood on (pose matrix SINK on every flight).
+      mut f64 gx=float(rest[0])+(float(hold[0])-float(rest[0]))*w
+      mut f64 gz=float(rest[2])+(float(hold[2])-float(rest[2]))*w
+      ;; A planted shoe stays on one tread. Touchdown fits it once, but the
+      ;; stance blend back toward the clip and a stop on the flight left it
+      ;; across an edge: heel on one step, ball 11-15 cm inside the riser of
+      ;; the next (pose matrix stairs_up SINK 16 of 171).
+      ;; A refit under a planted foot eases in over ~50 ms so it does not pop
+      ;; the leg; at touchdown the shoe lands straight on its tread (eased,
+      ;; a running climb set it down across the edge: stairs_run SINK 4).
+      mut f64 slid=0.0
+      def bool planted=b["ground"] && swing==0.0 && binding.contains("ankles")
+      if planted {
+         def fit=_planted_tread(foot,b,gx,gz,heading)
+         def f64 want=fit.len==2 ? float(fit[0]) : 0.0
+         slid=foot.get("tread_on",false) ? float(foot.get("tread_slid",0.0)) : want
+         slid=slid+(want-slid)*(1.0-exp(-TREAD_EASE*bound(dt,0.0,0.1)))
+         gx=gx+sin_h*slid gz=gz-cos_h*slid
+         if fit.len==2 {
+            def f64 tread_y=float(b["y"])-0.18+float(binding["ankles"][k])+float(fit[1])
+            held_y=still ? tread_y : (held_y<tread_y ? tread_y : held_y)
+         }
+      }
+      foot["tread_slid"]=slid
+      foot["tread_on"]=planted
+      mut f64 past=float(b.get(k==0 ? "left_ahead" : "right_ahead",0.0))
       if walking && binding.contains("ankles") && !_tread_off {
-         ;; The probe 10 cm ahead covers the ball of the foot over a higher
-         ;; tread: the shoe rides up on it rather than cutting the riser.
-         def f64 under=float(b.get(k==0 ? "left_raw" : "right_raw",0.0)),past=float(b.get(k==0 ? "left_ahead" : "right_ahead",0.0))
-         def f64 floor_y=float(b["y"])-0.18+lowered+float(binding["ankles"][k])+(past>under ? past : under)
+         mut f64 under=float(b.get(k==0 ? "left_raw" : "right_raw",0.0))
+         def f64 base=float(b["y"])-0.18+float(binding["ankles"][k])
+         ;; World height: the pelvis drop is not part of it. Counted in, a
+         ;; crouched walk trod the air 28 cm over the floor.
+         mut f64 floor_y=base+(past>under ? past : under)
+         ;; Controller samples lag the ankle during a step. Only on a
+         ;; flight, sample the actual goal and keep the clip's swing
+         ;; clearance relative to this tread, independent of pelvis lift.
+         def f64 flight=abs(float(b.get("treads",0.0)))
+         if flight>0.0 {
+            def probe=b.get("probe",0)
+            if is_list(probe) && probe.len>=2 && probe[0] && probe[1] {
+               def f64 heel=_tread_h(probe[0],probe[1],b,gx,gz)
+               def f64 ball=_tread_h(probe[0],probe[1],b,gx+0.13*sin_h,gz-0.13*cos_h)
+               if heel> -0.40 && ball> -0.40 {
+                  past=ball
+                  floor_y=base+(ball>heel ? ball : heel)
+                  def f64 lift=bound(height-0.126,0.0,0.24)*(1.0-w)
+                  def f64 fit=floor_y+lift
+                  held_y=held_y+(fit-held_y)*_smooth(flight)
+               }
+            }
+         }
          if held_y<floor_y { held_y=floor_y }
       }
-      def goal=[float(rest[0])+(float(hold[0])-float(rest[0]))*w,held_y+STEP_LIFT*swing,
-         float(rest[2])+(float(hold[2])-float(rest[2]))*w]
+      ;; Rising out of a slide the clip's legs are longer than the hips are
+      ;; high. A goal under the floor made `cradle` prop the body up.
+      if !walking && !still && b["ground"] && binding.contains("ankles") && !_tread_off {
+         def f64 sole_y=float(b["y"])-0.18+float(binding["ankles"][k])+float(b.get(k==0 ? "left_raw" : "right_raw",0.0))
+         if held_y<sole_y { held_y=sole_y }
+      }
+      def goal=[gx,held_y+STEP_LIFT*swing,gz]
       foot["valid"]=b["ground"] && solve>0.5
       foot["last"]=[float(goal[0]),float(rest[1]),float(goal[2])]
       b[k==0 ? "left_probe" : "right_probe"]=foot["valid"] ? [goal[0],goal[2],b["clock"]] : []
       foot["last_yaw"]=feet+_turn(float(foot["yaw"])-feet)*w
-      goals=goals.append([goal,swing,w])
+      goals=goals.append([goal,swing,w,past])
       if _foot_trace { print("[foot]",k,"goal",goal,"rest_y",rest[1],"ground",ground,"walk",walking,"stance",stance,"w",w,"swing",swing,"y",b["y"],"ankle",binding.get("ankles",[0.0,0.0])[k],"height",height,"spent",foot.get("spent",false),"raw",b.get(k==0 ? "left_raw" : "right_raw",0.0)) }
       ;; Lower the pelvis when a planted leg would have to overstretch.
       def hip=chain[0][1]
@@ -479,8 +629,31 @@ fn plant(dict binding,dict pose,list nodes,dict b,f64 dt,f64 lowered,f64 solve) 
       def tilt=qmul(qaxis(2,bank*(1.0-swing)),qaxis(0,pitch))
       def ankle=still && binding.contains("flat") ? qmul(pose.get(arm)["R"],binding["flat"][k]) : old[1][3]
       def sole=qmul(qaxis(1,toe),qmul(ankle,tilt))
-      if !still || t<1.0 || !soles[k].contains("rotation") { soles[k]["rotation"]=sole }
-      _=_turned(pose,ids[j+2],still ? soles[k]["rotation"] : sole,r,solve)
+      ;; Lock the corrected world rotation at touchdown. A supporting
+      ;; foot must not follow the pelvis while the other one pivots.
+      def foot=soles[k]
+      def bool lock=still && t>=1.0 && solve>0.85
+      mut list target=sole
+      if lock && foot.get("locked",false) {
+         target=foot["rotation"]
+      } elif binding.contains("ankles") && b["ground"] && float(b["prone"])<0.02 && float(b["roll"])==0.0 && float(b["mantle"])==0.0 && (solve>0.30 || walking || still) {
+         ;; Eased in with the contact: switched on at full weight, the toes
+         ;; left the floor in one frame at the end of a slide and `cradle`
+         ;; let the whole body fall 17 cm.
+         def f64 firm=_smooth(bound((solve-0.30)/0.55,0.0,1.0))
+         def raw=target
+         def f64 ground_y=float(b["y"])-0.18+float(goal[3])
+         ;; Smooth clip changes before the floor constraint so easing
+         ;; never delays the lift needed to clear a tread.
+         if !lock && foot.contains("rotation") {
+            target=qslerp(foot["rotation"],target,1.0-exp(-38.0*bound(dt,0.0,0.1)))
+         }
+         target=_toe_clearance(target,nodes[ids[j+3]]["translation"],ground_y+BALL_DEPTH-float(goal[0][1]),rad)
+         if firm<1.0 { target=qslerp(raw,target,firm) }
+      }
+      foot["rotation"]=target
+      foot["locked"]=lock
+      _=_turned(pose,ids[j+2],target,r,solve)
    }
 }
 
@@ -523,30 +696,56 @@ fn stance(dict binding,list nodes) {
    for id in ids { rest[id]=binding["calm"].get(int(id),{"R":[0.0,0.0,0.0,1.0]}) }
    def left=_chain(rest,nodes,ids,arm,[1,14,15,16]),right=_chain(rest,nodes,ids,arm,[1,18,19,20])
    binding["flat"]=[left[1][3],right[1][3]]
-   binding["ankles"]=[left[0][3][1],right[0][3][1]]
+   binding["ankles"]=[max(HEEL_DEPTH,float(left[0][3][1])),max(HEEL_DEPTH,float(right[0][3][1]))]
 }
 
-fn cradle(dict binding,dict pose,list nodes,dict b,f64 hold=0.0) {
-   "Rest a rolling body on whichever part of it is lowest. `hold` asks for the same outside a roll."
+fn cradle(dict binding,dict pose,list nodes,dict b,f64 hold=0.0,f64 floor=0.0) {
+   "Rest a rolling body on whichever part of it is lowest. `hold` asks for the same outside a roll; `floor` only lifts what sank under the ground."
    def f64 slide=float(binding.get("slide",0.0)),roll=float(binding.get("tuck",0.0))
    def f64 flat=float(b["prone"]),low=slide>flat ? slide : flat
    def f64 most=roll>low ? roll : low
    def f64 tuck=hold>most ? hold : most
-   if tuck<0.001 { return }
+   if tuck<0.001 && floor<0.001 { return }
    def ids=binding["ids"],arm=binding["arm"]
    mut f64 lowest=100.0
    for limb in [[1,2,3,12,13],[1,2,3,4,5,6,7],[1,2,3,8,9,10,11],[1,14,15,16,17],[1,18,19,20,21]] {
-      def points=_chain(pose,nodes,ids,arm,limb)[0]
+      def chain=_chain(pose,nodes,ids,arm,limb)
+      def points=chain[0]
       for i in range(limb.len) {
          def f64 y=float(points[i][1])-float(_contact_radius[limb[i]])
          if float(_contact_radius[limb[i]])>0.0 && y<lowest { lowest=y }
+      }
+      if limb[1]==14 || limb[1]==18 {
+         def f64 y=_sole_low(binding,chain,limb[1]==14 ? 0 : 1)
+         if y<lowest { lowest=y }
       }
    }
    def hips=pose.get(ids[1])
    def t=hips["T"]
    hips["base_translation"]=t
-   ;; Stay down until the shoes take the weight.
-   hips["T"]=[t[0],float(t[1])+(float(b["y"])-0.18-lowest)*_smooth(bound(tuck*2.6,0.0,1.0)),t[2]]
+   ;; Stay down until the shoes take the weight, but never leave a part
+   ;; under the floor: going prone the soles sank 5 cm for the first
+   ;; frames while the lowering weight was still small (pose matrix
+   ;; 29-pronex and 31-prone-rifle SINK).
+   def f64 gap=float(b["y"])-0.18-lowest
+   mut f64 w=_smooth(bound(tuck*2.6,0.0,1.0))
+   if gap>0.0 { w=max(w,max(_smooth(bound(tuck*SINK_RAMP,0.0,1.0)),floor)) }
+   hips["T"]=[t[0],float(t[1])+gap*w,t[2]]
+}
+
+;; How fast the lift out of the floor takes hold as a body goes down.
+def f64 SINK_RAMP=8.0
+
+;; The lowest point of a shoe: the heel and the ball of the foot, a sole's
+;; depth under the ankle and toe joints along the foot's own down axis
+;; (heights as posecheck measures soles). A sphere at the ankle missed the
+;; heel by 5 cm whenever the foot was upright.
+fn _sole_low(dict binding,list chain,int k) f64 {
+   if !binding.contains("flat") { return 100.0 }
+   def down=qrotate(chain[1][3],qrotate(qinverse(binding["flat"][k]),[0.0,-1.0,0.0]))
+   def f64 heel=float(chain[0][3][1])+float(down[1])*HEEL_DEPTH
+   def f64 ball=float(chain[0][4][1])+float(down[1])*BALL_DEPTH
+   heel<ball ? heel : ball
 }
 
 ;; Bring the receiver to the chest while the body rolls or climbs. Mesh and
@@ -554,7 +753,7 @@ fn cradle(dict binding,dict pose,list nodes,dict b,f64 hold=0.0) {
 fn stow(dict binding,dict pose,list nodes,dict b) f64 {
    def f64 m=float(b["mantle"])
    def f64 w=m>0.0 ? _smooth(bound(m/0.14,0.0,1.0))*(1.0-_smooth(bound((m-0.74)/0.26,0.0,1.0))) : float(binding.get("tuck",0.0))
-   if w<0.001 { return 0.0 }
+   if w<0.001 || (m>0.0 && float(b.get("sling",0.0))>0.0) { return 0.0 }
    def frame=chest(binding,pose,nodes),axes=b["grip"]
    def at=frame[0],q=frame[1]
    def bool pistol=int(b["tool"])==0
@@ -693,12 +892,20 @@ fn _wall_feet(dict binding,dict pose,list nodes,dict b,f64 bank) {
    }
 }
 
+;; Ladders, ropes and ziplines put the hands and shoes on the piece on
+;; purpose. The wall sweep in `clear` hit the rails and rungs and bent the
+;; limb off them for single frames (pose matrix 19-ladder: forearm and shin
+;; POPs at every hand and foot swap).
+fn _gripping(dict binding,dict b) bool {
+   b.get("on_ladder",false) || float(binding.get("ladder_fade",0.0))>0.0 || b.get("on_rope",false) || b.get("on_zip",false)
+}
+
 fn clear(dict binding,dict pose,list nodes,dict b,ptr q,ptr tree) {
    "Keep limbs out of walls. A hand or shin that would enter one bends at the elbow or knee and rests on the surface."
    if !q || !tree || !b.contains("x") { return }
    def ids=binding["ids"],arm=binding["arm"]
    def bool busy=float(b["mantle"])>0.0 || float(b["roll"])>0.0
-   if busy { return }
+   if busy || _gripping(binding,b) { return }
    ;; Weapon hands are placed by the receiver, which has its own sweep.
    def limbs=b.get("armed",false) ? [14,18] : [5,9,14,18]
    for j in limbs {
@@ -718,8 +925,16 @@ fn clear(dict binding,dict pose,list nodes,dict b,ptr q,ptr tree) {
       def f64 rest=1.0-t,into=(dx*nx+dy*ny+dz*nz)*rest
       if into>=0.0 { continue }
       def target=[float(root[0])+dx-nx*into,float(root[1])+dy-ny*into,float(root[2])+dz-nz*into]
-      def pole=geo.vsub(middle,geo.vscale(geo.vadd(root,tip),0.5))
-      _=_limb(pose,nodes,ids,chain,j,target,geo.vadd(geo.vscale(pole,4.0),[nx*0.5,ny*0.5,nz*0.5]),1.0)
+      ;; Bend the way the joint already bends. A knee always bends forward:
+      ;; read off a nearly straight leg, the bend pointed anywhere and the
+      ;; surface normal flipped the knee backwards (pose matrix
+      ;; 12-wallrun-gun KNEE as the run let go of the wall).
+      mut list pole=geo.vscale(geo.vsub(middle,geo.vscale(geo.vadd(root,tip),0.5)),4.0)
+      if leg {
+         def f64 a=float(b["feet"])*0.017453292519943295
+         pole=geo.vadd(pole,[sin(a),0.0,-cos(a)])
+      }
+      _=_limb(pose,nodes,ids,chain,j,target,geo.vadd(pole,[nx*0.5,ny*0.5,nz*0.5]),1.0)
    }
 }
 
@@ -797,6 +1012,56 @@ fn _rail(dict b,f64 angle,list shoulder_l,list shoulder_r) list {
    []
 }
 
+;; Reach with opposite hand and foot. During the support half-cycle both
+;; position and orientation are fixed against the floor. Use the actual
+;; palm normal and finger direction, independent of the forearm twist.
+fn _crawl_contacts(dict binding,dict pose,list nodes,dict b,f64 prone) {
+   def ids=binding["ids"],arm=binding["arm"]
+   def f64 a=float(b["feet"])*0.017453292519943295
+   def f64 reverse=float(b.get("crawl_push",b.get("crawl_back",false) ? 1.0 : 0.0))
+   def f64 forward=float(b.get("crawl_forward",1.0)),across=float(b.get("crawl_side",0.0))
+   def root=pose.get(arm),center=root["T"]
+   def f64 ground=float(b["y"])-0.18
+   def f64 lock=_smooth(bound((prone-0.45)/0.55,0.0,1.0))
+   for k in range(2) {
+      def f64 side=k==0 ? -1.0 : 1.0
+      def lateral=[side*cos(a),0.0,side*sin(a)]
+      if lock>0.0 && binding.contains("flat") {
+         def int leg=k==0 ? 14 : 18
+         def chain=_chain(pose,nodes,ids,arm,[1,leg,leg+1,leg+2])
+         def cycle=crawl(b,-side)
+         def f64 f= -0.682+forward*float(cycle[0])
+         def f64 x=side*0.156+across*float(cycle[0])
+         def f64 lift=float(cycle[1])
+         def target=[float(center[0])+sin(a)*f+cos(a)*x,ground+0.083+0.055*lift,float(center[2])-cos(a)*f+sin(a)*x]
+         def pole=geo.vadd(lateral,[0.0,-0.13,0.0])
+         def parent=_limb(pose,nodes,ids,chain,leg,target,pole,lock)
+         def tilt=qmul(qaxis(1,-side*11.0),qaxis(0,135.0+10.0*lift))
+         def shoe=qmul(root["R"],qmul(tilt,binding["flat"][k]))
+         _=_turned(pose,ids[leg+2],shoe,parent,lock)
+      }
+      if b.get("armed",false) { continue }
+      def int j=k==0 ? 5 : 9
+      def chain=_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
+      def cycle=crawl(b,side)
+      ;; A hand 29 cm ahead of the shoulder bent the arm and raised the
+      ;; elbow 13 cm (forearm 20 degrees off the floor). At 44 cm the
+      ;; elbow reaches the ground and the forearm lies flat. A moving stroke
+      ;; needs that length back, or the planted palm lifts at full reach.
+      def f64 stroke=bound(float(b["stride"])*1.95,0.0,1.0)
+      def f64 ahead=0.854-0.15*stroke-0.038*reverse+forward*float(cycle[0])
+      def f64 out=side*0.23+across*float(cycle[0])
+      def f64 lift=float(cycle[1])
+      def target=[float(center[0])+sin(a)*ahead+cos(a)*out,ground+0.045+0.069*lift,float(center[2])-cos(a)*ahead+sin(a)*out]
+      def parent=_limb(pose,nodes,ids,chain,j,target,geo.vadd(lateral,[0.0,-0.79,0.0]),prone)
+      def hand=binding.get(k==0 ? "fingers_left" : "fingers_right",{})
+      if !hand.contains("down") { continue }
+      def turn=qmul(qaxis(1,side*(23.0-9.0*lift)),qaxis(0,-8.0*lift))
+      def palm=qmul(root["R"],qmul(turn,hand["down"]))
+      _=_turned(pose,ids[j+2],palm,parent,prone)
+   }
+}
+
 ;; Hands lead every traversal: the ledge takes both palms, a wall run
 ;; trails the near palm along the face.
 fn traverse(dict binding,dict pose,list nodes,dict b,f64 dt) {
@@ -819,9 +1084,10 @@ fn traverse(dict binding,dict pose,list nodes,dict b,f64 dt) {
       ;; The lip sits 29 cm before the landing point.
       def f64 lip=n-0.29+0.05
       def f64 top=float(path[1])+float(path[4])-0.225+0.062
-      def bool vault=b.get("vault",false),one=vault || b.get("armed",false)
+      def bool vault=b.get("vault",false),one=vault || (b.get("armed",false) && float(b.get("sling",0.0))<=0.0)
       def f64 leave=vault ? 0.52 : 0.60
-      def f64 w=_smooth(bound(climb/(vault ? 0.12 : 0.16),0.0,1.0))*(1.0-_smooth(bound((climb-leave)/0.24,0.0,1.0)))
+      ;; Off a ladder the hands stay on its rails (traversal.ladder).
+      def f64 w=b.get("ladder_exit",false) ? 0.0 : _smooth(bound(climb/(vault ? 0.12 : 0.16),0.0,1.0))*(1.0-_smooth(bound((climb-leave)/0.24,0.0,1.0)))
       binding["lip"]=w
       if w>0.001 { _hang(binding,pose,nodes,[float(path[0])+ux*lip,top,float(path[2])+uz*lip],one,w,bound((climb-0.36)/0.26,0.0,1.0)) }
       for k in [0,1] { _climb_foot(binding,pose,nodes,b,k,path,ux,uz,n,climb) }
@@ -929,36 +1195,8 @@ fn traverse(dict binding,dict pose,list nodes,dict b,f64 dt) {
       return
    }
    def f64 prone=float(b["prone"])
-   if prone>0.02 && !b.get("armed",false) && b["ground"] {
-      ;; Forearms pull the body along: the far hand reaches as the other
-      ;; one passes the shoulder.
-      def f64 a=float(b["feet"])*0.017453292519943295
-      def f64 swing=sin(float(b["phase"])*6.28318530718)*bound(float(b["stride"])*1.9,0.0,1.0)
-      for j in [5,9] {
-         def f64 side=j==5 ? -1.0 : 1.0
-         def chain=_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
-         def root=chain[0][4]
-         ;; 0.42 m ahead lays the forearms along the ground; at 0.30 they
-         ;; dropped steeply from the elbows and the flat palms bent the
-         ;; wrists past 60 degrees (WRIST on 78 of 84 prone frames).
-         def f64 ahead=0.42+0.13*side*swing,out=side*0.12
-         def f64 lift=0.05*bound(side*cos(float(b["phase"])*6.28318530718)*float(b["stride"])*1.9,0.0,1.0)
-         def target=[float(root[0])+sin(a)*ahead+cos(a)*out,float(b["y"])-0.18+0.052+lift,float(root[2])-cos(a)*ahead+sin(a)*out]
-         ;; Elbows out to the sides, clear of the chest lying between them.
-         def r=_limb(pose,nodes,ids,chain,j,target,[side*cos(a),-0.25,side*sin(a)],prone)
-         ;; Palms down, fingers ahead: halfway between flat on the ground
-         ;; and the arm's own slope, so the wrist bends only part way.
-         def world=qmul(r,pose.get(ids[j+2])["R"])
-         def f64 ax=float(target[0])-float(root[0]),ay=float(target[1])-float(root[1]),az=float(target[2])-float(root[2])
-         def f64 al=sqrt(ax*ax+ay*ay+az*az)+0.000001
-         def f64 fx=sin(a)-side*cos(a)*0.25,fy= -0.22,fz= -cos(a)-side*sin(a)*0.25
-         def f64 fl=sqrt(fx*fx+fy*fy+fz*fz)
-         ;; The hand's own axis is the middle knuckle's offset in Player.glb,
-         ;; Middle1.L (0.04, -0.048, 0.065): x is -side. The old vector had x
-         ;; mirrored, so the fingers came out pointing up off the floor.
-         def down=qmul(qbetween(qrotate(world,[-side*0.04,-0.048,0.065]),[fx/fl+ax/al,fy/fl+ay/al,fz/fl+az/al]),world)
-         _=_turned(pose,ids[j+2],down,r,prone)
-      }
+   if prone>0.02 && b["ground"] {
+      _crawl_contacts(binding,pose,nodes,b,prone)
    }
    def f64 bank=float(b["bank"])
    if abs(bank)>0.04 && b.contains("wall_x") && !b["ground"] && binding.contains("flat") { _wall_feet(binding,pose,nodes,b,bank) }
@@ -972,9 +1210,14 @@ fn traverse(dict binding,dict pose,list nodes,dict b,f64 dt) {
       ;; offset fades to zero instead of dividing by an absent ledge norm.
       def f64 speed=max(0.001,sqrt(vx*vx+vz*vz))
       def f64 tangent=vx*nz-vz*nx
-      def f64 lead=(0.24+sway)*tangent/bound(abs(tangent),0.50,1000.0)
-      def target=[float(b["x"])-nx*reach+nz*lead,float(b["y"])+1.17,float(b["z"])-nz*reach-nx*lead]
+      ;; The wall hand brushes the wall at chest height a little ahead,
+      ;; rising and falling with the stride. At 1.17 m it sat beside the
+      ;; head with the elbow cocked, like a guard (pose matrix 2026-12-25).
+      ;; The elbow points down and out toward the wall: bent toward the
+      ;; body it crossed the forearm over the chest.
+      def f64 lead=(0.30+sway)*tangent/bound(abs(tangent),0.50,1000.0)
+      def target=[float(b["x"])-nx*reach+nz*lead,float(b["y"])+1.04+0.6*sway,float(b["z"])-nz*reach-nx*lead]
       def chain=_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
-      _=_limb(pose,nodes,ids,chain,j,target,[nx*0.2-vx/speed*0.4,-1.0,nz*0.2-vz/speed*0.4],bound(abs(bank)*1.3-0.05,0.0,1.0))
+      _=_limb(pose,nodes,ids,chain,j,target,[-nx*0.35-vx/speed*0.4,-1.0,-nz*0.35-vz/speed*0.4],bound(abs(bank)*1.3-0.05,0.0,1.0))
    }
 }

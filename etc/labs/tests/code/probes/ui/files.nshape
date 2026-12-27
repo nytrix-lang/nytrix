@@ -1635,6 +1635,11 @@ for zoom in [0.85,1.0,1.25] {
 frame(mgr)
 def tab=panes.current(mgr,0)
 assert(tab.get("filtered",[]).len>20,"initial real tab snapshot "+to_str(tab.get("filtered",[]).len)+" "+to_str(panes.current(mgr,0).get("filtered",[]).len))
+assert(gui.accessibility_action("pane0::filter","set_value","not-a-match.5510"),"enter filter")
+frame(mgr) frame(mgr)
+activate("pane0::filterClear")
+frame(mgr)
+assert(tab["query"]=="" && gui.focused_id()=="pane0::filter","clear restores typing and all files")
 assert(gui.accessibility_action("pane0::filter","set_value","folder"),"search actual files")
 frame(mgr)
 assert(tab.get("query")=="folder" && tab.get("filtered",[]).len>0 && tab.get("filtered",[]).len<tab.get("groups")[1].len,
@@ -1761,6 +1766,7 @@ frame(mgr,930.0)
 choose("split")
 frame(mgr,930.0)
 assert(!mgr.get("dual") && mgr.get("active")==0,"return to a single pane")
+assert(mgr.get("paneHits",[]).len==1 && widget("pane1::filter").len==0,"closing the split retires its hit area immediately")
 
 ;; The explicit viewport geometry is shared by the browser and its drop
 ;; targets; preferences survive a narrow layout without negative extents.
@@ -2266,8 +2272,8 @@ assert(near(float(state["panX"]),0.0) && near(float(state["panY"]),0.0),"fit res
 assert(near(float(panel.picture_layout(state,400.0,200.0,[0.0,0.0,100.0,100.0])["scale"]),0.25),"fit follows resize")
 assert(float(panel.picture_layout(state,400.0,200.0,[0.0,0.0,0.0,0.0])["visible"][2])==0.0,"empty viewport")
 
-;; The mock renderer cannot upload GPU textures. Feed the exact Image
-;; contract from the decoder and verify the fallback is actual RGBA pixels.
+;; The mock supports textures. Reject an incomplete upload, then make the
+;; decoder bytes available for the independent software fallback.
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(420,360,"Picture preview"),"mock renderer")
 gui.reset_state()
 gui.set_enabled(true)
@@ -2291,7 +2297,9 @@ p["result"]=item
 p["active"]=true
 p["file"]="test.png"
 p["zoom"]=2.0
+item["image"]["data"]=""
 panel.prepare(host,true)
+item["image"]["data"]=pixels
 assert(item.contains("renderError") && int(p["texture"])<=0,"texture failure is explicit")
 assert(!panel.picture(item) && !panel.busy(host),"Manager can fall back instead of spinning upload")
 assert(panel.picture({"kind":"Image"}),"Manager synthetic effects scene contract retained")
@@ -2432,7 +2440,7 @@ while panel.busy(host) && ticks()<deadline {
 }
 assert(!panel.busy(host),"real PNG preview settled")
 item=borrow(p.get("result",{}))
-assert(item.get("kind")=="Image" && item.get("width",0)>0 && item.contains("renderError"),"real PNG retained for CPU fallback")
+assert(item.get("kind")=="Image" && item.get("width",0)>0 && !item.contains("renderError") && int(p["texture"])>0,"real PNG uploaded after fallback")
 frame()
 frame()
 def next_view=p["pictureView"]
@@ -2790,7 +2798,10 @@ fn exercise() {
          _ = preview.poll(s)
          msleep(1)
       }
-      assert(s.get("hit") == hit && s.get("result").get("bytes") == content, "cache checks current bytes")
+      ;; A same-bytes rewrite may hit only when the stat stamp is unchanged.
+      ;; Kernels with multigrain timestamps give every rewrite a new ctime,
+      ;; so the hit is allowed there, never required; changed bytes never hit.
+      assert((hit || !s.get("hit")) && s.get("result").get("bytes") == content, "cache checks current bytes")
    }
    preview.request(s, file, false, 0, true, true)
    preview.request(s, dir, false, 0, true)

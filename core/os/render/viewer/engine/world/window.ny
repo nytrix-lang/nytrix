@@ -1,7 +1,7 @@
 ;; A single-level gate view. Project destination collision geometry back onto
 ;; the entry plane. Keeping the projection on the near side of the wall lets
 ;; the normal scene depth test occlude the aperture and the coloured rim.
-module core.os.render.viewer.engine.world.window(draw,project)
+module core.os.render.viewer.engine.world.window(draw,project,release,set_live)
 use core
 use core.math (sin,cos,sqrt,abs)
 use core.math.physics.bvh (read_f,write_f,face,triangle,BVH_ROOT,stride,low,high)
@@ -107,15 +107,26 @@ fn _local(list dst,list up,f64 x,f64 y,f64 z) list {
    [-v.vdot(d,dst[2]),v.vdot(d,up),v.vdot(d,dst[1])]
 }
 
+mut ptr _scratch=0
+fn release() {
+   if _scratch { free(_scratch) _scratch=0 }
+}
+
+;; The engine shows the real view through the gates (GL scene captures), so
+;; the drawn stand-in is not needed.
+mut bool live=false
+fn set_live(bool on) { live=on }
+
 fn draw(int slot,ptr tree,list camera,list forward,list src,list dst,list crates) {
-   if !tree || read_f(tree,2)==0.0 || camera.len!=3 || dst.len!=3 { return }
+   if live || !tree || read_f(tree,2)==0.0 || camera.len!=3 || dst.len!=3 { return }
    def delta=v.vsub(camera,src[0])
    def f64 d=v.vdot(delta,src[1])
    if d<0.08 || d>55.0 { return }
    def su=_up(src),du=_up(dst)
    def f64 ex=v.vdot(delta,src[2]),ey=v.vdot(delta,su)
    def eye=[ex,ey,d]
-   def ptr scratch=malloc(240*8)
+   if !_scratch { _scratch=malloc(240*8) }
+   def ptr scratch=_scratch
    if !scratch { return }
    for i in range(24) {
       def f64 a=6.283185307*float(i)/24.0
@@ -198,5 +209,4 @@ fn draw(int slot,ptr tree,list camera,list forward,list src,list dst,list crates
          _face(scratch,12,src,su,eye,row[0]==2 ? [0.35,0.81,0.69] : [0.12,0.27,0.31])
       }
    }
-   free(scratch)
 }

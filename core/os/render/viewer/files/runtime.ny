@@ -38,7 +38,9 @@ fn zoom_key(int k,f64 zoom,f64 dpi) f64 {
 
 fn request(list argv) dict {
    "Parse an explicit Manager route in the editor's complete argv. Existing paths win over bare aliases."
-   def first = to_str(argv.get(1,"")) == "--" ? 2 : 1
+   mut int first=1
+   ;; Renderer switches may precede the route: `-vk --files DIR` opened DIR as text.
+   while ["--","-vk","--vk","-gl","--gl","-auto","--auto","-v","--verbose","-vv"].contains(to_str(argv.get(first,""))) { first+=1 }
    def token = to_str(argv.get(first,""))
    def next = to_str(argv.get(first+1,""))
    mut str root = common.env_trim("NY_MANAGER_ROOT")
@@ -271,7 +273,7 @@ fn event(dict host, any win, int typ, any data, f64 sw, f64 sh) bool {
          return true
       }
       tasks.system_input(typ,data)
-   } elif files.storage_visible(state) { tasks.storage_input(typ,data) }
+   } elif files.storage_visible(state) && tasks.storage_input(typ,data) { return true }
    def outside = typ == key.EVENT_MOUSE_LEAVE || (typ == key.EVENT_MOUSE_POS_CHANGED && gui.drag_active("manager-files") && _outside(win,data))
    if typ == key.EVENT_DATA_DROP { _ = files.external_drop(state,data) }
    elif outside && files.drag_out(state,win) { }

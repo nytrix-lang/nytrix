@@ -1,8 +1,8 @@
 ;; Wing-suit glide: dive to gain speed, pull up to trade it for height. The
 ;; glider keeps its own full orientation, so it can roll, bank and loop; the
 ;; mouse turns it about its own axes, W/S pitch the nose, Shift thrusts,
-;; A/D roll, banking turns it, and the
-;; wings level themselves when the roll keys are let go. Control authority
+;; A/D roll and banking turns it. Nothing levels it: it holds any bank,
+;; upside down included, until the player rolls it back. Control authority
 ;; grows with airspeed. Metres, seconds; the body's yaw and pitch follow the
 ;; nose so the rest of the game sees where it points.
 module core.math.physics.glider(takeoff,land,fly,roll_of,rocket,stunt,up_of,latch_keys)
@@ -125,6 +125,8 @@ fn _qconj(list q) list { [-float(q[0]),-float(q[1]),-float(q[2]),float(q[3])] }
 fn land(dict b) {
    "Fold the wings. The body keeps its velocity; the walker takes over."
    b["gliding"]=false
+   ;; A walking view stops short of straight up and down.
+   b["pitch"]=low(85.0,high(-85.0,float(b["pitch"])))
    b["glide_q"]=[]
    b["glide_roll"]=0.0
    b["barrel"]=0.0
@@ -138,11 +140,10 @@ fn _publish(dict b) {
    def f=_forward(b["glide_q"])
    def f64 yaw=atan2(float(f[0]),-float(f[2]))/rad
    def f64 pitch=asin(low(1.0,high(-1.0,float(f[1]))))/rad
-   ;; The view clamps its pitch at 85 degrees. Hand back the clamped value,
-   ;; so the next frame's mouse motion is measured from what the view holds.
-   def f64 held=low(85.0,high(-85.0,pitch))
-   b["yaw"]=yaw b["pitch"]=held
-   b["glide_seen"]=[yaw,held]
+   ;; The view takes the exact nose, so it stays with the wings over the top
+   ;; of a loop. The next frame's mouse motion is measured from here.
+   b["yaw"]=yaw b["pitch"]=pitch
+   b["glide_seen"]=[yaw,pitch]
    b["glide_roll"]=roll_of(b)
 }
 
@@ -177,9 +178,8 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    g=_qmul(g,_axis(0.0,1.0,0.0,-use_y*rad*authority))
    g=_qmul(g,_axis(1.0,0.0,0.0,use_p*rad*authority))
    ;; W pushes the nose down, S pulls it up; the stick does the same in
-   ;; proportion (move_y is negative forward). The rate eases in and out,
-   ;; scales with airflow, and fades near the vertical so a held key dives
-   ;; or climbs steeply without flipping over (a loop is Z with S).
+   ;; proportion (move_y is negative forward). The rate eases in and out and
+   ;; scales with airflow. A held key carries on over the top.
    ;; Keys held through take-off wait for a release (latch_keys).
    mut f64 pitch_in=0.0
    def bool kw=input.get("key_w",false),ks=input.get("key_s",false)
@@ -194,16 +194,12 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    if float(b.get("loop",0.0))>0.0 { pitch_in=0.0 }
    if pitch_in>1.0 { pitch_in=1.0 }
    if pitch_in< -1.0 { pitch_in= -1.0 }
-   def f64 nose=asin(low(1.0,high(-1.0,float(_forward(g)[1]))))
-   mut f64 room=1.0
-   if pitch_in<0.0 { room=low(1.0,high(0.0,(nose+1.45)/0.5)) }
-   if pitch_in>0.0 { room=low(1.0,high(0.0,(1.45-nose)/0.5)) }
-   def f64 want=pitch_in*room*1.6*high(0.55,authority)
+   def f64 want=pitch_in*1.6*high(0.55,authority)
    def f64 rate=float(b.get("glide_pitch_rate",0.0))
    def f64 eased=rate+(want-rate)*(1.0-exp(-(want==0.0 ? 9.0 : 6.0)*dt))
    b["glide_pitch_rate"]=eased
    if eased>0.0005 || eased< -0.0005 { g=_qmul(g,_axis(1.0,0.0,0.0,eased*dt)) }
-   ;; A/D roll; with neither held the wings level themselves.
+   ;; A/D roll; let go, the bank stays where it is.
    mut f64 roll_in=0.0
    if input.get("key_d",false) { roll_in+=1.0 }
    if input.get("key_a",false) { roll_in-=1.0 }
@@ -229,14 +225,7 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
       turned=_qmul(g,_qconj(before))
       b["loop"]=loop-used
    }
-   if barrel>0.0 || loop>0.0 {}
-   elif roll_in!=0.0 { g=_qmul(g,_axis(0.0,0.0,-1.0,roll_in*2.6*authority*dt)) }
-   else {
-      ;; Level out from any bank; past a quarter turn the wings come round
-      ;; at a steady rate instead of easing.
-      def f64 step=abs(roll)<1.2 ? roll*(1.0-exp(-1.8*dt)) : (roll>0.0 ? 1.0 : -1.0)*2.2*dt
-      g=_qmul(g,_axis(0.0,0.0,-1.0,-step))
-   }
+   if barrel<=0.0 && loop<=0.0 && roll_in!=0.0 { g=_qmul(g,_axis(0.0,0.0,-1.0,roll_in*2.6*authority*dt)) }
    ;; Banking: a lowered wing turns the glider toward it about world up.
    def f=_forward(g)
    def f64 level=sqrt(float(f[0])*float(f[0])+float(f[2])*float(f[2]))

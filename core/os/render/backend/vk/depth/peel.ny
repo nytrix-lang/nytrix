@@ -131,10 +131,15 @@ fn prepare(int w,int h,int format,int layers) bool {
 }
 
 fn color_slot(int layer) int { int(_peel_colors.get(layer+1,-1)) }
+
 fn depth_slot(int layer) int { int(_peel_depths.get(layer==0 ? 0 : 1+((layer-1)%2),-1)) }
+
 fn buffer() ?handle { _peel_buffer }
+
 fn scratch() ?ptr { _peel_scratch }
+
 fn composite_pipe() ?handle { _peel_pipe }
+
 fn composite_params(int count,bool reverse) ?ptr {
    store32(_peel_pc,color_slot(-1),0)
    store32(_peel_pc,depth_slot(0),4)

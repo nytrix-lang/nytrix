@@ -2791,3 +2791,27 @@ gfx.shutdown()
 print("VIEWPORT-TOOLS-OK")
 NY
 }
+
+shape studio_cpu_mesh_lifetime {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "STUDIO-MESH-LIFETIME-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+for i in range(512) {
+   def ptr vertices=malloc(4096),indices=malloc(1024),material=malloc(160)
+   def display={"vptr":vertices,"iptr":indices,"material_slab":material}
+   def pick={"vptr":vertices,"iptr":malloc(1024),"skin_bind_vptr":malloc(4096)}
+   def group={"parts":[display],"physics_source":[pick]}
+   assert(gfx.mesh_group_destroy(group),"destroy display and picking parts")
+   assert(!display["material_slab"] && !display["vptr"] && !display["iptr"],"release material and display buffers")
+   assert(!pick["vptr"] && !pick["iptr"] && !pick["skin_bind_vptr"],"release independent and aliased picking buffers")
+   assert(group["physics_source"].len==0 && gfx.mesh_group_destroy(group),"repeat destruction")
+}
+print("STUDIO-MESH-LIFETIME-OK")
+NY
+}

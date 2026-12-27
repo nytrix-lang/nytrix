@@ -1,7 +1,7 @@
 ;; Keywords: render opengl gl backend facade
 ;; Forwards the renderer API to its OpenGL state, texture, buffer, and draw modules.
 ;; References: core.os.render.backend.gl.state core.os.render.backend.gl.texture core.os.render.backend.gl.draw core.os.render.backend.gl.buffer
-module core.os.render.backend.gl(set_blend_mode, init, shutdown, capabilities, begin_frame, end_frame, notify_window_resize, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, set_clear_color, set_next_frame_load_color, clear, clear_depth, set_mvp, set_model_matrix, set_ortho, set_perspective, set_scissor_rect, reset_scissor_rect, set_wireframe, set_mesh_raster_state, renderer_vertex_offset, frame_stats, draw_rect, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_lines_2d_fast_ptr, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, draw_line, draw_line_fast, draw_fan_2d, draw_ring_2d, draw_rounded_rect_2d, draw_vertices, draw_vertices_indexed_raw, draw_lines_raw, draw_points_raw, draw_line_3d, draw_triangle_3d, draw_quad_3d, draw_glyph_bitmap_scaled, set_unlit, set_vertex_color_mode, set_material, set_material_packed, set_material_from_slab, set_material_from_slab_base, set_ui_material, create_texture, create_cubemap, create_texture_ex, update_texture_rect, bind_texture, bind_default_texture, destroy_texture, texture_size, texture_format, texture_count, last_created_texture_id, read_framebuffer, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, destroy_static_buffer, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw)
+module core.os.render.backend.gl(set_blend_mode, init, shutdown, capabilities, begin_frame, end_frame, notify_window_resize, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, set_clear_color, set_next_frame_load_color, clear, clear_depth, set_mvp, set_model_matrix, set_ortho, set_perspective, set_scissor_rect, set_scissor_clip, reset_scissor_rect, set_wireframe, set_mesh_raster_state, renderer_vertex_offset, frame_stats, draw_rect, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_lines_2d_fast_ptr, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, draw_line, draw_line_fast, draw_fan_2d, draw_ring_2d, draw_rounded_rect_2d, draw_rounded_outline_2d, draw_vertices, draw_vertices_indexed_raw, draw_lines_raw, draw_points_raw, draw_line_3d, draw_triangle_3d, draw_quad_3d, draw_glyph_bitmap_scaled, set_unlit, set_vertex_color_mode, set_material, set_material_packed, set_material_from_slab, set_material_from_slab_base, set_ui_material, create_texture, create_cubemap, create_texture_ex, update_texture_rect, bind_texture, bind_default_texture, destroy_texture, texture_size, texture_format, texture_count, last_created_texture_id, read_framebuffer, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, destroy_static_buffer, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw)
 use core.os.render.backend.gl.constants as c
 use core.os.render.backend.gl.state as s
 use core.os.render.backend.gl.state (clear as state_clear)
@@ -43,6 +43,8 @@ fn set_ortho(f64 l, f64 r, f64 b, f64 t, f64 n, f64 f) bool { s.set_ortho(l, r, 
 
 fn set_perspective(f64 fovy, f64 aspect, f64 near, f64 far) bool { s.set_perspective(fovy, aspect, near, far) }
 
+fn set_scissor_clip(int x, int y, int w, int h) bool { s.set_scissor_clip(x, y, w, h) }
+
 fn set_scissor_rect(int x, int y, int w, int h) bool { s.set_scissor_rect(x, y, w, h) }
 
 fn reset_scissor_rect() bool { s.reset_scissor_rect() }
@@ -78,6 +80,10 @@ fn draw_line_fast(f64 x1, f64 y1, f64 x2, f64 y2, f64 thickness, int color_u32) 
 fn draw_fan_2d(f64 cx, f64 cy, f64 rx, f64 ry, int segments, f64 start_rad, f64 span_rad, f64 r, f64 g, f64 b, f64 a) bool { d.draw_fan_2d(cx, cy, rx, ry, segments, start_rad, span_rad, r, g, b, a) }
 
 fn draw_ring_2d(f64 cx, f64 cy, f64 inner_r, f64 outer_r, int segments, f64 r, f64 g, f64 b, f64 a) bool { d.draw_ring_2d(cx, cy, inner_r, outer_r, segments, r, g, b, a) }
+
+fn draw_rounded_outline_2d(f64 x,f64 y,f64 w,f64 h,f64 radius,int segments,f64 thickness,int color) bool {
+   d.draw_rounded_outline_2d(x,y,w,h,radius,segments,thickness,color)
+}
 
 fn draw_rounded_rect_2d(f64 x, f64 y, f64 w, f64 h, f64 radius, int segments, f64 r, f64 g, f64 b, f64 a) bool { d.draw_rounded_rect_2d(x, y, w, h, radius, segments, r, g, b, a) }
 

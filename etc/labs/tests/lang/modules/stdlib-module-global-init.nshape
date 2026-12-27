@@ -9,6 +9,10 @@ shape stdlib_module_global_init {
 use core
 use core.os.render.window as window
 use core.math.parse.data.lz4 as lz4
+use core.os.render.viewer.lighting as lighting
+use core.os.render.backend.gl.state as glstate
+use core.os.render.viewer.term.runtime as terminal
+use core.os.sound.backend as mixer_backend
 
 ;; Stdlib module bodies do not run as program code, so their `mut` globals
 ;; started as integer zero: `mut cache = dict(32)` was not a dict and
@@ -16,6 +20,15 @@ use core.math.parse.data.lz4 as lz4
 ;; in-place writes such as `cache[k] = v` were lost.
 assert(is_dict(window._scancode_query_cache), "stdlib mut dict global is initialized")
 assert(is_str(lz4.error()) && lz4.error() == "", "stdlib mut string global is initialized")
+;; A negative literal is a unary minus: `mut f64 azimuth = -38.66` was
+;; skipped as "not cheap" and read 0.0 (the play look's `-1.0` unset base
+;; latched 0 and froze mouse look).
+assert(lighting.azimuth == -38.66, "stdlib negative float global is initialized")
+;; Keep imported and local constants in the declared cell representation.
+;; Odd integers catch a raw store followed by a tagged read.
+assert(glstate._mesh_front_face == 0x0901, "GL winding constant")
+assert(terminal.font_size == 16.0, "local terminal font size constant")
+assert(mixer_backend._out_format == 1, "imported audio format constant")
 print("module globals ok")
 NY
 }

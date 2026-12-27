@@ -36,7 +36,6 @@ void main() {
     atlas.values[p.x+(p.y+pc.offsets.y)*pc.offsets.z]=z;
 }
 """
-
 mut ?handle _owner=0
 mut ?handle _source_view=0
 mut ?handle _source_image=0
@@ -59,6 +58,7 @@ mut bool _ready=false
 mut bool _attempted=false
 
 fn texture_id() int { _ready ? _slot : -1 }
+
 fn invalidate() { _ready=false }
 
 fn release() {

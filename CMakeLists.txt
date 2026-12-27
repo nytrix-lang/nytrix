@@ -285,7 +285,7 @@ set(NYTRIX_DWARF_VERSION "5" CACHE STRING "DWARF version for Unix-like debug bui
 set_property(CACHE NYTRIX_DWARF_VERSION PROPERTY STRINGS 2 3 4 5)
 
 set(NYTRIX_VERSION_MAJOR "0")
-set(NYTRIX_VERSION_MINOR "13")
+set(NYTRIX_VERSION_MINOR "14")
 set(NYTRIX_VERSION_PATCH "0")
 set(NYTRIX_VERSION_REF "" CACHE STRING
     "Git ref used for version metadata; empty prefers the upstream remote ref")
@@ -1905,6 +1905,49 @@ else()
   add_custom_target(ny-full)
 endif()
 
+# Optional native UI binaries. Keep editor development independent of the
+# full core.bc build, CLI tools and the default bootstrap target.
+if(NOT CMAKE_CROSSCOMPILING AND NYTRIX_USE_LLVM AND UNIX)
+  set(_ui_inventory "${CMAKE_BINARY_DIR}/CMakeFiles/ny-ui-inputs.txt")
+  string(REPLACE ";" "\n" _ui_sources "${STD_SOURCES_LIB}")
+  file(GENERATE OUTPUT "${_ui_inventory}" CONTENT "${_ui_sources}\n")
+  function(nytrix_ui_app name entry)
+    set(relative "apps/${name}${CMAKE_EXECUTABLE_SUFFIX}")
+    set(out "${CMAKE_BINARY_DIR}/${relative}")
+    set(cache "${CMAKE_BINARY_DIR}/CMakeFiles/${name}-cache")
+    set(scanner "${NYTRIX_ROOT}/src/cmd/ny/make/ui.cmake")
+    set(dependencies ny-full ${STD_SOURCES_LIB})
+    set(scan)
+    if(CMAKE_GENERATOR STREQUAL "Ninja")
+      # Adding or removing a module can change import resolution even if
+      # none of the previously selected paths changed.
+      # ny-full relinks for every edit to core/ because version.c embeds
+      # the full library hash. Order the command after ny-full via TARGET_FILE,
+      # but invalidate the app on compiler code and selected modules only.
+      set(dependencies "${_ui_inventory}" "${scanner}" "${NYTRIX_ROOT}/src/base/version.c"
+        "${NYTRIX_VERSION_HEADER}" "$<TARGET_OBJECTS:ny-full>" "$<TARGET_OBJECTS:nytrix_runtime>")
+      foreach(objects IN LISTS NYTRIX_COMPILER_OBJECTS)
+        list(APPEND dependencies "$<FILTER:${objects},EXCLUDE,/version[.]c[.]o$>")
+      endforeach()
+      set(scan COMMAND "${CMAKE_COMMAND}" "-DCACHE=${cache}"
+        "-DTARGET=${relative}" "-DDEPFILE=${out}.d"
+        "-DINVENTORY=${_ui_inventory}" -P "${scanner}" DEPFILE "${out}.d")
+    endif()
+    add_custom_command(OUTPUT "${out}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/apps"
+      COMMAND "${CMAKE_COMMAND}" -E remove_directory "${cache}/std-src"
+      COMMAND "${CMAKE_COMMAND}" -E env "NYTRIX_CACHE_DIR=${cache}"
+        "NYTRIX_ROOT=${NYTRIX_ROOT}" "$<TARGET_FILE:ny-full>"
+        --run=none -O2 "--output=${out}" "${NYTRIX_ROOT}/${entry}"
+      ${scan}
+      DEPENDS "${NYTRIX_ROOT}/${entry}" ${dependencies}
+      WORKING_DIRECTORY "${NYTRIX_ROOT}" VERBATIM)
+    add_custom_target(${name} DEPENDS "${out}")
+  endfunction()
+  nytrix_ui_app(ny-editor etc/labs/editor.ny)
+  nytrix_ui_app(ny-daw core/os/render/viewer/daw/app.ny)
+endif()
+
 # Thin launcher: pure --native-only -c arithmetic never loads LLVM (~sub-ms).
 add_executable(ny
   "${NYTRIX_ROOT}/src/cmd/ny/launcher.c"
@@ -2310,6 +2353,7 @@ function(nytrix_add_tool tool_target tool_name)
     )
   elseif ("${tool_name}" STREQUAL "perf")
     list(APPEND _tool_sources
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/compare.c"
       "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/perf.c"
       "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/bench.c"
     )
@@ -2416,37 +2460,47 @@ if (APPLE AND NYTRIX_USE_LLVM AND
   list(APPEND _fmt_worker_backend_args "--native-backend=llvm")
   target_compile_definitions(ny-fmt PRIVATE NYTRIX_FMT_USE_LLVM_BACKEND=1)
 endif()
-if (NYTRIX_FMT_NATIVE_WORKER AND NOT CMAKE_CROSSCOMPILING)
-  if (TARGET ny-full)
-    set(_fmt_bootstrap_compiler ny-full)
-  else()
-    set(_fmt_bootstrap_compiler ny)
-  endif()
-  set(NYTRIX_FMT_STRUCTURE_WORKER
-    "${CMAKE_BINARY_DIR}/ny-fmt-structure${CMAKE_EXECUTABLE_SUFFIX}")
+function(nytrix_add_worker worker source)
+  set(output
+    "${CMAKE_BINARY_DIR}/${worker}${CMAKE_EXECUTABLE_SUFFIX}")
   set(_fmt_worker_sanitize_args)
+  set(_worker_env NYTRIX_FORK_LOWER=0)
   if (NOT MSVC AND (NYTRIX_USE_ASAN OR
       CMAKE_C_FLAGS MATCHES "fsanitize=[^ ]*(address|undefined)"))
+    # The IPA pass passes null pointers for empty edge tables under UBSan.
+    list(APPEND _worker_env NYTRIX_NO_LOCAL_FREE_IPA=1)
     list(APPEND _fmt_worker_sanitize_args
       "--host-cflags=-fsanitize=address,undefined -fno-omit-frame-pointer"
       "--host-ldflags=-fsanitize=address,undefined")
   endif()
   add_custom_command(
-    OUTPUT "${NYTRIX_FMT_STRUCTURE_WORKER}"
-    COMMAND "$<TARGET_FILE:${_fmt_bootstrap_compiler}>" --run=none -O2
+    OUTPUT "${output}"
+    # Fork lowering can leave borrowed symbols dangling after pruning.
+    # Compile both workers in-process until that compiler issue is fixed.
+    COMMAND "${CMAKE_COMMAND}" -E env ${_worker_env}
+      "$<TARGET_FILE:ny-full>" --run=none -O2
       ${_fmt_worker_backend_args}
       ${_fmt_worker_sanitize_args}
-      "--output=${NYTRIX_FMT_STRUCTURE_WORKER}"
-      "${NYTRIX_ROOT}/src/cmd/tools/fmt/structure.ny"
-    DEPENDS ${_fmt_bootstrap_compiler} ${STD_SOURCES_LIB}
-      "${NYTRIX_ROOT}/src/cmd/tools/fmt/structure.ny"
+      "--output=${output}"
+      "${NYTRIX_ROOT}/${source}"
+    DEPENDS ny-full ${STD_SOURCES_LIB}
+      "${NYTRIX_ROOT}/${source}"
     WORKING_DIRECTORY "${NYTRIX_ROOT}"
-    COMMENT "Compiling Ny formatter analysis worker"
+    COMMENT "Compiling ${worker}"
     VERBATIM
   )
-  add_custom_target(ny-fmt-structure-worker
-    DEPENDS "${NYTRIX_FMT_STRUCTURE_WORKER}")
-  add_dependencies(ny-fmt ny-fmt-structure-worker)
+  add_custom_target(${worker}-worker
+    DEPENDS "${output}")
+  foreach(owner IN LISTS ARGN)
+    add_dependencies(${owner} ${worker}-worker)
+  endforeach()
+  install(PROGRAMS "${output}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+endfunction()
+
+if (NYTRIX_FMT_NATIVE_WORKER AND NYTRIX_USE_LLVM AND NOT CMAKE_CROSSCOMPILING)
+  nytrix_add_worker(ny-fmt-structure src/cmd/tools/fmt/structure.ny ny-fmt)
+  set(NYTRIX_FMT_STRUCTURE_WORKER
+    "${CMAKE_BINARY_DIR}/ny-fmt-structure${CMAKE_EXECUTABLE_SUFFIX}")
   if (BUILD_TESTING AND NYTRIX_USE_LLVM)
     nytrix_add_nshape_test(
       ny-fmt-native-worker-cli
@@ -2477,6 +2531,29 @@ if (UNIX)
 endif()
 nytrix_add_tool(ny-doc "doc")
 nytrix_add_tool(ny-make "make")
+option(NYTRIX_READ_WORKER "Build opt-in Ny read-only command helpers" ON)
+if (NYTRIX_READ_WORKER AND NYTRIX_USE_LLVM AND UNIX AND NOT CMAKE_CROSSCOMPILING)
+  nytrix_add_worker(ny-tool-read src/cmd/tools/read.ny ny-fmt ny-doc ny-test ny-perf)
+  foreach(owner IN ITEMS ny-fmt ny-doc ny-test ny-perf)
+    target_compile_definitions(${owner} PRIVATE NY_TOOL_READ_WORKER=1)
+  endforeach()
+  if (BUILD_TESTING)
+    add_test(NAME ny-read-worker-parity
+      COMMAND "${Python3_EXECUTABLE}"
+        "${NYTRIX_ROOT}/etc/labs/tests/code/probes/tools/worker_parity.py"
+        "${CMAKE_BINARY_DIR}")
+    set_tests_properties(ny-read-worker-parity PROPERTIES
+      WORKING_DIRECTORY "${NYTRIX_ROOT}" TIMEOUT 120)
+  endif()
+endif()
+if (BUILD_TESTING AND UNIX AND NOT CMAKE_CROSSCOMPILING AND NYTRIX_USE_LLVM)
+  add_test(NAME ny-feedback
+    COMMAND "${Python3_EXECUTABLE}"
+      "${NYTRIX_ROOT}/etc/labs/tests/code/probes/tools/feedback.py"
+      "$<TARGET_FILE:ny>")
+  set_tests_properties(ny-feedback PROPERTIES
+    WORKING_DIRECTORY "${NYTRIX_ROOT}" TIMEOUT 300)
+endif()
 
 # The fixture runner invokes sibling tools for CLI parity and discovery probes.
 # Building ny-test must make every standalone CLI route available in a fresh
@@ -2648,6 +2725,10 @@ if(_nytrix_runtime_unresolved)
 endif()
 ]=])
 
+  if (CMAKE_CROSSCOMPILING AND MINGW)
+    execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-file-name=libwinpthread.dll.a
+      OUTPUT_VARIABLE _mingw_pthread OUTPUT_STRIP_TRAILING_WHITESPACE)
+  endif()
   function(nytrix_stage_windows_runtime_deps target_name)
     if(NOT TARGET ${target_name})
       return()
@@ -2668,6 +2749,7 @@ endif()
       endif()
     endforeach()
     foreach(_path IN ITEMS
+        "${_mingw_pthread}"
         "${CMAKE_C_COMPILER}"
         "${CMAKE_CXX_COMPILER}"
         "${NYTRIX_CLANG_LIBRARY_FOUND}"
@@ -2688,8 +2770,16 @@ endif()
       list(APPEND _runtime_dirs "${NYTRIX_LLVM_LIBDIR}")
     endif()
     list(REMOVE_DUPLICATES _runtime_dirs)
+    set(_runtime_tool_args)
+    if (CMAKE_CROSSCOMPILING AND CMAKE_OBJDUMP)
+      # Script mode otherwise detects the host executable format.
+      list(APPEND _runtime_tool_args
+        "-DCMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM=windows+pe"
+        "-DCMAKE_GET_RUNTIME_DEPENDENCIES_TOOL=objdump"
+        "-DCMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND=${CMAKE_OBJDUMP}")
+    endif()
     add_custom_command(TARGET ${target_name} POST_BUILD
-      COMMAND "${CMAKE_COMMAND}"
+      COMMAND "${CMAKE_COMMAND}" ${_runtime_tool_args}
         "-DNYTRIX_RUNTIME_EXE=$<TARGET_FILE:${target_name}>"
         "-DNYTRIX_RUNTIME_OUT=$<TARGET_FILE_DIR:${target_name}>"
         "-DNYTRIX_RUNTIME_DIRS=${_runtime_dirs}"
@@ -3023,6 +3113,14 @@ if (NYTRIX_BUILD_SHARED AND NOT WIN32 AND NYTRIX_USE_LLVM)
     target_link_libraries(nytrix-float-registry PRIVATE nytrixrt)
     add_test(NAME nytrix-float-registry COMMAND nytrix-float-registry)
     set_tests_properties(nytrix-float-registry PROPERTIES TIMEOUT 30)
+    add_executable(nytrix-tbuf-registry
+      "${NYTRIX_ROOT}/src/code/test/backend/runtime/tbuf_registry.c")
+    target_include_directories(nytrix-tbuf-registry PRIVATE
+      "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include")
+    target_compile_options(nytrix-tbuf-registry PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(nytrix-tbuf-registry PRIVATE nytrixrt pthread)
+    add_test(NAME nytrix-tbuf-registry COMMAND nytrix-tbuf-registry)
+    set_tests_properties(nytrix-tbuf-registry PROPERTIES TIMEOUT 30)
     add_executable(nytrix-dict-raw-int-key
       "${NYTRIX_ROOT}/src/code/test/backend/runtime/dict_raw_int_key.c")
     target_include_directories(nytrix-dict-raw-int-key PRIVATE
@@ -3364,6 +3462,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   add_executable(ny-fuzz "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/main.c")
   target_compile_options(ny-fuzz PRIVATE -Wall -Wextra -Werror)
   target_link_libraries(ny-fuzz PRIVATE pthread)
+  if (TARGET ny-tool-read-worker)
+    add_dependencies(ny-fuzz ny-tool-read-worker)
+    target_compile_definitions(ny-fuzz PRIVATE NY_TOOL_READ_WORKER=1)
+    target_include_directories(ny-fuzz PRIVATE "${NYTRIX_ROOT}/src")
+  endif()
   install(TARGETS ny-fuzz RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   find_program(NYC_FUZZ_REF2 NAMES clang)
   option(NYC_DEEP_TESTS "Register the long differential fuzz lane" OFF)
@@ -3616,6 +3719,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
       VERBATIM
     )
   endif()
+endif()
+
+if (NOT TARGET nyc_frontend)
+  # The syntax converter is self-contained. Typed lowering needs the NYC library.
+  target_compile_definitions(ny-fmt PRIVATE NY_FMT_SYNTAX_ONLY=1)
 endif()
 
 if (NYTRIX_USE_LLVM)

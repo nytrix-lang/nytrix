@@ -3,13 +3,13 @@
 ;; clock and the weather. See etc/assets/shaders/meadow.glsl.
 module core.os.render.viewer.engine.world.meadow(prepare,release,ready,draw,passes,sky_frame,swell_height)
 use core
-use core.math (sin)
-use core.os.time (ticks)
+use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.environment.ocean as ocean
 use core.os.render as gfx
-use core.os.render.viewer.environment.weather as weather
 use core.os.render.viewer.environment.daylight as daylight
 use core.os.render.viewer.engine.world.island as island
 use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.backend.vk.compute.queues as gpu_timing
 
 ;; mode, cell columns (rings for the ground and the sea), reach in metres, vertices
 mut list passes=[
@@ -42,8 +42,8 @@ mut list passes=[
    ;; capped logs, or leaf litter / flowers using their existing 72 vertices.
    [10.0,34.0,100.0,116688.0],
    ;; Sea life is drawn before the surface so shallow transmission reveals it.
-   ;; 48x48 kelp cells x 36, 16 schools x 20 fish x 12.
-   [7.0,0.0,0.0,86784.0],
+   ;; 64x64 beds x 2 blades x 24 seagrass/kelp, 16 schools x 20 fish x 12.
+   [7.0,0.0,0.0,200448.0],
    [5.0,120.0,8900.0,161280.0]
 ]
 
@@ -86,6 +86,7 @@ fn prepare() bool {
 fn release() {
    "Release after the renderer is idle, while its device is still alive."
    if _md_tree_tex>0 { gfx.texture_destroy(_md_tree_tex) }
+   ocean.reset()
    _md_tree_tex= -1
    _md_tree_pixels=""
 }
@@ -100,44 +101,18 @@ fn _cells_field(f64 cells) f64 {
 
 mut any _md_frame=0
 mut any _md_sky=0
-mut f64 _md_clock=0.0
-mut int _md_tick=0
-mut bool _md_sky_prepared=false
-
-fn _advance_clock() {
-   def int now=ticks()
-   if _md_tick>0 && now>_md_tick && now-_md_tick<1000000000 {
-      _md_clock+=float(now-_md_tick)*0.000000001*(0.4+0.6*weather.speed())
-   }
-   _md_tick=now
-}
+mut any _md_near=0
+mut any _md_mid=0
 
 fn swell_height(f64 x,f64 z,f64 time,f64 wind,f64 storm) f64 {
-   "The same bounded, curved swells as meadow.glsl::swellField."
-   def f64 u=x*0.043+z*0.029+time*0.073+1.3
-   def f64 v=x*-0.031+z*0.052-time*0.059+4.1
-   def f64 su=sin(u),sv=sin(v)
-   def f64 qx=x+3.2*su+1.7*sv,qz=z+2.4*sv-1.6*su
-   mut f64 energy=0.42*wind+0.45*storm
-   if energy<0.0 { energy=0.0 }
-   if energy>1.0 { energy=1.0 }
-   energy=0.46+0.89*energy
-   energy*(0.020*sin(qx*0.23+qz*0.17-time*0.83+0.4)+
-      0.017*sin(qx*-0.18+qz*0.31-time*1.11+2.1)+
-      0.013*sin(qx*0.39+qz*-0.12-time*1.31+4.7)+
-      0.010*sin(qx*-0.12+qz*-0.49-time*1.57+1.2))
+   ocean.swell_height(x,z,time,wind,storm)
 }
 
 fn sky_frame(f64 ex,f64 ey,f64 ez) list {
    "Sky model payload: eye depth under the same swell, with a negative w marker."
-   _advance_clock()
-   _md_sky_prepared=true
    if !is_list(_md_sky) { _md_sky=rmat.mat4_identity() }
    def list frame=_md_sky
-   def f64 wind=0.35+0.65*weather.speed()
-   ;; Match swellField in meadow.glsl. The following opaque and water draws
-   ;; consume this exact wave time, including on slow or windy frames.
-   def f64 swell=swell_height(ex,ez,_md_clock,wind,weather.coverage())
+   def f64 swell=ocean.swell_height(ex,ez,ocean.time(),ocean.wind(),ocean.storm())
    frame[2]=island.water(ex,ey,ez)+swell-ey
    frame[17]= -1.0
    frame
@@ -156,57 +131,91 @@ fn ready(dict scene) bool {
    scene["meadow"]
 }
 
-fn _band_frame(list m,list pass) list {
-   mut list f=[]
-   for v in m { f.append(v) }
+fn _band_frame(list m,list pass,list f) list {
+   ;; Both matrices must survive until the compute call reads them. Reuse
+   ;; separate storage across frames instead of appending two new lists.
+   for i in range(2,18) { f[i]=m[i] }
    f[7]=float(pass[0]) f[8]=float(pass[2]) f[9]=_cells_field(float(pass[1]))
    f
 }
 
-fn draw(list projection,f64 ex,f64 ey,f64 ez,f64 fx,f64 fy,f64 fz,f64 scale=1.0,f64 tx=0.0,f64 ty=0.0,f64 tz=0.0,int phase=0) bool {
-   "Draw the landscape in scene metres: phase 0 all, 1 opaque, 2 water over the completed scene."
+fn draw(list projection,f64 ex,f64 ey,f64 ez,f64 fx,f64 fy,f64 fz,f64 scale=1.0,f64 tx=0.0,f64 ty=0.0,f64 tz=0.0,int phase=0,bool skip_compute=false) bool {
+   "Draw the landscape in scene metres: phase 0 all, 1 opaque, 2 water over the completed scene, 3 fast portal-LOD opaque."
    daylight.mark()
-   ;; With no preceding sky draw, the opaque pass owns the clock advance.
-   ;; The sky, opaque geometry and transparent surface otherwise share it.
-   if phase!=2 {
-      if !_md_sky_prepared { _advance_clock() }
-      _md_sky_prepared=false
-   }
    if !is_list(_md_frame) { _md_frame=rmat.mat4_identity() }
    def list m=_md_frame
-   def f64 storm=weather.coverage()
-   m[2]=ex m[3]=ey m[4]=ez m[5]=_md_clock
-   m[6]=0.35+0.65*weather.speed()
+   def f64 storm=ocean.storm()
+   m[2]=ex m[3]=ey m[4]=ez m[5]=ocean.time()
+   m[6]=ocean.wind()
    m[10]=fx m[11]=fy m[12]=fz m[13]=storm
    m[14]=tx m[15]=ty m[16]=tz m[17]=scale
    gfx.set_view_proj(projection,true)
-   ;; A disk entirely inside a deck cannot contain any grass.
-   ;; Over the bunker the meadow grows; inside it, none shows.
-   def f64 deck=ey> -2.0 ? -island.plots(ex,ez) : -island.outside(ex,ez)
-   ;; Below the hall ceiling (y -1.7) nothing of the island can be seen
-   ;; except up the ladder shaft, so draw none of it unless the eye is
-   ;; within 3 m of the hatch (-3, -10.1). This drops about 4.4M vertices
-   ;; a frame in the halls.
-   if ey< -3.0 && island.bunker(ex,ez)<0.5 && (ex+3.0)*(ex+3.0)+(ez+10.1)*(ez+10.1)>9.0 { return true }
-   ;; The near and mid grass bands are culled once per blade on the GPU
-   ;; (compute/blades.ny); each then draws only its survivors. Without it,
-   ;; every blade vertex repeats the blade's placement and rejection tests.
+   ;; GPU compute blade/tree/boulder culling is on by default (measured -26%
+   ;; frame time & 5x tighter jitter on lavapipe); NY_MEADOW_BLADE_CULL=0 opts out.
    mut int records=0
-   if phase!=2 {
-      mut ?list near=0
-      mut ?list mid=0
+   if phase==3 {
+      if !skip_compute && !profile.env_truthy_cached("NY_NO_MEADOW_SKY_HOIST") {
+         if !is_list(_md_near) { _md_near=rmat.mat4_identity() }
+         _=gfx.meadow_sky(_band_frame(m,passes[1],_md_near))
+      }
+   } elif phase!=2 && !skip_compute {
+      def bool want_cull=!profile.env_present_cached("NY_MEADOW_BLADE_CULL") || profile.env_truthy_cached("NY_MEADOW_BLADE_CULL")
+      if want_cull {
+         if !is_list(_md_near) { _md_near=rmat.mat4_identity() }
+         if !is_list(_md_mid) { _md_mid=rmat.mat4_identity() }
+         records=gfx.meadow_blades(_band_frame(m,passes[1],_md_near),_band_frame(m,passes[2],_md_mid))
+      } elif !profile.env_truthy_cached("NY_NO_MEADOW_SKY_HOIST") {
+         if !is_list(_md_near) { _md_near=rmat.mat4_identity() }
+         _=gfx.meadow_sky(_band_frame(m,passes[1],_md_near))
+      }
+      gpu_timing.graphics_mark(6)
+   }
+   ;; Reorder when compute cull is active so opaque occluders (terrain,
+   ;; boulders, trees) populate depth BEFORE grass blades test Early-Z.
+   mut bool trees_drawn=false
+   mut bool rocks_drawn=false
+   mut bool voxels_drawn=false
+   if records!=0 && phase!=2 {
       for pass in passes {
-         if int(pass[0])==1 { near=pass }
-         if int(pass[0])==2 { mid=pass }
+         if int(pass[0])==13 {
+            m[7]=13.0 m[8]=float(pass[2]) m[9]=_cells_field(float(pass[1]))
+            gfx.set_model_matrix(m)
+            if !gfx.draw_meadow(int(pass[3])) { return false }
+            break
+         }
       }
-      if near && mid && deck<float(mid[2]) {
-         records=gfx.meadow_blades(_band_frame(m,near),_band_frame(m,mid))
+      gpu_timing.graphics_mark(11)
+      m[7]=20.0 m[8]=300.0 m[9]=_cells_field(34.0)
+      gfx.set_model_matrix(m)
+      rocks_drawn=gfx.draw_meadow_culled(1,records)
+      m[7]=19.0 m[8]=300.0 m[9]=_cells_field(34.0)
+      gfx.set_model_matrix(m)
+      trees_drawn=gfx.draw_meadow_culled(0,records)
+      if gfx.meadow_voxel_trees() {
+         m[7]=24.0 m[8]=300.0 m[9]=_cells_field(34.0)
+         gfx.set_model_matrix(m)
+         def bool v0=gfx.draw_meadow_culled(3,records)
+         m[7]=21.0 m[8]=260.0 m[9]=_cells_field(34.0)
+         gfx.set_model_matrix(m)
+         def bool v1=gfx.draw_meadow_culled(2,records)
+         m[7]=22.0 m[8]=260.0 m[9]=_cells_field(34.0)
+         gfx.set_model_matrix(m)
+         def bool v2=gfx.draw_meadow_voxels(0)
+         m[7]=23.0 m[8]=1150.0 m[9]=_cells_field(34.0)
+         gfx.set_model_matrix(m)
+         def bool v3=gfx.draw_meadow_voxels(1)
+         voxels_drawn=v0 && v1 && v2 && v3
       }
+      gpu_timing.graphics_mark(7)
    }
    for pass in passes {
       def int kind=int(pass[0])
-      if (phase==1 && kind==5) || (phase==2 && kind!=5) { continue }
-      if kind>=1 && kind<=3 && deck>=float(pass[2]) { continue }
+      if ((phase==1 || phase==3) && kind==5) || (phase==2 && kind!=5) { continue }
+      if phase==3 && (kind==1 || kind==2 || kind==7 || kind==8 || kind==10 || kind==15 || kind==16) { continue }
+      if records!=0 && phase!=2 && kind==13 { continue }
+      if trees_drawn && (kind==4 || kind==15) { continue }
+      if rocks_drawn && (kind==6 || kind==16) { continue }
+      if voxels_drawn && kind==17 { continue }
       def f64 cells=float(pass[1])
       m[7]=float(pass[0]) m[8]=float(pass[2]) m[9]=_cells_field(cells)
       if records!=0 && (kind==1 || kind==2) {
@@ -226,5 +235,7 @@ fn draw(list projection,f64 ex,f64 ey,f64 ez,f64 fx,f64 fy,f64 fz,f64 scale=1.0,
       gfx.set_model_matrix(m)
       if !gfx.draw_meadow(int(pass[3])) { return false }
    }
+   if phase!=2 { gpu_timing.graphics_mark(8) }
+   if phase!=1 { ocean.finish_frame() }
    true
 }

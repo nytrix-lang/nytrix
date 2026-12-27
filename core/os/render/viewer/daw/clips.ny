@@ -1,6 +1,8 @@
 ;; Session launch and arrangement share the same real note and sample previews.
 module core.os.render.viewer.daw.clips(song_map,step_editor,matrix,arrangement,arrangement_actions,timeline_position,session_view,session_phase)
 use core
+use core.os.render.viewer.daw.drops as drops
+use core.os.render.viewer.daw.selection as selection
 use core.math (min,max)
 use core.os.path as path
 use core.os.sound.daw.engine as engine
@@ -200,6 +202,9 @@ fn _cell(dict s,dict cache,dict t,int lane,int clip,int count,str id,str name,st
    def style=_style(lane,selected,n>0)
    def bool click=gui.button_at(id,"",rect,style,false,selected,false,name+", "+detail+state)
    def bool hover=gui.item_hovered()
+   ;; Drag source and drop target read the button as the last item, before
+   ;; the preview below submits its own items.
+   drops.clip(s,lane,clip,"Pattern "+banks[clip])
    def f64 x=float(rect[0]),y=float(rect[1]),w=float(rect[2]),h=float(rect[3])
    gui.push_clip_rect(x+1.0,y+1.0,max(1.0,w-2.0),max(1.0,h-2.0))
    def ink=design.track_color(lane)
@@ -381,6 +386,32 @@ fn _arr_button(str id,str label,str tip,list rect) bool {
 
 ;; The transport follows the editing context. The session map selects
 ;; lanes without launching a scene. Arrangement buttons follow real bars.
+fn _map_lane(dict track,int lane,int bank,list positions,f64 x,f64 y,f64 w,f64 h) {
+   def list notes=track["patterns"][bank]
+   def list ink=track["mute"] ? design.tint(lane,0.28) : design.track_color(lane)
+   def int count=positions.len-1
+   for step in range(count) {
+      if int(notes[step])<=0 { continue }
+      def f64 left=w*float(positions[step])
+      gui.paint_rect(x+left,y,max(1.0,w*float(positions[step+1])-left-1.0),h,ink)
+   }
+   for note in tl.note_events(track,bank) {
+      def int step=int(note[0])
+      if step>=count { continue }
+      def f64 left=w*float(positions[step])
+      def int end=min(count,step+int(note[2]))
+      gui.paint_rect(x+left,y,max(1.0,w*float(positions[end])-left-1.0),h,ink)
+   }
+}
+
+fn _play_position(dict s,list bars) list {
+   def ptr e=s.get("engine",0)
+   if !e || !s.get("playing",false) || engine.play_cell(e)<0 { return [-1,0.0] }
+   def int bpm=s.get("clock",false) ? int(s.get("clockBpm",0)) : 0
+   def int rate=int(s.get("driver",{}).get("rate",48000))
+   timeline_position(bars,engine.position(e),rate,bpm)
+}
+
 fn song_map(dict s,f64 height,f64 z) {
    def list rect=gui._layout_rect(gui.remaining_w(),height)
    def list bars=s["doc"]["bars"],tracks=s["doc"]["tracks"]
@@ -390,6 +421,8 @@ fn song_map(dict s,f64 height,f64 z) {
    def int visible=min(total,max(1,int(float(rect[2])/(46.0*z))))
    def int first=max(0,min(total-visible,selected-visible/2))
    def f64 stride=float(rect[2])/float(visible)
+   def dict cache=_preview_cache(s)
+   def list play=live ? [-1,0.0] : _play_position(s,bars)
    for i in range(visible) {
       def int index=first+i
       def int lane=live ? index : int(s["track"])
@@ -404,34 +437,44 @@ fn song_map(dict s,f64 height,f64 z) {
       gui.tooltip("Select "+label)
       gui.push_clip_rect(cell)
       def str compact=live ? to_str(lane+1) : to_str(index+1)+banks[bank]
-      gui.paint_centered_text([x,y,w,height-8.0*z],w>=95.0*z ? label : compact,gui.theme_color(active ? "text" : "text_dim"),true)
+      def f64 title=height*0.49
+      gui.paint_centered_text([x,y,w,title],w>=95.0*z ? label : compact,gui.theme_color(active ? "text" : "text_dim"),true)
       def int count=live ? tl.STEPS : _steps(bars[index])
-      def list notes=tracks[lane]["patterns"][bank]
-      def f64 unit=(w-8.0*z)/float(count)
-      def list ink=design.track_color(lane)
-      for step in range(count) {
-         if int(notes[step])>0 { gui.paint_rect(x+4.0*z+unit*float(step),y+height-9.0*z,max(1.0,unit-1.0),4.0*z,ink) }
-      }
-      for note in tl.note_events(tracks[lane],bank) {
-         if int(note[0])<count {
-            gui.paint_rect(x+4.0*z+unit*float(note[0]),y+height-9.0*z,max(1.0,unit*float(min(int(note[2]),count-int(note[0])))-1.0),4.0*z,ink)
+      def list positions=_preview_positions(cache,count)
+      def f64 span=max(1.0,w-10.0*z)
+      if live {
+         _map_lane(tracks[lane],lane,bank,positions,x+5.0*z,y+title+3.0*z,span,5.0*z)
+      } else {
+         ;; One lane per track, aligned to the same swung bar as the editor.
+         def f64 row=max(1.0,(height-title-3.0*z)/float(tracks.len))
+         gui.paint_rect(x+3.0*z,y+title,w-6.0*z,height-title-2.0*z,gui.theme_color("window"))
+         for j in range(tracks.len) {
+            _map_lane(tracks[j],j,bank,positions,x+5.0*z,y+title+float(j)*row,span,max(1.0,row-0.65*z))
+         }
+         if int(play[0])==index {
+            gui.paint_rect(x+5.0*z+span*float(play[1]),y+title,2.0*z,height-title-2.0*z,gui.theme_color("text"))
          }
       }
       gui.pop_clip_rect()
    }
 }
 
+fn _add_pitch(list pitches,int pitch) list {
+   for existing in pitches { if int(existing)==pitch { return pitches } }
+   pitches.append(pitch)
+}
+
 fn _pad_pitches(dict track,int bank,int count) list {
    mut list pitches=[]
    for step in range(count) {
       def int note=int(track["patterns"][bank][step])
-      if note>0 && !pitches.contains(note) { pitches=pitches.append(note) }
+      if note>0 { pitches=_add_pitch(pitches,note) }
    }
    for event in tl.note_events(track,bank) {
-      if int(event[0])<count && !pitches.contains(event[1]) { pitches=pitches.append(int(event[1])) }
+      if int(event[0])<count { pitches=_add_pitch(pitches,int(event[1])) }
    }
    for note in(int(track["patch"])==0 ? [36,38,42] : [60,64,67]) {
-      if !pitches.contains(note) { pitches=pitches.append(note) }
+      pitches=_add_pitch(pitches,int(note))
    }
    pitches
 }
@@ -461,18 +504,31 @@ fn step_editor(dict s,f64 z) {
    s["pad_page_"+key]=page
    def int velocity=gui.drag_int("padVelocity","Velocity",int(s.get("pad_velocity",104)),0.5,1,127,0.0,{"axis":false})
    s["pad_velocity"]=velocity
-   def f64 height=min(42.0*z,max(20.0*z,(gui.remaining_h()-6.0*z)/3.0))
-   def int rows=min(3,int(gui.remaining_h()/height))
-   def list r=gui._layout_rect(gui.remaining_w(),float(rows)*height)
+   def f64 room=gui.remaining_h()
+   def f64 ruler=room>=112.0*z ? 21.0*z : 0.0
+   def int rows=min(pitches.len,min(6,max(1,int((room-ruler)/(34.0*z)))))
+   def f64 height=min(58.0*z,max(16.0*z,(room-ruler-3.0*z)/float(rows)))
+   def list r=gui._layout_rect(gui.remaining_w(),ruler+float(rows)*height)
    def f64 gutter=88.0*z,unit=(float(r[2])-gutter)/float(count)
    def int beat=tracker.beat_steps(s)
    def ptr e=s.get("engine",0)
    def int play=e && s.get("playing",false) ? tracker.play_step(s,lane,bank,engine.play_cell(e)) : -1
    def list ink=design.track_color(lane)
+   if ruler>0.0 {
+      gui.paint_centered_text([float(r[0]),float(r[1]),gutter-6.0*z,ruler],"Pitch",gui.theme_color("text_dim"),true)
+      for step in range(0,count,beat) {
+         def f64 x=float(r[0])+gutter+unit*float(step)
+         def f64 w=unit*float(min(beat,count-step))-6.0*z
+         def bool playing=play>=step && play<step+beat
+         gui.paint_rect(x,float(r[1]),w,ruler-3.0*z,design.tint(lane,playing ? 0.44 : 0.12))
+         def str number=to_str(step/beat+1)
+         gui.paint_centered_text([x,float(r[1]),w,ruler-3.0*z],w>=64.0*z ? "Beat "+number : number,playing ? gui.theme_color("text") : ink,true)
+      }
+   }
    for row in range(rows) {
       def int index=(page+row)%pitches.len
       def int pitch=int(pitches[index])
-      def f64 y=float(r[1])+height*float(row)
+      def f64 y=float(r[1])+ruler+height*float(row)
       def str label=tracker.pitch_name(pitch)
       def list field=[float(r[0]),y,gutter-6.0*z,height-3.0*z]
       if gui.button_at("padKey"+to_str(row),label,field,design.track_style(lane,false),false,false,false,"Edit "+label+" in Notes") {
@@ -501,10 +557,11 @@ fn step_editor(dict s,f64 z) {
             return
          }
          if on {
-            def int level=legacy ? 127 : int(events[event][3])
+            def int cmd=int(track["commands"][bank*tl.STEPS+step])
+            def int level=legacy ? (cmd>=256 && cmd<=356 ? int(float(cmd-256)*1.27+0.5) : 127) : int(events[event][3])
             gui.paint_rect(x+2.0*z,y+height-8.0*z,max(1.0,(w-4.0*z)*float(level)/127.0),2.0*z,ink)
          }
-         if row==0 && step%beat==0 && w>=18.0*z {
+         if ruler==0.0 && row==0 && step%beat==0 && w>=18.0*z {
             gui.paint_centered_text(cell,to_str(step/beat+1),gui.theme_color(on ? "text" : "text_dim"),true)
          }
          if gui.item_hovered() { gui.tooltip(tip) }
@@ -583,6 +640,7 @@ fn _arr_track(dict s,dict t,int lane,list rect,int peak,bool suppressed,f64 scal
       "Select "+name+(mute ? ", muted" : "")+(solo ? ", solo" : "")+(armed ? ", armed" : "")) {
       _arr_select(s,lane,int(s["bar"]))
    }
+   drops.track_target(s,lane)
    def str patch=tl.patches[int(t["patch"])]
    if gui.item_hovered() { _=gui.tooltip(name+" · "+patch+" · "+design.level_text(peak)) }
    _text_at(x+8.0*scale,y+(inline ? max(3.0*scale,(title_h-14.0*scale)*0.5) : 2.0*scale),title_w-6.0*scale,min(title_h-2.0*scale,16.0*scale),
@@ -615,38 +673,47 @@ fn _arr_commands(dict s,int clip,bool full) str {
    if gui.menu_item("generate","Generate pattern") { op="generate" }
    if gui.menu_item("play","Play from bar") { op="play" }
    gui.menu_separator()
-   if gui.menu_item("copy","Copy track bank "+banks[clip],"Ctrl C") { op="copy" }
+   def int n=selection.total(s)
+   if gui.menu_item("cut",n>1 ? "Cut "+to_str(n)+" clips" : "Cut track bank "+banks[clip],"Ctrl X") { op="cut" }
+   if gui.menu_item("copy",n>1 ? "Copy "+to_str(n)+" clips" : "Copy track bank "+banks[clip],"Ctrl C") { op="copy" }
    if gui.menu_item("paste","Paste into linked bank "+banks[clip],"Ctrl V",false,s.get("clip_board",[]).len>0) { op="paste" }
+   if gui.menu_item("clear",n>1 ? "Clear "+to_str(n)+" clips" : "Clear track bank "+banks[clip],"Del") { op="clear" }
+   if !full && gui.menu_item("duplicate_bars","Duplicate bars","Ctrl D",false,s["doc"]["bars"].len<tl.BARS) { op="duplicate" }
    gui.menu_separator()
    if gui.menu_item("variation","Make independent bar") { op="variation" }
    if full {
-      def int n=s["doc"]["bars"].len
-      if gui.menu_item("append","Add linked bar","",false,n<tl.BARS) { op="append" }
-      if gui.menu_item("duplicate_bar","Duplicate bar","Ctrl D",false,n<tl.BARS) { op="duplicate" }
-      if gui.menu_item("remove","Remove bar","Del",false,n>1) { op="delete" }
+      def int bars=s["doc"]["bars"].len
+      if gui.menu_item("append","Add linked bar","",false,bars<tl.BARS) { op="append" }
+      if gui.menu_item("duplicate_bar","Duplicate bar","Ctrl D",false,bars<tl.BARS) { op="duplicate" }
+      if gui.menu_item("select_all","Select all clips","Ctrl A") { op="select_all" }
+      if gui.menu_item("remove","Remove bar","Ctrl Del",false,bars>1) { op="delete" }
    }
    op
 }
 
 fn _arr_command(dict s,int lane,int bar,int clip,str op) bool {
    if op=="" { return false }
+   ;; A command on a selected cell acts on the whole selection.
+   if !selection.holds(s,lane,bar) { _arr_select(s,lane,bar) }
+   if op=="copy" { _=selection.copy_cells(s) return false }
+   if op=="cut" || op=="clear" || op=="paste" || op=="duplicate" {
+      def bool changed=op=="cut" ? selection.cut_cells(s) : (op=="clear" ? selection.clear_cells(s) : (op=="paste" ? selection.paste_cells(s) : selection.duplicate_cells(s)))
+      if int(s.get("clip",-1))>=0 { session.select_bar(s,int(s["bar"])) }
+      return changed
+   }
+   if op=="select_all" { selection.select_all(s) return false }
    _arr_select(s,lane,bar)
    if op=="notes" { _arr_edit(s,lane,bar) }
    elif op=="instrument" { s["tab"]=7 s["last_workspace"]=7 }
    elif op=="generate" { s["tab"]=8 s["last_workspace"]=4 }
    elif op=="play" { _=session.jump(s,bar) }
-   elif op=="copy" { _=session.clip_action(s,lane,clip,"copy") }
-   elif op=="paste" {
-      def bool changed=session.clip_action(s,lane,clip,"paste")
-      _arr_select(s,lane,bar)
-      return changed
-   } else { return session.bar_action(s,bar,op) }
+   else { return session.bar_action(s,bar,op) }
    false
 }
 
 fn _arr_context(dict s,int lane,int bar,int clip,str id) bool {
    if !gui.begin_context_menu(id) { return false }
-   if int(s["track"])!=lane || int(s["bar"])!=bar || int(s.get("clip",-1))!=-1 {
+   if !selection.holds(s,lane,bar) || int(s.get("clip",-1))!=-1 {
       _arr_select(s,lane,bar)
    }
    gui.text_colored("Bar "+to_str(bar+1)+" · Bank "+banks[clip],"text_dim")
@@ -684,17 +751,20 @@ fn _arr_cell(dict s,dict cache,dict t,int lane,int bar,list b,list rect,bool sel
    def dict style=_arr_style(body,edge,design.tint(lane,0.23),design.tint(lane,0.32),gui.theme_color("text"))
    def bool hit=gui.button_at(id,"",rect,style,false,selected,false,name+state)
    def bool hover=gui.item_hovered()
-   if hit { _arr_select(s,lane,bar) }
+   ;; Arrangement cells copy their pattern by drag, like the launch grid.
+   drops.clip(s,lane,clip,"Pattern "+banks[clip],bar)
+   selection.marquee(s,lane,bar,rect,n>0)
+   if hit && !drops.active() { selection.click(s,lane,bar,hover ? gui.input_mods() : 0) }
    if gui._current_clip_intersects(rect) {
       gui.push_clip_rect(x+2.0,y+2.0,max(1.0,w-4.0),max(1.0,h-4.0))
       if n>0 {
          ;; One colored title band and one preview region, with a small
          ;; seam at the actual bar boundary. Empty slots stay on the grid.
-         def f64 title_h=14.0*scale
+         def f64 title_h=min(19.0*scale,h*0.35)
          def list band=design.tint(lane,suppressed ? 0.13 : (selected ? 0.50 : 0.36))
          gui.paint_rect(x+2.0,y+2.0,w-4.0,title_h,band)
          gui.paint_rect(x+2.0,y+2.0,2.0*scale,title_h,ink)
-         def str caption=(w>=164.0*scale ? "Pattern " : "")+banks[clip]
+         def str caption=(w>=230.0*scale ? t["name"]+"  /  " : "")+(w>=164.0*scale ? "Pattern " : "")+banks[clip]
          def f64 text_w=w-(w>=100.0*scale ? 36.0 : 10.0)*scale
          _text_at(x+7.0*scale,y+2.0*scale,text_w,title_h+2.0*scale,caption,suppressed ? "text_dim" : "text")
          if w>=100.0*scale {
@@ -706,14 +776,16 @@ fn _arr_cell(dict s,dict cache,dict t,int lane,int bar,list b,list rect,bool sel
          }
          if sounding { gui.paint_rect(x+3.0*scale,y+h-3.0*scale,max(1.0,w-6.0*scale),2.0*scale,gui.theme_color("ok")) }
       } else {
-         gui.paint_centered_text(rect,w>=160.0*scale && selected ? "Empty · edit notes" : (w>=70.0*scale ? "Empty" : "—"),gui.theme_color(selected || hover ? "text" : "text_dim"),true)
+         if selected || hover {
+            gui.paint_centered_text(rect,w>=200.0*scale ? "Empty  ·  Open Notes to edit" : "Empty",gui.theme_color("text_dim"),true)
+         }
          if sounding { gui.paint_rect(x+3.0*scale,y+h-3.0*scale,max(1.0,w-6.0*scale),2.0*scale,gui.theme_color("ok")) }
       }
       gui.pop_clip_rect()
    }
    if hover {
       def str file=t.get("sample","")
-      _=gui.tooltip(name+state+" · Select, then Edit notes; right-click for actions"+(file!="" ? " · "+path.basename(file) : ""))
+      _=gui.tooltip(name+state+" · Drag moves, Ctrl+drag copies · Shift/Ctrl+click or drag from empty selects · Right-click for actions"+(file!="" ? " · "+path.basename(file) : ""))
    }
    _arr_context(s,lane,bar,clip,"arr_ctx"+to_str(lane)+"."+to_str(bar))
 }
@@ -728,7 +800,11 @@ fn arrangement(dict s,f64 scale) {
    if int(s.get("clip",-1))>=0 { session.select_bar(s,int(s["bar"])) }
    def f64 available=gui.remaining_w()
    def f64 gutter=min(available*0.43,min(196.0*scale,max(96.0*scale,available*0.25)))
-   def f64 width=max(1.0,available-gutter)
+   ;; Clip launcher docked beside the timeline (one page, like Ableton's
+   ;; arrangement with its session clips): launch, drag in and out.
+   def bool dock=s.get("studio",false) && available>=640.0*scale
+   def f64 bank_w=dock && s.get("arr_launcher",true) ? min(156.0*scale,available*0.2) : 0.0
+   def f64 width=max(1.0,available-gutter-bank_w)
    def int limit=_timeline_limit(s,width,scale)
    def list view=session.timeline_view(s)
    def int first=int(view[0]),number=int(view[1])
@@ -739,7 +815,36 @@ fn arrangement(dict s,f64 scale) {
    gui.spacer_px(nav_h)
    def list nav=gui.last_item_rect()
    def f64 nx=float(nav[0]),ny=float(nav[1])
-   def f64 zx=nx+available-edit_w-2.0*(bw+gap)-gap
+   def f64 clips_w=dock ? 58.0*scale : 0.0
+   def bool live=s.get("studio",false)
+   def bool browse=live && s.get("browser_room",false)
+   def f64 live_w=min(52.0*scale,available*0.11)
+   def f64 browse_w=72.0*scale
+   def f64 extra=(live ? live_w+gap : 0.0)+(browse ? browse_w+gap : 0.0)
+   def f64 zx=nx+available-edit_w-2.0*(bw+gap)-gap-(dock ? clips_w+gap : 0.0)-extra
+   mut f64 tx=zx+2.0*(bw+gap)
+   if dock {
+      if gui.button_at("arr_launcher","Clips",[tx,ny,clips_w,nav_h],nil,false,bank_w>0.0,true,bank_w>0.0 ? "Hide clip launcher" : "Show clip launcher") {
+         s["arr_launcher"]=bank_w<=0.0
+      }
+      _=gui.tooltip("Launch a pattern at the next bar or drag it to the timeline")
+      tx+=clips_w+gap
+   }
+   if live {
+      ;; The full clip grid with its live clock (Session) is one click away.
+      if gui.button_at("arr_live","Live",[tx,ny,live_w,nav_h],nil,false,false,false,"Live clip grid (Session): launch clips with their own loop clock") {
+         if session.enable_session(s) { s["tab"]=3 s["last_workspace"]=3 }
+      }
+      _=gui.tooltip("Live clip grid: launch clips with their own loop clock · F2")
+      tx+=live_w+gap
+   }
+   if browse {
+      def bool open=s.get("browser_open",true)
+      if gui.button_at("arr_browser","Browse",[tx,ny,browse_w,nav_h],nil,false,open,true,open ? "Hide browser" : "Show browser") {
+         s["browser_open"]=!open
+      }
+      _=gui.tooltip("Instruments, effects and chains to drag onto tracks")
+   }
    gui.begin_disabled(first==0)
    if _arr_button("timeline_prev","‹","Previous bars",[nx,ny,bw,nav_h]) { _=session.timeline_scroll(s,-1) }
    gui.end_disabled()
@@ -763,7 +868,7 @@ fn arrangement(dict s,f64 scale) {
    def f64 info_x=nx+2.0*(bw+gap)+3.0*scale
    _text_at(info_x,ny+6.0*scale,zx-info_x-gap,17.0*scale,
       "Bars "+to_str(start+1)+"–"+to_str(start+count)+" / "+to_str(bars.len)+(available>=560.0*scale ? " · Linked banks" : ""),"text_dim")
-   def f64 marker_h=15.0*scale,header=37.0*scale
+   def f64 marker_h=15.0*scale,header=44.0*scale
    ;; Keep the grid compact and leave the caller room for selected-bar
    ;; fields. Track paging is contained in the ruler corner, not a new
    ;; scroll area. Very short windows still show at least one usable row.
@@ -806,10 +911,7 @@ fn arrangement(dict s,f64 scale) {
       left+=col
    }
    def ptr e=s.get("engine",0)
-   def int live=e ? engine.play_cell(e) : -1
-   def int bpm=s.get("clock",false) ? int(s.get("clockBpm",0)) : 0
-   def int rate=int(s.get("driver",{}).get("rate",48000))
-   def list position=e && s.get("playing",false) && live>=0 ? timeline_position(bars,engine.position(e),rate,bpm) : [-1,0.0]
+   def list position=_play_position(s,bars)
    def int play_bar=int(position[0])
    mut bool soloing=false
    for t in tracks { if t.get("solo",false) { soloing=true } }
@@ -834,7 +936,7 @@ fn arrangement(dict s,f64 scale) {
       gui.end_disabled()
    } else {
       _text_at(x+7.0*scale,y+3.0*scale,gutter-12.0*scale,17.0*scale,"Tracks","text")
-      _text_at(x+7.0*scale,y+18.0*scale,gutter-12.0*scale,16.0*scale,"M / S / R","text_dim")
+      _text_at(x+7.0*scale,y+21.0*scale,gutter-12.0*scale,16.0*scale,"Mute · Solo · Rec","text_dim")
    }
    s["arr_first_track"]=lane_first s["arr_visible_tracks"]=lanes_count
    for row in range(lanes_count) {
@@ -894,6 +996,8 @@ fn arrangement(dict s,f64 scale) {
    mut list lanes=[]
    mut dict previews=_preview_cache(s)
    def list clip_rect=gui._current_clip()
+   selection.marquee_frame(s)
+   def list picked=selection.cells(s)
    for row in range(lanes_count) {
       def int lane=lane_first+row
       def dict t=tracks[lane]
@@ -912,7 +1016,7 @@ fn arrangement(dict s,f64 scale) {
          def int bar=start+i
          def list b=bars[bar],p=positions[i]
          def f64 bx=float(p[0]),col=float(p[1])
-         def bool selected=int(s["bar"])==bar && int(s["track"])==lane
+         def bool selected=selection.has(picked,[lane,bar])
          def bool sounding=play_bar==bar && song_lane
          if _arr_cell(s,previews,t,lane,bar,b,[bx+1.0,top+1.0,max(1.0,col-2.0),stride-3.0],selected,sounding,suppressed,scale) {
             ;; Paste and independence can alter later linked cells in this
@@ -923,6 +1027,7 @@ fn arrangement(dict s,f64 scale) {
    }
    s["lanes"]=lanes
    s["arr_seen_track"]=int(s["track"])
+   if bank_w>0.0 { _launcher(s,previews,x+available-bank_w,y,bank_w,header,stride,lane_first,lanes_count,scale) }
    gui.paint_rect(x+gutter-1.0,y,1.0,grid_h,gui.theme_color("border"))
    if play_bar>=start && play_bar<start+count {
       def list p=positions[play_bar-start]
@@ -934,6 +1039,53 @@ fn arrangement(dict s,f64 scale) {
       _=gui.paint_triangles([px-4.0*scale,y+marker_h,ink,px+4.0*scale,y+marker_h,ink,px,y+marker_h+6.0*scale,ink])
    }
    gui.spacer_px(4.0*scale)
+}
+
+fn _launcher(dict s,dict cache,f64 x,f64 y,f64 w,f64 header,f64 stride,int first,int lanes,f64 scale) {
+   def ptr e=s.get("engine",0)
+   def tracks=s["doc"]["tracks"]
+   def f64 gap=2.0*scale,cell=(w-6.0*scale)/float(tl.PATTERNS)
+   gui.paint_rect(x,y,w,header+stride*float(lanes),gui.theme_color("surface"))
+   gui.paint_rect(x,y,1.0,header+stride*float(lanes),gui.theme_color("border"))
+   ;; Scene row: launch a bank on every track, or return to the song.
+   def f64 sx=x+4.0*scale
+   for bank in range(tl.PATTERNS) {
+      if gui.button_at("arrscene"+to_str(bank),"▶"+banks[bank],[sx+float(bank)*cell,y+2.0*scale,cell-gap,header*0.5-3.0*scale],nil,false,false,false,"Launch scene "+banks[bank]+" at the next bar") {
+         _=session.scene(s,bank)
+      }
+   }
+   if gui.button_at("arrsong","Song",[sx,y+header*0.5,w-8.0*scale,header*0.5-3.0*scale],nil,false,false,false,"All tracks follow the arrangement at the next bar") {
+      _=session.scene(s,-1)
+   }
+   for row in range(lanes) {
+      def int lane=first+row
+      def t=tracks[lane]
+      def int state=e ? engine.clip_state(e,lane) : 0
+      def int playing=(state&255)-1,queued=(state>>8)-2
+      def f64 top=y+header+float(row)*stride
+      for bank in range(tl.PATTERNS) {
+         def bool filled=selection.occupied(t,bank)
+         def bool live=s.get("playing",false) && playing==bank
+         def list rect=[sx+float(bank)*cell,top+2.0*scale,cell-gap,stride-6.0*scale]
+         def str name=t["name"]+" · Pattern "+banks[bank]+(filled ? "" : ", empty")+(live ? ", playing" : (queued==bank ? ", queued" : ""))
+         if gui.button_at("arrbank"+to_str(lane)+"."+to_str(bank),"",rect,_style(lane,live,filled),false,live,false,name) && !drops.active() {
+            _=session.select_track(s,lane)
+            _=session.launch(s,lane,bank)
+         }
+         def bool hover=gui.item_hovered()
+         drops.clip(s,lane,bank,"Pattern "+banks[bank])
+         def f64 rx=float(rect[0]),ry=float(rect[1]),rw=float(rect[2]),rh=float(rect[3])
+         gui.push_clip_rect(rx+1.0,ry+1.0,max(1.0,rw-2.0),max(1.0,rh-2.0))
+         gui.paint_text(rx+4.0*scale,ry+2.0*scale,banks[bank],gui.theme_color(filled ? "text" : "text_dim"),true)
+         if filled && rh>=24.0*scale {
+            def dict data=_preview_data(cache,t,lane,bank,tl.STEPS)
+            _preview(s,data,lane,tl.STEPS,[rx+3.0*scale,ry+16.0*scale,max(1.0,rw-6.0*scale),max(1.0,rh-19.0*scale)],-1,0)
+         }
+         if live || queued==bank { gui.paint_rect(rx+3.0*scale,ry+rh-3.0*scale,max(1.0,rw-6.0*scale),2.0*scale,gui.theme_color(queued==bank ? "warn" : "ok")) }
+         gui.pop_clip_rect()
+         if hover { _=gui.tooltip(name+" · Click launches at the next bar · Drag onto the timeline to copy") }
+      }
+   }
 }
 
 ;; Live session controls use the toolkit's independent accessible caption.
@@ -1011,6 +1163,7 @@ fn _session_header(dict s,dict t,int lane,list rect,int sounding,int pending,boo
       _=graph.rounded([x+w-10.0*scale,y+h*0.5-2.5*scale,5.0*scale,5.0*scale],2.5*scale,gui.theme_color(pending>=-1 ? "warn" : "ok"))
    }
    gui.pop_clip_rect()
+   drops.track_target(s,lane)
    if hover { _=gui.tooltip(name+" · "+patch+" · "+status) }
    click
 }
@@ -1044,8 +1197,10 @@ fn _session_clip(dict s,dict cache,dict t,int lane,int clip,str id,list rect,boo
       _clip_progress([x+9.0*scale,y+h-5.0*scale,max(1.0,w-17.0*scale),3.0*scale],active ? phase : -1.0,pending,gui.theme_color("ok"),scale)
    }
    gui.pop_clip_rect()
-   if hover { _=gui.tooltip(name+(active && phase>=0.0 ? " · Beat "+to_str(min(8,1+int(phase*8.0)))+" of 8" : "")+" · Select clip; triangle launches") }
-   click
+   drops.clip(s,lane,clip,"Pattern "+banks[clip],clip)
+   selection.marquee(s,lane,clip,rect,n>0)
+   if hover { _=gui.tooltip(name+(active && phase>=0.0 ? " · Beat "+to_str(min(8,1+int(phase*8.0)))+" of 8" : "")+" · Drag moves, Ctrl+drag copies · Shift/Ctrl+click selects · Triangle launches") }
+   click && !drops.active()
 }
 
 fn _session_context(dict s,dict cache,f64 scale,f64 height,bool wide,int play,f64 phase) {
@@ -1099,15 +1254,25 @@ fn _session_context(dict s,dict cache,f64 scale,f64 height,bool wide,int play,f6
          if gui.menu_item("clip_instrument","Open instrument") { op="instrument" }
          if gui.menu_item("clip_generate","Generate pattern") { op="generate" }
          gui.menu_separator()
-         if gui.menu_item("clip_cut","Cut clip","Ctrl X") { op="cut" }
-         if gui.menu_item("clip_copy","Copy clip","Ctrl C") { op="copy" }
+         def int n=selection.total(s)
+         def str what=n>1 ? to_str(n)+" clips" : "clip"
+         if gui.menu_item("clip_cut","Cut "+what,"Ctrl X") { op="cut" }
+         if gui.menu_item("clip_copy","Copy "+what,"Ctrl C") { op="copy" }
          if gui.menu_item("clip_paste","Paste clip","Ctrl V",false,s.get("clip_board",[]).len>0) { op="paste" }
-         if gui.menu_item("clip_clear","Clear clip","Del") { op="clear" }
+         if gui.menu_item("clip_duplicate","Duplicate "+what,"Ctrl D") { op="duplicate" }
+         if gui.menu_item("clip_clear","Clear "+what,"Del") { op="clear" }
+         gui.menu_separator()
+         if gui.menu_item("clip_select_all","Select all clips","Ctrl A") { op="select_all" }
          gui.end_popup()
       }
       if op=="instrument" { s["tab"]=7 s["last_workspace"]=7 }
       elif op=="generate" { s["tab"]=8 s["last_workspace"]=3 }
-      elif op!="" { _=session.clip_action(s,lane,clip,op) }
+      elif op=="cut" { _=selection.cut_cells(s) }
+      elif op=="copy" { _=selection.copy_cells(s) }
+      elif op=="paste" { _=selection.paste_cells(s) }
+      elif op=="duplicate" { _=selection.duplicate_cells(s) }
+      elif op=="clear" { _=selection.clear_cells(s) }
+      elif op=="select_all" { selection.select_all(s) }
       return
    }
    if _session_action("clip_instrument","Open "+t["name"]+" instrument","Instrument",[actions_x+half+gap,actions_y,half,32.0*scale],lane) {
@@ -1137,6 +1302,14 @@ fn session_view(dict s,f64 scale) {
    if !session.enable_session(s) {
       gui.text_colored("Could not switch to the live session","warn")
       return
+   }
+   if s.get("studio",false) {
+      ;; Session is part of the one-page Studio: back to the timeline.
+      if gui.button("session_back","◂ Arrangement",0.0,24.0*scale) {
+         if session.enable_arrangement(s) { s["tab"]=4 s["last_workspace"]=4 }
+         return
+      }
+      _=gui.tooltip("Return to the timeline with its docked launcher and editor · F1")
    }
    def list tracks=s["doc"]["tracks"]
    def int total=tracks.len
@@ -1188,6 +1361,8 @@ fn session_view(dict s,f64 scale) {
    }
    s["session_first_track"]=first s["session_visible_tracks"]=count
    def dict previews=_preview_cache(s)
+   selection.marquee_frame(s)
+   def list picked=selection.cells(s)
    mut list states=_session_states(s,total)
    for clip in range(tl.PATTERNS) {
       def int state_id=clip+1
@@ -1232,7 +1407,7 @@ fn session_view(dict s,f64 scale) {
          def int state_id=clip+1
          def bool active=running && sounding==clip
          def bool queued=pending==clip
-         def bool selected=int(s["track"])==lane && session.selected_clip(s,lane)==clip
+         def bool selected=selection.has(picked,[lane,clip])
          def str key=id+"."+to_str(state_id)
          def f64 top=y+header+float(clip)*stride
          def str role=queued ? "warn" : (active ? "ok" : "")
@@ -1242,7 +1417,7 @@ fn session_view(dict s,f64 scale) {
             states=_session_states(s,total)
          }
          if _session_clip(s,previews,t,lane,clip,key,[left+launch_w,top,col-launch_w-gap,stride-gap],selected,active,queued,active ? play&31 : -1,scale,phase) {
-            _=session.select_clip(s,lane,clip)
+            selection.click(s,lane,clip,gui.item_hovered() ? gui.input_mods() : 0)
          }
       }
       def f64 iy=mix_y

@@ -15,28 +15,20 @@ vec3 lattice(vec2 p,uint salt){
 // What is built on the meadow: the bunker entrance. Offset so the grass
 // grows right up to the cut, with no trodden ring.
 float box2(vec2 p,vec2 c,vec2 h){ vec2 q=abs(p-c)-h; return length(max(q,vec2(0)))+min(max(q.x,q.y),0.); }
-// Only the bare ladder hatch (x -4..-2, z -11.1..-9.1): grass grows to
-// 15 cm of its edge.
-float plots(vec2 p){ return box2(p,vec2(-3,-10.1),vec2(1.,1.))+.15; }
-bool entrancePad(vec2 p){ return p.x>-4.12 && p.x<-1.88 && p.y>-11.22 && p.y<-8.98; }
-// The museum and the training halls lie 12.6 m under the meadow
-// (design.ny _bury): museum x -44..36, z -15..58; training x 36..82,
-// z -37..39. The way in is a ladder hatch in the arrival plaza, open over
-// x -4..-2, z -11.1..-9.1. The climbing course has its own hall east of
-// the training hall at x 80..102, z -37..34.
-bool rampCut(vec2 p){ return p.x>-4. && p.x<-2. && p.y>-11.1 && p.y<-9.1; }
+// Nothing is built on the meadow any more (the halls moved to the lab
+// scene, the hatch went with them): no plots, no entrance pad.
+float plots(vec2 p){ return 1e3; }
+bool entrancePad(vec2 p){ return false; }
+// The ground over the old buried halls (museum x -44..36, z -15..58;
+// training x 36..82, z -37..39; course hall x 80..102, z -37..34) still
+// keeps them clear of trees and rocks. No cut: the hatch is gone.
+bool rampCut(vec2 p){ return false; }
 float bunker(vec2 p){
    float course=box2(p,vec2(91,-1.5),vec2(11,35.5));
    return min(min(box2(p,vec2(-4,21.5),vec2(40,36.5)),box2(p,vec2(59,1),vec2(23,38))),course);
 }
 float outside(vec2 p){ return min(plots(p),bunker(p)); }
 const float SEA=-2.35;
-// One terrain, island and continents alike (user, 2026-12-24). Both are
-// described by the same fields: distance from the built plots, a hill mask
-// (massif) and distance inland from the sea (coast). The island's fields
-// are drawn by hand; beyond 0.9 km (fully from 1.5 km) a continent field
-// supplies them, so beaches, dunes, surf bars, the shelf, grass edges,
-// palms, boulders and paint all follow the island's own rules.
 float farMask(vec2 p){ return smoothstep(330.,560.,length(p-vec2(-30,10))); }
 // Three neighbouring islands within swimming reach, on different bearings
 // (user, 2026-12-24: no continents). Their field falls 1 per 300 m from
@@ -53,8 +45,6 @@ float farInland(vec2 p){
 // The neighbours' coast in island units (grass below 32, sand from 40,
 // waterline near 58), with coves some 60 m across.
 float farCoast(vec2 p,float t){ return 50.-300.*t+30.*(lattice(p*.017,78u).x-.5); }
-// Hills rise well inland, under the mountain chains.
-float farHill(float t){ return smoothstep(1.,2.4,t); }
 // The hill west of the terrace: 1 at its heart, 0 at its foot.
 float massifIsland(vec2 p){
    vec2 q=(p-vec2(-112,24))/vec2(60,78);
@@ -76,10 +66,9 @@ float ridge(vec2 p,uint octaves){
 float coastIsland(vec2 p,float d,float m){
    return max(d,0.)+6.*sin(p.x*.047+.8)*cos(p.y*.039+.3)+3.5*sin(p.x*.093-p.y*.071)-80.*m;
 }
-float massif(vec2 p){
-   float m=massifIsland(p),f=farMask(p);
-   return f<=0. ? m : mix(m,farHill(farInland(p)),f);
-}
+// The largest neighbour has radius <= 183 m, so farInland <= .61.
+// Only the home island reaches the hill field, inside the near mask.
+float massif(vec2 p){ return massifIsland(p); }
 float coast(vec2 p,float d,float m){
    float f=farMask(p);
    if(f<=0.) return coastIsland(p,d,m);
@@ -91,11 +80,12 @@ float grassHollow(vec2 p){
 }
 float shape(vec2 p,uint octaves){
    float o=outside(p),d=max(o,0.),mi=massifIsland(p),e=coastIsland(p,o,mi);
-   float f=farMask(p),t=0.,mf=0.;
+   float f=farMask(p);
    if(f>0.){
-      t=farInland(p); mf=f*farHill(t);
+      float t=farInland(p);
       e=mix(e,farCoast(p,t)+6.*sin(p.x*.047+.8)*cos(p.y*.039+.3)+3.5*sin(p.x*.093-p.y*.071),f);
    }
+   if(e>=242.) return -15.;
    float swell=.34*sin(p.x*.071+1.3)*cos(p.y*.063)+.16*sin(p.x*.19-p.y*.13);
    float rise=1.5+1.3*sin(p.x*.061+.4)*cos(p.y*.053-1.1);
    float land=-.93+swell*smoothstep(3.,26.,d)+rise*smoothstep(10.,30.,d);
@@ -106,31 +96,25 @@ float shape(vec2 p,uint octaves){
    }
    if(mi>0.) land+=mi*(5.+66.*mi*ridge(p,octaves));
    if(f>0.){
-      // Inland the continents roll in long plains and terraces, then lift
-      // into foothills (the island's ridged hill noise) and mountain chains.
       float inland=f*(1.-smoothstep(-130.,25.,e));
       if(inland>0.) land+=inland*(3.+9.*lattice(p*.004,76u).x+4.*lattice(p*.013,77u).x);
-      if(mf>0.) land+=mf*(5.+22.*mf*ridge(p,octaves));
-      float mount=f*smoothstep(.8,2.4,t);
-      if(mount>0.){
-         // Ridged chains some 550 m apart, peaks to about 300 m.
-         float r=0.,b=1.,s=0.; vec2 m=p*.0018;
-         for(uint i=0u;i<octaves;i++){
-            float n=1.-abs(lattice(m,80u+i).x*2.-1.);
-            r+=b*n*n; s+=b; b*=.5; m=vec2(1.6*m.x-1.2*m.y,1.2*m.x+1.6*m.y);
-         }
-         land+=mount*mount*(25.+270.*r/s);
-      }
    }
-   float shelf=smoothstep(52.,85.,e);
-   float relief=sin(p.x*.085+p.y*.041)*cos(p.y*.071-p.x*.025);
-   float bar=smoothstep(56.,65.,e)*(1.-smoothstep(65.,74.,e));
-   float h=mix(land,max(-1.2-.07*(e-44.)-shelf*(6.4-1.6*relief)+bar*(.58+.4*relief),-15.),smoothstep(30.,47.,e));
+   float h=land;
+   if(e>30.){
+      float slope=-1.2-.07*(e-44.);
+      if(e>52.){
+         float shelf=smoothstep(52.,85.,e);
+         float relief=sin(p.x*.085+p.y*.041)*cos(p.y*.071-p.x*.025);
+         float bar=smoothstep(56.,65.,e)*(1.-smoothstep(65.,74.,e));
+         slope=slope-shelf*(6.4-1.6*relief)+bar*(.58+.4*relief);
+      }
+      h=mix(land,max(slope,-15.),smoothstep(30.,47.,e));
+   }
    // Low, irregular depositional dunes: physical height, so shadows and
    // collision follow the same shapes instead of fake periodic shader bands.
    // Fade out at the grass edge and before the wet surf line.
    float dune=smoothstep(23.,33.,e)*(1.-smoothstep(47.,55.,e));
-   h+=dune*(.72*(lattice(p*.095,44u).x-.5)+.22*(lattice(p*.24,45u).x-.5));
+   if(dune>0.) h+=dune*(.72*(lattice(p*.095,44u).x-.5)+.22*(lattice(p*.24,45u).x-.5));
    // The climbing course north of the deck (x -1..17, z 55..122) runs out
    // over the beach: the ground under it never rises above the deck floor.
    vec2 cq=abs(p-vec2(8.,88.5))-vec2(9.,33.5);

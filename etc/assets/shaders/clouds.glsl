@@ -44,7 +44,7 @@ vec4 clouds(vec3 ray,vec3 sun,float cover,float t,float jitter){
    float to=sqrt(c*c+2.*CLOUD_RADIUS*CLOUD_TOP+CLOUD_TOP*CLOUD_TOP)-c;
    to=min(to,from+9000.); if(from>42000.) return vec4(0,0,0,1);
    float storm=smoothstep(.55,1.,cover);
-   int steps=int(mix(52.,30.,smoothstep(.05,.5,ray.y)));
+   int steps=int(mix(36.,20.,smoothstep(.05,.5,ray.y)));
    float pace=(to-from)/float(steps),x=from+pace*(.25+.5*jitter);
    vec3 key=sunlight(sun)*SUN_POWER*.92,roof=skyRadiance(vec3(0,1,0),sun,cover),rim=skyRadiance(normalize(vec3(ray.x,.12,ray.z)),sun,cover);
    vec3 moon=vec3(.020,.030,.055)*(1.-smoothstep(-.18,.06,sun.y));

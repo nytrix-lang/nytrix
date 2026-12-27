@@ -18,6 +18,7 @@
  * single exit that loop transforms such as the outer vectorizer require.
  */
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -182,7 +183,13 @@ done:
 }
 
 bool nyr_loop_guard_hoist(nyr_func_t *f) {
-  if (!f || !f->len || !nyr_has_loop(f) || getenv("NYTRIX_NO_LOOP_GUARD_HOIST"))
+  static _Atomic int disabled_cached = -1;
+  int disabled = atomic_load_explicit(&disabled_cached, memory_order_relaxed);
+  if (disabled < 0) {
+    disabled = getenv("NYTRIX_NO_LOOP_GUARD_HOIST") != NULL ? 1 : 0;
+    atomic_store_explicit(&disabled_cached, disabled, memory_order_relaxed);
+  }
+  if (!f || !f->len || !nyr_has_loop(f) || disabled)
     return true;
   for (int n = 0; n < LGH_MAX_REWRITES; ++n) {
     int r = lgh_rewrite_once(f);

@@ -24,12 +24,24 @@ fn blend(list a,list b,f64 amount) list {
 
 fn tint(int lane,f64 strength=0.16) list { blend(gui.theme_color("surface"),track_color(lane),strength) }
 
+;; The GUI consumes styles read-only. Retain at most two per channel,
+;; and replace them as a group when the theme editor changes any token.
+mut _styles=dict(12)
+mut int _style_revision= -1
+
 fn track_style(int lane,bool selected=false) dict {
+   def int revision=gui.theme_revision()
+   if revision!=_style_revision { _styles=dict(12) _style_revision=revision }
+   if lane<0 || lane>=6 { lane=0 }
+   def int slot=lane*2+(selected ? 1 : 0)
+   if _styles.contains(slot) { return _styles[slot] }
    def bg=tint(lane,selected ? 0.30 : 0.10)
    def edge=selected ? track_color(lane) : gui.theme_color("border")
-   {"active":{"background":bg,"border":edge,"text":gui.theme_color("text")},
+   def style={"active":{"background":bg,"border":edge,"text":gui.theme_color("text")},
       "hovered":{"background":tint(lane,0.24),"border":track_color(lane),"text":gui.theme_color("text")},
       "pressed":{"background":tint(lane,0.36),"border":track_color(lane),"text":gui.theme_color("text")}}
+   _styles[slot]=style
+   style
 }
 
 fn section(str name,str context="") {

@@ -151,6 +151,28 @@ static bool nyr_index_read_is_proven_scalar(nyr_builder_t *b, const expr_t *e) {
     return false;
   if (nyr_expr_is_bytes(b, e->as.index.target))
     return true;
+  /* A direct homogeneous integer literal uses the pooled elem-8 list ABI,
+   * exactly like a declared list<int>. It has no identifier/typed local, so
+   * the generic equality classifier used to treat `[0,5,6][i]` as a tagged
+   * dynamic read and decode raw 5 to 2 before comparing with integer 5.
+   * Avoid the proof when list construction is forced into descriptor storage
+   * (any/float contexts), or when an element requires a dynamic slot. */
+  if (e->as.index.target->kind == NY_E_LIST && !e->as.index.stop &&
+      !e->as.index.step && !b->force_dynamic_list &&
+      !b->current_list_elem_f64 && !b->index_for_any_call &&
+      e->as.index.target->as.list_like.len > 0) {
+    bool all_int = true;
+    for (size_t i = 0; i < e->as.index.target->as.list_like.len; ++i) {
+      const expr_t *item = e->as.index.target->as.list_like.data[i];
+      if (!item || item->kind != NY_E_LITERAL ||
+          item->as.literal.kind != NY_LIT_INT || item->tok.kind == NY_T_NIL) {
+        all_int = false;
+        break;
+      }
+    }
+    if (all_int)
+      return true;
+  }
   if (e->as.index.target->kind != NY_E_IDENT ||
       !e->as.index.target->as.ident.name)
     return false;
@@ -808,8 +830,14 @@ static int nyr_lower_binary(nyr_builder_t *b, const expr_t *e) {
   /* Experimental until the fresh-result and allocation/identity regressions
    * pass on all native routes. A two-leaf concat has no intermediate result
    * to eliminate, so do not substitute another single concat for it. */
-  const char *literal_fold = getenv("NYTRIX_LITERAL_CONCAT_FOLD");
-  if (literal_fold && strcmp(literal_fold, "1") == 0 &&
+  static _Atomic int literal_fold_cached = -1;
+  int lit_fold_on = atomic_load_explicit(&literal_fold_cached, memory_order_relaxed);
+  if (lit_fold_on < 0) {
+    const char *literal_fold = getenv("NYTRIX_LITERAL_CONCAT_FOLD");
+    lit_fold_on = (literal_fold && strcmp(literal_fold, "1") == 0) ? 1 : 0;
+    atomic_store_explicit(&literal_fold_cached, lit_fold_on, memory_order_relaxed);
+  }
+  if (lit_fold_on == 1 &&
       e->as.binary.op && strcmp(e->as.binary.op, "+") == 0 &&
       e->as.binary.left && e->as.binary.right &&
       (e->as.binary.left->kind == NY_E_BINARY ||
@@ -1235,7 +1263,13 @@ scalar_multiply:
     expr_f64 = false;
   bool expr_f32 = !force_integer_domain && !expr_f64 &&
                   (nyr_expr_is_f32(b, e) || operands_f32);
-  if (getenv("NY_DEBUG_ARITH_F32")) {
+  static _Atomic int dbg_arith_f32 = -1;
+  int daf = atomic_load_explicit(&dbg_arith_f32, memory_order_relaxed);
+  if (daf < 0) {
+    daf = getenv("NY_DEBUG_ARITH_F32") != NULL ? 1 : 0;
+    atomic_store_explicit(&dbg_arith_f32, daf, memory_order_relaxed);
+  }
+  if (daf) {
     const nyr_local_t *dl = NULL, *dr = NULL;
     if (e->as.binary.left && e->as.binary.left->kind == NY_E_IDENT)
       dl = nyr_find_local_nearest(b, e->as.binary.left->as.ident.name);
@@ -2576,6 +2610,12 @@ scalar_multiply:
    * strings, so decode an indexed operand only against a raw integer peer.
    * Decoding a string handle to an int made every such test false
    * (`_list_has(["a"], "a")`). */
+  static _Atomic int dyn_int_arith_cached = -1;
+  int dia = atomic_load_explicit(&dyn_int_arith_cached, memory_order_relaxed);
+  if (dia < 0) {
+    dia = getenv("NYTRIX_DYNAMIC_INT_ARITH") ? 1 : 0;
+    atomic_store_explicit(&dyn_int_arith_cached, dia, memory_order_relaxed);
+  }
   bool cmp_eq_like = cmp == NYIR_CMP_EQ || cmp == NYIR_CMP_NE;
   bool left_peer_scalar = !cmp_eq_like || right_int_literal ||
                           (right_raw_i64 && !right_any && !right_dynamic_index);
@@ -2594,7 +2634,7 @@ scalar_multiply:
         !nyr_index_read_is_proven_scalar(b, e->as.binary.right))) &&
       !nyr_value_is_f64(b, a, 0) && !nyr_value_is_f32(b, a, 0) &&
       !nyr_value_is_f64(b, rhs, 0) && !nyr_value_is_f32(b, rhs, 0) &&
-      !b->nyir.is_constant_time && !getenv("NYTRIX_DYNAMIC_INT_ARITH")) {
+      !b->nyir.is_constant_time && !dia) {
     int la = a, ra = rhs;
     if (nyr_value_scalar_class(b, la) != NYIR_SCALAR_I64_TAGGED &&
         !nyr_expr_is_bool(b, e->as.binary.left))
@@ -3222,6 +3262,27 @@ scalar_multiply:
           nyr_expr_is_dyn_list(b, e->as.binary.right->as.index.target)));
     bool left_seq = left_is_list || nyr_expr_is_range(b, e->as.binary.left);
     bool right_seq = right_is_list || nyr_expr_is_range(b, e->as.binary.right);
+    /* A native memory read is a raw word. Against a tagged list element it
+     * must be tagged first: raw 5 is the tagged spelling of 2, so
+     * `load32(p) == items[1]` was false for equal and true for unequal odd
+     * values. */
+    if (left_seq != right_seq) {
+      int scalar = left_seq ? rhs : a;
+      if (nyr_expr_is_raw_dynamic_read(b, left_seq ? e->as.binary.right
+                                                   : e->as.binary.left) &&
+          nyr_value_scalar_class(b, scalar) != NYIR_SCALAR_I64_TAGGED &&
+          nyr_value_scalar_class(b, left_seq ? a : rhs) ==
+              NYIR_SCALAR_I64_TAGGED) {
+        scalar = nyr_emit_runtime_call(b, "rt_tag", scalar, -1, -1, 1,
+                                       NYIR_SCALAR_I64_TAGGED);
+        if (scalar < 0)
+          return -1;
+        if (left_seq)
+          rhs = scalar;
+        else
+          a = scalar;
+      }
+    }
     if (!left_any && !right_any && !left_dynamic_result &&
         !right_dynamic_result && (left_seq || right_seq)) {
       /* Ranges are heap sequence objects; the tbuf comparator cannot inspect

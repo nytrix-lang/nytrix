@@ -20,6 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+static inline void nir_set_op(int *slot, int next, bool *changed) {
+  if (*slot != next) {
+    *slot = next;
+    *changed = true;
+  }
+}
+
 static int nir_alias_find(const int *alias, int v) {
   if (!alias || v < 0)
     return v;
@@ -387,9 +394,9 @@ static int nir_alias_for_use(const int *alias, const size_t *alias_blk,
  *   - PHI incoming values: the copy's block is the edge's predecessor or
  *     dominates it (the value flows from that predecessor).
  */
-static bool copy_prop_cfg(nyr_func_t *f) {
+static bool copy_prop_cfg(nyr_func_t *f, bool *changed) {
   int *defs = nyr_build_defs(f);
-  nyr_scalar_class_t *vclass = nir_value_classes(f, NULL);
+  nyr_scalar_class_t *vclass = nir_value_classes(f, changed);
   unsigned char *call_used = nir_call_arg_values(f);
   unsigned char *addr_only = nir_addr_only_values(f);
   nyr_cfg_t cfg = {0};
@@ -436,21 +443,22 @@ static bool copy_prop_cfg(nyr_func_t *f) {
        */
       size_t blk = cfg.inst_block[i];
       if (in->a >= 0)
-        in->a = nir_alias_for_use(alias, alias_blk, &cfg, in->a, blk);
+        nir_set_op(&in->a, nir_alias_for_use(alias, alias_blk, &cfg, in->a, blk), changed);
       if (in->b >= 0)
-        in->b = nir_alias_for_use(alias, alias_blk, &cfg, in->b, blk);
+        nir_set_op(&in->b, nir_alias_for_use(alias, alias_blk, &cfg, in->b, blk), changed);
       if (!asm_goto && in->c >= 0)
-        in->c = nir_alias_for_use(alias, alias_blk, &cfg, in->c, blk);
+        nir_set_op(&in->c, nir_alias_for_use(alias, alias_blk, &cfg, in->c, blk), changed);
       if (in->d >= 0)
-        in->d = nir_alias_for_use(alias, alias_blk, &cfg, in->d, blk);
+        nir_set_op(&in->d, nir_alias_for_use(alias, alias_blk, &cfg, in->d, blk), changed);
       if (in->e >= 0)
-        in->e = nir_alias_for_use(alias, alias_blk, &cfg, in->e, blk);
+        nir_set_op(&in->e, nir_alias_for_use(alias, alias_blk, &cfg, in->e, blk), changed);
       if (in->f >= 0)
-        in->f = nir_alias_for_use(alias, alias_blk, &cfg, in->f, blk);
+        nir_set_op(&in->f, nir_alias_for_use(alias, alias_blk, &cfg, in->f, blk), changed);
       for (size_t k = 0; k < in->extra_args_len; ++k)
-        in->extra_args[k] =
-            nir_alias_for_use(alias, alias_blk, &cfg, in->extra_args[k], blk);
-      nir_call_refresh_argument_ownership(f, in, defs);
+        nir_set_op(&in->extra_args[k],
+                   nir_alias_for_use(alias, alias_blk, &cfg, in->extra_args[k], blk),
+                   changed);
+      *changed |= nir_call_refresh_argument_ownership(f, in, defs);
       continue;
     }
     size_t blk = cfg.inst_block[i];
@@ -463,43 +471,55 @@ static bool copy_prop_cfg(nyr_func_t *f) {
       int s = nir_alias_find(alias, in->a);
       if (s != in->a && (alias_blk[in->a] == SIZE_MAX ||
                          alias_blk[in->a] == blk ||
-                         nyr_cfg_dominates(&cfg, alias_blk[in->a], blk)))
+                         nyr_cfg_dominates(&cfg, alias_blk[in->a], blk))) {
         in->a = s;
+        *changed = true;
+      }
     }
     if (in->b >= 0) {
       int s = nir_alias_find(alias, in->b);
       if (s != in->b && (alias_blk[in->b] == SIZE_MAX ||
                          alias_blk[in->b] == blk ||
-                         nyr_cfg_dominates(&cfg, alias_blk[in->b], blk)))
+                         nyr_cfg_dominates(&cfg, alias_blk[in->b], blk))) {
         in->b = s;
+        *changed = true;
+      }
     }
     if (!asm_goto && in->c >= 0) {
       int s = nir_alias_find(alias, in->c);
       if (s != in->c && (alias_blk[in->c] == SIZE_MAX ||
                          alias_blk[in->c] == blk ||
-                         nyr_cfg_dominates(&cfg, alias_blk[in->c], blk)))
+                         nyr_cfg_dominates(&cfg, alias_blk[in->c], blk))) {
         in->c = s;
+        *changed = true;
+      }
     }
     if (in->d >= 0) {
       int s = nir_alias_find(alias, in->d);
       if (s != in->d && (alias_blk[in->d] == SIZE_MAX ||
                          alias_blk[in->d] == blk ||
-                         nyr_cfg_dominates(&cfg, alias_blk[in->d], blk)))
+                         nyr_cfg_dominates(&cfg, alias_blk[in->d], blk))) {
         in->d = s;
+        *changed = true;
+      }
     }
     if (in->e >= 0) {
       int s = nir_alias_find(alias, in->e);
       if (s != in->e && (alias_blk[in->e] == SIZE_MAX ||
                          alias_blk[in->e] == blk ||
-                         nyr_cfg_dominates(&cfg, alias_blk[in->e], blk)))
+                         nyr_cfg_dominates(&cfg, alias_blk[in->e], blk))) {
         in->e = s;
+        *changed = true;
+      }
     }
     if (in->f >= 0) {
       int s = nir_alias_find(alias, in->f);
       if (s != in->f && (alias_blk[in->f] == SIZE_MAX ||
                          alias_blk[in->f] == blk ||
-                         nyr_cfg_dominates(&cfg, alias_blk[in->f], blk)))
+                         nyr_cfg_dominates(&cfg, alias_blk[in->f], blk))) {
         in->f = s;
+        *changed = true;
+      }
     }
     for (size_t k = 0; k < in->extra_args_len; ++k) {
       int v = in->extra_args[k];
@@ -507,10 +527,12 @@ static bool copy_prop_cfg(nyr_func_t *f) {
         continue;
       int s = nir_alias_find(alias, v);
       if (s != v && (alias_blk[v] == SIZE_MAX || alias_blk[v] == blk ||
-                     nyr_cfg_dominates(&cfg, alias_blk[v], blk)))
+                     nyr_cfg_dominates(&cfg, alias_blk[v], blk))) {
         in->extra_args[k] = s;
+        *changed = true;
+      }
     }
-    nir_call_refresh_argument_ownership(f, in, defs);
+    *changed |= nir_call_refresh_argument_ownership(f, in, defs);
     /*
      * PHI incoming values are used on the predecessor edge, so the aliased
      * source must be available at the end of that predecessor block.
@@ -535,8 +557,10 @@ static bool copy_prop_cfg(nyr_func_t *f) {
         continue;
       if (alias_blk[v] == SIZE_MAX ||
           nyr_cfg_dominates(&cfg, alias_blk[v], pred_blk) ||
-          alias_blk[v] == pred_blk)
+          alias_blk[v] == pred_blk) {
         in->phi_incoming[k].value = s;
+        *changed = true;
+      }
     }
 
     if (in->op == NYIR_COPY && in->a >= 0 &&
@@ -599,8 +623,10 @@ static bool copy_prop_cfg(nyr_func_t *f) {
       }
       if (pred_blk != SIZE_MAX &&
           (alias_blk[v] == SIZE_MAX || alias_blk[v] == pred_blk ||
-           nyr_cfg_dominates(&cfg, alias_blk[v], pred_blk)))
+           nyr_cfg_dominates(&cfg, alias_blk[v], pred_blk))) {
         in->phi_incoming[k].value = s;
+        *changed = true;
+      }
     }
   }
   if (nv > 256) {
@@ -648,20 +674,16 @@ bool nyr_copy_prop_with_changes(nyr_func_t *f, bool *changed) {
     return true;
   }
   /*
-   * Conservatively invalidate until every copy rewrite is audited.
-   */
-  *changed = true;
-  /*
    * The linear alias map below is sound only for straight-line NYIR; for
    * control flow the dominator-checked walk above keeps every rewrite on a
    * path where the copied source is actually available.
    */
   if (nyr_has_control_flow(f))
-    return copy_prop_cfg(f);
+    return copy_prop_cfg(f, changed);
   size_t nv = (size_t)f->next_value;
   int stk_alias[256];
   int *alias = nv <= 256 ? stk_alias : (int *)malloc(nv * sizeof(int));
-  nyr_scalar_class_t *vclass = nir_value_classes(f, NULL);
+  nyr_scalar_class_t *vclass = nir_value_classes(f, changed);
   unsigned char *call_used = nir_call_arg_values(f);
   int *defs = nyr_build_defs(f);
   unsigned char *addr_only = nir_addr_only_values(f);
@@ -681,26 +703,26 @@ bool nyr_copy_prop_with_changes(nyr_func_t *f, bool *changed) {
     bool asm_goto = in->op == NYIR_INLINE_ASM &&
                     (in->imm == -14 || in->imm == -82 || in->imm == -83);
     if (in->a >= 0)
-      in->a = nir_alias_find(alias, in->a);
+      nir_set_op(&in->a, nir_alias_find(alias, in->a), changed);
     if (in->b >= 0)
-      in->b = nir_alias_find(alias, in->b);
+      nir_set_op(&in->b, nir_alias_find(alias, in->b), changed);
     if (!asm_goto && in->c >= 0)
-      in->c = nir_alias_find(alias, in->c);
+      nir_set_op(&in->c, nir_alias_find(alias, in->c), changed);
     if (in->d >= 0)
-      in->d = nir_alias_find(alias, in->d);
+      nir_set_op(&in->d, nir_alias_find(alias, in->d), changed);
     if (in->e >= 0)
-      in->e = nir_alias_find(alias, in->e);
+      nir_set_op(&in->e, nir_alias_find(alias, in->e), changed);
     if (in->f >= 0)
-      in->f = nir_alias_find(alias, in->f);
+      nir_set_op(&in->f, nir_alias_find(alias, in->f), changed);
     for (size_t k = 0; k < in->extra_args_len; ++k) {
       if (in->extra_args[k] >= 0)
-        in->extra_args[k] = nir_alias_find(alias, in->extra_args[k]);
+        nir_set_op(&in->extra_args[k], nir_alias_find(alias, in->extra_args[k]), changed);
     }
     for (size_t k = 0; k < in->phi_incoming_len; ++k)
       if (in->phi_incoming[k].value >= 0)
-        in->phi_incoming[k].value =
-            nir_alias_find(alias, in->phi_incoming[k].value);
-    nir_call_refresh_argument_ownership(f, in, defs);
+        nir_set_op(&in->phi_incoming[k].value,
+                   nir_alias_find(alias, in->phi_incoming[k].value), changed);
+    *changed |= nir_call_refresh_argument_ownership(f, in, defs);
     if (in->dst >= 0) {
       if (in->op == NYIR_COPY && in->a >= 0 &&
           nir_copy_dst_calls_safe(f, defs, call_used, alias, in) &&

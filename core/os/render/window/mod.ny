@@ -73,6 +73,7 @@ use core.os.render.window.native
 
 #if comptime { os() == "web" } {
    extern "" {
+      fn _web_key_state(i64 code, i64 edge) i64 as "ny_web_key_state"
       fn _web_input_touch_count() int as "core.os.render.window.input.touch_count"
       fn _web_input_touch_pos(int index) list as "core.os.render.window.input.touch_pos"
       fn _web_input_touch_active(int index) bool as "core.os.render.window.input.touch_active"
@@ -81,6 +82,7 @@ use core.os.render.window.native
       fn _web_input_mouse_down(int button) bool as "core.os.render.window.input.mouse_button_down"
    }
 } #else {
+   fn _web_key_state(i64 code, i64 edge) i64 { 0 }
    fn _web_input_touch_count() int { 0 }
    fn _web_input_touch_pos(int index) list { [0.0, 0.0] }
    fn _web_input_touch_active(int index) bool { false }
@@ -2200,6 +2202,7 @@ fn key_down(any win, int k) bool {
    "Returns true if key `k` is currently held down in `win`."
    win = _get_win(win)
    if !_is_window(win) { return false }
+   if os() == "web" { return _web_key_state(k, 0) != 0 }
    def nk = _normalize_key(k)
    def ks = win.get("key_states", 0)
    if is_dict(ks) && ks.get(nk, false) { return true }
@@ -2236,6 +2239,7 @@ fn mod_down(any win, any m) bool {
 fn key_pressed(any win, int k) bool {
    "Runs the key pressed operation."
    win = _get_win(win) if !_is_window(win) { return false }
+   if os() == "web" { return _web_key_state(k, 1) != 0 }
    def nk = _normalize_key(k) def ks = win.get("key_states", 0)
    def lks = win.get("last_key_states", 0) def pk = win.get("pressed_keys", 0)
    def cached = (is_dict(ks) && !!ks.get(nk, false) &&

@@ -1,8 +1,9 @@
-module core.os.render.viewer.engine.world.rangeview(prepare,draw,release)
+module core.os.render.viewer.engine.world.rangeview(prepare,draw,draw_held,cast_player,release,subview,subview_done)
 use core
 use core.os.render.viewer.engine.world.island as island
 use core.common as cmn
 use core.os.render.viewer.engine.world.window as aperture
+use core.os.render.viewer.engine.world.aperture as plane
 use core.os.render.viewer.engine.world.solid as solid
 use core.os.render.viewer.engine.world.practice as tuning
 use core.os.render.viewer.engine.world.ropes as ropes
@@ -13,6 +14,7 @@ use core.os.render.viewer.engine.world.glass as glass
 use core.os.render.viewer.engine.world.turrets as turrets
 use core.os.render.viewer.engine.world.controls as controls
 use core.os.render.viewer.engine.world.gallery as gallery
+use core.os.render.viewer.engine.world.mannequin as mannequin
 use core.os.render.viewer.engine.world.capture as capture
 use core.math (sin,cos,sqrt)
 use core.math.physics.bvh (low,high)
@@ -20,7 +22,8 @@ use core.tbuf (i32buf_load)
 use core.str (startswith,atoi,join)
 use core.math.parse.3d.gltf.geometry as geometry
 use core.os.render.viewer.geometry.quaternion (qrotate)
-use core.os.render.viewer.shared (VERTEX_STRIDE,OFF_X,OFF_Y,OFF_Z)
+use core.os.render.viewer.player.locomotion as limbs
+use core.os.render.viewer.shared (VERTEX_STRIDE,OFF_X,OFF_Y,OFF_Z,OFF_U,OFF_V,store_vertex64_typed)
 use core.os.render.viewer.engine.world.loose as loose
 use core.os.render.viewer.engine.world.service as service
 use core.os.render as gfx
@@ -40,14 +43,19 @@ use core.os.render.viewer.engine.world.sandbox as lab
 use core.os.render.viewer.engine.world.grips as grips
 use core.os.render.viewer.engine.world.attachments as attach
 use core.os.render.viewer.engine.world.blocks as blocks
+use core.os.render.viewer.engine.world.sandpit as sandpit
+use core.os.render.viewer.engine.game as engine_game
 
 ;; Local demo exports are optional. Keep the procedural set usable in a
 ;; clean checkout and keep GPU resources scoped to the renderer lifetime.
 mut list _models=[]
+mut list _training_rig=[]
 mut int _shots_seen=0
 
 fn release() {
+   aperture.release()
    effects.release()
+   sandpit.release()
    solid.release()
    _shots_seen=0
    for group in _models {
@@ -55,10 +63,15 @@ fn release() {
       gfx.mesh_group_destroy(group)
    }
    _models=[]
+   _training_rig=[]
+   mannequin.release()
+   if _glassbuf { free(_glassbuf) _glassbuf=0 }
+   if _ov { free(_ov) _ov=0 }
+   _glassn=0 _ovn=0 _pip={}
 }
 
 fn _load(int i) dict {
-   def name=["Mk23","Mk18","FAL","Target","Scope","Barrel","Suppressor","SuppressorShort","Brake","FlashHider","Laser","Light","OpticDot","OpticMini","OpticBox","Medkit","FragGranade","FlashGrenade","Katana"][i]
+   def name=["Mk23","Mk18","FAL","Target","Scope","Barrel","Suppressor","SuppressorShort","Brake","FlashHider","Laser","Light","OpticDot","OpticMini","OpticBox","Medkit","FragGranade","FlashGrenade","Katana","Training","Ak12"][i]
    def file=path.resolve_repo_asset("etc/assets/models/"+name+".glb")
    if !fs.is_file(file) { return {} }
    def data=gltf.load_gltf_file(file)
@@ -68,6 +81,9 @@ fn _load(int i) dict {
    def records=scene_load.build_material_records(gltf.gltf_material_infos(data),path.dirname(file),false)
    def group=gltf.gltf_to_mesh_group_indexed(data,0,records)
    if !is_dict(group) { gltf.gltf_free_data(data) return {} }
+   ;; The reflex sights' glass is a grey swatch of the shared palette: cut
+   ;; it out of the body so rangeview can draw it see-through.
+   if i==13 || i==14 { group["lens"]=_cut_lens(group) }
    for part in group.get("parts",[]) {
       def pair=gfx.mesh_create_cpu_part_from_raw(part)
       def mesh=pair[1]
@@ -80,6 +96,13 @@ fn _load(int i) dict {
             if is_list(node) && node.len==16 { for k in range(16) { transform[2+k]=float(node[k]) } }
             part["target_local"]=transform
          }
+         if i<3 || i==20 {
+            def int mi=int(part.get("mat_idx",part.get("material_idx",-1)))
+            def list mats=data["gltf"].get("materials",[])
+            def str label=mi>=0 && mi<mats.len ? to_str(mats[mi].get("name","")) : ""
+            part["paintable"]=label=="finish" || label=="finish_slide" || label=="finish.001" ||
+               label=="finish_lower" || (i==1 && label=="polymer")
+         }
          mesh["tex_id"]=int(part.get("tex_id",-1))
          mesh["vc_mode"]=int(part.get("vc_mode",0))
          def slab=render_utils.pack_material_slab(part)
@@ -88,32 +111,68 @@ fn _load(int i) dict {
          mesh["material_u32"]=part["material_u32"]
       }
    }
-   if gltf.gltf_animation_count(data)>0 {
+   if gltf.gltf_animation_count(data)>0 || i==20 {
       group["clip"]=data
       group["profile"]=data["gltf"].get("extras",{}).get("nyGrip",{})
-      if i<3 { group["hold"]=grips.load(file,path.resolve_repo_asset("etc/assets/models/Player.glb"),data,_pivot(i),1.0) }
+      if i<3 || i==20 { group["hold"]=grips.load(file,path.resolve_repo_asset("etc/assets/models/Player.glb"),data,_pivot(i),1.0) }
       ;; Every node of the charging handle moves with it.
       def nodes=data["gltf"]["nodes"]
-      def int latch=i<3 ? int(group["hold"].get("anatomy",{}).get("latch",-1)) : -1
+      def int latch=(i<3 || i==20) ? int(group["hold"].get("anatomy",{}).get("latch",-1)) : -1
       mut list handle=[]
       if latch>=0 { handle=[latch] for child in nodes[latch].get("children",[]) { handle=handle.append(int(child)) } }
       group["handle"]=handle
-      group["duration"]=gltf.gltf_animation_info(data,0)["duration"]
+      group["duration"]=gltf.gltf_animation_count(data)>0 ? gltf.gltf_animation_info(data,0)["duration"] : 0.0
    } else {
-      ;; The katana has no trigger guard: grips.hold_specs closes both hands
-      ;; on its handle.
-      def str rig=path.resolve_repo_asset("etc/assets/models/Player.glb")
-      def specs=grips.hold_specs(path.basename(file))
-      if specs.len>0 { group["hold"]=grips.load_holds(file,rig,data,specs) }
+      ;; A tool without animation (the katana) holds from its spec only:
+      ;; a mesh no spec names is not read for a trigger guard.
+      if grips.hold_specs(path.basename(file)).len>0 { group["hold"]=grips.load(file,path.resolve_repo_asset("etc/assets/models/Player.glb"),data,[0.0,0.0,0.0],1.0) }
       gltf.gltf_free_data(data)
    }
    group
 }
 
+;; Palette texel of the reflex lens in OpticMini/OpticBox (all its vertices
+;; share it; glTF or flipped v).
+fn _lens_uv(ptr vp,int k) bool {
+   def f64 u=float(load32_f32(vp,k*VERTEX_STRIDE+OFF_U)),t=float(load32_f32(vp,k*VERTEX_STRIDE+OFF_V))
+   abs(u-0.4186)<0.004 && (abs(t-0.9199)<0.004 || abs(t-0.0801)<0.004)
+}
+
+;; Move the lens triangles out of a part's index list (the body keeps the
+;; rest) and return them as model-space corners, three per triangle.
+fn _cut_lens(dict group) list {
+   mut list out=[]
+   for part in group.get("parts",[]) {
+      def ptr vp=part.get("vptr",0)
+      def ptr ip=part.get("iptr",0)
+      def int n=int(part.get("icnt",0))
+      if !vp || !ip || n<3 { continue }
+      def bool wide=bool(part.get("idx_u32",false))
+      mut int kept=0
+      for t in range(n/3) {
+         mut list tri=[]
+         for c in range(3) { tri=tri.append(wide ? int(load32(ip,(t*3+c)*4)) : int(load16(ip,(t*3+c)*2))) }
+         if _lens_uv(vp,int(tri[0])) && _lens_uv(vp,int(tri[1])) && _lens_uv(vp,int(tri[2])) {
+            for k in tri {
+               def int b=int(k)*VERTEX_STRIDE
+               out=out.append([float(load32_f32(vp,b+OFF_X)),float(load32_f32(vp,b+OFF_Y)),float(load32_f32(vp,b+OFF_Z))])
+            }
+         } else {
+            for c in range(3) {
+               if wide { store32(ip,int(tri[c]),(kept+c)*4) } else { store16(ip,int(tri[c]),(kept+c)*2) }
+            }
+            kept+=3
+         }
+      }
+      part["icnt"]=kept
+   }
+   out
+}
+
 ;; Every weapon GLB has its receiver at the origin, muzzle toward -Z.
 fn _pivot(int i) list { return [0.0,0.0,0.0] }
 
-fn _model(int i,list p,list r,list u,list f,list world) bool {
+fn _model(int i,list p,list r,list u,list f,list world,list paint=[]) bool {
    def parts=_models[i].get("parts",[])
    if parts.len==0 { return false }
    ;; Anchor the imported bind pose at the receiver. The FAL faces -Z.
@@ -130,7 +189,18 @@ fn _model(int i,list p,list r,list u,list f,list world) bool {
    gfx.set_unlit(false)
    mut bool shown=false
    for part in parts {
-      if is_dict(part.get("mesh",0)) && gfx.draw_mesh(part["mesh"]) { shown=true }
+      def mesh=part.get("mesh",0)
+      if !is_dict(mesh) { continue }
+      if paint.len==4 && part.get("paintable",false) {
+         ;; FAN and RIDGE share a mesh. Scope the override to this draw.
+         def int saved=int(mesh["base_color_u32"]),rgba=render_utils.pack_rgba_u32(paint)
+         def ptr slab=mesh.get("material_slab",0)
+         mesh["base_color_u32"]=rgba
+         if slab { store32(slab,rgba,0) }
+         if gfx.draw_mesh(mesh) { shown=true }
+         if slab { store32(slab,saved,0) }
+         mesh["base_color_u32"]=saved
+      } elif gfx.draw_mesh(mesh) { shown=true }
    }
    gfx.set_unlit(true)
    gfx.set_model_matrix(world)
@@ -146,7 +216,7 @@ fn _medkits(dict d,f64 now,list world) {
    while i<all.len {
       if int(all[i][0])==pickups.HEALTH {
          def at=pickups.pose(d,i,now)
-         if at.len==5 {
+         if at.len==5 && gfx.world_box_visible(float(at[0]),float(at[1]),float(at[2]),0.5,0.5,0.5) {
             def f64 s=float(at[3]),a=float(at[4])
             def r=[cos(a)*s,0.0,sin(a)*s],u=[0.0,s,0.0],f=[-sin(a)*s,0.0,cos(a)*s]
             _=_model(15,[float(at[0]),float(at[1])-0.11*s,float(at[2])],r,u,f,world)
@@ -295,6 +365,16 @@ fn _box(list p,list right,list up,list ahead,f64 w,f64 h,f64 depth,list color) {
    solid.box(p,right,up,ahead,w,h,depth,color)
 }
 
+;; Prop boxes, [centre, right, up, ahead, width, height, depth, colour]
+;; each: when the list matches last frame's, its vertices replay.
+fn _boxes(str id,list parts) {
+   def list key=[parts]
+   if solid.replay(id,key) { return }
+   def int started=solid.mark()
+   for p in parts { _box(p[0],p[1],p[2],p[3],float(p[4]),float(p[5]),float(p[6]),p[7]) }
+   solid.keep(id,key,started)
+}
+
 fn _mine_block(dict d,dict b) {
    def list frame=b.get("mine_grip",[])
    if frame.len!=4 || !bool(d.get("mine_ready",false)) { return }
@@ -303,9 +383,6 @@ fn _mine_block(dict d,dict b) {
       [float(tone[0]),float(tone[1]),float(tone[2]),1.0])
 }
 
-;; Local origin is the centre of the receiver. Keep the rear sight open
-;; and the front post just below the camera ray at full aim.
-;; Use the same receiver frame for the shouldered and loose optic.
 fn _scope(list p,list r,list u,list f,list world) {
    _=_model(4,p,r,u,f,world)
 }
@@ -319,7 +396,7 @@ fn _still(dict group) {
 
 ;; Pose the moving parts. Slide, bolt, handle and magazine come from the
 ;; service motion; nothing here plays a clip.
-fn _animate(dict group,dict item,int i,dict d,bool held,int slot= -1) {
+fn _animate(dict group,dict item,int i,dict d,bool held,int slot= -1,list palm=[]) {
    if !group.contains("clip") { return }
    if !group.contains("still") { _still(group) }
    def a=item.get("hold",{}).get("anatomy",{})
@@ -341,9 +418,9 @@ fn _animate(dict group,dict item,int i,dict d,bool held,int slot= -1) {
    def list shape=attach.mag_shape(d,slot)
    def f64 along=float(shape[0]),across=float(shape[1])
    _stock(group,i,slot>=0 ? attach.stock(d,slot) : "Fixed")
-   def list mag=_sized(job.len>0 ? job["mag"] : service.seated(),a,along,across)
+   def list mag=_sized(service.magazine_pose(job,item.get("hold",{}),palm),a,along,across)
    def bool shown=job.len>0 ? job["shown"] : !item.get("bare",false)
-   def key=[stroke,handle,mag[3][0],mag[3][1],mag[3][2],mag[0][0],mag[1][1],mag[2][2],shown ? 1.0 : 0.0,along,across,group.get("stock_on","Fixed")]
+   def key=[stroke,handle,mag,shown ? 1.0 : 0.0,along,across,group.get("stock_on","Fixed")]
    if group.get("key",[])==key { return }
    group["key"]=key
    def list drawn=a.get("pull",false) ? group["handle"] : []
@@ -517,8 +594,8 @@ fn _litter(dict d,list world) {
    for item in set["items"] {
       def str kind=to_str(item["kind"])
       if !startswith(kind,"mag") { continue }
-      def int i=int(atoi(kind[3]))
-      if i<0 || i>2 { continue }
+      def int i=int(atoi(kind[3:kind.len]))
+      if i<0 || (i>2 && i!=20) { continue }
       def group=_models[i]
       if !group.contains("clip") { continue }
       ;; Spare magazines only exist once one is dropped; build the mesh lazily.
@@ -537,156 +614,222 @@ fn prepare() {
    "Upload practice assets once on the render thread, before taking input."
    if _models.len==0 {
       mut list all=[]
-      for i in range(19) { all=all.append(_load(i)) }
+      for i in range(21) { all=all.append(_load(i)) }
+      _training_rig=mannequin.meshes(all[19])
       _models=all
    }
 }
 
 mut f64 _burn_seen=0.0
 
-;; As the scope comes up, the eyepiece settles onto the camera axis, so the
-;; tube, the reticle and the view centre are concentric at full power. A
-;; real eye finds the exit pupil the same way; the weapon still recoils and
-;; sways underneath, and the tube follows it again as the aim is let go.
-fn _eyepiece(int slot,dict d,dict b,list p,list r,list u,list f,list world) {
-   def f64 o=float(b.get("optic",0.0))
-   def f64 w0=low(1.0,high(0.0,(o-0.25)/0.6))
-   def f64 w=w0*w0*(3.0-2.0*w0)
-   if w<=0.0 || !d.contains("eye") {
-      _scope(p,r,u,f,world)
-      return
-   }
-   def eye=d["eye"],fc=d["forward"],rc=d["right"]
-   def uc=v.vcross(rc,fc)
-   def f64 h=0.118
-   def axis=_at(p,u,h)
-   def f64 depth=v.vdot(v.vsub(axis,eye),fc)
-   def aligned=_at(_at(eye,fc,depth),uc,-h)
-   def pp=_at(p,v.vsub(aligned,p),w)
-   def ff=v.vunit(_at(f,v.vsub(fc,f),w)),rr0=_at(r,v.vsub(rc,r),w)
-   def uu=v.vunit(v.vcross(rr0,ff)),rr=v.vunit(v.vcross(ff,uu))
-   ;; Ridge keeps its real scope while it rises to the eye, its tube axis
-   ;; (0.072 m above the receiver) brought onto the view axis; the lens view
-   ;; takes over only for the last of the aim.
-   if o<SCOPE_LENS {
-      _scope(_at(pp,uu,(h-0.072)*w),rr,uu,ff,world)
-      return
-   }
-   if lens_enabled() {
-      ;; The lens magnifies a copy of the finished frame, so the tube is
-      ;; drawn at the end of `draw`, after everything it may show.
-      _lens_req=[slot,pp,rr,uu,ff,w,float(b.get("zoom",1.0))]
-      return
-   }
-   _glass(slot,pp,rr,uu,ff,w)
+;; ---- Optics ---------------------------------------------------------------
+;; Scope.glb measured in its own frame (metres; ahead is along the bore):
+;; the tube axis height, the ocular and objective glass and the ocular's
+;; clear radius. The 24 mm objective sets the exit pupil (24 / power mm).
+def f64 OCULAR_R=0.01557864
+def f64 OBJECTIVE_MM=24.0
+
+;; Aim focus from which the eye is close enough for the lens view; below
+;; it the scope is only the model (the shadow closes the lens before).
+def f64 SCOPE_LENS=0.30
+
+;; Eye relief the hold puts the eye at, full aim (rangeview measures it:
+;; NY_SCOPE_TRACE prints the live value) and how far either way the
+;; picture stays whole.
+def f64 RELIEF_BOX=0.035
+
+fn lens_enabled() bool { tuning.lens_view() }
+
+;; The real scope: the world is drawn a second time from the objective
+;; along the tube, at the scope's power, into the ocular's place on screen
+;; (engine game.subview). The request is built while the held rifle is
+;; drawn and taken by the engine after the world pass.
+mut dict _pip={}
+
+;; Tangent of the scope pass's half field (with margin), for _seen.
+mut f64 _pip_cone=0.0
+
+fn subview(dict state) dict {
+   def dict req=_pip
+   _pip={}
+   req
 }
 
-def f64 SCOPE_LENS=0.88
-
-;; Physical scope: the world keeps a mild zoom (the square root of the
-;; scope's power) and the lens shows the rest, magnifying a copy of the
-;; frame about its own centre. NY_SCOPE_LENS=0 zooms the whole view instead.
-mut list _lens_req=[]
-
-fn lens_enabled() bool { tuning.lens_view() && gfx.vk_available() }
-
-fn _lens(list req,list world) {
-   def int slot=int(req[0])
-   def list p=req[1],r=req[2],u=req[3],f=req[4]
-   def f64 w=float(req[5]),zoom=high(1.0,float(req[6]))
-   def f64 power=slot==3 ? tuning.ridge_zoom : tuning.scope_zoom
-   def f64 mag=high(1.0,power/zoom)
-   def axis=_at(p,u,0.118)
-   def front=_at(axis,f,-0.043)
-   def f64 radius=0.033*(slot==2 ? high(1.0,tuning.ridge_zoom/high(1.0,tuning.scope_zoom)) : 1.0)
+fn _pip_request(int kind,dict d,dict b,list p,list r,list u,list f,list world) {
+   if !lens_enabled() || !d.contains("eye") || !d.contains("forward") || !d.contains("right") { return }
+   def f64 focus=float(b.get("optic",0.0))
+   if focus<SCOPE_LENS { return }
+   def eye=d["eye"],fc=d["forward"],rc=d["right"]
+   def axis=_at(p,u,attach.SCOPE_AXIS)
+   def ocular=_at(axis,f,attach.OCULAR_AHEAD)
+   if v.vdot(v.vsub(ocular,eye),fc)<0.01 { return }
    gfx.set_model_matrix(world)
-   def c=gfx.project_px(float(front[0]),float(front[1]),float(front[2]))
-   def er=_at(front,r,radius),eu=_at(front,u,radius)
-   def a=gfx.project_px(float(er[0]),float(er[1]),float(er[2]))
-   def e=gfx.project_px(float(eu[0]),float(eu[1]),float(eu[2]))
-   def vp=gfx.line_view_proj()
+   def c=gfx.project_px(float(ocular[0]),float(ocular[1]),float(ocular[2]))
+   ;; The glass is an octagon. Project its actual corners through the
+   ;; weapon transform, including cant and perspective during the raise.
+   if c.len!=3 { return }
+   mut list aperture=[]
+   mut f64 rad=0.0
+   for i in range(8) {
+      def f64 angle=float(i)*0.7853981633974483
+      def corner=_at(_at(ocular,r,OCULAR_R*cos(angle)),u,OCULAR_R*sin(angle))
+      def pixel=gfx.project_px(float(corner[0]),float(corner[1]),float(corner[2]))
+      if pixel.len!=3 { return }
+      def f64 dx=float(pixel[0])-float(c[0]),dy=float(pixel[1])-float(c[1])
+      rad=high(rad,sqrt(dx*dx+dy*dy))
+      aperture=aperture.append(pixel)
+   }
+   def a=aperture[0],e=aperture[2]
+   ;; The axis at infinity: where the image centre and the reticle sit.
+   def far=_at(eye,f,500.0)
+   def inf=gfx.project_px(float(far[0]),float(far[1]),float(far[2]))
    def fb=gfx.framebuffer_size_f64(960.0,540.0)
    def f64 vw=float(fb[0]),vh=float(fb[1])
-   if c.len==3 && a.len==3 && e.len==3 && vw>=1.0 && vh>=1.0 && gfx.renderer_capture_scene_color_resume_pass() {
-      def int tex=vk_pass.scene_color_capture_texture_id()
-      def f64 cx=float(c[0]),cy=float(c[1])
-      def f64 ra=sqrt((float(a[0])-cx)*(float(a[0])-cx)+(float(a[1])-cy)*(float(a[1])-cy))
-      def f64 re=sqrt((float(e[0])-cx)*(float(e[0])-cx)+(float(e[1])-cy)*(float(e[1])-cy))
-      def f64 rad=high(ra,re)
-      def int sides=64
-      def ptr fan=tex>0 && rad>1.0 ? zalloc(sides*3*64) : 0
-      if fan {
-         defer { free(fan) }
-         def white=gfx.color_pack(1.0,1.0,1.0,1.0)
-         def f64 shrink=1.0/mag
-         for j in range(sides) {
-            def f64 t0=6.283185307*float(j)/float(sides),t1=6.283185307*float(j+1)/float(sides)
-            def ptr q=ptr_add(fan,j*192)
-            gfx.push_vertex(q,cx,cy,0.0,cx/vw,cy/vh,white)
-            gfx.push_vertex(ptr_add(q,64),cx+rad*cos(t0),cy+rad*sin(t0),0.0,(cx+rad*shrink*cos(t0))/vw,(cy+rad*shrink*sin(t0))/vh,white)
-            gfx.push_vertex(ptr_add(q,128),cx+rad*cos(t1),cy+rad*sin(t1),0.0,(cx+rad*shrink*cos(t1))/vw,(cy+rad*shrink*sin(t1))/vh,white)
-         }
-         for i in range(sides*3) { store32(fan,tex,i*64+60) }
-         gfx.set_ortho_2d(0.0,vw,vh,0.0)
-         _=gfx.set_blend_mode(0)
-         _=gfx.draw_vertices(fan,sides*3,tex)
-         if cmn.env_truthy("NY_SCOPE_TRACE") { print("[scope] lens at",cx,cy,"radius",rad,"mag",mag,"world zoom",zoom) }
-      }
-      _=gfx.renderer_clear_scene_color_capture()
-      if vp { gfx.set_view_proj(vp,true) }
-      gfx.set_model_matrix(world)
-      gfx.set_unlit(true)
+   if inf.len!=3 || vw<1.0 || vh<1.0 { return }
+   def f64 cx=float(c[0]),cy=float(c[1])
+   def f64 ax=float(a[0])-cx,ay=float(a[1])-cy,bx=float(e[0])-cx,by=float(e[1])-cy
+   if rad<2.0 { return }
+   def f64 x0=high(0.0,cx-rad-2.0),y0=high(0.0,cy-rad-2.0)
+   def f64 x1=low(vw,cx+rad+2.0),y1=low(vh,cy+rad+2.0)
+   if x1-x0<2.0 || y1-y0<2.0 { return }
+   def f64 la=high(1e-6,sqrt(ax*ax+ay*ay)),lb=high(1e-6,sqrt(bx*bx+by*by))
+   ;; Where the eye is against the exit pupil, in the scope's own frame.
+   def rel=v.vsub(eye,ocular)
+   def f64 power=(kind==3 ? tuning.ridge_zoom : tuning.scope_zoom)/high(1.0,float(b.get("zoom",1.0)))
+   _pip_cone=1.5*OCULAR_R/high(0.02,-v.vdot(rel,f))/power+0.02
+   _pip={"from":training.objective(b["grip"],int(d["held"])),"dir":f,"up":v.vcross(rc,fc),"power":power,
+      "rect":[int(x0),int(y0),int(x1-x0+0.999),int(y1-y0+0.999)],"lens":[cx,cy,rad],"aperture":aperture,
+      "axis_px":[float(inf[0]),float(inf[1])],"right_px":[ax/la,ay/la],"up_px":[bx/lb,by/lb],
+      "eye":[v.vdot(rel,r),v.vdot(rel,u),-v.vdot(rel,f)],"kind":kind,"focus":focus}
+   if cmn.env_truthy("NY_SCOPE_TRACE") {
+      print("[scope] lens",cx,cy,"radius",rad,"power",power,"eye offset",v.vdot(rel,r),v.vdot(rel,u),"relief",-v.vdot(rel,f),"focus",focus,
+         "axis px",inf[0],inf[1],"eye",eye,"from",training.objective(b["grip"],int(d["held"])),"dir",f,"view",fc)
    }
-   _glass(slot,p,r,u,f,w)
-   solid.flush()
 }
 
-;; The lens view at full aim, in receiver space: the tube, the ocular rim
-;; and an etched duplex reticle with mil dots and a lit centre. Until then
-;; the Scope model is drawn. `w` is how settled the eye is:
-;; the mount below the tube is only drawn while the scope is down.
-fn _glass(int slot,list p,list r,list u,list f,f64 w) {
-   def bool long=true
-   def axis=_at(p,u,long ? 0.118 : 0.092)
-   def rear=_at(axis,f,long ? -0.183 : -0.092)
-   def front=_at(axis,f,long ? -0.043 : -0.033)
-   ;; The 2.8x scope widens its exit pupil so the lens fills as much of the
-   ;; view as the 5x one does at its higher power.
-   def f64 radius=0.033*(slot==2 ? high(1.0,tuning.ridge_zoom/high(1.0,tuning.scope_zoom)) : 1.0)
-   def metal=[0.078,0.094,0.10,1.0],black=[0.014,0.022,0.024,1.0],rim=[0.16,0.18,0.19,1.0]
-   if w<0.5 { _box(_at(_at(axis,f,long ? -0.09 : -0.06),u,-0.05),r,u,f,0.034,0.048,0.068,metal) }
-   mut list prev=r
-   def int sides=48
-   for j in range(sides) {
-      def f64 a=6.283185307*float(j+1)/float(sides)
-      def dir=_at(v.vscale(r,cos(a)),u,sin(a))
-      def a0=_at(rear,prev,radius),a1=_at(rear,dir,radius)
-      def b0=_at(front,prev,radius),b1=_at(front,dir,radius)
-      def c0=_at(rear,prev,radius+0.009),c1=_at(rear,dir,radius+0.009)
-      solid.quad(a0,a1,b1,b0,black)
-      solid.quad(c0,c1,a1,a0,metal)
-      ;; A thin lit bevel on the ocular so the rim reads as machined.
-      solid.quad(_at(rear,prev,radius+0.0012),_at(rear,dir,radius+0.0012),a1,a0,rim)
-      solid.quad(c1,c0,_at(front,prev,radius+0.009),_at(front,dir,radius+0.009),metal)
-      prev=dir
+;; 2D overlay batch for the lens: [x, y, u, v, colour] triangles.
+mut ptr _ov=0
+mut int _ovn=0
+def int OV_LIMIT=6144
+
+fn _ov_vertex(f64 x,f64 y,f64 s,f64 t,any color) {
+   if !_ov { _ov=zalloc(OV_LIMIT*64) }
+   if !_ov || _ovn>=OV_LIMIT { return }
+   gfx.push_vertex(ptr_add(_ov,_ovn*64),x,y,0.0,s,t,color)
+   _ovn+=1
+}
+
+fn _ov_flush(int tex) {
+   if _ovn>0 && _ov {
+      if tex>0 { for i in range(_ovn) { store32(_ov,tex,i*64+60) } }
+      _=gfx.draw_vertices(_ov,_ovn,tex>0 ? tex : -1)
    }
-   def lit=[1.0,0.22,0.05,1]
-   def f64 thin=long ? 0.00020 : 0.00016
-   if long {
-      ;; Duplex: heavy posts from the edge to 40% in, a fine cross inside.
-      for side in [-1.0,1.0] {
-         for dir in [r,u] {
-            solid.line(_at(front,dir,side*radius*0.40),_at(front,dir,side*radius),black,0.0011)
-            solid.line(_at(front,dir,side*0.0006),_at(front,dir,side*radius*0.40),black,thin)
-            ;; Mil dots on both arms.
-            for k in range(1,5) {
-               def dot=_at(front,dir,side*float(k)*0.0034)
-               solid.line(_at(dot,dir,-0.00035),_at(dot,dir,0.00035),black,0.0007)
-            }
+   _ovn=0
+}
+
+fn _ov_quad(list a,list b,list c,list d,any ca,any cb,any cc,any cd) {
+   _ov_vertex(float(a[0]),float(a[1]),0.0,0.0,ca) _ov_vertex(float(b[0]),float(b[1]),0.0,0.0,cb) _ov_vertex(float(c[0]),float(c[1]),0.0,0.0,cc)
+   _ov_vertex(float(a[0]),float(a[1]),0.0,0.0,ca) _ov_vertex(float(c[0]),float(c[1]),0.0,0.0,cc) _ov_vertex(float(d[0]),float(d[1]),0.0,0.0,cd)
+}
+
+;; A screen line of `width` pixels from a to b.
+fn _ov_line(f64 ax,f64 ay,f64 bx,f64 by,f64 width,any color) {
+   def f64 dx=bx-ax,dy=by-ay
+   def f64 l=sqrt(dx*dx+dy*dy)
+   if l<1e-6 { return }
+   def f64 nx= -dy/l*width*0.5,ny=dx/l*width*0.5
+   _ov_quad([ax+nx,ay+ny],[bx+nx,by+ny],[bx-nx,by-ny],[ax-nx,ay-ny],color,color,color,color)
+}
+
+;; Draw the reticle and pupil shading first. Restore the main view
+;; outside the projected glass last, keeping both off the metal housing.
+fn subview_done(dict state,dict req) {
+   def int tex=int(req.get("tex",vk_pass.scene_color_capture_texture_id()))
+   def fb=gfx.framebuffer_size_f64(960.0,540.0)
+   def f64 vw=float(fb[0]),vh=float(fb[1])
+   def list lens=req.get("lens",[])
+   def aperture=req.get("aperture",[])
+   if lens.len!=3 || aperture.len!=8 || vw<1.0 || vh<1.0 { return }
+   def f64 cx=float(lens[0]),cy=float(lens[1]),rad=float(lens[2])
+   gfx.set_ortho_2d(0.0,vw,vh,0.0)
+   _=gfx.set_blend_mode(0)
+   def int sides=96
+   def white=gfx.color_pack(1.0,1.0,1.0,1.0)
+   ;; Reticle (second focal plane): on the axis, turned with the scope.
+   def ax=req["axis_px"],rp=req["right_px"],up=req["up_px"]
+   def f64 ix=float(ax[0]),iy=float(ax[1])
+   def f64 rx=float(rp[0]),ry=float(rp[1]),ux=float(up[0]),uy=float(up[1])
+   def black=gfx.color_pack(0.01,0.012,0.012,1.0)
+   def f64 fine=high(1.0,rad*0.006),post=high(2.5,rad*0.028)
+   for side in [-1.0,1.0] {
+      for dir in [[rx,ry],[ux,uy]] {
+         def f64 dx=float(dir[0])*side,dy=float(dir[1])*side
+         ;; Heavy posts from the edge in to 45%, a fine cross inside, and
+         ;; mil dots on each arm (the top post stops short of the edge).
+         _ov_line(ix+dx*rad*0.45,iy+dy*rad*0.45,ix+dx*rad*1.3,iy+dy*rad*1.3,post,black)
+         _ov_line(ix+dx*rad*0.012,iy+dy*rad*0.012,ix+dx*rad*0.45,iy+dy*rad*0.45,fine,black)
+         for k in range(1,5) {
+            def f64 m=rad*0.09*float(k)
+            _ov_line(ix+dx*m-float(dir[1])*fine*1.4,iy+dy*m+float(dir[0])*fine*1.4,ix+dx*m+float(dir[1])*fine*1.4,iy+dy*m-float(dir[0])*fine*1.4,fine*1.8,black)
          }
       }
-      solid.line(_at(front,r,-0.00028),_at(front,r,0.00028),lit,0.00056)
    }
+   ;; Lit centre dot.
+   def lit=gfx.color_pack(1.0,0.16,0.05,1.0)
+   def f64 dot=high(1.2,rad*0.012)
+   for j in range(12) {
+      def f64 t0=6.283185307*float(j)/12.0,t1=6.283185307*float(j+1)/12.0
+      _ov_vertex(ix,iy,0.0,0.0,lit) _ov_vertex(ix+dot*cos(t0),iy+dot*sin(t0),0.0,0.0,lit) _ov_vertex(ix+dot*cos(t1),iy+dot*sin(t1),0.0,0.0,lit)
+   }
+   _ov_flush(-1)
+   ;; Eye box. The clear disc slides away from the side the eye has moved
+   ;; to and shrinks with the relief error; past the pupil it is gone.
+   def list eye=req.get("eye",[0.0,0.0,attach.EYE_RELIEF])
+   def f64 power=high(1.0,float(req.get("power",1.0)))
+   def f64 pupil=0.5*OBJECTIVE_MM/1000.0/power+0.0025
+   def f64 ex=float(eye[0])/pupil,ey=float(eye[1])/pupil
+   def f64 miss=high(0.0,abs(float(eye[2])-attach.EYE_RELIEF)-0.25*RELIEF_BOX)/RELIEF_BOX
+   def f64 clear_r=rad*high(0.0,1.0-0.55*miss)*(1.0-0.12*low(1.0,sqrt(ex*ex+ey*ey)))
+   ;; Screen y runs down; the scope's up is up_px.
+   def f64 ox=cx-(ex*rx+ey*ux)*rad*0.85,oy=cy-(ex*ry+ey*uy)*rad*0.85
+   def shade=gfx.color_pack(0.0,0.0,0.0,1.0),fade=gfx.color_pack(0.0,0.0,0.0,0.0)
+   def f64 soft=high(2.0,rad*0.10)
+   for j in range(sides) {
+      def f64 t0=6.283185307*float(j)/float(sides),t1=6.283185307*float(j+1)/float(sides)
+      def o0=[cx+rad*cos(t0),cy+rad*sin(t0)],o1=[cx+rad*cos(t1),cy+rad*sin(t1)]
+      def h0=_in_lens([ox+clear_r*cos(t0),oy+clear_r*sin(t0)],cx,cy,rad),h1=_in_lens([ox+clear_r*cos(t1),oy+clear_r*sin(t1)],cx,cy,rad)
+      def s0=_in_lens([ox+high(0.0,clear_r-soft)*cos(t0),oy+high(0.0,clear_r-soft)*sin(t0)],cx,cy,rad)
+      def s1=_in_lens([ox+high(0.0,clear_r-soft)*cos(t1),oy+high(0.0,clear_r-soft)*sin(t1)],cx,cy,rad)
+      _ov_quad(o0,o1,h1,h0,shade,shade,shade,shade)
+      _ov_quad(h0,h1,s1,s0,shade,shade,fade,fade)
+      ;; Exit-pupil falloff: the edge of the field dims a little.
+      def v0=[cx+rad*0.86*cos(t0),cy+rad*0.86*sin(t0)],v1=[cx+rad*0.86*cos(t1),cy+rad*0.86*sin(t1)]
+      def edge=gfx.color_pack(0.0,0.0,0.0,0.45)
+      _ov_quad(o0,o1,v1,v0,edge,edge,fade,fade)
+   }
+   _ov_flush(-1)
+   if tex>0 {
+      ;; The outside ring must cover the corners of the scissored
+      ;; rectangle and the ends of the posts during an off-axis raise.
+      ;; An OpenGL capture has its first row at the bottom.
+      def f64 v0=req.get("flip",false) ? 1.0 : 0.0,vs=req.get("flip",false) ? -1.0 : 1.0
+      for j in range(8) {
+         def a=aperture[j],b=aperture[(j+1)%8]
+         def f64 ax=float(a[0]),ay=float(a[1]),bx=float(b[0]),by=float(b[1])
+         def f64 qx=cx+3.0*(ax-cx),qy=cy+3.0*(ay-cy)
+         def f64 px=cx+3.0*(bx-cx),py=cy+3.0*(by-cy)
+         _ov_vertex(ax,ay,ax/vw,v0+vs*ay/vh,white) _ov_vertex(qx,qy,qx/vw,v0+vs*qy/vh,white) _ov_vertex(px,py,px/vw,v0+vs*py/vh,white)
+         _ov_vertex(ax,ay,ax/vw,v0+vs*ay/vh,white) _ov_vertex(px,py,px/vw,v0+vs*py/vh,white) _ov_vertex(bx,by,bx/vw,v0+vs*by/vh,white)
+      }
+      _ov_flush(tex)
+   }
+}
+
+;; A point pulled back inside the lens circle.
+fn _in_lens(list p,f64 cx,f64 cy,f64 rad) list {
+   def f64 dx=float(p[0])-cx,dy=float(p[1])-cy
+   def f64 l=sqrt(dx*dx+dy*dy)
+   l<=rad ? p : [cx+dx*rad/l,cy+dy*rad/l]
 }
 
 fn _sleeve(list p,list r,list u,list f,f64 radius,f64 length,list tint) {
@@ -734,7 +877,7 @@ fn _part(str file) int {
 ;; the bore crown and the rail piece under the slide or handguard. A laser
 ;; also draws its beam while the gun is held.
 fn _fitted(dict d,int slot,list p,list r,list u,list f,bool imported,bool held,list tint,list world) {
-   if slot<0 || slot>3 { return }
+   if !attach.is_gun(slot) { return }
    def crown=training.muzzle([p,r,u,f],slot,imported)
    ;; The held gun's mount points, for the labels of the inspect view.
    if held {
@@ -752,11 +895,16 @@ fn _fitted(dict d,int slot,list p,list r,list u,list f,bool imported,bool held,l
       def int k=_part(to_str(muzzle.get("file","")))
       if k>=0 && _models.len>k { _=_model(k,crown,r,u,f,world) }
    }
-   ;; A reflex sight on the slide or receiver top.
+   ;; The FAL has no rail of its own: a short Picatinny strip on its dust
+   ;; cover carries whichever optic is fitted.
+   if (slot==2 || slot==3) && attach.optic_kind(d,slot)>=1 { _fal_rail(p,r,u,f) }
+   ;; A reflex sight on the slide or receiver top, its window over the bore.
    def int ko=_part(attach.optic_file(d,slot))
    if ko>=0 && _models.len>ko {
       def op=attach.optic_point(slot)
-      _=_model(ko,_at(_at(_at(p,r,float(op[0])),u,float(op[1])),f,float(op[2])),r,u,f,world)
+      def at=_at(_at(_at(p,r,float(op[0])+attach.optic_side(d,slot)),u,float(op[1])),f,float(op[2]))
+      _=_model(ko,at,r,u,f,world)
+      _reflex(d,ko,at,r,u,f,float(attach.fitted(d,slot,"Optic").get("dot",0.022)),world)
    }
    def rail=attach.fitted(d,slot,"Rail")
    def int k=_part(to_str(rail.get("file","")))
@@ -768,6 +916,143 @@ fn _fitted(dict d,int slot,list p,list r,list u,list f,bool imported,bool held,l
          def eye=_at(_at(at,u,-0.016),f,0.072)
          solid.line(eye,_at(eye,f,30.0),[1.0,0.08,0.05,0.85],0.0018)
       }
+   }
+}
+
+;; Outline of a pane: the triangle edges no other triangle shares (corners
+;; matched to a tenth of a millimetre), as [[a, b], ...].
+fn _outline(list tris) list {
+   mut dict seen={}
+   mut list edges=[]
+   mut int k=0
+   while k+2<tris.len {
+      for c in range(3) {
+         def a=tris[k+c],b=tris[k+(c+1)%3]
+         def str ka=to_str(int(float(a[0])*10000.0))+","+to_str(int(float(a[1])*10000.0))+","+to_str(int(float(a[2])*10000.0))
+         def str kb=to_str(int(float(b[0])*10000.0))+","+to_str(int(float(b[1])*10000.0))+","+to_str(int(float(b[2])*10000.0))
+         def str key=ka+"|"+kb
+         seen[key]=int(seen.get(key,0))+1
+         edges=edges.append([key,kb+"|"+ka,a,b])
+      }
+      k+=3
+   }
+   mut list out=[]
+   for e in edges { if int(seen.get(e[0],0))+int(seen.get(e[1],0))==1 { out=out.append([e[2],e[3]]) } }
+   out
+}
+
+;; Picatinny strip on the FAL dust cover (top 0.041): 0.165 m from just in
+;; front of the rear sight, a base and cross slots, top at 0.049.
+fn _fal_rail(list p,list r,list u,list f) {
+   def steel=[0.075,0.08,0.085,1.0],edge=[0.11,0.12,0.13,1.0]
+   _box(_at(_at(p,u,0.0435),f,0.0675),r,u,f,0.020,0.005,0.165,steel)
+   for k in range(16) { _box(_at(_at(p,u,0.0475),f,-0.0115+float(k)*0.0105),r,u,f,0.021,0.003,0.0053,edge) }
+}
+
+;; Translucent triangles for optics glass (scene depth tested, no depth write).
+mut ptr _glassbuf=0
+mut int _glassn=0
+def int GLASS_LIMIT=768
+
+fn _glass_vertex(list p,f64 cr,f64 cg,f64 cb,f64 ca) {
+   if !_glassbuf { _glassbuf=zalloc(GLASS_LIMIT*VERTEX_STRIDE) }
+   if !_glassbuf { return }
+   if _glassn>=GLASS_LIMIT { _glass_flush() }
+   def int color=int(low(1.0,high(0.0,cr))*255.0)|(int(low(1.0,high(0.0,cg))*255.0)<<8)|(int(low(1.0,high(0.0,cb))*255.0)<<16)|(int(low(1.0,high(0.0,ca))*255.0)<<24)
+   _=store_vertex64_typed(_glassbuf,_glassn,float(p[0]),float(p[1]),float(p[2]),0.0,0.0,color)
+   _glassn+=1
+}
+
+fn _glass_flush() {
+   solid.flush()
+   if _glassn>0 && _glassbuf { _=gfx.draw_effect_vertices(_glassbuf,_glassn,false) }
+   _glassn=0
+}
+
+;; A reflex optic, after its body: the lens as faintly tinted glass with a
+;; brighter edge (the coated rim catching light), and the lit reticle. The
+;; reticle is collimated: it hangs where the eye's ray parallel to the
+;; optic's axis crosses the window, so it shows only while the eye looks
+;; through (aimed), and stays on the point of aim as the head moves.
+fn _reflex(dict d,int ko,list at,list r,list u,list f,f64 dot,list world) {
+   def list tris=_models[ko].get("lens",[])
+   gfx.set_model_matrix(world)
+   ;; Window centre and half size in the optic's frame (OpticDot: its tube).
+   mut f64 lx=0.0
+   mut f64 ly=dot
+   mut f64 lz=0.0
+   mut f64 half=0.009
+   if tris.len>=3 {
+      mut f64 x0=1e9
+      mut f64 x1= -1e9
+      mut f64 y0=1e9
+      mut f64 y1= -1e9
+      mut f64 zs=0.0
+      for q in tris {
+         x0=low(x0,float(q[0])) x1=high(x1,float(q[0])) y0=low(y0,float(q[1])) y1=high(y1,float(q[1])) zs+=float(q[2])
+      }
+      lx=0.5*(x0+x1) ly=0.5*(y0+y1) lz=zs/float(tris.len)
+      half=0.5*low(x1-x0,y1-y0)
+      ;; Glass: a faint blue-green tint, the rim pane edges brighter.
+      mut int k=0
+      while k+2<tris.len {
+         for c in range(3) {
+            def q=tris[k+c]
+            _glass_vertex(_at(_at(_at(at,r,float(q[0])),u,float(q[1])),f,-float(q[2])),0.55,0.78,0.86,0.10)
+         }
+         k+=3
+      }
+      ;; Edge sheen along the pane outlines (edges of one triangle only),
+      ;; bright at the rim and clear 18% in toward the window centre.
+      if !_models[ko].contains("lens_edges") { _models[ko]["lens_edges"]=_outline(tris) }
+      for e in _models[ko]["lens_edges"] {
+         def q=e[0],q2=e[1]
+         def wa0=_at(_at(_at(at,r,float(q[0])),u,float(q[1])),f,-float(q[2]))
+         def wa1=_at(_at(_at(at,r,float(q2[0])),u,float(q2[1])),f,-float(q2[2]))
+         def wi0=_at(_at(_at(at,r,lx+(float(q[0])-lx)*0.82),u,ly+(float(q[1])-ly)*0.82),f,-float(q[2]))
+         def wi1=_at(_at(_at(at,r,lx+(float(q2[0])-lx)*0.82),u,ly+(float(q2[1])-ly)*0.82),f,-float(q2[2]))
+         _glass_vertex(wa0,0.85,0.95,1.0,0.24) _glass_vertex(wa1,0.85,0.95,1.0,0.24) _glass_vertex(wi1,0.85,0.95,1.0,0.0)
+         _glass_vertex(wa0,0.85,0.95,1.0,0.24) _glass_vertex(wi1,0.85,0.95,1.0,0.0) _glass_vertex(wi0,0.85,0.95,1.0,0.0)
+      }
+   }
+   def eye=d.get("eye",0)
+   if is_list(eye) && eye.len==3 {
+      def centre=_at(_at(_at(at,r,lx),u,ly),f,-lz)
+      def f64 t=v.vdot(v.vsub(centre,eye),f)
+      if t>0.02 {
+         ;; Where the eye's ray along the axis crosses the window plane.
+         def hit=_at(eye,f,t)
+         def off=v.vsub(hit,centre)
+         def f64 ox=v.vdot(off,r),oy=v.vdot(off,u)
+         if ox*ox+oy*oy<half*half*0.81 {
+            def spot=_at(hit,f,-0.0005)
+            ;; A 2 MOA dot (0.3 mrad radius), its glow, and the Holo's
+            ;; 65 MOA ring.
+            _glass_disc(spot,r,u,t*0.0006,1.0,0.10,0.05,0.95)
+            _glass_disc(spot,r,u,t*0.0016,1.0,0.12,0.05,0.25)
+            if ko==14 { _glass_ring(spot,r,u,t*0.0094,t*0.0006,1.0,0.12,0.05,0.85) }
+         }
+      }
+   }
+   _glass_flush()
+}
+
+fn _glass_disc(list c,list r,list u,f64 rad,f64 cr,f64 cg,f64 cb,f64 ca) {
+   for j in range(14) {
+      def f64 t0=6.283185307*float(j)/14.0,t1=6.283185307*float(j+1)/14.0
+      _glass_vertex(c,cr,cg,cb,ca)
+      _glass_vertex(_at(_at(c,r,rad*cos(t0)),u,rad*sin(t0)),cr,cg,cb,ca*0.6)
+      _glass_vertex(_at(_at(c,r,rad*cos(t1)),u,rad*sin(t1)),cr,cg,cb,ca*0.6)
+   }
+}
+
+fn _glass_ring(list c,list r,list u,f64 rad,f64 width,f64 cr,f64 cg,f64 cb,f64 ca) {
+   for j in range(40) {
+      def f64 t0=6.283185307*float(j)/40.0,t1=6.283185307*float(j+1)/40.0
+      def a0=_at(_at(c,r,(rad-width)*cos(t0)),u,(rad-width)*sin(t0)),a1=_at(_at(c,r,(rad-width)*cos(t1)),u,(rad-width)*sin(t1))
+      def b0=_at(_at(c,r,(rad+width)*cos(t0)),u,(rad+width)*sin(t0)),b1=_at(_at(c,r,(rad+width)*cos(t1)),u,(rad+width)*sin(t1))
+      _glass_vertex(a0,cr,cg,cb,ca) _glass_vertex(b0,cr,cg,cb,ca) _glass_vertex(b1,cr,cg,cb,ca)
+      _glass_vertex(a0,cr,cg,cb,ca) _glass_vertex(b1,cr,cg,cb,ca) _glass_vertex(a1,cr,cg,cb,ca)
    }
 }
 
@@ -828,10 +1113,12 @@ fn _seen(dict d,list p,f64 r) int {
    if !is_list(eye) || !is_list(f) || eye.len!=3 || f.len!=3 { return 1 }
    def f64 dx=float(p[0])-float(eye[0]),dy=float(p[1])-float(eye[1]),dz=float(p[2])-float(eye[2])
    def f64 along=dx*float(f[0])+dy*float(f[1])+dz*float(f[2])
-   if along< -6.0-r { return 0 }
+   ;; The scope's own pass sees a narrow cone down the tube.
+   def bool pip=_pip_cone>0.0 && engine_game.in_subview()
+   if along<(pip ? -r : -6.0-r) { return 0 }
    def f64 d2=dx*dx+dy*dy+dz*dz
    def f64 side2=d2-along*along
-   def f64 cone=high(0.0,along)*1.9+6.0+r
+   def f64 cone=pip ? high(0.0,along)*_pip_cone+r+0.3 : high(0.0,along)*1.9+6.0+r
    if side2>cone*cone { return 0 }
    if d2>90.0*90.0 { return 0 }
    d2>22.0*22.0 ? 2 : 1
@@ -839,7 +1126,8 @@ fn _seen(dict d,list p,f64 r) int {
 
 fn _lab(dict d,list up,ptr tree,list world) {
    def gates=d.get("gates",[]),eye=d.get("eye",[])
-   def bool paired=gates.len==2 && gates[0].len==3 && gates[1].len==3
+   def bool paired=is_list(gates) && gates.len==2 && plane.valid(gates[0]) && plane.valid(gates[1])
+   def bool fallback=paired && !gfx.vk_available()
    mut list crates=[]
    def set=d.get("loose",{})
    for item in set.get("items",[]) {
@@ -850,6 +1138,13 @@ fn _lab(dict d,list up,ptr tree,list world) {
          def h=item["half"]
          def int seen=_seen(d,at[0],2.0*float(h[0])+2.0*float(h[1])+2.0*float(h[2]))
          if seen==0 { continue }
+         def f64 reach=float(h[0])+float(h[1])+float(h[2])+0.08
+         if !gfx.world_box_visible(float(at[0][0]),float(at[0][1]),float(at[0][2]),reach,reach,reach) { continue }
+         ;; A crate at rest draws what it drew last frame.
+         def list key=[at,h,seen,kind,up]
+         def int run=-100000-int(item["id"])
+         if solid.replay(run,key) { continue }
+         def int started=solid.mark()
          def x=qrotate(at[1],[1.0,0.0,0.0]),y=qrotate(at[1],up),z=qrotate(at[1],[0.0,0.0,1.0])
          def f64 hx=float(h[0])*2.0,hy=float(h[1])*2.0,hz=float(h[2])*2.0
          ;; Shards vary a little in tone, like split boards.
@@ -862,6 +1157,7 @@ fn _lab(dict d,list up,ptr tree,list world) {
             for sx in [-1.0,1.0] { for sz in [-1.0,1.0] { _box(_at(_at(at[0],x,sx*(hx*0.5-0.022)),z,sz*(hz*0.5-0.022)),x,y,z,0.048,hy+0.006,0.048,frame) } }
             for sx in [-1.0,1.0] { for sy in [-1.0,1.0] { _box(_at(_at(at[0],x,sx*(hx*0.5-0.022)),y,sy*(hy*0.5-0.022)),x,y,z,0.048,0.048,hz+0.006,frame) } }
          }
+         solid.keep(run,key,started)
          continue
       }
       if kind=="grenade" || kind=="stun" {
@@ -901,7 +1197,7 @@ fn _lab(dict d,list up,ptr tree,list world) {
       ;; Each box draws at its own size (a plank, the tall crate, the stack).
       def hh=item["half"]
       def f64 hx=float(hh[0]),hy=float(hh[1]),hz=float(hh[2])
-      if paired {
+      if fallback {
          mut list corners=[]
          for side in [-hz,hz] {
             def center=_at(at[0],z,side)
@@ -917,9 +1213,10 @@ fn _lab(dict d,list up,ptr tree,list world) {
          _box(_at(at[0],y,sign*hy*0.655),x,y,z,hx*2.0+0.01,band,hz*2.0+0.01,[0.34,0.87,0.75,1])
       }
    }
+   if !is_list(gates) || gates.len>2 { return }
    for i in range(gates.len) {
       def gate=gates[i]
-      if gate.len==0 { continue }
+      if !plane.valid(gate) { continue }
       if eye.len!=3 { continue }
       def delta=v.vsub(gate[0],eye),forward=d.get("forward",[0.0,0.0,0.0])
       def f64 facing=v.vdot(delta,forward)+1.2
@@ -927,7 +1224,7 @@ fn _lab(dict d,list up,ptr tree,list world) {
       ;; Every paired ring shows the view through it: the window projects
       ;; onto the ring's own plane, wall, floor or ceiling.
       def bool walls=paired
-      if walls { aperture.draw(i,tree,eye,forward,gate,gates[1-i],crates) }
+      if fallback { aperture.draw(i,tree,eye,forward,gate,gates[1-i],crates) }
       def tint=i==0 ? [0.19,0.68,1.0,1] : [1.0,0.54,0.12,1]
       def center=_at(gate[0],gate[1],0.017)
       def n=gate[1],sd=gate[2]
@@ -946,7 +1243,7 @@ fn _lab(dict d,list up,ptr tree,list world) {
    def f64 t=float(d.get("lab_time",0.0))
    if eye.len==3 && tuning.fx_scale>0.0 && t>=float(d.get("fx_next",0.0)) {
       def f64 dx=float(eye[0])-32.8-island.LAB_DX,dz=float(eye[2])-18.0-island.LAB_DZ
-      if dx*dx+dz*dz<900.0 && float(eye[1])<island.DEPTH+6.0 { effects.showcase(t) }
+      if island.halls() && dx*dx+dz*dz<900.0 && float(eye[1])<6.0 { effects.showcase(t) }
       d["fx_next"]=t+0.12/tuning.fx_scale
    }
 }
@@ -972,21 +1269,65 @@ fn _hook_mark(dict b,list spot) {
    solid.line([cx,cy-dot,cz],[cx,cy+dot,cz],tone,w*1.6)
 }
 
+fn cast_player(dict scene,dict state,list world) {
+   ;; These props are streamed after the level. Replay their cached
+   ;; vertices into the near and middle sun maps, never into camera depth.
+   if island.halls() && state.contains("drill") && state.contains("player") {
+      gfx.set_model_matrix(world)
+      vault.draw(state["drill"],0.0,[0.0,1.0,0.0],state["player"])
+      solid.flush()
+      gfx.set_unlit(false)
+   }
+   ;; The camera skin collapses the neck so the lens can sit inside
+   ;; the helmet. Only the sun sees this rigid replacement. Follow the
+   ;; unscaled bones, including the lean, crawl and look rotations.
+   if _models.len==0 || state.get("fall",{}).get("arena",0) { return }
+   def b=state.get("player",{}),binding=state.get("binding",{})
+   def pose=state.get("player_pose",{})
+   if b.get("first_person",false) && binding.contains("clips") && pose.len>0 && scene.contains("gltf_data") {
+      def chain=limbs.bone_chain(pose,scene["gltf_data"]["gltf"]["nodes"],binding["ids"],binding["arm"],[1,2,3,12,13])
+      def neck=chain[0][3],head=chain[0][4]
+      def axis=v.vsub(head,neck)
+      def facing=qrotate(chain[1][4],[0.0,0.0,1.0])
+      if cmn.env_truthy("NY_UI_SHADOW_TRACE") { print("[shadow:player]",neck,head,"parts",_training_rig.len,"unit",world[2]) }
+      mannequin.draw_head(_training_rig,world,v.vmad(neck,axis,-0.32),axis,facing,0.95)
+   }
+   ;; The held mesh is drawn outside the scene batch in the colour pass.
+   def int i=training.model_mesh(int(b.get("slot",-1)))
+   def grip=b.get("grip",[])
+   if i>=0 && i<_models.len && grip.len==4 && !b.get("recovery",0) {
+      _=_model(i,grip[0],grip[1],grip[2],grip[3],world)
+   }
+}
+
+fn draw_held(dict state,list world) {
+   "The weapon in the player's hands on its own, as last posed: the engine cuts it at a world gate."
+   def d=state.get("drill",{}),b=state.get("player",{})
+   def int slot=int(d.get("held",-1))
+   if slot<0 || _models.len==0 || state.get("fall",{}).get("arena",0) || b.get("recovery",0) { return }
+   def int i=training.model_mesh(slot)
+   def axes=b.get("grip",[])
+   if i<0 || axes.len!=4 || bool(d.get("mine_active",false)) { return }
+   def item=d["tools"][slot]
+   if !item.contains("profile") { return }
+   def bool imported=_model(i,axes[0],axes[1],axes[2],axes[3],world,attach.fitted(d,slot,"Finish").get("paint",[]))
+   _fitted(d,slot,axes[0],axes[1],axes[2],axes[3],imported,true,item["color"],world)
+   if attach.optic_kind(d,slot)>=2 { _scope(training.scope_origin(axes,slot),axes[1],axes[2],axes[3],world) }
+   gfx.set_model_matrix(world)
+   solid.flush()
+}
+
 fn draw(dict state,list world) {
    if _models.len==0 { prepare() }
    def d=state["drill"],b=state["player"]
    def right=[0.0,0.0,-1.0],up=[0.0,1.0,0.0],ahead=[-1.0,0.0,0.0]
-   ;; The training range, vault and supplies live under the island in the
-   ;; park. Skip their immediate-mode geometry when the eye is on the
-   ;; surface; held tools, tracers and crosshair effects still draw.
-   def eye_surf=d.get("eye",0)
-   mut bool in_halls=false
-   if is_list(eye_surf) && eye_surf.len==3 {
-      def f64 ex=float(eye_surf[0]),ey=float(eye_surf[1]),ez=float(eye_surf[2])
-      in_halls=ey< -3.0 && (island.bunker(ex,ez)<0.5 || (ex+3.0)*(ex+3.0)+(ez+10.1)*(ez+10.1)<=9.0)
-   }
-   def bool buried_hidden=is_list(eye_surf) && eye_surf.len==3 && !in_halls
+   ;; Only the lab has halls; the terrain scene is the bare island, so
+   ;; skip their immediate-mode geometry there (held tools, tracers and
+   ;; crosshair effects still draw).
+   def bool buried_hidden=!island.halls()
    if state.get("lab",false) { _lab(d,up,state.get("tree",0),world) ropes.draw(b) }
+   ;; The granular station on the sand pad (lab floor only).
+   if state.get("lab",false) && island.halls() { sandpit.draw(d) }
    if !buried_hidden { blocks.draw(state,world) }
    def bool medkit=_models.len>15 && _models[15].get("parts",[]).len>0
    if !buried_hidden {
@@ -994,9 +1335,16 @@ fn draw(dict state,list world) {
       if medkit { _medkits(d,float(d.get("lab_time",0.0)),world) }
       capture.draw(d,float(d.get("lab_time",0.0)))
    }
-   _hand_debug(d,b)
+   ;; The scope's own pass (engine subview) draws the world, not the hands
+   ;; or the rifle it looks out of.
+   def bool pip=engine_game.in_subview()
+   if !pip { _hand_debug(d,b) }
    if !buried_hidden {
-      for p in doors.panels(d) {
+      def list door_key=[doors.panels(d)]
+      def bool doors_kept=solid.replay("doors",door_key)
+      def int doors_from=solid.mark()
+      def list door_parts=doors_kept ? [] : door_key[0]
+      for p in door_parts {
          _box([p[0],p[1],p[2]],[1.0,0.0,0.0],up,[0.0,0.0,1.0],float(p[3]),float(p[4]),float(p[5]),[0.42,0.45,0.50,1])
          ;; A handle bar and a bronze edge strip on the leading side.
          if float(p[3])>float(p[5]) {
@@ -1007,6 +1355,7 @@ fn draw(dict state,list world) {
             _box([p[0],p[1],float(p[2])-float(p[5])*0.5+0.02],[1.0,0.0,0.0],up,[0.0,0.0,1.0],0.065,float(p[4]),0.04,[0.66,0.50,0.27,1])
          }
       }
+      if !doors_kept { solid.keep("doors",door_key,doors_from) }
       vault.draw(d,float(d.get("lab_time",0.0)),up)
    }
    ;; Rockets in flight: an olive body along the flight, a hot nozzle and a
@@ -1032,12 +1381,12 @@ fn draw(dict state,list world) {
       def f64 bl=sqrt(v.vdot(bx,bx))
       solid.line(bl>3.0 ? _at(p,f,-3.0) : back,_at(p,f,-0.55),[0.70,0.70,0.72,1.0],0.035)
    }
-   if !buried_hidden { for p in turrets.parts(d) { _box(p[0],p[1],p[2],p[3],float(p[4]),float(p[5]),float(p[6]),p[7]) } }
+   if !buried_hidden { _boxes("turrets",turrets.parts(d)) }
    if !buried_hidden {
-      for p in controls.parts(d) { _box(p[0],p[1],p[2],p[3],float(p[4]),float(p[5]),float(p[6]),p[7]) }
+      _boxes("controls",controls.parts(d,true))
       controls.bodies(d,state)
-      for p in gallery.parts(d) { _box(p[0],p[1],p[2],p[3],float(p[4]),float(p[5]),float(p[6]),p[7]) }
-      gallery.draw(d)
+      _boxes("gallery",gallery.parts(d))
+      gallery.draw(d,_training_rig,world)
    }
    if d.contains("eye") { for s in turrets.shots(d) { effects.tracer(d["eye"],s["from"],s["to"],float(s["t"])) } }
    if b.get("hook",false) && !b.get("on_rope",false) && !state.get("fall",{}).get("arena",0) {
@@ -1090,25 +1439,29 @@ fn draw(dict state,list world) {
          item["hold"]=_models[i].get("hold",{})
       }
       if slot!=d["held"] && item["owned"] { continue }
-      _animate(_models[i],item,i,d,slot==int(d["held"]),slot)
+      if pip && slot==int(d["held"]) { continue }
+      if slot!=int(d["held"]) {
+         def pos=item["pos"]
+         if !gfx.world_box_visible(float(pos[0]),float(pos[1]),float(pos[2]),2.0,2.0,2.0) { continue }
+      }
+      _animate(_models[i],item,i,d,slot==int(d["held"]),slot,b.get("service_hand",[]))
+      def list paint=attach.fitted(d,slot,"Finish").get("paint",[])
       if slot!=d["held"] {
          mut list r=up,u=ahead,f=right
          if item.contains("turn") {
             r=qrotate(item["turn"],[1.0,0.0,0.0]) u=qrotate(item["turn"],[0.0,1.0,0.0]) f=qrotate(item["turn"],[0.0,0.0,-1.0])
          }
-         _=_model(i,item["pos"],r,u,f,world)
+         _=_model(i,item["pos"],r,u,f,world,paint)
          _fitted(d,slot,item["pos"],r,u,f,item.get("imported",false),false,item["color"],world)
-         if attach.optic_kind(d,slot)>=2 { _scope(_at(item["pos"],u,attach.scope_lift(slot)),r,u,f,world) }
+         if attach.optic_kind(d,slot)>=2 { _scope(training.scope_origin([item["pos"],r,u,f],slot),r,u,f,world) }
       } elif !state.get("fall",{}).get("arena",0) && !b.get("recovery",0) {
          def axes=b.get("grip",[])
          if axes.len!=4 { continue }
          def p=axes[0],r=axes[1],u=axes[2],f=axes[3]
-         ;; Looking through a scope the eye sees only the eyepiece: the
-         ;; receiver, front sight and mount would sit inside the lens.
          def int kind=attach.optic_kind(d,slot)
-         def bool scoped=kind>=2 && b.get("first_person",false) && float(b.get("optic",0.0))>SCOPE_LENS
-         def bool imported=scoped ? _models[i].get("parts",[]).len>0 : _model(i,p,r,u,f,world)
-         _fitted(d,slot,p,r,u,f,imported,true,item["color"],world)
+         def bool apart=engine_game.held_apart()
+         def bool imported=apart ? item.get("imported",false) : _model(i,p,r,u,f,world,paint)
+         if !apart { _fitted(d,slot,p,r,u,f,imported,true,item["color"],world) }
          if int(d.get("mode",-1))==attach.GRAVITY && d.contains("eye") {
             ;; The beam is see-through: steady while it holds a body, and a
             ;; bright flash to the struck point for each punt.
@@ -1128,21 +1481,21 @@ fn draw(dict state,list world) {
             def f64 flash=float(d.get("punt_flash",0.0))
             if flash>0.0 && d.contains("punt_end") { effects.beam(d["eye"],tip,d["punt_end"],item["color"],2.2*flash/0.16) }
          }
-         ;; Ridge shows its real scope until the aim is half settled, then
-         ;; the eyepiece takes over for the lens view.
-         ;; Both scopes are the Scope model, seated on this gun's rail.
+         ;; Both scopes are the Scope model, seated on this gun's rail. In
+         ;; first person its ocular shows the world at the scope's power.
          if kind>=2 {
-            def ps=_at(p,u,attach.scope_lift(slot))
-            if b.get("first_person",false) { _eyepiece(kind,d,b,ps,r,u,f,world) } else { _scope(ps,r,u,f,world) }
+            def ps=training.scope_origin(axes,slot)
+            if !apart { _scope(ps,r,u,f,world) }
+            if b.get("first_person",false) { _pip_request(kind,d,b,ps,r,u,f,world) }
          }
          ;; The barrel recoils and the view turns while the flash burns, so
          ;; follow the live bore. A muzzle against a wall burns at the wall.
          ;; A muzzle device moves the crown forward and shapes the flash.
-         def muzzle=d.get("blocked",false) ? d["muzzle"] : _at(training.muzzle(axes,i,imported),f,attach.length(d,slot))
+         def muzzle=d.get("blocked",false) ? d["muzzle"] : _at(training.muzzle(axes,slot,imported),f,attach.length(d,slot))
          def f64 power=(i==0 ? 0.4 : (i==1 ? 0.75 : 1.0))*high(0.08,attach.stat(d,slot,"flash"))
          if int(d.get("shots",0))!=_shots_seen {
             _shots_seen=int(d.get("shots",0))
-            effects.muzzle(muzzle,training.port(axes,i),f,r,u,power)
+            effects.muzzle(muzzle,training.port(axes,slot),f,r,u,power)
             for hit in d.get("impacts",[]) {
                def str surface=hit.contains("surface") ? to_str(hit["surface"]) : surfaces.kind(int(hit.get("owner",-1)))
                if cmn.env_truthy("NY_TARGET_TRACE") { print("[impact] surface",surface,"owner",hit.get("owner",-1),"steel",hit["steel"]) }
@@ -1166,9 +1519,4 @@ fn draw(dict state,list world) {
    effects.ground(tree)
    if !buried_hidden { glass.draw(d) }
    if d.contains("eye") { effects.draw(d["eye"]) }
-   if _lens_req.len==7 {
-      def list req=_lens_req
-      _lens_req=[]
-      _lens(req,world)
-   }
 }

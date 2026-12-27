@@ -489,7 +489,11 @@ fn draw(any id,dict state,dict source,f64 height=0.0,f64 min_height=0.0,f64 tail
    def list vis=geo["visible"]
    def int tex=int(source.get("tex",-1)),channel=int(state.get("channel",0))
    def list size=gfx.texture_size(tex)
-   def bool textured=tex>0 && int(size[0])==iw && int(size[1])==ih && channel==0
+   ;; Mock textures can have valid-looking IDs and dimensions while their
+   ;; handles contain no rasterized GPU pixels. Prefer an authored CPU sample
+   ;; when that backend is active, including for externally supplied sources.
+   def bool textured=gfx.get_active_backend()!=gfx.BACKEND_MOCK &&
+      tex>0 && int(size[0])==iw && int(size[1])==ih && channel==0
    mut int sampled=0
    def bool visible=gui._current_clip_intersects(viewport)
    if visible {
@@ -547,7 +551,12 @@ fn prepare_demo(dict state) bool {
    if !bool(state.get("demo_upload_attempted",false)) {
       def dict source=state["demo_source"]
       state["demo_upload_attempted"]=true
-      source["tex"]=gfx.texture_create_rgba(int(source["width"]),int(source["height"]),source["pixels"],37,0,33071,33071,false)
+      ;; The mock backend can return a positive texture ID without uploading
+      ;; drawable pixels. Keep the CPU source for deterministic inspection;
+      ;; otherwise draw() treats that ID as a real texture and skips sampling.
+      if gfx.get_active_backend()!=gfx.BACKEND_MOCK {
+         source["tex"]=gfx.texture_create_rgba(int(source["width"]),int(source["height"]),source["pixels"],37,0,33071,33071,false)
+      }
    }
    true
 }

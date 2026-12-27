@@ -9,6 +9,7 @@
 #include "code/backend/passes/util.h"
 #include "code/backend/passes/verify/loop.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1694,6 +1695,128 @@ static bool sr_drop_mod_zero_phi_addend(const nyr_func_t *f,
   return false;
 }
 
+static bool sr_contains_val(const int *arr, int n, int v) {
+  for (int i = 0; i < n; ++i)
+    if (arr[i] == v)
+      return true;
+  return false;
+}
+
+static bool sr_recover_signed_abs_max(const nyr_func_t *f,
+                                      const nyr_value_fact_t *facts,
+                                      int fact_count, int v, int *all_vis,
+                                      int n_all, int *phi_vis, int n_phi,
+                                      uint64_t *out_abs_max, int depth) {
+  if (depth > 8 || v < 0 || v >= fact_count)
+    return false;
+  if (sr_contains_val(all_vis, n_all, v))
+    return false; /* any cycle crossing arithmetic is unbounded */
+  const nyr_range_t *r = &facts[v].range;
+  if (r->has_min && r->has_max && r->min > INT64_MIN) {
+    uint64_t amin = r->min < 0 ? (uint64_t)(-r->min) : (uint64_t)r->min;
+    uint64_t amax = r->max < 0 ? (uint64_t)(-r->max) : (uint64_t)r->max;
+    *out_abs_max = amin > amax ? amin : amax;
+    return true;
+  }
+  const nyr_inst_t *d = NULL;
+  for (size_t k = f->len; k-- > 0;) {
+    if (f->data[k].dst == v) {
+      d = &f->data[k];
+      break;
+    }
+  }
+  if (!d)
+    return false;
+  if (d->op == NYIR_CONST_I64 && d->imm > INT64_MIN) {
+    *out_abs_max = d->imm < 0 ? (uint64_t)(-d->imm) : (uint64_t)d->imm;
+    return true;
+  }
+  if (d->op == NYIR_COPY)
+    return sr_recover_signed_abs_max(f, facts, fact_count, d->a, all_vis,
+                                     n_all, phi_vis, n_phi, out_abs_max,
+                                     depth + 1);
+  if (d->op == NYIR_MOD_I64) {
+    int64_t div = 0;
+    if (nyr_strength_recover_const(f, facts, fact_count, d->b, &div) &&
+        div > 1) {
+      *out_abs_max = (uint64_t)(div - 1);
+      return true;
+    }
+    return false;
+  }
+  if (d->op == NYIR_PHI && d->phi_incoming_len > 0 && n_all < 16 &&
+      n_phi < 16) {
+    all_vis[n_all] = v;
+    phi_vis[n_phi] = v;
+    int next_all = n_all + 1;
+    int next_phi = n_phi + 1;
+    uint64_t hi = 0;
+    bool got = false;
+    for (size_t k = 0; k < d->phi_incoming_len; ++k) {
+      int iv = d->phi_incoming[k].value;
+      for (int hop = 0; hop < 16 && iv >= 0 && iv < fact_count; ++hop) {
+        const nyr_inst_t *cd = NULL;
+        for (size_t m = f->len; m-- > 0;)
+          if (f->data[m].dst == iv) {
+            cd = &f->data[m];
+            break;
+          }
+        if (!cd || cd->op != NYIR_COPY)
+          break;
+        iv = cd->a;
+      }
+      if (sr_contains_val(phi_vis, next_phi, iv))
+        continue; /* pure PHI/COPY identity cycle edge */
+      if (sr_contains_val(all_vis, next_all, iv))
+        return false; /* cycle crossed arithmetic */
+      uint64_t sub = 0;
+      if (!sr_recover_signed_abs_max(f, facts, fact_count, iv, all_vis,
+                                     next_all, phi_vis, next_phi, &sub,
+                                     depth + 1))
+        return false;
+      if (!got || sub > hi) {
+        hi = sub;
+        got = true;
+      }
+    }
+    if (got) {
+      *out_abs_max = hi;
+      return true;
+    }
+    return false;
+  }
+  if (n_all >= 16)
+    return false;
+  all_vis[n_all] = v;
+  int next_all = n_all + 1;
+  if (d->op == NYIR_MUL_I64) {
+    uint64_t ma = 0, mb = 0;
+    /* Clear phi_vis (n_phi = 0) across arithmetic so any cycle hits all_vis. */
+    if (sr_recover_signed_abs_max(f, facts, fact_count, d->a, all_vis,
+                                  next_all, phi_vis, 0, &ma, depth + 1) &&
+        sr_recover_signed_abs_max(f, facts, fact_count, d->b, all_vis,
+                                  next_all, phi_vis, 0, &mb, depth + 1) &&
+        (ny_u128)ma * (ny_u128)mb <= (ny_u128)INT64_MAX) {
+      *out_abs_max = ma * mb;
+      return true;
+    }
+    return false;
+  }
+  if (d->op == NYIR_ADD_I64 || d->op == NYIR_SUB_I64) {
+    uint64_t ma = 0, mb = 0;
+    if (sr_recover_signed_abs_max(f, facts, fact_count, d->a, all_vis,
+                                  next_all, phi_vis, 0, &ma, depth + 1) &&
+        sr_recover_signed_abs_max(f, facts, fact_count, d->b, all_vis,
+                                  next_all, phi_vis, 0, &mb, depth + 1) &&
+        (ny_u128)ma + (ny_u128)mb <= (ny_u128)INT64_MAX) {
+      *out_abs_max = ma + mb;
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 static bool sr_recover_nonneg_max(const nyr_func_t *f,
                                   const nyr_value_fact_t *facts,
                                   int fact_count, int v, int known_v,
@@ -1909,9 +2032,16 @@ bool nyr_strength_reduce(nyr_func_t *f) {
       break;
   }
   int sr_pass = 0;
-  const char *no_scaled_ext = getenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT");
-  bool scaled_ext = !no_scaled_ext || !*no_scaled_ext ||
-                    strcmp(no_scaled_ext, "0") == 0;
+  static _Atomic int no_scaled_ext_cached = -1;
+  int no_scaled_ext_val =
+      atomic_load_explicit(&no_scaled_ext_cached, memory_order_relaxed);
+  if (no_scaled_ext_val < 0) {
+    const char *env = getenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT");
+    no_scaled_ext_val = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&no_scaled_ext_cached, no_scaled_ext_val,
+                          memory_order_relaxed);
+  }
+  bool scaled_ext = no_scaled_ext_val == 0;
   size_t prev_len = f->len;
   int prev_next_value = f->next_value;
   bool progress_in_place = false;
@@ -2330,6 +2460,28 @@ strength_reduce_pass:
       int64_t divisor = 0;
       if (!nyr_strength_recover_const(f, facts, fact_count, in->b, &divisor))
         continue;
+      if (in->op == NYIR_MOD_I64 && divisor > 1) {
+        for (size_t j = i; j > 0; --j) {
+          const nyr_inst_t *inner = &f->data[j - 1];
+          if (inner->dst != in->a)
+            continue;
+          if (inner->op == NYIR_MOD_I64 && inner->a >= 0 &&
+              inner->a < fact_count && inner->b >= 0 &&
+              inner->b < fact_count) {
+            int64_t inner_div = 0;
+            if (nyr_strength_recover_const(f, facts, fact_count, inner->b,
+                                           &inner_div) &&
+                inner_div > 0 && inner_div % divisor == 0) {
+              in->a = inner->a;
+              dividend_range = &facts[in->a].range;
+              dividend_nonnegative =
+                  dividend_range->has_min && dividend_range->min >= 0;
+              progress_in_place = true;
+            }
+          }
+          break;
+        }
+      }
       bool power_of_two = divisor > 1 && (divisor & (divisor - 1)) == 0;
       if (!dividend_nonnegative && in->op == NYIR_MOD_I64 && power_of_two) {
         int shift = 0;
@@ -2559,31 +2711,46 @@ strength_reduce_pass:
           }
         }
         if (!have_umax && dividend_nonnegative && dividend_range->has_max &&
-            dividend_range->max >= 0 && dividend_range->max <= (1LL << 28)) {
+            dividend_range->max >= 0 &&
+            (uint64_t)dividend_range->max <= UINT32_MAX) {
           umax = (uint64_t)dividend_range->max;
           have_umax = true;
         } else if (!have_umax &&
                    sr_recover_nonneg_max(f, facts, fact_count, in->a, -1, 0,
                                          &umax, 0) &&
-                   umax <= (UINT64_C(1) << 28)) {
+                   umax <= UINT32_MAX) {
           have_umax = true;
+        } else if (!have_umax && dividend_nonnegative) {
+          int all_vis[16], phi_vis[16];
+          if (sr_recover_signed_abs_max(f, facts, fact_count, in->a, all_vis, 0,
+                                        phi_vis, 0, &umax, 0) &&
+              umax <= UINT32_MAX)
+            have_umax = true;
         }
-        if (have_umax) {
+        if (have_umax && (uint64_t)divisor <= UINT32_MAX) {
           uint64_t ud = (uint64_t)divisor;
-          int chosen_s = -1;
-          uint64_t chosen_m = 0;
-          for (int s = 16; s <= 34; ++s) {
+          int chosen_s = -1, fallback_s = -1;
+          uint64_t chosen_m = 0, fallback_m = 0;
+          for (int s = 16; s <= 54; ++s) {
             uint64_t pow2s = UINT64_C(1) << s;
             uint64_t m = (pow2s + ud - 1ULL) / ud;
             uint64_t err = m * ud - pow2s;
-            if ((ny_u128)umax * (ny_u128)m <=
-                    (ny_u128)INT64_MAX &&
-                (ny_u128)err * (ny_u128)umax <
-                    (ny_u128)pow2s) {
-              chosen_s = s;
-              chosen_m = m;
-              break;
+            if ((ny_u128)umax * (ny_u128)m <= (ny_u128)INT64_MAX &&
+                ((ny_u128)(umax / ud) + 1u) * (ny_u128)err < (ny_u128)m) {
+              if (m <= (uint64_t)INT32_MAX) {
+                chosen_s = s;
+                chosen_m = m;
+                break;
+              }
+              if (fallback_s < 0) {
+                fallback_s = s;
+                fallback_m = m;
+              }
             }
+          }
+          if (chosen_s < 0 && fallback_s > 0) {
+            chosen_s = fallback_s;
+            chosen_m = fallback_m;
           }
           if (chosen_s > 0) {
             bool is_div = in->op == NYIR_DIV_I64;
@@ -2647,6 +2814,146 @@ strength_reduce_pass:
                   (unsigned long long)chosen_m, chosen_s);
             i += extra;
             reduced = true;
+          }
+        }
+        if (!reduced && !dividend_nonnegative &&
+            (uint64_t)divisor <= UINT32_MAX) {
+          uint64_t smax = 0;
+          uint64_t abs_min = 0, abs_max = 0;
+          bool have_smax = false;
+          bool known_range = dividend_range->has_min &&
+                             dividend_range->has_max &&
+                             dividend_range->min > INT64_MIN;
+          if (known_range) {
+            abs_min = dividend_range->min < 0
+                          ? (uint64_t)(-dividend_range->min)
+                          : (uint64_t)dividend_range->min;
+            abs_max = dividend_range->max < 0
+                          ? (uint64_t)(-dividend_range->max)
+                          : (uint64_t)dividend_range->max;
+            smax = abs_min > abs_max ? abs_min : abs_max;
+            have_smax = smax > 0 && smax <= UINT32_MAX;
+          }
+          if (!have_smax) {
+            int all_vis[16], phi_vis[16];
+            if (sr_recover_signed_abs_max(f, facts, fact_count, in->a, all_vis,
+                                          0, phi_vis, 0, &smax, 0) &&
+                smax > 0 && smax <= UINT32_MAX) {
+              abs_min = abs_max = smax;
+              have_smax = true;
+            }
+          }
+          if (have_smax) {
+            uint64_t ud = (uint64_t)divisor;
+            int chosen_s = -1, fallback_s = -1;
+            uint64_t chosen_m = 0, fallback_m = 0;
+            for (int s = 16; s <= 54; ++s) {
+              uint64_t pow2s = UINT64_C(1) << s;
+              uint64_t m = (pow2s + ud - 1ULL) / ud;
+              uint64_t err = m * ud - pow2s;
+              int tz = m ? __builtin_ctzll(m) : 0;
+              if (err > 0 && s > tz &&
+                  (ny_u128)smax * (ny_u128)m <= (ny_u128)INT64_MAX &&
+                  ((ny_u128)(smax / ud) + 1u) * (ny_u128)err < (ny_u128)m &&
+                  smax < (UINT64_C(1) << (s - tz))) {
+                if (m <= (uint64_t)INT32_MAX) {
+                  chosen_s = s;
+                  chosen_m = m;
+                  break;
+                }
+                if (fallback_s < 0) {
+                  fallback_s = s;
+                  fallback_m = m;
+                }
+              }
+            }
+            if (chosen_s < 0 && fallback_s > 0) {
+              chosen_s = fallback_s;
+              chosen_m = fallback_m;
+            }
+            if (chosen_s > 0) {
+              bool is_div = in->op == NYIR_DIV_I64;
+              int saved_dst = in->dst;
+              int saved_a = in->a;
+              nyr_strength_result_metadata_t metadata =
+                  nyr_strength_result_metadata(in);
+              int64_t rlo = known_range
+                                ? (is_div ? (dividend_range->min < 0
+                                                 ? -(int64_t)(abs_min / ud)
+                                                 : (int64_t)(abs_min / ud))
+                                          : (dividend_range->min < 0
+                                                 ? -(divisor - 1)
+                                                 : 0))
+                                : (is_div ? -(int64_t)(smax / ud)
+                                          : -(divisor - 1));
+              int64_t rhi = known_range
+                                ? (is_div ? (dividend_range->max < 0
+                                                 ? -(int64_t)(abs_max / ud)
+                                                 : (int64_t)(abs_max / ud))
+                                          : (dividend_range->max > 0
+                                                 ? divisor - 1
+                                                 : 0))
+                                : (is_div ? (int64_t)(smax / ud)
+                                          : divisor - 1);
+              metadata.range = (nyr_range_t){
+                  .has_min = true, .has_max = true, .min = rlo, .max = rhi};
+              size_t extra = is_div ? 6u : 9u;
+              int cm_v = f->next_value++;
+              int prod_v = f->next_value++;
+              int cs_v = f->next_value++;
+              int q0_v = f->next_value++;
+              int c63_v = f->next_value++;
+              int sgn_v = f->next_value++;
+              int q_v = is_div ? saved_dst : f->next_value++;
+              if (!nir_ensure_inst_space(f, extra)) {
+                free(facts);
+                free(uses);
+                return false;
+              }
+              memmove(&f->data[i + extra], &f->data[i],
+                      (f->len - i) * sizeof(*f->data));
+              f->len += extra;
+              int64_t prod_max = (int64_t)(smax * chosen_m);
+              f->data[i] =
+                  sr_make_inst(NYIR_CONST_I64, cm_v, -1, -1, (int64_t)chosen_m);
+              f->data[i + 1] =
+                  sr_make_inst(NYIR_MUL_I64, prod_v, saved_a, cm_v, 0);
+              f->data[i + 1].range = (nyr_range_t){
+                  .has_min = true,
+                  .has_max = true,
+                  .min = -prod_max,
+                  .max = prod_max};
+              f->data[i + 2] =
+                  sr_make_inst(NYIR_CONST_I64, cs_v, -1, -1, chosen_s);
+              f->data[i + 3] =
+                  sr_make_inst(NYIR_SAR_I64, q0_v, prod_v, cs_v, 0);
+              f->data[i + 4] = sr_make_inst(NYIR_CONST_I64, c63_v, -1, -1, 63);
+              f->data[i + 5] =
+                  sr_make_inst(NYIR_SAR_I64, sgn_v, saved_a, c63_v, 0);
+              f->data[i + 6] = sr_make_inst(NYIR_SUB_I64, q_v, q0_v, sgn_v, 0);
+              if (is_div) {
+                nyr_strength_apply_result_metadata(&f->data[i + 6], metadata);
+              } else {
+                int cd_v = f->next_value++;
+                int qd_v = f->next_value++;
+                f->data[i + 7] =
+                    sr_make_inst(NYIR_CONST_I64, cd_v, -1, -1, divisor);
+                f->data[i + 8] = sr_make_inst(NYIR_MUL_I64, qd_v, q_v, cd_v, 0);
+                f->data[i + 9] =
+                    sr_make_inst(NYIR_SUB_I64, saved_dst, saved_a, qd_v, 0);
+                nyr_strength_apply_result_metadata(&f->data[i + 9], metadata);
+              }
+              if (nyr_strength_trace_enabled())
+                ny_dbg_heuristic_event(
+                    "STRENGTH_REDUCE",
+                    "accept signed bounded %s @%zu dst=v%d: smax=%llu div=%lld "
+                    "M=%llu S=%d",
+                    is_div ? "div" : "mod", i, saved_dst,
+                    (unsigned long long)smax, (long long)divisor,
+                    (unsigned long long)chosen_m, chosen_s);
+              i += extra;
+              reduced = true;
+            }
           }
         }
         if (!reduced && nyr_strength_trace_enabled())

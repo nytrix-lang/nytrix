@@ -690,6 +690,14 @@ bool nyr_native_build_debug_line(const nyr_native_debug_line_t *lines,
   free(file_slots);
   file_slots = NULL;
 
+  if (out->cap < line_count * 12 + 4096) {
+    size_t want = line_count * 12 + 4096;
+    unsigned char *nb = realloc(out->data, want);
+    if (nb) {
+      out->data = nb;
+      out->cap = want;
+    }
+  }
   if (!nyr_obj_u32(out, 0))
     goto oom;
   if (!nyr_obj_u16(out, 4))
@@ -2024,13 +2032,58 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
     goto done;
   NY_X64_ELF_PROFILE_STAGE("text relocation construction");
   size_t rela_off = file.len;
+  {
+    size_t want = file.len + reloc_count * 24u + 4096u;
+    if (file.cap < want) {
+      unsigned char *nb = realloc(file.data, want);
+      if (nb) {
+        file.data = nb;
+        file.cap = want;
+      }
+    }
+  }
+  char last_rela_sym[256];
+  last_rela_sym[0] = '\0';
+  uint32_t last_rela_sym_idx = 0;
   for (size_t i = 0; i < reloc_count; ++i) {
     if (relocs[i].is_data || relocs[i].disp_off >= text_len)
       continue;
-    if (!ny_elf64_obj_rela_text_entry(&file, &relocs[i], defs, def_count,
-                                      reloc_symbols, reloc_symbol_count, err,
-                                      err_len))
+    uint32_t sym_index;
+    if (last_rela_sym[0] && strcmp(last_rela_sym, relocs[i].symbol) == 0) {
+      sym_index = last_rela_sym_idx;
+    } else {
+      int def_i = nyr_x64_obj_def_index(defs, def_count, relocs[i].symbol);
+      if (def_i >= 0) {
+        sym_index = (uint32_t)(1 + def_i);
+      } else {
+        int ext_i = nyr_x86_obj_symbol_index(reloc_symbols, reloc_symbol_count,
+                                             relocs[i].symbol);
+        if (ext_i < 0) {
+          nyr_set_error(err, err_len,
+                        "x86-64 ELF object writer: missing external relocation "
+                        "symbol %s",
+                        relocs[i].symbol);
+          goto done;
+        }
+        sym_index = (uint32_t)(1 + def_count + (size_t)ext_i);
+      }
+      memcpy(last_rela_sym, relocs[i].symbol, sizeof(last_rela_sym));
+      last_rela_sym_idx = sym_index;
+    }
+    uint64_t rtype = relocs[i].type == NY_RELOC_PC32         ? 2u
+                     : relocs[i].type == NY_RELOC_GOTPCREL   ? 9u
+                     : relocs[i].type == NY_RELOC_X86_64_32S ? 11u
+                                                             : 4u;
+    uint64_t rec[3] = {
+        (uint64_t)relocs[i].disp_off,
+        ((uint64_t)sym_index << 32) | rtype,
+        relocs[i].type == NY_RELOC_X86_64_32S ? 0 : (uint64_t)-4LL};
+    if (file.len + 24u <= file.cap) {
+      memcpy(file.data + file.len, rec, 24u);
+      file.len += 24u;
+    } else if (!nyr_obj_emit(&file, rec, 24u)) {
       goto done;
+    }
   }
   size_t rela_size = file.len - rela_off;
   for (size_t n = 0; n < named_code_count; ++n) {

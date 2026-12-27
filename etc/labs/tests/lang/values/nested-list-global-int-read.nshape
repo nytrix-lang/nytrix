@@ -1,0 +1,28 @@
+shape nested_list_global_int_read {
+  family "runtime/compiler"
+  generator "embedded"
+  features [ny test native list nested regression]
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit"
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+;; A `def list` of nested int literals is read with a chained subscript.
+;; The inner read returns the slot's raw integer; it was decoded as a
+;; tagged word, so int(), float() and print() saw every value halved
+;; (blobs.ny marching tetrahedra drew the wrong corners).
+use core
+def list tets=[[0,5,1,7],[0,1,3,7],[0,3,2,7]]
+fn at(int i,int j) any { tets[i][j] }
+mut f64 s=0.0
+mut int k=0
+for i in range(3) { for q in range(4) { s=s+float(tets[i][q]) k=k*3+int(tets[i][q]) } }
+assert(s == 36.0, "float of nested int")
+assert(k == 362920, "int of nested int")
+assert(at(1,2) == 3, "dynamic return")
+assert(to_str(tets[0][1]) == "5", "print path")
+assert(tets[2][3]+0 == 7, "arithmetic")
+def list p=[[0.95,0.35],[0.5,0.25]]
+assert(float(p[1][1]) == 0.25, "nested floats")
+print("NESTED-LIST-OK")
+NY
+}

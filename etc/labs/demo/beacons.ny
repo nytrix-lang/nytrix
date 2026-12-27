@@ -63,7 +63,7 @@ fn _recipe() dict {
       def list p=SPOTS[i]
       objects=_box(objects,"Beacon / Plinth "+to_str(i),"plinth",[float(p[0]),0.05,float(p[2])],[1.6,0.1,1.6])
    }
-   {"name":"Beacons","version":1,"chamber":true,"objects":objects,"exhibits":[],"details":[],"geometry":{},
+   {"name":"Beacons","version":1,"bare":true,"objects":objects,"exhibits":[],"details":[],"geometry":{},
     "materials":{"turf":_finish("Field / turf",[0.30,0.42,0.22,1.0],0.92),
        "stone":_finish("Field / stone",[0.58,0.56,0.52,1.0],0.8),
        "crate":_finish("Field / crate",[0.55,0.38,0.20,1.0],0.7),

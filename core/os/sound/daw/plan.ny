@@ -432,7 +432,8 @@ fn compile(ptr p,dict doc,int hz,ptr previous=0) bool {
       def base=rack.base+24*strip
       for slot in range(i64buf_load(p,base)) {
          def code=i64buf_load(p,base+1+slot*4)
-         if code>=4096 && ((code&255)==14 || (code&255)==15) {
+         def int kind=code&255
+         if ((code>>12)&7)>0 && (kind==14 || kind==15 || kind==54 || kind==55) {
             i64buf_store(p,799,i64buf_load(p,799) | 2)
          }
       }

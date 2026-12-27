@@ -10,6 +10,7 @@
 #include "base/compat.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 
 static unsigned rle_mem_width(unsigned flags) {
   return (flags & NYIR_INST_F_MEM_BYTE)  ? 1u
@@ -245,8 +246,14 @@ static bool rle_delta_disjoint(uint64_t delta, unsigned w1, unsigned w2) {
  * remains independently valid and is deliberately not gated by this option.
  */
 static bool rle_indexed_disjoint_disabled(void) {
-  const char *env = getenv("NYTRIX_NO_RLE_INDEXED_DISJOINT");
-  return env && *env && strcmp(env, "0") != 0;
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    const char *env = getenv("NYTRIX_NO_RLE_INDEXED_DISJOINT");
+    v = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v != 0;
 }
 
 static bool rle_checked_bounds(ny_i128 low, ny_i128 high,
@@ -828,7 +835,7 @@ static bool rle_join_phi(nyr_func_t *f, const nyr_cfg_t *cfg,
 
 static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition,
                                       bool indexed_enabled, const bool *escaped,
-                                      size_t local_count) {
+                                      size_t local_count, bool *any_change) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build_topology(f, &cfg))
     return false;
@@ -880,6 +887,8 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition,
           !rle_special_memory(in)) {
         int address = in->a;
         if (rle_join_phi(f, &cfg, out, block, in)) {
+          if (any_change)
+            *any_change = true;
           if (state.len < NY_RLE_EDGE_CACHE)
             state.facts[state.len++] = (ny_rle_edge_fact_t){address, in->dst, 0,
                                                          in->scalar_class};
@@ -962,6 +971,8 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition,
         nir_make_copy(in, fact->value);
         in->alias_class = 0;
         matched = true;
+        if (any_change)
+          *any_change = true;
         break;
       }
       if (!matched) {
@@ -1243,7 +1254,7 @@ static int rle_emit_ptr_offset(nyr_inst_t *rep, size_t *n, nyr_func_t *cand,
   return addr_v;
 }
 
-static bool rle_expand_small_memcpy(nyr_func_t *f) {
+static bool rle_expand_small_memcpy(nyr_func_t *f, bool *any_change) {
   bool any_cand = false;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
@@ -1403,14 +1414,19 @@ static bool rle_expand_small_memcpy(nyr_func_t *f) {
     return true;
   }
   nyr_func_replace(f, &cand);
+  if (any_change)
+    *any_change = true;
   return true;
 }
 
-bool nyr_redundant_load_elim(nyr_func_t *f) {
+bool nyr_redundant_load_elim_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0)
     return true;
+  bool rewrote = false;
   bool indexed_enabled = !rle_indexed_disjoint_disabled();
-  if (!rle_small_memcpy_disabled() && !rle_expand_small_memcpy(f))
+  if (!rle_small_memcpy_disabled() && !rle_expand_small_memcpy(f, &rewrote))
     return false;
   size_t count = nyr_max_local(f);
   bool has_memory_address = false;
@@ -1642,6 +1658,7 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
         nir_make_copy(in, vector_value);
         in->alias_class =
             vector_value < f->next_value ? value_alias[vector_value] : 0;
+        rewrote = true;
       }
       continue;
     }
@@ -1678,6 +1695,7 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
              * alias facts) cannot survive as facts about the copied value.
              */
             nir_make_copy(in, mem_avail[m].value);
+            rewrote = true;
             in->alias_class =
                 mem_avail[m].value >= 0 && mem_avail[m].value < f->next_value
                     ? value_alias[mem_avail[m].value]
@@ -1736,6 +1754,7 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
         uint32_t source_alias =
             source >= 0 && source < f->next_value ? value_alias[source] : 0;
         nir_make_copy(in, source);
+        rewrote = true;
         /*
          * The source fact was computed from value provenance above; the old
          * LOAD_LOCAL alias class described the slot access, not this value.
@@ -1752,8 +1771,15 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
   free(available_epoch);
   free(value_alias);
   bool edge_ok = ny_rle_single_pred_edges(f, definition, indexed_enabled,
-                                         escaped, count);
+                                         escaped, count, &rewrote);
   free(escaped);
   free(definition);
+  if (any_change)
+    *any_change = rewrote;
   return edge_ok;
+}
+
+bool nyr_redundant_load_elim(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_redundant_load_elim_with_changes(f, &changed);
 }

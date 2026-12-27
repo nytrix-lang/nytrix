@@ -18,6 +18,7 @@ use core.os.render.viewer.engine.world.practice as tuning
 use core.os.render.viewer.engine.world.sandbox as lab
 use core.os.render.viewer.engine.world.progress as progress
 use core.common as cmn
+use core.os.render as gfx
 
 def f64 RANGE=22.0
 def f64 TURN=110.0
@@ -27,6 +28,7 @@ def f64 GAP=0.42
 def f64 BURST=4.0
 def f64 REST=1.3
 def f64 HARM=0.05
+
 ;; At most this many sentries shoot at the player at once; the rest track
 ;; and wait for a burst to end. With all four firing, a player standing in
 ;; the capture ring (16 s to fill under fire) lost about 26% a second
@@ -52,10 +54,12 @@ def f64 STRIDE=0.17
 
 fn spots() list {
    "Every sentry as [x, floor y, z, resting yaw in degrees, kind, pole height]. Kind 0 is a post, 1 a walker."
-   [[68.0,4.6+island.DEPTH,-17.0,90.0,0,0.55],
-      [60.5,0.1+island.DEPTH,-26.2,0.0,0,2.2],
-      [64.0,0.1+island.DEPTH,-21.0,180.0,1,0.0],
-      [70.5,0.1+island.DEPTH,-21.5,270.0,1,0.0]]
+   ;; All in the yard (training wing): lab only.
+   if !island.halls() { return [] }
+   [[68.0,4.6,-17.0,90.0,0,0.55],
+      [60.5,0.1,-26.2,0.0,0,2.2],
+      [64.0,0.1,-21.0,180.0,1,0.0],
+      [70.5,0.1,-21.5,270.0,1,0.0]]
 }
 
 fn _wrap(f64 a) f64 {
@@ -226,6 +230,7 @@ fn _sense(dict state,dict d,dict b,dict t,int k,bool on,f64 now,list chest,f64 p
    def f64 chance=low(0.85,high(0.15,0.85-pace*0.05-far*0.012))
    def bool struck=_hash(n)<chance
    def muzzle=_muzzle(t)
+   d["sentry_at"]=muzzle
    mut list end=chest
    if !struck {
       ;; A miss passes beside the player and on, to the floor or a wall.
@@ -612,6 +617,7 @@ fn parts(dict d) list {
       def p=t["p"]
       def f64 x=float(p[0]),y=float(p[1]),z=float(p[2])
       def bool dead=float(t["dead"])>0.0
+      if !gfx.world_box_visible(x,y+1.0,z,1.5,1.5,1.5) { continue }
       if _walker(t) {
          ;; A broken walker sinks onto its legs, the knees splayed high.
          out=_legs(out,t,y+(dead ? 0.14 : PLATE+float(t["bob"])))

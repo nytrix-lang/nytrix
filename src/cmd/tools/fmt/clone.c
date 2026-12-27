@@ -277,6 +277,7 @@ typedef struct {
   uint32_t *align_row0;
   uint32_t *align_row1;
   size_t align_row_cap;
+  unsigned worker_alignments;
   int verbose;
 } CClone;
 
@@ -1824,8 +1825,48 @@ static const CFrag *clone_containing_frag(const CClone *c, uint32_t file,
   return NULL;
 }
 
+typedef struct {
+  uint32_t a, b;
+} CSeed;
+
+static int clone_write_key(FILE *batch, uint64_t key) {
+  char hex[17];
+  snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)key);
+  return fwrite(hex, 1, 16, batch) == 16;
+}
+
+/* Transmit the token tape once for all the windows in this profile. Bounds
+ * are distances to the nearer file boundary on each side of the seed. */
+static int *clone_extend_batch(const CClone *c, const uint64_t *keys, int kind,
+                               const CSeed *pairs, size_t count, size_t w) {
+  if (!count || count > 50000 || c->toks.len >= NY_READ_LIMIT / 17)
+    return NULL;
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  int ok = 1;
+  for (size_t i = 0; ok && i < c->toks.len; ++i) {
+    const CTok *tok = &c->toks.items[i];
+    int bind = kind == CLK_RENAMED && (tok->flags & CTF_RENAMABLE);
+    ok = fputc(bind ? 'R' : 'K', batch) != EOF &&
+         clone_write_key(batch, bind ? tok->sym : keys[i]);
+  }
+  ok = ok && fputc(0, batch) != EOF;
+  for (size_t i = 0; ok && i < count; ++i) {
+    size_t a = pairs[i].a, b = pairs[i].b;
+    const CSource *x = &c->src[c->tok_file[a]], *y = &c->src[c->tok_file[b]];
+    size_t la = a - x->tok_start, lb = b - y->tok_start;
+    size_t ra = x->tok_end - a - w, rb = y->tok_end - b - w;
+    ok = fprintf(batch, "%zu%c%zu%c%zu%c%zu%c%zu%c", a, 0, b, 0, w, 0,
+                 la < lb ? la : lb, 0, ra < rb ? ra : rb, 0) > 0;
+  }
+  int *out = ok ? ny_read_numbers(batch, "clone-extend", 2 * count) : NULL;
+  fclose(batch);
+  return out;
+}
+
 static int clone_try_profile_pair(CClone *c, const uint64_t *keys, int kind,
-                                  size_t a, size_t b, size_t w) {
+                                  size_t a, size_t b, size_t w,
+                                  const int *span) {
   if (a == b)
     return 1;
   if (c->tok_file[a] == c->tok_file[b] &&
@@ -1833,7 +1874,20 @@ static int clone_try_profile_pair(CClone *c, const uint64_t *keys, int kind,
     return 1;
   size_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
   int verified = 0;
-  if (kind == CLK_RENAMED)
+  const CSource *x = &c->src[c->tok_file[a]], *y = &c->src[c->tok_file[b]];
+  if (span && x->lang == y->lang && span[0] && span[1] &&
+      (size_t)span[0] <= a - x->tok_start + 1 &&
+      (size_t)span[0] <= b - y->tok_start + 1 &&
+      (size_t)span[1] <= x->tok_end - a - w + 1 &&
+      (size_t)span[1] <= y->tok_end - b - w + 1) {
+    a0 = a + 1 - span[0];
+    b0 = b + 1 - span[0];
+    a1 = a + w + span[1] - 1;
+    b1 = b + w + span[1] - 1;
+    verified = 1;
+  } else if (span && !span[0] && !span[1])
+    verified = 0;
+  else if (kind == CLK_RENAMED)
     verified = clone_renamed_verify_extend(c, c->shape_keys, a, b, w, &a0,
                                            &a1, &b0, &b1);
   else
@@ -1871,6 +1925,62 @@ static int clone_try_profile_pair(CClone *c, const uint64_t *keys, int kind,
   uint64_t content = clone_hash_keys(content_keys + a0, len);
   return clone_record_match(c, kind, c->tok_file[a0], a0, a1,
                             c->tok_file[b0], b0, b1, 1.0, content, NULL, 0);
+}
+
+/* Keep the rolling index and caps native. Send only collision buckets,
+ * never file paths or source text. The worker sees the same prefix of
+ * each chain as the fallback, even when a bucket hits the cap. */
+static int *clone_group_batch(size_t buckets, const uint32_t *head,
+                              const uint32_t *next, const uint64_t *wh) {
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return NULL;
+  size_t count = 0;
+  int ok = 1;
+  for (size_t b = 0; ok && b < buckets; ++b) {
+    uint32_t p = head[b];
+    if (p == UINT32_MAX || next[p] == UINT32_MAX)
+      continue;
+    for (size_t i = 0; p != UINT32_MAX && i < CLONE_MAX_OCCURRENCES;
+         ++i, p = next[p]) {
+      char key[17];
+      snprintf(key, sizeof(key), "%016llx", (unsigned long long)wh[p]);
+      if (++count > 100000 || !ny_read_field(batch, key)) {
+        ok = 0;
+        break;
+      }
+    }
+    ok = ok && ny_read_field(batch, "");
+  }
+  int *groups = ok ? ny_read_numbers(batch, "clone-groups", count) : NULL;
+  fclose(batch);
+  return groups;
+}
+
+/* Validate permutation, ordering and complete groups before using a bucket.
+ * The wire indexes are relative to this bucket, never raw token offsets. */
+static int clone_apply_groups(const int *ids, uint32_t *occ, size_t count,
+                               const uint64_t *wh, uint32_t *leaders) {
+  uint32_t ordered[CLONE_MAX_OCCURRENCES];
+  uint64_t used = 0;
+  unsigned first = 0;
+  for (size_t i = 0; i < count; ++i) {
+    unsigned id = (unsigned)ids[i] % 64;
+    if (id >= count || (used & (UINT64_C(1) << id)))
+      return 0;
+    used |= UINT64_C(1) << id;
+    uint32_t p = ordered[i] = occ[id];
+    if (i && (wh[ordered[i-1]] > wh[p] ||
+              (wh[ordered[i-1]] == wh[p] && ordered[i-1] > p)))
+      return 0;
+    if (!i || wh[ordered[i-1]] != wh[p])
+      first = id;
+    if ((unsigned)ids[i] / 64 != first)
+      return 0;
+    leaders[i] = occ[first];
+  }
+  memcpy(occ, ordered, count * sizeof(*occ));
+  return 1;
 }
 
 static int clone_scan_windows(CClone *c, const uint64_t *keys, int kind) {
@@ -1936,7 +2046,12 @@ static int clone_scan_windows(CClone *c, const uint64_t *keys, int kind) {
   }
 
   int ok = 1;
-  uint32_t occ[CLONE_MAX_OCCURRENCES];
+  uint32_t occ[CLONE_MAX_OCCURRENCES], leaders[CLONE_MAX_OCCURRENCES];
+  int *groups = clone_group_batch(buckets, head, next, wh);
+  CSeed *pairs = groups ? calloc(window_count < 100000 ? window_count : 100000,
+                                  sizeof(*pairs)) : NULL;
+  size_t npairs = 0;
+  size_t offset = 0;
   for (size_t b = 0; b < buckets && ok; ++b) {
     size_t nocc = 0;
     int capped = 0;
@@ -1954,36 +2069,53 @@ static int clone_scan_windows(CClone *c, const uint64_t *keys, int kind) {
       c->stats.candidate_cap_hits++;
       c->stats.incomplete = 1;
     }
-    for (size_t i = 1; i < nocc; ++i) {
-      uint32_t v = occ[i];
-      size_t j = i;
-      while (j > 0 &&
-             (wh[occ[j - 1]] > wh[v] ||
-              (wh[occ[j - 1]] == wh[v] && occ[j - 1] > v))) {
-        occ[j] = occ[j - 1];
-        j--;
+    int grouped = groups && clone_apply_groups(groups + offset, occ, nocc, wh, leaders);
+    offset += nocc;
+    if (!grouped) {
+      for (size_t i = 1; i < nocc; ++i) {
+        uint32_t v = occ[i];
+        size_t j = i;
+        while (j > 0 &&
+               (wh[occ[j - 1]] > wh[v] ||
+                (wh[occ[j - 1]] == wh[v] && occ[j - 1] > v))) {
+          occ[j] = occ[j - 1];
+          j--;
+        }
+        occ[j] = v;
       }
-      occ[j] = v;
+      leaders[0] = occ[0];
+      for (size_t i = 1; i < nocc; ++i)
+        leaders[i] = wh[occ[i]] == wh[occ[i - 1]] ? leaders[i - 1] : occ[i];
     }
-    for (size_t gi = 0; gi < nocc;) {
-      size_t gj = gi + 1;
-      while (gj < nocc && wh[occ[gj]] == wh[occ[gi]])
-        gj++;
-      for (size_t i = gi + 1; i < gj; ++i) {
-        if (!clone_try_profile_pair(c, keys, kind, occ[gi], occ[i], window)) {
-          ok = 0;
-          break;
-        }
-        if (c->nmatches >= CLONE_MAX_MATCHES) {
-          c->stats.incomplete = 1;
-          break;
-        }
+    for (size_t i = 1; i < nocc && ok; ++i) {
+      if (leaders[i] == occ[i])
+        continue;
+      if (pairs) {
+        pairs[npairs++] = (CSeed){leaders[i], occ[i]};
+        continue;
       }
-      gi = gj;
-      if (!ok)
-        break;
+      ok = clone_try_profile_pair(c, keys, kind, leaders[i], occ[i], window, NULL);
+      if (c->nmatches >= CLONE_MAX_MATCHES) {
+        c->stats.incomplete = 1;
+        while (i + 1 < nocc && leaders[i + 1] == leaders[i])
+          ++i;
+      }
     }
   }
+  if (pairs) {
+    int *spans = clone_extend_batch(c, keys, kind, pairs, npairs, window);
+    for (size_t i = 0; ok && i < npairs; ++i) {
+      ok = clone_try_profile_pair(c, keys, kind, pairs[i].a, pairs[i].b, window,
+                                  spans ? spans + 2 * i : NULL);
+      if (c->nmatches >= CLONE_MAX_MATCHES) {
+        c->stats.incomplete = 1;
+        while (i + 1 < npairs && pairs[i + 1].a == pairs[i].a) ++i;
+      }
+    }
+    free(spans);
+    free(pairs);
+  }
+  free(groups);
   free(head);
   free(next);
   free(powers);
@@ -2047,6 +2179,48 @@ static size_t clone_lcs_rows(CClone *c, const uint64_t *ka, size_t na,
   return c->align_row0[nb];
 }
 
+/* Keep the process budget independent of the number of near candidates.
+ * Decode only monotone edit positions within the two fragment spans. */
+static int clone_worker_alignment(CClone *c, const uint64_t *a, const uint64_t *b,
+                                  size_t na, size_t nb, size_t ta, size_t tb,
+                                  CDiff *diffs, int *ndiff) {
+  if (c->worker_alignments >= 8 || na > 65534 || nb > 65534 ||
+      (na + 1) * (nb + 1) > 262144) return -1;
+  FILE *batch = ny_read_begin();
+  if (!batch) return -1;
+  ++c->worker_alignments;
+  int ok = 1;
+  for (size_t i = 0; ok && i < na; ++i) ok = clone_write_key(batch, a[i]);
+  ok = ok && fputc(0, batch) != EOF;
+  for (size_t i = 0; ok && i < nb; ++i) ok = clone_write_key(batch, b[i]);
+  ok = ok && fputc(0, batch) != EOF;
+  int *values = ok ? ny_read_numbers(batch, "clone-align", 7) : NULL;
+  fclose(batch);
+  if (!values) {
+    c->worker_alignments = 8;
+    return -1;
+  }
+  size_t u = na, v = nb;
+  int score = values[0], n = 0;
+  ok = (size_t)score <= na && (size_t)score <= nb;
+  for (int k = 1; ok && k <= 6; ++k) {
+    if (!values[k]) continue;
+    size_t p = (size_t)values[k] / 3, i = p / (nb + 1), j = p % (nb + 1);
+    int op = values[k] % 3;
+    ok = k == n + 1 && i <= u && j <= v && u - i == v - j &&
+         (i || op == 1) && (j || op == 2);
+    if (!ok) break;
+    u = i - (op != 1);
+    v = j - (op != 2);
+    clone_diff_set(&diffs[n++], c, op, ta + (op == 1 ? 0 : u),
+                   tb + (op == 2 ? 0 : v));
+  }
+  free(values);
+  if (!ok) return -1;
+  *ndiff = n;
+  return score;
+}
+
 static double clone_align(CClone *c, const uint64_t *ka_base,
                           const uint64_t *kb_base, size_t na, size_t nb,
                           size_t ta0, size_t tb0, int want_diffs, CDiff *diffs,
@@ -2065,7 +2239,14 @@ static double clone_align(CClone *c, const uint64_t *ka_base,
   const uint64_t *kb = kb_base + tb0;
   size_t lcs = 0;
   size_t cells = 0;
-  if (na <= 65534 && nb <= 65534 &&
+  int ny_edits = 0;
+  int ny_score = want_diffs && max_diffs == 6
+      ? clone_worker_alignment(c, ka, kb, na, nb, ta0, tb0, diffs, &ny_edits)
+      : -1;
+  if (ny_score >= 0) {
+    lcs = (size_t)ny_score;
+    if (out_ndiff) *out_ndiff = ny_edits;
+  } else if (na <= 65534 && nb <= 65534 &&
       na + 1 <= SIZE_MAX / (nb + 1) &&
       (cells = (na + 1) * (nb + 1)) <= CLONE_ALIGN_CELLS) {
     if (!clone_grow((void **)&c->align_dp, &c->align_dp_cap, cells,
@@ -2123,21 +2304,21 @@ static double clone_align(CClone *c, const uint64_t *ka_base,
       }
       if (out_ndiff)
         *out_ndiff = nd;
-      if (moved) {
-        for (int x = 0; x < nd; ++x) {
-          if (diffs[x].op != 2)
-            continue;
-          for (int y = 0; y < nd; ++y)
-            if (diffs[y].op == 1 && strcmp(diffs[x].a, diffs[y].b) == 0) {
-              *moved = 1;
-              break;
-            }
-        }
-      }
     }
   } else {
     lcs = clone_lcs_rows(c, ka, na, kb, nb);
     c->stats.incomplete = 1;
+  }
+  if (moved && out_ndiff) {
+    for (int x = 0; x < *out_ndiff; ++x) {
+      if (diffs[x].op != 2)
+        continue;
+      for (int y = 0; y < *out_ndiff; ++y)
+        if (diffs[y].op == 1 && strcmp(diffs[x].a, diffs[y].b) == 0) {
+          *moved = 1;
+          break;
+        }
+    }
   }
   return (2.0 * (double)lcs) / ((double)na + (double)nb);
 }
@@ -2353,8 +2534,8 @@ static int clone_near_scan(CClone *c, int kind, int cross_language) {
         c->stats.near_candidates++;
         if (sim < c->cfg.similarity)
           continue;
-        if (clone_raw_exact_equal(c, fa->tok_start, fb->tok_start, nta) &&
-            nta == clone_frag_len(fb))
+        if (nta == clone_frag_len(fb) &&
+            clone_raw_exact_equal(c, fa->tok_start, fb->tok_start, nta))
           continue;
         uint64_t ha = clone_hash_keys(c->near_keys + fa->tok_start, nta);
         uint64_t hb = clone_hash_keys(c->near_keys + fb->tok_start,
@@ -3027,7 +3208,8 @@ static void clone_finalize_families(CClone *c) {
   c->nfams = w;
   clone_subsume_families(c);
   clone_mark_duplication(c);
-  qsort(c->fams, c->nfams, sizeof(c->fams[0]), clone_fam_output_cmp);
+  if (c->nfams > 1)
+    qsort(c->fams, c->nfams, sizeof(c->fams[0]), clone_fam_output_cmp);
 }
 
 typedef struct {
@@ -3130,12 +3312,47 @@ static int clone_idvec_has(const CIdVec *v, uint64_t id) {
   return lo < v->len && v->items[lo] == id;
 }
 
-static void clone_apply_baseline(CClone *c, const char *path) {
+static int clone_worker_baseline(CClone *c, const CIdVec *base, int gate) {
+  if (base->len + c->nfams > 100000) return 0;
+  FILE *batch = ny_read_begin();
+  if (!batch) return 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < base->len; ++i)
+    ok = clone_write_key(batch, base->items[i]) && fputc(0, batch) != EOF;
+  ok = ok && fputc(0, batch) != EOF;
+  int families = 0, expected_new = 0;
+  for (size_t i = 0; ok && i < c->nfams; ++i) {
+    const CFamily *f = &c->fams[i];
+    if (f->nocc < 2) continue;
+    ++families;
+    if (gate && !clone_idvec_has(base, f->stable_id)) ++expected_new;
+    ok = clone_write_key(batch, f->stable_id) && fputc(0, batch) != EOF;
+  }
+  int *counts = ok ? ny_read_numbers(batch, "clone-baseline", 3) : NULL;
+  fclose(batch);
+  ok = counts && counts[0] <= families && counts[1] == families - counts[0] &&
+       (size_t)counts[2] <= base->len &&
+       base->len - (size_t)counts[2] <= (size_t)counts[1] &&
+       (!gate || counts[0] == expected_new);
+  if (ok) {
+    c->stats.baseline_new = counts[0];
+    c->stats.baseline_existing = counts[1];
+    c->stats.baseline_resolved = counts[2];
+  }
+  free(counts);
+  return ok;
+}
+
+static void clone_apply_baseline(CClone *c, const char *path, int gate) {
   CIdVec base;
   memset(&base, 0, sizeof(base));
   if (!path || !*path)
     return;
   if (!clone_load_baseline(path, &base, &c->stats.baseline_invalid)) {
+    free(base.items);
+    return;
+  }
+  if (clone_worker_baseline(c, &base, gate)) {
     free(base.items);
     return;
   }
@@ -3243,11 +3460,40 @@ static size_t clone_shown_count(const CClone *c, int limit) {
   return total;
 }
 
-static void clone_print_occurrences_json(const CClone *c, const CFamily *f) {
+static char *clone_occurrence_batch(const CClone *c, size_t shown) {
+  FILE *batch = shown ? ny_read_begin() : NULL;
+  if (!batch) return NULL;
+  int ok = 1;
+  size_t count = 0;
+  for (size_t i = 0; ok && i < c->nfams && shown; ++i) {
+    const CFamily *f = &c->fams[i];
+    if (f->nocc < 2) continue;
+    --shown;
+    for (size_t j = 0; ok && j < f->nocc; ++j) {
+      const COcc *o = &f->occs[j];
+      ok = ++count <= 100000 && ny_read_field(batch, c->src[o->file].path) &&
+           ny_read_decimal(batch, o->line_start) && ny_read_decimal(batch, o->line_end) &&
+           ny_read_decimal(batch, c->toks.items[o->tok_start].start) &&
+           ny_read_decimal(batch, c->toks.items[o->tok_end - 1].end) &&
+           ny_read_field(batch, o->frag ? c->frags[o->frag - 1].name : "");
+    }
+  }
+  char *out = ok ? ny_read_records(batch, "clone-occ", count, "{\"file\": ") : NULL;
+  fclose(batch);
+  return out;
+}
+
+static void clone_print_occurrences_json(const CClone *c, const CFamily *f,
+                                         const char **row) {
   for (size_t i = 0; i < f->nocc; ++i) {
     const COcc *o = &f->occs[i];
     if (i)
       printf(", ");
+    if (*row) {
+      fputs(*row, stdout);
+      *row += strlen(*row) + 1;
+      continue;
+    }
     printf("{\"file\": ");
     clone_json_str(c->src[o->file].path);
     printf(", \"start_line\": %d, \"end_line\": %d, \"byte_start\": ",
@@ -3327,6 +3573,8 @@ static void clone_print_json(const CClone *c, const CloneOptions *opts) {
            c->stats.baseline_invalid ? "true" : "false");
   }
   printf("  \"families\": [\n");
+  char *records = clone_occurrence_batch(c, shown);
+  const char *row = records;
   size_t emitted = 0;
   for (size_t i = 0; i < c->nfams && emitted < shown; ++i) {
     const CFamily *f = &c->fams[i];
@@ -3351,7 +3599,7 @@ static void clone_print_json(const CClone *c, const CloneOptions *opts) {
     printf(", \"return_type_compatibility\": \"%s\", "
            "\"moved_statement_candidate\": %s, \"occurrences\": [",
            clone_return_compat(f), f->moved_candidate ? "true" : "false");
-    clone_print_occurrences_json(c, f);
+    clone_print_occurrences_json(c, f, &row);
     printf("], \"differences\": [");
     for (int d = 0; d < f->ndiff; ++d) {
       if (d)
@@ -3385,6 +3633,7 @@ static void clone_print_json(const CClone *c, const CloneOptions *opts) {
     }
     printf("}");
   }
+  free(records);
   printf("\n  ]\n}\n");
 }
 
@@ -3682,7 +3931,7 @@ int clone_run(const CloneOptions *opts) {
     goto oom;
   clone_finalize_families(&c);
   if (opts->baseline)
-    clone_apply_baseline(&c, opts->baseline);
+    clone_apply_baseline(&c, opts->baseline, opts->fail_on_new);
   if (opts->json)
     clone_print_json(&c, opts);
   else

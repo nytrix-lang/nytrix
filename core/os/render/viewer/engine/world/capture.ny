@@ -20,13 +20,15 @@ def f64 HOLD=30.0
 
 fn point() list {
    "The point as [x, floor y, z]."
-   [63.5,0.1+island.DEPTH,-16.0]
+   [63.5,0.1,-16.0]
 }
 
 fn update(dict d,dict b,f64 dt) {
    "Fill, drain or hold the point; a taken point adds a feed line."
    if !d.contains("capture") { d["capture"]={"fill":0.0,"held":0.0,"inside":false,"time":0.0,"best":0.0,"taken":0} }
    def c=d["capture"]
+   ;; The yard point is in the training wing: lab only.
+   if !island.halls() { return }
    def p=point()
    def f64 dx=float(b["x"])-float(p[0]),dz=float(b["z"])-float(p[2]),dy=float(b["y"])-float(p[1])
    def bool inside=dx*dx+dz*dz<RADIUS*RADIUS && dy> -0.5 && dy<2.2
@@ -63,6 +65,7 @@ fn update(dict d,dict b,f64 dt) {
 
 fn draw(dict d,f64 now) {
    "The ring on the floor, filled round as it is taken, and a pole whose flag rises with it, above head height."
+   if !island.halls() { return }
    def c=d.get("capture",{})
    def p=point()
    def f64 x=float(p[0]),y=float(p[1])+0.012,z=float(p[2])

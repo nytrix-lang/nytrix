@@ -1,0 +1,44 @@
+shape untyped_minmax_and_boxed_floats {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "test", "lists", "floats", "native-memory"]
+  template ny-test-case
+  timeout 60
+  flags_matrix "--native --run; --native-only -O0; --native-only -O2; --native-only -O3"
+  expect compile_and_run
+  expect_stdout "UNTYPED-MINMAX-OK"
+  source ny <<'NY'
+use core
+use core.math (min,max,abs,clamp,lerp)
+fn floats(list q) {
+   def f64 low=min(q[0],q[1])
+   def high=max(q[0],q[1])
+   assert(low==78.5 && high==81.25 && high+1==82.25,"typed and untyped results")
+   assert(max(q[0],2)==78.5 && min(100,q[1])==81.25,"integer peer")
+   assert(abs(q[2])==2.75 && clamp(q[2],-1.5,3)==-1.5 && lerp(q[3],q[4],q[5])==1.5,"abs, clamp, lerp")
+   mut top=q[2]
+   for v in q { top=max(top,v) }
+   assert(top==81.25,"running maximum")
+}
+fn ints(list q) {
+   assert(min(q[0],q[1])==3 && max(q[0],q[1])==9 && abs(q[2])==4 && clamp(q[1],0,5)==5,"integers stay integers")
+   assert(to_str(max(q[0],q[1]))=="9" && to_str(abs(q[2]))=="4","printed")
+   def list<int> v=[q[0],max(q[0],q[1]),7]
+   assert(v[1]==9 && v[2]==7 && v[0]+v[1]==12,"typed list from untyped elements")
+}
+fn boxed(list q) list {
+   def f64 x0=q[0],x1=q[1]
+   def y0=q[3],y1=q[4]
+   def mixed=[(y0+y1)*0.5,"x",y1*0.5]
+   assert(mixed[0]==1.5 && mixed[1]=="x" && mixed[2]==1.0,"mixed literal")
+   def list<f64> typed=[y0,(y0+y1)*0.5]
+   assert(typed[0]==1.0 && typed[1]==1.5,"typed literal")
+   return [(x0+x1)*0.5,-0.17,(y0+y1)*0.5]
+}
+def q=[78.5,81.25,-2.75,1.0,2.0,0.5]
+floats(q) ints([3,9,-4])
+assert(boxed(q)==[79.875,-0.17,1.5],"computed floats in a literal")
+assert(lerp(0,10,1)==10 && to_str(lerp(0,10,1))[0:2]=="10","integer lerp")
+print("UNTYPED-MINMAX-OK")
+NY
+}

@@ -23,7 +23,7 @@ module core.os.render.backend.vk.vulkan(
    create_framebuffer, destroy_framebuffer, create_descriptor_set_layout, destroy_descriptor_set_layout,
    create_descriptor_pool, destroy_descriptor_pool, allocate_descriptor_sets, update_descriptor_sets,
    cmd_bind_descriptor_sets, create_pipeline_layout, destroy_pipeline_layout, create_graphics_pipelines,
-   init_pipeline_cache, create_compute_pipelines, destroy_pipeline, create_shader_module, destroy_shader_module,
+   create_graphics_pipelines_uncached, init_pipeline_cache, flush_pipeline_cache, create_compute_pipelines, create_compute_pipelines_uncached, destroy_pipeline, create_shader_module, destroy_shader_module,
    vk_create_xcb_surface_khr, vk_create_xlib_surface_khr, vk_create_win32_surface_khr,
    vk_create_wayland_surface_khr, vk_create_metal_surface_ext, vk_get_physical_device_wayland_presentation_support_khr,
    get_physical_device_surface_support_khr, get_physical_device_surface_formats_khr,
@@ -109,6 +109,8 @@ module core.os.render.backend.vk.vulkan(
 )
 
 use core
+use core.os (uid, file_read, file_write, file_rename, file_remove)
+use core.os.path as path
 use core.os.ffi (cstr, dlopen, dlsym, tag_native)
 use core.os.ffi as calls
 
@@ -163,117 +165,231 @@ fn VkImageMemoryBarrierColor(?ptr bar, any image, int src_access, int dst_access
    #include <vulkan/vulkan.h>
    #include <vulkan/vulkan_metal.h>
 } #endif
-extern "" {
-   fn vkGetInstanceProcAddr(ptr inst, ptr name) ptr
-   fn vkGetDeviceProcAddr(ptr dev, ptr name) ptr
-   fn vkCreateInstance(ptr ci, ptr al, ptr p) i32
-   fn vkDestroyInstance(ptr inst, ptr al)
-   fn vkEnumerateInstanceExtensionProperties(ptr layer, ptr c, ptr p) i32
-   fn vkEnumerateInstanceLayerProperties(ptr c, ptr p) i32
-   fn vkEnumeratePhysicalDevices(ptr inst, ptr c, ptr p) i32
-   fn vkEnumerateDeviceExtensionProperties(ptr pd, ptr layer, ptr c, ptr p) i32
-   fn vkGetPhysicalDeviceProperties(ptr pd, ptr p)
-   fn vkGetPhysicalDeviceProperties2(ptr pd, ptr p)
-   fn vkGetPhysicalDeviceMemoryProperties(ptr pd, ptr p)
-   fn vkGetPhysicalDeviceQueueFamilyProperties(ptr pd, ptr c, ptr p)
-   fn vkGetPhysicalDeviceFormatProperties(ptr pd, i32 fmt, ptr p)
-   fn vkGetPhysicalDeviceFeatures2(ptr pd, ptr p)
-   fn vkCreateDevice(ptr pd, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyDevice(ptr dev, ptr al)
-   fn vkGetDeviceQueue(ptr dev, u32 f, u32 idx, ptr p)
-   fn vkGetBufferDeviceAddress(ptr dev, ptr info) u64
-   fn vkCreateSwapchainKHR(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroySwapchainKHR(ptr dev, ?handle sc, ptr al)
-   fn vkGetSwapchainImagesKHR(ptr dev, ?handle sc, ptr c, ptr p) i32
-   fn vkAcquireNextImageKHR(ptr dev, ?handle sc, u64 timeout, ?handle sem, ?handle fence, ptr p) i32
-   fn vkQueuePresentKHR(ptr q, ptr p) i32
-   fn vkCreateImageView(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyImageView(ptr dev, ?handle iv, ptr al)
-   fn vkCreateImage(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyImage(ptr dev, ?handle img, ptr al)
-   fn vkCreateBuffer(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyBuffer(ptr dev, ?handle buf, ptr al)
-   fn vkGetBufferMemoryRequirements(ptr dev, ?handle buf, ptr p)
-   fn vkBindBufferMemory(ptr dev, ?handle buf, ?handle mem, u64 off) i32
-   fn vkMapMemory(ptr dev, ?handle mem, u64 off, u64 sz, u32 flags, ptr p) i32
-   fn vkUnmapMemory(ptr dev, ?handle mem)
-   fn vkCreateCommandPool(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyCommandPool(ptr dev, ?handle cp, ptr al)
-   fn vkAllocateCommandBuffers(ptr dev, ptr ai, ptr p) i32
-   fn vkBeginCommandBuffer(ptr cb, ptr bi) i32
-   fn vkEndCommandBuffer(ptr cb) i32
-   fn vkCmdBeginRenderPass(ptr cb, ptr bi, i32 contents)
-   fn vkCmdEndRenderPass(ptr cb) any
-   fn vkCmdBindPipeline(ptr cb, i32 bp, ?handle pipe)
-   fn vkCmdDraw(ptr cb, u32 vc, u32 ic, u32 fv, u32 fi)
-   fn vkCmdDrawIndexed(ptr cb, u32 ic, u32 instc, u32 fi, i32 vo, u32 insto)
-   fn vkCmdDrawIndirect(ptr cb, ?handle buf, u64 off, u32 count, u32 stride)
-   fn vkCmdDrawIndexedIndirect(ptr cb, ?handle buf, u64 off, u32 count, u32 stride)
-   fn vkCmdDispatch(ptr cb, u32 x, u32 y, u32 z)
-   fn vkCmdDispatchIndirect(ptr cb, ?handle buf, u64 off)
-   fn vkCmdBindVertexBuffers(ptr cb, u32 first, u32 count, ptr p_buf, ptr p_off)
-   fn vkCmdBindIndexBuffer(ptr cb, u64 buf, u64 off, i32 idx_type)
-   fn vkCmdPipelineBarrier(ptr cb, u32 src, u32 dst, u32 dep, u32 mb_c, ptr mb, u32 bb_c, ptr bb, u32 ib_c, ptr ib)
-   fn vkCmdCopyBuffer(ptr cb, ?handle src, ?handle dst, u32 r_count, ptr p_regions)
-   fn vkCmdCopyBufferToImage(ptr cb, ?handle src, ?handle dst, i32 lyt, u32 r_count, ptr p_regions)
-   fn vkCmdCopyImage(ptr cb, ?handle src_img, i32 src_lyt, ?handle dst_img, i32 dst_lyt, u32 r_count, ptr p_regions)
-   fn vkCmdBlitImage(ptr cb, ?handle src_img, i32 src_lyt, ?handle dst_img, i32 dst_lyt, u32 r_count, ptr p_regions, i32 filter)
-   fn vkCmdClearColorImage(ptr cb, ?handle image, i32 lyt, ptr p_color, u32 range_count, ptr p_ranges)
-   fn vkCreateSemaphore(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkCreateFence(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroySemaphore(ptr dev, ?handle sem, ptr al)
-   fn vkDestroyFence(ptr dev, ?handle f, ptr al)
-   fn vkWaitForFences(ptr dev, u32 c, ptr p, u32 wait_all, u64 timeout) i32
-   fn vkResetFences(ptr dev, u32 c, ptr p) i32
-   fn vkQueueSubmit(ptr q, u32 c, ptr p, ?handle f) i32
-   fn vkCreateRenderPass(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyRenderPass(ptr dev, ?handle rp, ptr al)
-   fn vkCreateFramebuffer(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyFramebuffer(ptr dev, ?handle fb, ptr al)
-   fn vkCreateDescriptorSetLayout(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyDescriptorSetLayout(ptr dev, ?handle dsl, ptr al)
-   fn vkCreateDescriptorPool(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyDescriptorPool(ptr dev, ?handle dp, ptr al)
-   fn vkAllocateDescriptorSets(ptr dev, ptr ai, ptr p) i32
-   fn vkUpdateDescriptorSets(ptr dev, u32 wc, ptr wp, u32 cc, ptr cp)
-   fn vkCmdBindDescriptorSets(ptr cb, i32 bp, ?handle lay, u32 f, u32 c, ptr p_sets, u32 od_count, ptr p_od)
-   fn vkCreatePipelineLayout(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyPipelineLayout(ptr dev, ?handle pl, ptr al)
-   fn vkCreatePipelineCache(ptr dev, ptr ci, ptr al, ptr out) i32
-   fn vkDestroyPipelineCache(ptr dev, ?handle cache, ptr al)
-   fn vkCreateGraphicsPipelines(ptr dev, ?handle cache, u32 c, ptr p_ci, ptr al, ptr p) i32
-   fn vkCreateComputePipelines(ptr dev, ?handle cache, u32 c, ptr p_ci, ptr al, ptr p) i32
-   fn vkDestroyPipeline(ptr dev, ?handle p, ptr al)
-   fn vkCreateShaderModule(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroyShaderModule(ptr dev, ?handle sm, ptr al)
-   fn vkDestroySurfaceKHR(ptr inst, ?handle surf, ptr al)
-   fn vkAllocateMemory(ptr dev, ptr ai, ptr al, ptr p) i32
-   fn vkFreeMemory(ptr dev, ?handle mem, ptr al)
-   fn vkBindImageMemory(ptr dev, ?handle img, ?handle mem, u64 off) i32
-   fn vkGetImageMemoryRequirements(ptr dev, ?handle img, ptr p)
-   fn vkDeviceWaitIdle(ptr dev) i32
-   fn vkFreeCommandBuffers(ptr dev, ptr pool, u32 count, ptr p)
-   fn vkCreateSampler(ptr dev, ptr ci, ptr al, ptr p) i32
-   fn vkDestroySampler(ptr dev, ?handle sampler, ptr al)
-   fn vkCmdSetViewport(ptr cb, u32 first, u32 count, ptr p)
-   fn vkCmdSetScissor(ptr cb, u32 first, u32 count, ptr p)
-   fn vkCmdSetLineWidth(ptr cb, f32 width)
-   fn vkCmdPushConstants(ptr cb, ptr lay, u32 stages, u32 off, u32 sz, ptr values)
-   fn vkCmdClearAttachments(ptr cb, u32 count, ptr attachments, u32 rect_count, ptr rects)
-   fn vkCmdCopyImageToBuffer(ptr cb, ?handle img, i32 lay, ?handle buf, u32 r_count, ptr p_regions)
-   fn vkQueueWaitIdle(ptr q) i32
-   fn vkResetCommandBuffer(ptr cb, u32 flags) i32
-   fn vkCreateXcbSurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
-   fn vkCreateXlibSurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
-   fn vkCreateWin32SurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
-   fn vkCreateWaylandSurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
-   fn vkCreateMetalSurfaceEXT(ptr inst, ptr ci, ptr al, ptr s) i32
-   fn vkGetPhysicalDeviceSurfaceSupportKHR(ptr pd, u32 fam, ptr surf, ptr p) i32
-   fn vkGetPhysicalDeviceSurfaceFormatsKHR(ptr pd, ptr surf, ptr c, ptr p) i32
-   fn vkGetPhysicalDeviceSurfacePresentModesKHR(ptr pd, ptr surf, ptr c, ptr p) i32
-   fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ptr pd, ptr surf, ptr p) i32
-   fn vkGetPhysicalDeviceWaylandPresentationSupportKHR(ptr pd, u32 fam, ptr dpy) i32
-}
+#if comptime { os() != "web" } {
+   extern "" {
+      fn vkGetInstanceProcAddr(ptr inst, ptr name) ptr
+      fn vkGetDeviceProcAddr(ptr dev, ptr name) ptr
+      fn vkCreateInstance(ptr ci, ptr al, ptr p) i32
+      fn vkDestroyInstance(ptr inst, ptr al)
+      fn vkEnumerateInstanceExtensionProperties(ptr layer, ptr c, ptr p) i32
+      fn vkEnumerateInstanceLayerProperties(ptr c, ptr p) i32
+      fn vkEnumeratePhysicalDevices(ptr inst, ptr c, ptr p) i32
+      fn vkEnumerateDeviceExtensionProperties(ptr pd, ptr layer, ptr c, ptr p) i32
+      fn vkGetPhysicalDeviceProperties(ptr pd, ptr p)
+      fn vkGetPhysicalDeviceProperties2(ptr pd, ptr p)
+      fn vkGetPhysicalDeviceMemoryProperties(ptr pd, ptr p)
+      fn vkGetPhysicalDeviceQueueFamilyProperties(ptr pd, ptr c, ptr p)
+      fn vkGetPhysicalDeviceFormatProperties(ptr pd, i32 fmt, ptr p)
+      fn vkGetPhysicalDeviceFeatures2(ptr pd, ptr p)
+      fn vkCreateDevice(ptr pd, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyDevice(ptr dev, ptr al)
+      fn vkGetDeviceQueue(ptr dev, u32 f, u32 idx, ptr p)
+      fn vkGetBufferDeviceAddress(ptr dev, ptr info) u64
+      fn vkCreateSwapchainKHR(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroySwapchainKHR(ptr dev, ?handle sc, ptr al)
+      fn vkGetSwapchainImagesKHR(ptr dev, ?handle sc, ptr c, ptr p) i32
+      fn vkAcquireNextImageKHR(ptr dev, ?handle sc, u64 timeout, ?handle sem, ?handle fence, ptr p) i32
+      fn vkQueuePresentKHR(ptr q, ptr p) i32
+      fn vkCreateImageView(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyImageView(ptr dev, ?handle iv, ptr al)
+      fn vkCreateImage(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyImage(ptr dev, ?handle img, ptr al)
+      fn vkCreateBuffer(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyBuffer(ptr dev, ?handle buf, ptr al)
+      fn vkGetBufferMemoryRequirements(ptr dev, ?handle buf, ptr p)
+      fn vkBindBufferMemory(ptr dev, ?handle buf, ?handle mem, u64 off) i32
+      fn vkMapMemory(ptr dev, ?handle mem, u64 off, u64 sz, u32 flags, ptr p) i32
+      fn vkUnmapMemory(ptr dev, ?handle mem)
+      fn vkCreateCommandPool(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyCommandPool(ptr dev, ?handle cp, ptr al)
+      fn vkAllocateCommandBuffers(ptr dev, ptr ai, ptr p) i32
+      fn vkBeginCommandBuffer(ptr cb, ptr bi) i32
+      fn vkEndCommandBuffer(ptr cb) i32
+      fn vkCmdBeginRenderPass(ptr cb, ptr bi, i32 contents)
+      fn vkCmdEndRenderPass(ptr cb) any
+      fn vkCmdBindPipeline(ptr cb, i32 bp, ?handle pipe)
+      fn vkCmdDraw(ptr cb, u32 vc, u32 ic, u32 fv, u32 fi)
+      fn vkCmdDrawIndexed(ptr cb, u32 ic, u32 instc, u32 fi, i32 vo, u32 insto)
+      fn vkCmdDrawIndirect(ptr cb, ?handle buf, u64 off, u32 count, u32 stride)
+      fn vkCmdDrawIndexedIndirect(ptr cb, ?handle buf, u64 off, u32 count, u32 stride)
+      fn vkCmdDispatch(ptr cb, u32 x, u32 y, u32 z)
+      fn vkCmdDispatchIndirect(ptr cb, ?handle buf, u64 off)
+      fn vkCmdBindVertexBuffers(ptr cb, u32 first, u32 count, ptr p_buf, ptr p_off)
+      fn vkCmdBindIndexBuffer(ptr cb, u64 buf, u64 off, i32 idx_type)
+      fn vkCmdPipelineBarrier(ptr cb, u32 src, u32 dst, u32 dep, u32 mb_c, ptr mb, u32 bb_c, ptr bb, u32 ib_c, ptr ib)
+      fn vkCmdCopyBuffer(ptr cb, ?handle src, ?handle dst, u32 r_count, ptr p_regions)
+      fn vkCmdCopyBufferToImage(ptr cb, ?handle src, ?handle dst, i32 lyt, u32 r_count, ptr p_regions)
+      fn vkCmdCopyImage(ptr cb, ?handle src_img, i32 src_lyt, ?handle dst_img, i32 dst_lyt, u32 r_count, ptr p_regions)
+      fn vkCmdBlitImage(ptr cb, ?handle src_img, i32 src_lyt, ?handle dst_img, i32 dst_lyt, u32 r_count, ptr p_regions, i32 filter)
+      fn vkCmdClearColorImage(ptr cb, ?handle image, i32 lyt, ptr p_color, u32 range_count, ptr p_ranges)
+      fn vkCreateSemaphore(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkCreateFence(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroySemaphore(ptr dev, ?handle sem, ptr al)
+      fn vkDestroyFence(ptr dev, ?handle f, ptr al)
+      fn vkWaitForFences(ptr dev, u32 c, ptr p, u32 wait_all, u64 timeout) i32
+      fn vkResetFences(ptr dev, u32 c, ptr p) i32
+      fn vkQueueSubmit(ptr q, u32 c, ptr p, ?handle f) i32
+      fn vkCreateRenderPass(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyRenderPass(ptr dev, ?handle rp, ptr al)
+      fn vkCreateFramebuffer(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyFramebuffer(ptr dev, ?handle fb, ptr al)
+      fn vkCreateDescriptorSetLayout(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyDescriptorSetLayout(ptr dev, ?handle dsl, ptr al)
+      fn vkCreateDescriptorPool(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyDescriptorPool(ptr dev, ?handle dp, ptr al)
+      fn vkAllocateDescriptorSets(ptr dev, ptr ai, ptr p) i32
+      fn vkUpdateDescriptorSets(ptr dev, u32 wc, ptr wp, u32 cc, ptr cp)
+      fn vkCmdBindDescriptorSets(ptr cb, i32 bp, ?handle lay, u32 f, u32 c, ptr p_sets, u32 od_count, ptr p_od)
+      fn vkCreatePipelineLayout(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyPipelineLayout(ptr dev, ?handle pl, ptr al)
+      fn vkCreatePipelineCache(ptr dev, ptr ci, ptr al, ptr out) i32
+      fn vkDestroyPipelineCache(ptr dev, ?handle cache, ptr al)
+      fn vkGetPipelineCacheData(ptr dev, ?handle cache, ptr p_size, ptr p_data) i32
+      fn vkCreateGraphicsPipelines(ptr dev, ?handle cache, u32 c, ptr p_ci, ptr al, ptr p) i32
+      fn vkCreateComputePipelines(ptr dev, ?handle cache, u32 c, ptr p_ci, ptr al, ptr p) i32
+      fn vkDestroyPipeline(ptr dev, ?handle p, ptr al)
+      fn vkCreateShaderModule(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroyShaderModule(ptr dev, ?handle sm, ptr al)
+      fn vkDestroySurfaceKHR(ptr inst, ?handle surf, ptr al)
+      fn vkAllocateMemory(ptr dev, ptr ai, ptr al, ptr p) i32
+      fn vkFreeMemory(ptr dev, ?handle mem, ptr al)
+      fn vkBindImageMemory(ptr dev, ?handle img, ?handle mem, u64 off) i32
+      fn vkGetImageMemoryRequirements(ptr dev, ?handle img, ptr p)
+      fn vkDeviceWaitIdle(ptr dev) i32
+      fn vkFreeCommandBuffers(ptr dev, ptr pool, u32 count, ptr p)
+      fn vkCreateSampler(ptr dev, ptr ci, ptr al, ptr p) i32
+      fn vkDestroySampler(ptr dev, ?handle sampler, ptr al)
+      fn vkCmdSetViewport(ptr cb, u32 first, u32 count, ptr p)
+      fn vkCmdSetScissor(ptr cb, u32 first, u32 count, ptr p)
+      fn vkCmdSetLineWidth(ptr cb, f32 width)
+      fn vkCmdPushConstants(ptr cb, ptr lay, u32 stages, u32 off, u32 sz, ptr values)
+      fn vkCmdClearAttachments(ptr cb, u32 count, ptr attachments, u32 rect_count, ptr rects)
+      fn vkCmdCopyImageToBuffer(ptr cb, ?handle img, i32 lay, ?handle buf, u32 r_count, ptr p_regions)
+      fn vkQueueWaitIdle(ptr q) i32
+      fn vkResetCommandBuffer(ptr cb, u32 flags) i32
+      fn vkCreateXcbSurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
+      fn vkCreateXlibSurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
+      fn vkCreateWin32SurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
+      fn vkCreateWaylandSurfaceKHR(ptr inst, ptr ci, ptr al, ptr s) i32
+      fn vkCreateMetalSurfaceEXT(ptr inst, ptr ci, ptr al, ptr s) i32
+      fn vkGetPhysicalDeviceSurfaceSupportKHR(ptr pd, u32 fam, ptr surf, ptr p) i32
+      fn vkGetPhysicalDeviceSurfaceFormatsKHR(ptr pd, ptr surf, ptr c, ptr p) i32
+      fn vkGetPhysicalDeviceSurfacePresentModesKHR(ptr pd, ptr surf, ptr c, ptr p) i32
+      fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ptr pd, ptr surf, ptr p) i32
+      fn vkGetPhysicalDeviceWaylandPresentationSupportKHR(ptr pd, u32 fam, ptr dpy) i32
+   }
+} #else {
+   fn vkGetInstanceProcAddr(any _inst, any _name) ptr { 0 }
+   fn vkGetDeviceProcAddr(any _dev, any _name) ptr { 0 }
+   fn vkCreateInstance(any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyInstance(any _inst, any _al) {}
+   fn vkEnumerateInstanceExtensionProperties(any _layer, any _c, any _p) i32 { 0 }
+   fn vkEnumerateInstanceLayerProperties(any _c, any _p) i32 { 0 }
+   fn vkEnumeratePhysicalDevices(any _inst, any _c, any _p) i32 { 0 }
+   fn vkEnumerateDeviceExtensionProperties(any _pd, any _layer, any _c, any _p) i32 { 0 }
+   fn vkGetPhysicalDeviceProperties(any _pd, any _p) {}
+   fn vkGetPhysicalDeviceProperties2(any _pd, any _p) {}
+   fn vkGetPhysicalDeviceMemoryProperties(any _pd, any _p) {}
+   fn vkGetPhysicalDeviceQueueFamilyProperties(any _pd, any _c, any _p) {}
+   fn vkGetPhysicalDeviceFormatProperties(any _pd, any _fmt, any _p) {}
+   fn vkGetPhysicalDeviceFeatures2(any _pd, any _p) {}
+   fn vkCreateDevice(any _pd, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyDevice(any _dev, any _al) {}
+   fn vkGetDeviceQueue(any _dev, any _f, any _idx, any _p) {}
+   fn vkGetBufferDeviceAddress(any _dev, any _info) u64 { 0 }
+   fn vkCreateSwapchainKHR(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroySwapchainKHR(any _dev, any _sc, any _al) {}
+   fn vkGetSwapchainImagesKHR(any _dev, any _sc, any _c, any _p) i32 { 0 }
+   fn vkAcquireNextImageKHR(any _dev, any _sc, any _timeout, any _sem, any _fence, any _p) i32 { 0 }
+   fn vkQueuePresentKHR(any _q, any _p) i32 { 0 }
+   fn vkCreateImageView(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyImageView(any _dev, any _iv, any _al) {}
+   fn vkCreateImage(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyImage(any _dev, any _img, any _al) {}
+   fn vkCreateBuffer(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyBuffer(any _dev, any _buf, any _al) {}
+   fn vkGetBufferMemoryRequirements(any _dev, any _buf, any _p) {}
+   fn vkBindBufferMemory(any _dev, any _buf, any _mem, any _off) i32 { 0 }
+   fn vkMapMemory(any _dev, any _mem, any _off, any _sz, any _flags, any _p) i32 { 0 }
+   fn vkUnmapMemory(any _dev, any _mem) {}
+   fn vkCreateCommandPool(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyCommandPool(any _dev, any _cp, any _al) {}
+   fn vkAllocateCommandBuffers(any _dev, any _ai, any _p) i32 { 0 }
+   fn vkBeginCommandBuffer(any _cb, any _bi) i32 { 0 }
+   fn vkEndCommandBuffer(any _cb) i32 { 0 }
+   fn vkCmdBeginRenderPass(any _cb, any _bi, any _contents) {}
+   fn vkCmdEndRenderPass(any _cb) any { 0 }
+   fn vkCmdBindPipeline(any _cb, any _bp, any _pipe) {}
+   fn vkCmdDraw(any _cb, any _vc, any _ic, any _fv, any _fi) {}
+   fn vkCmdDrawIndexed(any _cb, any _ic, any _instc, any _fi, any _vo, any _insto) {}
+   fn vkCmdDrawIndirect(any _cb, any _buf, any _off, any _count, any _stride) {}
+   fn vkCmdDrawIndexedIndirect(any _cb, any _buf, any _off, any _count, any _stride) {}
+   fn vkCmdDispatch(any _cb, any _x, any _y, any _z) {}
+   fn vkCmdDispatchIndirect(any _cb, any _buf, any _off) {}
+   fn vkCmdBindVertexBuffers(any _cb, any _first, any _count, any _p_buf, any _p_off) {}
+   fn vkCmdBindIndexBuffer(any _cb, any _buf, any _off, any _idx_type) {}
+   fn vkCmdPipelineBarrier(any _cb, any _src, any _dst, any _dep, any _mb_c, any _mb, any _bb_c, any _bb, any _ib_c, any _ib) {}
+   fn vkCmdCopyBuffer(any _cb, any _src, any _dst, any _r_count, any _p_regions) {}
+   fn vkCmdCopyBufferToImage(any _cb, any _src, any _dst, any _lyt, any _r_count, any _p_regions) {}
+   fn vkCmdCopyImage(any _cb, any _src_img, any _src_lyt, any _dst_img, any _dst_lyt, any _r_count, any _p_regions) {}
+   fn vkCmdBlitImage(any _cb, any _src_img, any _src_lyt, any _dst_img, any _dst_lyt, any _r_count, any _p_regions, any _filter) {}
+   fn vkCmdClearColorImage(any _cb, any _image, any _lyt, any _p_color, any _range_count, any _p_ranges) {}
+   fn vkCreateSemaphore(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkCreateFence(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroySemaphore(any _dev, any _sem, any _al) {}
+   fn vkDestroyFence(any _dev, any _f, any _al) {}
+   fn vkWaitForFences(any _dev, any _c, any _p, any _wait_all, any _timeout) i32 { 0 }
+   fn vkResetFences(any _dev, any _c, any _p) i32 { 0 }
+   fn vkQueueSubmit(any _q, any _c, any _p, any _f) i32 { 0 }
+   fn vkCreateRenderPass(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyRenderPass(any _dev, any _rp, any _al) {}
+   fn vkCreateFramebuffer(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyFramebuffer(any _dev, any _fb, any _al) {}
+   fn vkCreateDescriptorSetLayout(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyDescriptorSetLayout(any _dev, any _dsl, any _al) {}
+   fn vkCreateDescriptorPool(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyDescriptorPool(any _dev, any _dp, any _al) {}
+   fn vkAllocateDescriptorSets(any _dev, any _ai, any _p) i32 { 0 }
+   fn vkUpdateDescriptorSets(any _dev, any _wc, any _wp, any _cc, any _cp) {}
+   fn vkCmdBindDescriptorSets(any _cb, any _bp, any _lay, any _f, any _c, any _p_sets, any _od_count, any _p_od) {}
+   fn vkCreatePipelineLayout(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyPipelineLayout(any _dev, any _pl, any _al) {}
+   fn vkCreatePipelineCache(any _dev, any _ci, any _al, any _out) i32 { 0 }
+   fn vkDestroyPipelineCache(any _dev, any _cache, any _al) {}
+   fn vkGetPipelineCacheData(any _dev, any _cache, any _p_size, any _p_data) i32 { 0 }
+   fn vkCreateGraphicsPipelines(any _dev, any _cache, any _c, any _p_ci, any _al, any _p) i32 { 0 }
+   fn vkCreateComputePipelines(any _dev, any _cache, any _c, any _p_ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyPipeline(any _dev, any _p, any _al) {}
+   fn vkCreateShaderModule(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroyShaderModule(any _dev, any _sm, any _al) {}
+   fn vkDestroySurfaceKHR(any _inst, any _surf, any _al) {}
+   fn vkAllocateMemory(any _dev, any _ai, any _al, any _p) i32 { 0 }
+   fn vkFreeMemory(any _dev, any _mem, any _al) {}
+   fn vkBindImageMemory(any _dev, any _img, any _mem, any _off) i32 { 0 }
+   fn vkGetImageMemoryRequirements(any _dev, any _img, any _p) {}
+   fn vkDeviceWaitIdle(any _dev) i32 { 0 }
+   fn vkFreeCommandBuffers(any _dev, any _pool, any _count, any _p) {}
+   fn vkCreateSampler(any _dev, any _ci, any _al, any _p) i32 { 0 }
+   fn vkDestroySampler(any _dev, any _sampler, any _al) {}
+   fn vkCmdSetViewport(any _cb, any _first, any _count, any _p) {}
+   fn vkCmdSetScissor(any _cb, any _first, any _count, any _p) {}
+   fn vkCmdSetLineWidth(any _cb, any _width) {}
+   fn vkCmdPushConstants(any _cb, any _lay, any _stages, any _off, any _sz, any _values) {}
+   fn vkCmdClearAttachments(any _cb, any _count, any _attachments, any _rect_count, any _rects) {}
+   fn vkCmdCopyImageToBuffer(any _cb, any _img, any _lay, any _buf, any _r_count, any _p_regions) {}
+   fn vkQueueWaitIdle(any _q) i32 { 0 }
+   fn vkResetCommandBuffer(any _cb, any _flags) i32 { 0 }
+   fn vkCreateXcbSurfaceKHR(any _inst, any _ci, any _al, any _s) i32 { 0 }
+   fn vkCreateXlibSurfaceKHR(any _inst, any _ci, any _al, any _s) i32 { 0 }
+   fn vkCreateWin32SurfaceKHR(any _inst, any _ci, any _al, any _s) i32 { 0 }
+   fn vkCreateWaylandSurfaceKHR(any _inst, any _ci, any _al, any _s) i32 { 0 }
+   fn vkCreateMetalSurfaceEXT(any _inst, any _ci, any _al, any _s) i32 { 0 }
+   fn vkGetPhysicalDeviceSurfaceSupportKHR(any _pd, any _fam, any _surf, any _p) i32 { 0 }
+   fn vkGetPhysicalDeviceSurfaceFormatsKHR(any _pd, any _surf, any _c, any _p) i32 { 0 }
+   fn vkGetPhysicalDeviceSurfacePresentModesKHR(any _pd, any _surf, any _c, any _p) i32 { 0 }
+   fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR(any _pd, any _surf, any _p) i32 { 0 }
+   fn vkGetPhysicalDeviceWaylandPresentationSupportKHR(any _pd, any _fam, any _dpy) i32 { 0 }
+} #endif
 
 mut _pfn_vkCreateXcbSurfaceKHR = 0
 mut _pfn_vkCreateXlibSurfaceKHR = 0
@@ -356,19 +472,71 @@ fn create_device(any pd, any ci, any al, any p) int { vkCreateDevice(pd, ci, al,
 ;; across variants and swapchain rebuilds, never across logical devices.
 mut ?handle _cache_device = 0
 mut ?handle _driver_cache = 0
+def _vk_pipeline_cache_max_bytes = 67108864
+
+fn _vk_pipeline_cache_path() str {
+   path.join(path.cache_dir(), "ny-vk-pipeline-v1-" + to_str(uid()) + ".bin")
+}
 
 fn init_pipeline_cache(any dev) {
    if !dev || _driver_cache { return }
    def ci = _vk_struct(48, VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO)
-   if vkCreatePipelineCache(dev, ci, 0, ci + 40) == 0 {
+   mut any init_data = 0
+   mut int init_len = 0
+   match file_read(_vk_pipeline_cache_path()) {
+      ok(blob) -> {
+         if is_str(blob) && blob.len >= 32 && blob.len <= _vk_pipeline_cache_max_bytes {
+            init_data = blob
+            init_len = blob.len
+         }
+      }
+      err(_) -> {}
+   }
+   if init_len > 0 {
+      store64(ci, init_len, 24)
+      store64(ci, init_data, 32)
+   }
+   mut rc = vkCreatePipelineCache(dev, ci, 0, ci + 40)
+   if rc != 0 && init_len > 0 {
+      ;; Corrupted or incompatible blob: retry cleanly with an empty cache.
+      store64(ci, 0, 24)
+      store64(ci, 0, 32)
+      rc = vkCreatePipelineCache(dev, ci, 0, ci + 40)
+   }
+   if rc == 0 {
       _driver_cache = load64(ci, 40)
       _cache_device = dev
    }
    free(ci)
 }
 
+fn flush_pipeline_cache(any dev) {
+   if dev != _cache_device || !_driver_cache { return }
+   def sz_buf = zalloc(16)
+   if !sz_buf { return }
+   defer { free(sz_buf) }
+   if vkGetPipelineCacheData(dev, _driver_cache, sz_buf, 0) != 0 { return }
+   def int n = load64_i(sz_buf, 0)
+   if n < 32 || n > _vk_pipeline_cache_max_bytes { return }
+   def ptr buf = bytes_new_raw(n + 1)
+   if !buf { return }
+   store64(sz_buf, n, 0)
+   if vkGetPipelineCacheData(dev, _driver_cache, sz_buf, buf) != 0 { return }
+   def int got = load64_i(sz_buf, 0)
+   if got < 32 || got > n { return }
+   store8(buf, 0, got)
+   def blob = init_str(buf, got)
+   def dest = _vk_pipeline_cache_path()
+   def tmp = dest + ".tmp"
+   if is_ok(file_write(tmp, blob)) {
+      _=file_rename(tmp, dest)
+   }
+   _=file_remove(tmp)
+}
+
 fn destroy_device(any dev, any al) any {
    if dev == _cache_device && _driver_cache {
+      flush_pipeline_cache(dev)
       vkDestroyPipelineCache(dev, _driver_cache, 0)
       _driver_cache = 0
       _cache_device = 0
@@ -621,8 +789,16 @@ fn create_graphics_pipelines(any dev, ?handle cache, int c, any p_ci, any al, an
    vkCreateGraphicsPipelines(dev, !cache && dev == _cache_device ? _driver_cache : cache, c, p_ci, al, p)
 }
 
+fn create_graphics_pipelines_uncached(any dev, int c, any p_ci, any al, any p) int {
+   vkCreateGraphicsPipelines(dev, 0, c, p_ci, al, p)
+}
+
 fn create_compute_pipelines(any dev, ?handle cache, int c, any p_ci, any al, any p) int {
    vkCreateComputePipelines(dev, !cache && dev == _cache_device ? _driver_cache : cache, c, p_ci, al, p)
+}
+
+fn create_compute_pipelines_uncached(any dev, int c, any p_ci, any al, any p) int {
+   vkCreateComputePipelines(dev, 0, c, p_ci, al, p)
 }
 
 ;; Releases the pipeline.

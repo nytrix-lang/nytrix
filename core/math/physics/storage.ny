@@ -18,7 +18,7 @@ def int HULL=5
 ;; Voxel children reserve negative node ids below -1 for packed cell keys.
 def int COMPOUND=6
 def int BODY=48
-def int CONTACT=46
+def int CONTACT=103
 def int JOINT=32
 def int ROWS=12
 
@@ -97,6 +97,12 @@ fn create(int n,ptr tree=0,int steps=4,f64 hz=55.0,f64 damping=1.0) ptr {
       i+=1
    }
    w
+}
+
+fn snapshot_bytes(ptr w) int {
+   "Bytes owned by one checkpoint, including scratch and the moving tree."
+   def int n=capacity(w)
+   8*(_arena_slots(int(read_f(w,19)),n)+db.offset((n+1)*2))
 }
 
 fn snapshot(ptr w) ptr {

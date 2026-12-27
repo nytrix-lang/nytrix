@@ -2027,8 +2027,12 @@ static bool ny_validate_loop_compile_ranges(program_t *prog) {
   if (!prog)
     return true;
   ny_safe_raw_ctx_t ctx = {.loop_proofs_only = true, .ok = true};
-  for (size_t i = 0; i < prog->body.len; ++i)
-    ny_safe_raw_validate_stmt(&ctx, prog->body.data[i]);
+  for (size_t i = 0; i < prog->body.len; ++i) {
+    stmt_t *s = prog->body.data[i];
+    if (!s || (s->kind == NY_S_MODULE && ny_is_stdlib_tok(s->tok)))
+      continue;
+    ny_safe_raw_validate_stmt(&ctx, s);
+  }
   bool ok = ctx.ok;
   vec_free(&ctx.ints);
   vec_free(&ctx.lens);

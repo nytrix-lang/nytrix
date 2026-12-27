@@ -1,0 +1,60 @@
+shape skin_selection {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "SKIN-SELECTION-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.scene.skin as skin
+use core.math.parse.3d.gltf as gltf
+
+def part={"node_idx":0,"skin_idx":0}
+def skins=[{"joints":[1]}]
+def still=[false,false]
+assert(!skin.needs_update({},skins,still),"rigid")
+assert(skin.needs_update(part,skins,still),"first pose initializes attributes")
+part["skin_static_attrs_ready"]=true
+assert(!skin.needs_update(part,skins,still),"unaffected skin")
+assert(skin.needs_update(part,skins,[false,true]),"joint changed")
+assert(skin.needs_update(part,skins,[true,false]),"mesh inverse changed")
+assert(skin.needs_update(part,skins,[false]),"unknown joint")
+part["morph_target_count"]=1
+assert(skin.needs_update(part,skins,still),"morph")
+part["morph_target_count"]=0
+part["skin_force_static_copy"]=true
+assert(skin.needs_update(part,skins,still),"forced refresh")
+
+def data=gltf.parse_gltf_str("""{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],"nodes":[{},{}],"skins":[{"joints":[1]}]}""")
+def ptr ctx=malloc(128)
+def ptr world=malloc(256)
+memset(ctx,0,128)
+memset(world,0,256)
+for i in range(4) {
+   store64_f64(world,1.0,i*40)
+   store64_f64(world,1.0,128+i*40)
+}
+store64_f64(world,2.0,96)
+store64_f64(world,5.0,224)
+store64(ctx,int(world),64)
+store64(ctx,2,72)
+def mats={"__raw_anim":ctx}
+def cache=dict(4)
+def a=gltf.gltf_skin_palette(part,data,mats,cache)
+assert(is_list(a) && int(a[2])==1 && abs(load32_f32(a[1],48)-3.0)<0.0001,"joint relative to mesh")
+store64_f64(world,7.0,96)
+def b=gltf.gltf_skin_palette(part,data,mats,cache)
+assert(b[1]==a[1] && abs(load32_f32(b[1],48)+2.0)<0.0001,"new pose in shared slab")
+store64(ctx,1,72)
+assert(!gltf.gltf_skin_palette(part,data,mats,cache),"outside joint range")
+part["node_idx"]=1
+assert(!gltf.gltf_skin_palette(part,data,mats,cache),"outside mesh range")
+gltf.gltf_free_skin_mats_cache(cache)
+gltf.gltf_free_data(data)
+free(world)
+free(ctx)
+print("SKIN-SELECTION-OK")
+NY
+}

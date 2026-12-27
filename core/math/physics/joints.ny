@@ -121,7 +121,7 @@ fn _twist(ptr w,int a,int b,f64 ax,f64 ay,f64 az) f64 {
    2.0*_hinge_angle(proj,dot)
 }
 
-fn _solve(ptr w,int j,f64 h,bool project) {
+fn _solve(ptr w,int j,f64 h,bool project,bool first) {
    def a,b=int(read_f(w,j+17)),int(read_f(w,j+18))
    if !a || !b || (read_f(w,a+14)>0.0 && read_f(w,b+14)>0.0) { return }
    def kind=int(read_f(w,j+2))
@@ -162,6 +162,16 @@ fn _solve(ptr w,int j,f64 h,bool project) {
       if !project {
          def speed=nx*u+ny*v+nz*t
          _correct(w,a,b,nx,ny,nz,speed,false)
+         ;; A hinged child swings in the plane across its axis: drop the
+         ;; relative velocity along the axis too, or gravity along a
+         ;; vertical hinge piles up in v while the position pass alone
+         ;; holds the child (a door kept -24 m/s and never slept).
+         if kind==REVOLUTE {
+            def u2,v2,t2=read_f(w,b+3)-read_f(w,a+3),read_f(w,b+4)-read_f(w,a+4),read_f(w,b+5)-read_f(w,a+5)
+            def along=ax*u2+ay*v2+az*t2-(nx*ax+ny*ay+nz*az)*(nx*u2+ny*v2+nz*t2)
+            def off=1.0-(nx*ax+ny*ay+nz*az)*(nx*ax+ny*ay+nz*az)
+            if off>1e-6 { _correct(w,a,b,ax,ay,az,along/off,false) }
+         }
       } else {
          def factor=low(1.0,high(0.0,read_f(w,j+19)))
          mut gx,gy,gz=nx*rest,ny*rest,nz*rest
@@ -203,12 +213,21 @@ fn _solve(ptr w,int j,f64 h,bool project) {
       def spin=wx*ax+wy*ay+wz*az
       def lock=kind==WELD || kind==PRISMATIC
       mut goal=lock ? 0.0 : spin+(low(limit,high(-limit,target))-spin)*drive
-      if (kind==REVOLUTE || kind==SWING_TWIST) && (spin!=0.0 || hz>0.0 || read_f(w,a+26)!=1.0 || read_f(w,b+26)!=1.0) {
-         mut theta=_twist(w,a,b,ax,ay,az)-read_f(w,j+20)
-         if theta>3.141592653589793 { theta-=6.283185307179586 }
-         elif theta< -3.141592653589793 { theta+=6.283185307179586 }
-         def desired=low(limit,high(-limit,(target-theta)*rate))
-         goal=low((hi-theta)/h,high((lo-theta)/h,spin+(desired-spin)*drive))
+      if kind==REVOLUTE || kind==SWING_TWIST {
+         ;; Velocity iterations change spin, never orientation. Refresh
+         ;; slot 31 even when spin starts at zero: a later row can wake
+         ;; this drive before the next integration.
+         if first {
+            mut theta=_twist(w,a,b,ax,ay,az)-read_f(w,j+20)
+            if theta>3.141592653589793 { theta-=6.283185307179586 }
+            elif theta< -3.141592653589793 { theta+=6.283185307179586 }
+            write_f(w,j+31,theta)
+         }
+         if spin!=0.0 || hz>0.0 || read_f(w,a+26)!=1.0 || read_f(w,b+26)!=1.0 {
+            def angle=read_f(w,j+31)
+            def desired=low(limit,high(-limit,(target-angle)*rate))
+            goal=low((hi-angle)/h,high((lo-angle)/h,spin+(desired-spin)*drive))
+         }
       }
       mut k=0
       while k<3 {
@@ -226,7 +245,7 @@ fn _solve(ptr w,int j,f64 h,bool project) {
    }
 }
 
-fn solve(ptr w,f64 h,bool project) {
+fn solve(ptr w,f64 h,bool project,bool first=true) {
    mut i=0
-   while i<arena.joint_count(w) { _solve(w,arena.joint(w,i),h,project) i+=1 }
+   while i<arena.joint_count(w) { _solve(w,arena.joint(w,i),h,project,first) i+=1 }
 }

@@ -3,7 +3,7 @@ use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
 use core.os.render.viewer.museum.session as session
 
-def path = museum.chamber
+def path = museum.lab
 mut data = session.load(path)
 data["scene_index"] = museum.embedded_scene
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)

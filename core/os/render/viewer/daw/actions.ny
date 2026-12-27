@@ -1,9 +1,40 @@
 ;; Keywords: DAW action toolbar icon accessible
 ;; Shared labeled and compact SVG controls for the music workspaces.
-module core.os.render.viewer.daw.actions(button,icon,at,popup_at,menu_at,menu)
+module core.os.render.viewer.daw.actions(explain,hint,button,icon,at,popup_at,menu_at,menu)
 use core
 use core.os.render.viewer.toolkit.gui as gui
 use core.os.render.viewer.toolkit.icons as icons
+
+fn explain(str label) str {
+   "Keep parameter help consistent in the panel, mixer and live control index."
+   match label {
+      "Attack (s)" -> "Time from pressing a key to peak level. Short attacks give a sharper start."
+      "Decay (s)" -> "Time to fall from the peak to the sustain level."
+      "Sustain" -> "Set the level held until you release the key."
+      "Release (s)" -> "How long the sound takes to fade after you lift a key."
+      "Unison" -> "Layer voices on the same note. More voices use more CPU."
+      "Detune" -> "Spread unison pitches apart. Set Unison above one to hear the spread."
+      "Cutoff" -> "Lower the cutoff to remove high frequencies and soften the sound."
+      "Drive" -> "Increase saturation for a rougher tone. Check the master peak as you turn it up."
+      "Resonance" -> "Emphasize frequencies around the filter cutoff."
+      "Rate (Hz)" -> "Modulation cycles per second. Higher values move faster."
+      "Depth" -> "Set how far the destination moves. Negative values reverse the direction."
+      "Oscillator A" -> "Select a waveform or return to the original instrument sound."
+      "Pan" -> "Position the channel from left to right. Zero is center."
+      "Gain" -> "Set the output level. Watch the meter to avoid clipping."
+      "Delay send" -> "Feed part of this channel into the shared delay."
+      "Mute" -> "Silence this track while keeping its level."
+      "Solo" -> "Listen to the selected tracks in isolation."
+      "Octave" -> "Shift the live keyboard by an octave with Z and X."
+      "Arm" -> "Record played notes into this track during playback."
+      _ -> ""
+   }
+}
+
+fn hint(str label) {
+   def tip=explain(label)
+   if tip!="" { gui.tooltip(tip) }
+}
 
 fn _draw(any id,str name,str label,str tip,f64 w,f64 h,bool selected,bool compact) bool {
    def z=gui.scale()

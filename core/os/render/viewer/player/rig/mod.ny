@@ -275,10 +275,14 @@ fn animate(dict ctx,str name,list keys,int fps=30) int {
       def f64 distance=abs(speed)
       body["clock"]=t
       body["vz"]=0.0-speed
+      def bool crawling=float(body["prone"])>0.5
+      body["crawl_back"]=crawling && speed<0.0
       body["phase"]=phase-float(int(phase))
       body["stride"]=min(1.0,distance/1.65)
       frames=frames.append(gait.player_pose(binding,body,data))
-      phase+=distance*end/float(count)/(float(body["prone"])>0.5 ? 0.94 : (distance>3.4 ? 3.6 : 1.88))
+      phase+=(crawling ? speed : distance)*end/float(count)/(crawling ? controller.crawl_stride : (distance>3.4 ? 3.6 : 1.88))
+      phase-=float(int(phase))
+      if phase<0.0 { phase+=1.0 }
    }
    gltf.gltf_free_data(data)
    bake(ctx,name,frames,float(count)/end)

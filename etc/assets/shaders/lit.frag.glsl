@@ -93,6 +93,7 @@ vec3 sampleGibsIrradiance(vec3 normal){
   // tile counts by its bilinear share times how well its receiver normal
   // and depth match this pixel; the result is renormalised, so the bounce
   // stays smooth across a wall and still stops at its edges.
+  vec2 depthSlope=vec2(dFdx(z),dFdy(z));
   vec2 t=gl_FragCoord.xy/16.0-0.5;
   ivec2 b0=ivec2(floor(t));
   vec2 f=t-vec2(b0);
@@ -105,11 +106,17 @@ vec3 sampleGibsIrradiance(vec3 normal){
     vec4 receiver=texelFetch(texSamplers[nonuniformEXT(slot)],q+ivec2(tiles,0),0);
     float bil=(o.x==1?f.x:1.0-f.x)*(o.y==1?f.y:1.0-f.y);
     float normalWeight=smoothstep(0.7,0.95,dot(normal,receiver.xyz));
-    float depthWeight=1.0-smoothstep(0.0005,0.004,abs(z-receiver.w));
-    float w=bil*normalWeight*depthWeight+1e-5*bil;
-    sum+=bounce.rgb*(normalWeight*depthWeight)*w; wsum+=w;
+    // Hardware depth is affine across a projected triangle. Compare at
+    // the same pixel even on grazing floors and narrow, tilted receivers.
+    int lane=int(bounce.a)-1;
+    vec2 samplePixel=vec2(q*16+ivec2(lane&15,lane>>4))+0.5;
+    float predicted=z+dot(depthSlope,samplePixel-gl_FragCoord.xy);
+    float depthWeight=1.0-smoothstep(0.00035,0.0016,abs(predicted-receiver.w));
+    float w=bil*normalWeight*depthWeight;
+    sum+=bounce.rgb*w; wsum+=w;
   }
-  return wsum>1e-6 ? sum/wsum : vec3(0);
+  // Normalise once and fade out isolated, low-confidence samples.
+  return sum*(smoothstep(0.0,0.22,wsum)/max(wsum,1e-6));
 }
 vec3 sampleVoxelIrradiance(vec3 world){
   if(scene.voxelAtlas.x < 1.0) return vec3(0.0);
@@ -378,9 +385,29 @@ vec2 solidSurfaceDetail(float kind){
   return vec2(1.0+.045*coating+.045*grain,.020*coating+.035*grain);
 #endif
 }
+#ifndef NY_LIT_FAST
+#include "portal.glsl"
 vec4 effectColor(vec4 tint){
   float kind=floor((vUV.x+4.0)/8.0);
   if(kind<0.5){ return tint ; }
+  if(kind==10.0) return portalPixel(int(vUV.y+0.5));
+  if(kind==8.0 || kind==9.0){
+    // Parallax shimmering portal veil shown while the destination warms up.
+    bool toPark = kind < 8.5;
+    vec2 p = vec2(vUV.x - (toPark ? 64.0 : 72.0), vUV.y - 1.5);
+    vec3 Vp = normalize(NY_CAM_POS - vWorldPos);
+    float r = length(p * vec2(0.95, 0.65));
+    float swirl = fxFbm(vec3(p * 1.45 + Vp.xz * 0.45, (toPark ? 1.3 : 4.7) + Vp.y * 0.5));
+    float ripple = fxNoise(vec3(p * 3.4 - Vp.xz * 0.7, 2.1));
+    float rim = smoothstep(0.62, 1.05, r);
+    float core = clamp(0.45 + 0.55 * swirl + 0.20 * (ripple - 0.5), 0.0, 1.0);
+    vec3 baseCol = toPark
+      ? mix(vec3(0.05, 0.26, 0.28), vec3(0.32, 0.72, 0.66), core)
+      : mix(vec3(0.08, 0.14, 0.24), vec3(0.34, 0.52, 0.72), core);
+    vec3 rimCol = toPark ? vec3(0.55, 0.98, 0.88) : vec3(0.62, 0.86, 1.0);
+    vec3 col = mix(baseCol, rimCol, rim * 0.78) + rimCol * (pow(rim, 3.0) * 0.35 + 0.08 * ripple);
+    return vec4(col, 0.94);
+  }
   vec3 V=normalize(NY_CAM_POS-vWorldPos);
   vec3 L=dot(scene.sun.xyz,scene.sun.xyz)>0.5 ? normalize(scene.sun.xyz) : normalize(vec3(0.4,0.8,0.45));
   if(kind<1.5){
@@ -424,6 +451,7 @@ vec4 effectColor(vec4 tint){
   float k=(core+halo)*along*along*smoothstep(1.0,0.93,along);
   return vec4(mix(tint.rgb,vec3(1.0,0.97,0.88),core*along*0.85),tint.a*k) ;
 }
+#endif
 vec2 baseUv(){ return applyUvXf(((pc.baseUvXf1 & 0xc0000000u) == 0x40000000u) ? vUV2 : vUV, pc.baseUvXf0, pc.baseUvXf1) ; }
 vec2 baseAtlasUv(vec2 uv,vec4 rect,uint index){
   // Clamp in the source tile's texel space, including linear edge samples.
@@ -863,42 +891,16 @@ float depthAt(int id, ivec2 pixel){
   vec3 b = texelFetch(texSamplers[nonuniformEXT(uint(id))], pixel, 0).rgb ;
   return dot(b, vec3(65536.0,256.0,1.0)) * (255.0 / 16777215.0) ;
 }
-// Blocker search followed by a distance-dependent filter for an orthographic
-// directional shadow map. Disk offsets are fixed across frames.
-const vec2 SUN_DISK[12] = vec2[12](
-  vec2(-0.174,-0.239), vec2(0.188,0.009), vec2(-0.254,0.394), vec2(0.341,-0.412),
-  vec2(0.508,0.264), vec2(-0.536,0.036), vec2(-0.567,-0.491), vec2(0.069,-0.809),
-  vec2(0.184,0.709), vec2(-0.317,0.830), vec2(0.851,-0.144), vec2(0.702,0.661)
-) ;
-float softSunVisibility(int id, vec3 q, vec2 center, ivec2 sz, vec2 slope, float angularDiameter,
-                        float depthScale, float row0Length){
-  // d(depth)/d(world) and d(U)/d(world) convert blocker separation into texels.
-  float invDepthScale = 1.0/max(depthScale,1e-6) ;
-  float uvScale = 0.5*row0Length ;
-  float spread = tan(radians(0.5*angularDiameter))*invDepthScale*uvScale*float(sz.x) ;
-  float searchRadius = clamp(q.z*spread, 2.0, 16.0) ;
-  float bias = 0.34/float(min(sz.x,sz.y)) ;
-  float gap = 0.0, blockers = 0.0 ;
-  for(int i=0;i<12;i++){
-    ivec2 px=clamp(ivec2(center+searchRadius*SUN_DISK[i]),ivec2(0),sz-1) ;
-    float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz)) ;
-    float separation=receiver-depthAt(id,px)-bias ;
-    if(separation>0.0){gap+=separation; blockers+=1.0;}
-  }
-  float radius=clamp(gap/max(blockers,1.0)*spread,1.0,24.0) ;
-  float visibility=0.0 ;
-  for(int i=0;i<12;i++){
-    ivec2 px=clamp(ivec2(center+radius*SUN_DISK[i]),ivec2(0),sz-1) ;
-    float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz)) ;
-    visibility+=step(receiver-bias,depthAt(id,px)) ;
-  }
-  return visibility/12.0 ;
-}
-// Cascades share one atlas: full, half and quarter resolution depth tiles
+// Cascades share one atlas: three full resolution depth tiles
 // followed by matching second-moment tiles. No filter can cross tile edges.
 float atlasDepth(int id,ivec2 pixel,ivec2 extent,int row){
   return texelFetch(texSamplers[nonuniformEXT(uint(id))],clamp(pixel,ivec2(0),extent-1)+ivec2(0,row),0).r;
 }
+float sunDepth(int id,int row,vec2 size,vec2 px){
+  if(row<0) return depthAt(id,ivec2(px));
+  return atlasDepth(id,ivec2(px),ivec2(size),row);
+}
+#include "sunfilter.glsl"
 vec2 atlasMoments(int id,vec2 center,ivec2 extent,int row,int planeHeight){
   vec2 p=center-0.5; ivec2 a=ivec2(floor(p)); vec2 f=fract(p);
   vec2 m=vec2(0);
@@ -909,85 +911,34 @@ vec2 atlasMoments(int id,vec2 center,ivec2 extent,int row,int planeHeight){
   }
   return m;
 }
+#include "suncascade.glsl"
 float cascadeVisibility(int cascade,vec3 world,vec3 geomNormal,vec3 L){
   int id=int(scene.shadowAtlas.x)-1;
   ivec2 full=ivec2(scene.shadowAtlas.yz);
-  int stepSize=cascade==2?4:1;
-  ivec2 sz=(full+stepSize-1)/stepSize;
+  // Six rows of tiles: all three cascades at full size. A binary built
+  // before that keeps a quarter size far tile (2*(2h+(h+3)/4) rows).
+  int planeHeight=textureSize(texSamplers[nonuniformEXT(uint(id))],0).y/2;
+  bool quarter=planeHeight!=3*full.y;
+  ivec2 sz=cascade==2&&quarter?(full+3)/4:full;
   int row=cascade==0?0:cascade==1?full.y:2*full.y;
   mat4 lightVP=cascade==0?scene.shadowNearVP:cascade==1?scene.shadowMidVP:scene.sunVP;
-  vec3 q=(lightVP*vec4(world,1)).xyz;
-  vec2 uv=q.xy*vec2(0.5,-0.5)+0.5;
-  if(any(lessThanEqual(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1)))||q.z<0.0||q.z>1.0) return -1.0;
-  vec2 center=uv*vec2(sz);
-  float bias=0.34/float(min(sz.x,sz.y));
+  vec3 plane=sunPlane(world,geomNormal,L);
+  vec3 q; vec2 center; float texelDepth,bias;
+  if(!sunTileSetup(lightVP,vec2(sz),world,plane,L,q,center,texelDepth,bias)) return -1.0;
   if(abs(scene.shadowAtlas.w)>1.5){
-    int planeHeight=2*full.y+(full.y+3)/4;
     vec2 moment=atlasMoments(id,center,sz,row,planeHeight);
     float delta=q.z-bias-moment.x;
     if(delta<=0.0) return 1.0;
-    float variance=max(moment.y-moment.x*moment.x,0.000002);
+    float variance=max(moment.y-moment.x*moment.x,clamp(0.16*texelDepth*texelDepth,6e-8,2e-6));
     float bound=variance/(variance+delta*delta);
     return clamp((bound-0.2)/0.8,0.0,1.0);
   }
-  vec3 plane=cross(dFdx(world),dFdy(world));
-  plane=dot(plane,plane)>1e-14?normalize(plane):geomNormal;
-  if(dot(plane,L)<0.0) plane=-plane;
-  vec3 n=mat3(lightVP)*plane;
-  mat3 rows=transpose(mat3(lightVP));
-  float depthScale=length(rows[2]), row0Length=length(rows[0]);
-  vec2 slope=n.xy*vec2(1.0,-1.0)*(2.0*depthScale
-    /max(dot(plane,L),0.12))/pow(row0Length,2.0);
-  if(scene.shadowOptions.x>0.0){
-    float invDepthScale=1.0/max(depthScale,1e-6);
-    float uvScale=0.5*row0Length;
-    float spread=tan(radians(0.5*scene.shadowOptions.x))*invDepthScale*uvScale*float(sz.x);
-    float searchRadius=clamp(q.z*spread,2.0,16.0),gap=0.0,blockers=0.0;
-    for(int i=0;i<12;i++){
-      ivec2 px=clamp(ivec2(center+searchRadius*SUN_DISK[i]),ivec2(0),sz-1);
-      float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz));
-      float sep=receiver-atlasDepth(id,px,sz,row)-bias;
-      if(sep>0.0){gap+=sep;blockers+=1.0;}
-    }
-    float radius=clamp(gap/max(blockers,1.0)*spread,1.0,24.0),vis=0.0;
-    for(int i=0;i<12;i++){
-      ivec2 px=clamp(ivec2(center+radius*SUN_DISK[i]),ivec2(0),sz-1);
-      float receiver=q.z+dot(slope,(vec2(px)+0.5-center)/vec2(sz));
-      vis+=step(receiver-bias,atlasDepth(id,px,sz,row));
-    }
-    return vis/12.0;
-  }
-  float visibility=0.0,sum=0.0;
-  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
-    ivec2 px=clamp(ivec2(center)+ivec2(x,y),ivec2(0),sz-1);
-    vec2 offset=vec2(px)+0.5-center;
-    vec2 tent=max(vec2(1.5)-abs(offset),vec2(0));
-    float receiver=q.z+dot(slope,offset/vec2(sz));
-    visibility+=tent.x*tent.y*step(receiver-bias,atlasDepth(id,px,sz,row));
-    sum+=tent.x*tent.y;
-  }
-  return visibility/max(sum,1e-6);
+  return sunTileFilter(id,row,vec2(sz),lightVP,plane,L,center,q.z-bias,scene.shadowOptions.x);
 }
 float cascadedSunVisibility(vec3 geomNormal,vec3 L){
   vec4 cam=pc.vp*vec4(vWorldPos,1);
   float depth=scene.shadowAtlas.w>0.0?cam.w:cam.z/max(cam.w,1e-8);
-  vec4 splits=scene.shadowSplits;
-  int cascade=depth<splits.x?0:depth<splits.y?1:2;
-  int neighbor=-1; float blend=0.0;
-  if(abs(depth-splits.x)<splits.z){cascade=0;neighbor=1;blend=smoothstep(splits.x-splits.z,splits.x+splits.z,depth);}
-  else if(abs(depth-splits.y)<splits.w){cascade=1;neighbor=2;blend=smoothstep(splits.y-splits.w,splits.y+splits.w,depth);}
-  float a=cascadeVisibility(cascade,vWorldPos,geomNormal,L);
-  if(neighbor>=0){
-    float b=cascadeVisibility(neighbor,vWorldPos,geomNormal,L);
-    if(a>=0.0&&b>=0.0) return mix(a,b,blend);
-    if(b>=0.0) return b;
-  }
-  if(a>=0.0) return a;
-  for(int c=cascade+1;c<3;c++){
-    a=cascadeVisibility(c,vWorldPos,geomNormal,L);
-    if(a>=0.0) return a;
-  }
-  return -1.0;
+  return sunCascades(vWorldPos,geomNormal,L,depth,scene.shadowSplits);
 }
 float sunVisibility(vec3 geomNormal, vec3 L){
   if(scene.shadowAtlas.x>0.5 && scene.shadowAtlas.x<=1024.0 && abs(scene.shadowAtlas.w)>0.5){
@@ -1011,7 +962,10 @@ float sunVisibility(vec3 geomNormal, vec3 L){
   vec2 slope = n.xy*vec2(1.0,-1.0)*(2.0*depthScale
                 / max(dot(plane,L),0.12)) / pow(row0Length,2.0) ;
   vec2 center = uv*vec2(sz) ;
-  if(scene.shadowOptions.x>0.0){return softSunVisibility(id,q,center,sz,slope,scene.shadowOptions.x,depthScale,row0Length);}
+  if(scene.shadowOptions.x>0.0){
+    float spread=tan(radians(0.5*scene.shadowOptions.x))*0.5*row0Length*float(sz.x)/max(depthScale,1e-6);
+    return filteredSun(id,-1,vec2(sz),center,q.z-0.34/float(min(sz.x,sz.y)),slope/vec2(sz),spread);
+  }
   float visibility = 0.0, sum = 0.0 ;
   for(int j=-1;j<=1;j++){
     for(int i=-1;i<=1;i++){
@@ -1187,6 +1141,16 @@ float sliceIntegral(float h, float angle) {
   return 0.25 * (cos(angle) - cos(2.0*h-angle) + 2.0*h*sin(angle));
 }
 
+// A resolved depth along a silhouette can lie in empty space between
+// two surfaces. One such pixel must not become an entire slice's horizon.
+// Test support along the sample ray only for taps that would darken it.
+bool supportedDepth(int id, vec2 uv, ivec2 size, vec2 axis, float z, float tolerance) {
+  vec2 stepUV=round(axis*1.5)/vec2(size);
+  float a=viewDistance(id,uv-stepUV,size);
+  float b=viewDistance(id,uv+stepUV,size);
+  return min(abs(a-z),abs(b-z))<=tolerance;
+}
+
 // RGB is incoming diffuse radiance from visible occluders, A is visibility.
 // The depth pass stores clip W, so reconstruct ray differentials from the
 // projection rows. A docked viewport has a shifted principal point, so
@@ -1240,12 +1204,16 @@ vec4 screenLight(vec3 N, vec3 V, bool bounce) {
       if(z<=0.0||abs(z-depth)>radius) continue;
       vec3 offset=(z-depth)*ray+z*(dx*delta.x+dy*delta.y);
       float len=length(offset);
-      if(len<=bias||len>=radius) continue;
-      sampleOcclusion+=max(0.0,(dot(N,offset)-bias)/len)*(1.0-len/radius);
+      if(len<=bias||len>=radius||dot(N,offset)<=bias+0.14*len) continue;
+      if(!supportedDepth(id,uv,size,axis,z,max(4.0*bias,5.0*z*length(stepRay)))) continue;
+      sampleOcclusion+=max(0.0,(dot(N,offset)-bias)/len-0.14)*(1.0-len/radius)/0.86;
     }
     sampleOcclusion=clamp(sampleOcclusion/8.0,0.0,1.0);
     if(!gather) return vec4(0,0,0,clamp(1.0-scene.targets.z*sampleOcclusion,0.0,1.0));
   }
+  // Contact AO and colour transport have different support. Keep the
+  // near taps for grounding. The last tap otherwise lies at zero weight.
+  float bounceRadius=gather ? 2.8*radius : radius;
   vec3 incoming = vec3(0);
   const int slices = 3;
   for(int s=0; s<slices; ++s) {
@@ -1260,30 +1228,39 @@ vec4 screenLight(vec3 N, vec3 V, bool bounce) {
     for(int side=0; side<2; ++side) {
       float signSide = side==0 ? 1.0 : -1.0;
       float angle = signSide*tilt;
-      float horizon = PI*0.5+angle;
+      float horizon = PI*0.5+angle, lightHorizon=horizon;
       full += weight*sliceIntegral(horizon,angle);
       // Near-to-far traversal. Only a new horizon can cover solid angle.
       for(int tap=1; tap<=4; ++tap) {
         float t = float(tap)*0.25;
-        vec2 delta = round(axis*signSide*(1.0+(span-1.0)*t*t));
+        float reach=tap==4 && gather ? min(144.0,span*1.35) : 1.0+(span-1.0)*t*t;
+        vec2 delta = round(axis*signSide*reach);
         vec2 uv = (gl_FragCoord.xy+delta)*invSize;
         if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) break;
         float z = viewDistance(id,uv,size);
-        if(z<=0.0 || abs(z-depth)>radius) continue;
+        if(z<=0.0 || abs(z-depth)>bounceRadius) continue;
         vec3 offset = (z-depth)*ray + z*(dx*delta.x+dy*delta.y);
         float len = length(offset);
-        if(len<=bias || len>=radius || dot(N,offset)<=bias) continue;
+        // Angle bias: a tap within ~8 degrees of the receiver plane is the
+        // receiver itself seen through depth quantisation and the rounded
+        // tap grid. Counting it left dotted dark lines on flat slab faces.
+        if(len<=bias || len>=bounceRadius || dot(N,offset)<=bias+0.14*len) continue;
         vec3 dir = normalize(offset-bias*N);
         float theta = acos(clamp(dot(V,dir),-1.0,1.0));
-        theta = mix(theta,PI*0.5+angle,smoothstep(0.35*radius,radius,len));
-        if(theta>=horizon) continue;
-        if(gather) {
-          float cover = max(0.0,sliceIntegral(horizon,angle)-sliceIntegral(theta,angle));
-          vec3 encoded = textureLod(texSamplers[nonuniformEXT(uint(color))],uv,0.0).rgb;
-          vec3 radiance = encoded/max(vec3(0.01),1.0-encoded);
-          incoming += min(radiance,vec3(8.0))*cover*weight;
+        float lightTheta=mix(theta,PI*0.5+angle,smoothstep(0.20*bounceRadius,bounceRadius,len));
+        theta=mix(theta,PI*0.5+angle,smoothstep(0.35*radius,radius,len));
+        if(theta>=horizon && (!gather || lightTheta>=lightHorizon)) continue;
+        if(!supportedDepth(id,uv,size,axis,z,max(4.0*bias,5.0*z*length(stepRay)))) continue;
+        if(gather && lightTheta<lightHorizon) {
+          float cover=max(0.0,sliceIntegral(lightHorizon,angle)-sliceIntegral(lightTheta,angle));
+          vec3 encoded=textureLod(texSamplers[nonuniformEXT(uint(color))],uv,0.0).rgb;
+          vec3 radiance=encoded/max(vec3(0.01),1.0-encoded);
+          // Limit specular fireflies by peak luminance without changing hue.
+          float peak=max(radiance.r,max(radiance.g,radiance.b));
+          incoming+=radiance*(cover*weight/max(1.0,peak/4.0));
+          lightHorizon=lightTheta;
         }
-        horizon = theta;
+        horizon=min(horizon,theta);
       }
       visibility += weight*sliceIntegral(horizon,angle);
       // HBAO integrates the sine elevation between the tangent and
@@ -1374,6 +1351,16 @@ void main(){
     pc.emissiveUvXf1 = parts[vPartIdx].m[29] ;
     pc.normalTexIndex = parts[vPartIdx].m[30] ;
     pc.mrTexIndex = parts[vPartIdx].m[31] ;
+  }
+#endif
+#ifndef NY_SMALL_RASTER_SHADE
+  // A body standing in a world gate is cut at its upright plane. The plane
+  // (heading, distance) travels in the emissive UV words of those draws.
+  if((uint(pc.isMask) & 0x08000000u) != 0u){
+    float heading = uintBitsToFloat(pc.emissiveUvXf0) ;
+    if(vWorldPos.x*cos(heading)+vWorldPos.z*sin(heading) < uintBitsToFloat(pc.emissiveUvXf1)){ discard ; }
+    pc.emissiveUvXf0 = 0u ;
+    pc.emissiveUvXf1 = 0u ;
   }
 #endif
   bool vertexColorPrimary = (pc.baseTexIndex & 0x40000000u) != 0u ;
@@ -1558,13 +1545,21 @@ void main(){
     outColor = vec4(geometryPass==1 ? packDepth(z) : packed,1.0) ;
     return ;
   }
+#ifdef NY_LIT_FLAT
+  // Interface pipelines only draw flat colour. Leaving the lighting out
+  // keeps their shader small enough to compile before the first frame.
+  {
+#else
   if(pc.isUnlit != 0 && !solidMaterial){
+#endif
     if(geometryPass==5){outColor=vec4(0.0);return;}
+#if !defined(NY_LIT_FAST) && !defined(NY_LIT_FLAT)
     if(vertexColorPrimary && (pc.alphaPacked & 0xffffu)==0xef02u && geometryPass==0){
       outColor=effectColor(baseTint) ;
       if(outColor.a<0.002){ discard ; }
       return ;
     }
+#endif
     vec3 unlitRgb = vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb ;
     if(geometryPass==3){outColor=vec4(unlitRgb/(1.0+unlitRgb),1.0);return;}
     vec3 baseRgb = (vertexColorPrimary || vertexCoverageMask || baseTextureLinear) ? unlitRgb : linearToSrgb(unlitRgb) ;
@@ -1583,6 +1578,7 @@ void main(){
     outColor = vec4(baseRgb, alphaMode == 0u ? clamp(rawAlpha, 0.0, 1.0) : baseAlpha) ;
     return ;
   }
+#ifndef NY_LIT_FLAT
 
   vec3 baseColor = vertexColorPrimary ? baseTint.rgb : (vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb) ;
   vec2 solidDetail=vec2(1.0,0.0);
@@ -2130,7 +2126,8 @@ void main(){
       max(0.001,NY_VK_FOG_FAR-fogNear),0.0,1.0);
   radiance=mix(radiance,NY_VK_FOG_COLOR,fogT);
 #endif
-  outColor = vec4(linearToSrgb(displayTransform(radiance)), baseAlpha) ;
+  outColor = vec4(displayEncode(radiance, gl_FragCoord.xy), baseAlpha) ;
+#endif
 }
 #ifdef NY_SMALL_RASTER_SHADE
 #include "rastertail.glsl"

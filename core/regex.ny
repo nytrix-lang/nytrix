@@ -2,7 +2,7 @@
 ;; Pure Ny regular-expression engine for parsing-heavy scripts.
 ;; References:
 ;; - core
-module core.regex(IGNORECASE, MULTILINE, DOTALL, I, M, S, compile, search, match_start, fullmatch, matches, contains, finditer, findall, sub, split, escape, group, groups, start, end, span)
+module core.regex(IGNORECASE, MULTILINE, DOTALL, I, M, S, compile, search, match_start, fullmatch, matches, contains, finditer, findall, sub, expand, split, escape, group, groups, start, end, span)
 
 ;; The matcher is a recursive backtracking interpreter.  Matching depth is
 ;; capped at 10000 so pathological patterns cannot overflow the call stack.
@@ -742,6 +742,11 @@ fn findall(any pattern, any text, int flags=0) list {
       i += 1
    }
    out
+}
+
+fn expand(any repl, dict m) str {
+   "Expand a replacement template against an existing match, retaining the original line context."
+   _expand_repl(repl,m)
 }
 
 fn _expand_repl(any repl, dict m) str {

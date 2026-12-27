@@ -33,13 +33,23 @@ assert(to_str(r2[0])=="try" && to_str(r2[1])=="3222","dial digits")
 assert(to_str(pad.press(key.KEY_ESCAPE)[0])=="close" && !pad.is_open(),"Esc closes")
 ;; The close-quarters door (lock 2) stays shut at its keypad until the code.
 def d={}
-def b={"x":67.4,"y":0.28+island.DEPTH,"z":31.5}
+assert(doors.all().len==0,"terrain has no training doors")
+island.set_halls(true)
+def b={"x":67.4,"y":0.28,"z":31.5}
 doors.update(d,b,0.5)
 assert(doors.keypad_near(d)==0 && float(d["door_open"][0])==0.0,"locked at the keypad")
 assert(!doors.try_code(d,"1234") && !d.get("door_code",false),"wrong code")
 assert(doors.try_code(d,doors.CODE),"right code")
 doors.update(d,b,0.5)
 assert(doors.keypad_near(d)== -1 && float(d["door_open"][0])>0.5,"opens once unlocked")
+def dict exit_lane={"door_open":[0.0,0.0],"door_told":[false,false]}
+def list start=[45.0,1.5,31.5],west=[-1.0,0.0,0.0]
+assert(float(doors.ray(exit_lane,start,west,3.0)[0])<1.4,"closed exit blocks shots")
+doors.update(exit_lane,{"x":45.0,"y":0.28,"z":31.5},0.6)
+assert(doors.keypad_near(exit_lane)== -1 && exit_lane["door_open"][2]==1.0,"exit opens with no key or code")
+assert(doors.ray(exit_lane,start,west,3.0)[0]==3.0,"open exit clears the lane")
+doors.update(exit_lane,b,0.6)
+assert(exit_lane["door_open"][2]==0.0,"exit closes on leaving")
 print("KEYPAD-OK")
 NY
 }

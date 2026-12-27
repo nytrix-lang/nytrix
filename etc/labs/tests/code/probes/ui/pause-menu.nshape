@@ -1,0 +1,151 @@
+shape pause_menu {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "PAUSE-MENU-OK"
+  source ny <<'NY'
+use core
+use core.os.render as gfx
+use core.os.render.viewer.engine.ui.pausemenu as menu
+use core.os.render.viewer.engine.ui.bindings as bind
+use core.os.render.window.consts as key
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(720,460,"Pause"),"mock")
+def font=gfx.font_load("etc/assets/fonts/jetbrains.ttf",16)
+def title=gfx.font_load("etc/assets/fonts/jetbrains.ttf",24)
+def f64 line=gfx.font_line_height(font)
+fn frame(f64 w,f64 h) list {
+   def l=menu.menu_layout(w,h,line)
+   assert(l[0]>=0.0 && l[1]>=0.0 && l[0]+l[2]<=w && l[1]+l[3]<=h,"card inside viewport")
+   assert(l[6]<=l[8] && l[8]<l[6]+l[7],"selected row visible")
+   assert(gfx.begin_frame_clear(0xff181818),"begin")
+   gfx.set_ortho_2d(0.0,w,h,0.0)
+   menu.draw(font,title,w,h,{})
+   assert(gfx.end_frame(),"present")
+   l
+}
+fn action(int k) str { to_str(menu.press(k)[0]) }
+;; Rows are found by id, so inserting items keeps the probe valid.
+fn row_of(str id) int {
+   mut int i=0
+   while menu.item_id(i)!="" { if menu.item_id(i)==id { return i } i+=1 }
+   assert(false,"row "+id)
+   -1
+}
+fn go_row(str id) {
+   _=action(key.KEY_HOME)
+   for _ in range(row_of(id)) { _=action(key.KEY_DOWN) }
+}
+menu.open()
+for wh in [[320.0,200.0],[720.0,460.0],[1440.0,920.0]] {
+   _=frame(wh[0],wh[1])
+   _=action(key.KEY_END)
+   _=frame(wh[0],wh[1])
+   assert(action(key.KEY_ENTER)=="" && menu.is_open(),"no accidental reset")
+   assert(action(key.KEY_ENTER)=="" && menu.is_open(),"cancel is the default")
+   _=action(key.KEY_HOME)
+}
+def l=frame(720.0,460.0)
+def f64 x=l[0]+28.0,y=l[4]+l[5]*0.5
+_=menu.pointer(720.0,460.0,line,x,y,key.EVENT_MOUSE_BUTTON_PRESSED)
+_=menu.pointer(720.0,460.0,line,x,y+l[5],key.EVENT_MOUSE_BUTTON_RELEASED)
+assert(menu.is_open(),"dragging off cancels the click")
+_=menu.pointer(720.0,460.0,line,x,y,key.EVENT_MOUSE_BUTTON_PRESSED)
+menu.cancel_pointer()
+_=menu.pointer(720.0,460.0,line,x,y,key.EVENT_MOUSE_BUTTON_RELEASED)
+assert(menu.is_open(),"focus loss cancels a held click")
+;; Options opens on a click; the Controls tab holds look speed and the
+;; key bindings.
+def int opts=row_of("options")
+_=menu.pointer(720.0,460.0,line,x,y+float(opts)*l[5],key.EVENT_MOUSE_BUTTON_PRESSED)
+_=menu.pointer(720.0,460.0,line,x,y+float(opts)*l[5],key.EVENT_MOUSE_BUTTON_RELEASED)
+assert(menu.page_id()==3,"options page")
+menu.set_tab(2)
+fn opt_row(str id) int {
+   mut int i=0
+   while menu.option_id(i)!="" { if menu.option_id(i)==id { return i } i+=1 }
+   assert(false,"option "+id)
+   -1
+}
+def ol=frame(720.0,460.0)
+def int look=opt_row("look"),keys=opt_row("bindings")
+def f64 oy=ol[4]+ol[5]*0.5
+def f64 option=oy+float(look)*ol[5],plus=ol[0]+ol[2]-ol[5],minus=plus-5.5*ol[5]
+for pos in [minus,plus] {
+   _=menu.pointer(720.0,460.0,line,pos,option,key.EVENT_MOUSE_BUTTON_PRESSED)
+   def result=menu.pointer(720.0,460.0,line,pos,option,key.EVENT_MOUSE_BUTTON_RELEASED)
+   assert(result==["option","look",pos==plus ? 1.0 : -1.0],"adjustment follows the visible arrow")
+}
+_=menu.pointer(720.0,460.0,line,minus,option,key.EVENT_MOUSE_BUTTON_PRESSED)
+assert(menu.pointer(720.0,460.0,line,plus,option,key.EVENT_MOUSE_BUTTON_RELEASED)[0]=="","crossing arrows cancels")
+_=menu.pointer(720.0,460.0,line,ol[0]+28.0,option,key.EVENT_MOUSE_SCROLL,0,-1.0)
+assert(frame(720.0,460.0)[8]==look+1,"wheel moves one row")
+_=menu.pointer(720.0,460.0,line,ol[0]+28.0,oy+float(keys)*ol[5],key.EVENT_MOUSE_BUTTON_PRESSED)
+_=menu.pointer(720.0,460.0,line,ol[0]+28.0,oy+float(keys)*ol[5],key.EVENT_MOUSE_BUTTON_RELEASED)
+assert(menu.page_id()==1,"key bindings from the Controls tab")
+def small=frame(320.0,200.0)
+assert(small[7]<bind.action_count(),"long binding list scrolls")
+_=action(key.KEY_ENTER)
+assert(menu.capturing() && !menu.pad_waiting(),"key capture")
+assert(action(key.KEY_ESCAPE)=="" && !menu.capturing(),"cancel capture")
+for i in range(bind.action_count()) { _=action(key.KEY_DOWN) }
+_=frame(320.0,200.0)
+_=action(key.KEY_ENTER)
+assert(menu.pad_waiting() && menu.press_pad(7)[0]=="" && menu.pad_waiting(),"reject reserved button")
+assert(menu.press_pad(0)[0]=="padbind" && !menu.capturing(),"accept play button")
+_=action(key.KEY_END)
+_=action(key.KEY_UP)
+_=action(key.KEY_ENTER)
+_=action(key.KEY_DOWN)
+assert(action(key.KEY_ENTER)=="unbind","confirm restoring defaults")
+_=action(key.KEY_ESCAPE)
+assert(menu.page_id()==3 && menu.current_tab()==2,"bindings return to the options tab")
+_=action(key.KEY_HOME)
+for _ in range(opt_row("look")) { _=action(key.KEY_DOWN) }
+assert(menu.press(key.KEY_LEFT)==["option","look",-1.0],"adjust after returning to the same row")
+_=action(key.KEY_ESCAPE)
+assert(menu.page_id()==0 && menu.item_id(frame(720.0,460.0)[8])=="options","Esc returns to Options on the main list")
+_=action(key.KEY_END)
+_=action(key.KEY_ENTER)
+_=action(key.KEY_DOWN)
+assert(action(key.KEY_ENTER)=="reset" && !menu.is_open(),"confirmed reset")
+menu.open()
+assert(action(key.KEY_ESCAPE)=="resume" && !menu.is_open(),"resume")
+menu.open()
+go_row("controls")
+assert(action(key.KEY_ENTER)=="controls" && menu.is_open(),"keep pause beneath the guide")
+go_row("checkpoint")
+assert(action(key.KEY_KP_ENTER)=="checkpoint" && !menu.is_open(),"checkpoint returns to play")
+assert(menu.fading() && menu.animating(),"resuming fades the card out")
+_=frame(720.0,460.0)
+menu.open()
+assert(!menu.fading() && menu.animating() && menu.item_id(0)=="resume","reopen fades in")
+menu.close()
+assert(!menu.fading(),"a direct close (tools, code, suspend) skips the fade")
+;; Standalone play offers Quit behind a confirmation; hosted play does not.
+menu.set_quit(true)
+menu.open()
+_=action(key.KEY_END)
+assert(menu.item_id(frame(720.0,460.0)[8])=="quit","quit is the last row")
+assert(action(key.KEY_ENTER)=="" && menu.is_open(),"quit asks first")
+assert(action(key.KEY_ESCAPE)=="" && menu.is_open(),"Esc cancels the question")
+_=action(key.KEY_ENTER)
+_=action(key.KEY_DOWN)
+assert(action(key.KEY_ENTER)=="quit" && !menu.is_open() && !menu.fading(),"confirmed quit")
+menu.open(true)
+_=action(key.KEY_END)
+assert(menu.item_id(frame(720.0,460.0)[8])=="reset","hosted play has no quit")
+_=action(key.KEY_UP)
+assert(action(key.KEY_ENTER)=="code" && menu.is_open(),"return to code")
+;; The pad drives the footer and the held-arrow paging keys.
+menu.use_pad(true)
+_=action(key.KEY_PAGE_UP)
+_=frame(320.0,200.0)
+_=frame(1440.0,920.0)
+menu.use_pad(false)
+assert(action(key.KEY_ESCAPE)=="resume","resume from pad hints")
+print("PAUSE-MENU-OK")
+NY
+}

@@ -7,9 +7,9 @@
 ;; mtime; the executable when no sources are on disk) with CACHE_EDITION,
 ;; so changing the bake regenerates and older versions are removed. At most
 ;; DISK_LIMIT grids are stored. NYTRIX_SDF_CACHE=0 turns it off.
-module core.math.physics.sdf(cache, release, bake, sample, gradient, spacing, surface_count, surface)
+module core.math.physics.sdf(cache, release, bake, sample, gradient, spacing, surface_count, surface_offset, surface)
 use core
-use core.os (file_read,file_write,file_rename,file_remove)
+use core.os (file_write,file_rename,file_remove)
 use core.os.path as path
 use core.os.fs as fs
 use core.os.sys as sys
@@ -74,17 +74,23 @@ fn _disk() str {
 fn _load(str key,int total) ptr {
    def str dir=_disk()
    if dir=="" { return 0 }
-   match file_read(path.join(dir,key+".grid")) {
-      ok(data) -> {
-         if data.len!=total { return 0 }
-         def ptr g=malloc(total)
-         if !g { return 0 }
-         memcpy(g,data,total)
-         return g
-      }
-      err(e) -> { _=e }
+   ;; Straight into the grid: a file string per field and world build would
+   ;; stay behind when the program runs without collection.
+   mut int fd= -1
+   match sys.sys_open(path.join(dir,key+".grid"),0,0) { ok(h) -> { fd=int(h) } err(e) -> { _=e } }
+   if fd<0 { return 0 }
+   def ptr g=malloc(total+1)
+   mut int got=0
+   while g && got<=total {
+      mut int n=0
+      match sys.sys_read(fd,g+got,total+1-got) { ok(k) -> { n=int(k) } err(e) -> { _=e } }
+      if n<=0 { break }
+      got+=n
    }
-   0
+   _=sys.sys_close_quiet(fd)
+   ;; One byte more than expected means another layout.
+   if g && got!=total { free(g) return 0 }
+   g
 }
 
 fn _save(str key,ptr g,int total) {
@@ -170,8 +176,13 @@ fn spacing(ptr g,int axis) f64 { read_f(g,4+axis) }
 
 fn surface_count(ptr g) int { int(read_f(g,7)) }
 
+fn surface_offset(ptr g) int {
+   "Index of the first packed xyz sample in the grid's f32 storage."
+   16+int(read_f(g,8))
+}
+
 fn surface(ptr g,int i,int axis) f64 {
-   float(f32buf_load(g,16+int(read_f(g,8))+i*3+axis))
+   float(f32buf_load(g,surface_offset(g)+i*3+axis))
 }
 
 fn bake(dict fields,ptr p,int resolution=36) ptr {

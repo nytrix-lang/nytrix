@@ -2260,8 +2260,10 @@ static char *format_ny_text(const char *in) {
       if (!*next_line)
         next_line = NULL;
     }
-    /* Inside a triple-quoted string: the text is not Ny, keep it as is
-     * (blank lines too) and only follow where the string ends. */
+    /*
+     * Inside a triple-quoted string: the text is not Ny, keep it as is
+     * (blank lines too) and only follow where the string ends.
+     */
     if (in_triple) {
       size_t ignored = SIZE_MAX;
       in_triple = ny_fmt_triple_scan(ln, 1, &ignored);
@@ -2271,8 +2273,10 @@ static char *format_ny_text(const char *in) {
       pending_blank = 0;
       continue;
     }
-    /* A line that opens a triple string it does not close: format the code
-     * before the quotes, then append the string's first line untouched. */
+    /*
+     * A line that opens a triple string it does not close: format the code
+     * before the quotes, then append the string's first line untouched.
+     */
     char *triple_tail = NULL;
     {
       size_t open_at = SIZE_MAX;
@@ -2335,7 +2339,9 @@ static char *format_ny_text(const char *in) {
 
     int blank = (merged[0] == '\0');
     if (blank && triple_tail) {
-      /* The line is only the opening quotes (a continued expression). */
+      /*
+       * The line is only the opening quotes (a continued expression).
+       */
       for (int j = 0; j < indent; j++)
         buf_append_str(&out, &out_len, &out_cap, "   ");
       buf_append_str(&out, &out_len, &out_cap, triple_tail);
@@ -2375,7 +2381,9 @@ static char *format_ny_text(const char *in) {
         buf_append_str(&out, &out_len, &out_cap, "   ");
       buf_append_str(&out, &out_len, &out_cap, logical.items[i]);
       if (triple_tail && i + 1 == logical.len) {
-        /* Keep `= """` spelled as written before the string body. */
+        /*
+         * Keep `= """` spelled as written before the string body.
+         */
         if (out_len && out[out_len - 1] != ' ' && triple_tail[0] == '"' &&
             ln[0] && ln[strlen(ln) - 1] == ' ')
           buf_append_char(&out, &out_len, &out_cap, ' ');
@@ -3495,18 +3503,6 @@ static int cmp_fn_file_name_line(const void *a, const void *b) {
   return fa < fb ? -1 : fa > fb;
 }
 
-#ifdef NYTRIX_EMBEDDED_TOOLS
-static int fmt_collect_function_metadata_embedded(const StrVec *files,
-                                                  FnVec *fns);
-static int fmt_collect_type_findings_embedded(const StrVec *files,
-                                              IssueVec *issues,
-                                              int *finding_count,
-                                              int *suggestion_count);
-static int fmt_collect_audit_findings_embedded(const StrVec *files,
-                                               IssueVec *issues,
-                                               AuditStats *stats,
-                                               const char *mode);
-#endif
 
 static int ny_fn_has_type_infer_audit_directive(StrVec *lines, size_t fn_idx) {
   if (!lines || fn_idx == 0)
@@ -5414,7 +5410,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         "many string-key reads; declare a layout shape with defaults and use "
         "layout guard Shape: value = input else { ... } at the boundary");
   }
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && dict_key_gets >= 5 && dict_type_guards >= 3) {
     audit_push_trim(issues, stats, path, dict_key_first, "NYAUD4102", "note",
                     "typed boundary guard candidate",
@@ -5422,8 +5417,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
                     "guard Shape: value = input else { ... } once the boundary "
                     "shape is declared");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && layout_allocs >= 2 && store_layouts >= 2) {
     audit_push_trim(
         issues, stats, path, layout_alloc_first, "NYAUD4103", "note",
@@ -5431,8 +5424,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         "repeated malloc(__layout_size) plus store_layout can usually become "
         "layout record Type derive(default, store) with typed defaults");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && load_layouts >= 10 && layout_shape_lines == 0 &&
       layout_record_lines == 0) {
     audit_push_trim(
@@ -5441,8 +5432,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         "many load_layout calls can be replaced with layout record/shape "
         "derive(load) helpers so hot code has typed field accessors");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && dict_key_gets >= 5 && layout_shape_lines > 0 &&
       layout_guard_lines == 0) {
     audit_push_trim(issues, stats, path, dict_key_first, "NYAUD4105", "note",
@@ -5451,32 +5440,24 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
                     "dict reads; use layout guard Shape: value = input else { "
                     "... } near the input edge");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && mallocs >= 2 && frees >= 1 && resource_blocks == 0) {
     audit_push_trim(issues, stats, path, malloc_first, "NYAUD4201", "note",
                     "resource block candidate",
                     "malloc/free or defer ownership is repeated here; use with "
                     "ptr name = alloc { ... } for scoped pointer ownership");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && defer_free_lines >= 2) {
     audit_push_trim(issues, stats, path, defer_free_first, "NYAUD4202", "note",
                     "manual defer-free cleanup can collapse",
                     "replace repeated def ptr + defer { free(ptr) } pairs with "
                     "with ptr name = alloc { ... }");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && builder_cleanup_lines >= 3 && resource_blocks == 0) {
     audit_push_trim(issues, stats, path, builder_cleanup_first, "NYAUD4203",
                     "note", "closeable/builder resource candidate",
                     "builder_free/close patterns can become with Type name = "
                     "create { ... } plus a typed close(resource) helper");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && set_chain >= 6) {
     audit_push_trim(issues, stats, path, set_chain_first, "NYAUD4301",
                     set_chain >= 16 ? "warning" : "note",
@@ -5484,31 +5465,24 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
                     "repeated literal .set/dict_set chains should become "
                     "comptime table/static data instead of runtime map setup");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && key_table_lines >= 8) {
     audit_push_trim(issues, stats, path, key_table_first, "NYAUD4302", "note",
                     "key/enum map can be table-driven",
                     "use case ranges for local dispatch, or comptime table "
                     "plus comptime match for reusable key/format maps");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && externs >= 5) {
     audit_push_trim(issues, stats, path, extern_first, "NYAUD4401", "note",
                     "extern surface can be block/code-generated",
                     "group adjacent FFI declarations and consider data-driven "
                     "module generation for repeated native wrappers");
   }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file && verbose_main_guards > 0) {
     audit_push_trim(
         issues, stats, path, verbose_main_guard_first, "NYAUD4901", "note",
         "verbose direct-main guard",
         "prefer #main { ... } for module self-tests and direct-run code");
   }
-#endif
   if (is_c_file && parser_errors >= 12) {
     audit_push_trim(
         issues, stats, path, parser_error_first, "NYAUD4501", "note",
@@ -5532,7 +5506,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
             : "many compiler diagnostics live here; repeated call/type "
               "predicates can become comptime diagnostic rule declarations");
   }
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (is_ny_file &&
       (strstr(path, "/platform/") || strstr(path, "/render/vk/") ||
        strstr(path, "/window/")) &&
@@ -5544,7 +5517,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         "platform/Vulkan files with repeated wrappers or maps can use module "
         "... generated from Spec { props, emit template(...) }");
   }
-#endif
 
   size_t fn_first = 0, fn_end = 0;
   fn_file_range(fns, path, &fn_first, &fn_end);
@@ -5570,9 +5542,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
       char msg[256];
       snprintf(msg, sizeof(msg),
                "%d sibling functions look like one family: %s", count, sample);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-      if (!nyt_ends_with(path, ".ny"))
-#endif
         audit_push_trim(
             issues, stats, path, first_line, "NYAUD4701", "note", msg,
             "use comptime template plus comptime emit or for name in comptime "
@@ -5607,9 +5576,6 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         helpers += count_word_occurrences(txt, needle) > 0;
       }
       if (helpers >= 2) {
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        if (!nyt_ends_with(path, ".ny"))
-#endif
           audit_push_trim(
               issues, stats, path, (int)i + 1, "NYAUD4801", "note",
               "derive block candidate",
@@ -5638,10 +5604,6 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
 
     int legacy_comptime_match =
         find_outside_string(line, "comptime_match") != NULL;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-    if (nyt_ends_with(path, ".ny"))
-      legacy_comptime_match = 0;
-#endif
     if (legacy_comptime_match) {
       issue_push(issues, path, ln, 1, "NYAUD3105", "warning",
                  "legacy comptime table call syntax",
@@ -5664,9 +5626,6 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
                  find_outside_string(line, "} else if");
     if (branch && !audit_line_has_comptime_marker(line) &&
         audit_line_has_compile_time_probe(line)) {
-#ifdef NYTRIX_EMBEDDED_TOOLS
-      if (!nyt_ends_with(path, ".ny")) {
-#endif
         issue_push(
             issues, path, ln, 1, "NYAUD3102", "note",
             "branch can be compile-time-pruned",
@@ -5674,9 +5633,6 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
             "guards so AOT emits only the selected path");
         stats->findings++;
         stats->trim_targets++;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-      }
-#endif
     }
 
     if (!in_case && starts_with_word(line, "case")) {
@@ -5690,9 +5646,6 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
       case_has_comptime = audit_line_has_comptime_marker(line);
       emitted_direct = 0;
       if (!case_has_comptime && case_has_probe) {
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        if (!nyt_ends_with(path, ".ny")) {
-#endif
           issue_push(
               issues, path, ln, 1, "NYAUD3101", "note",
               "case selector can be compile-time-specialized",
@@ -5700,9 +5653,6 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
               "lower to the selected guardless arm only");
           stats->findings++;
           stats->trim_targets++;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        }
-#endif
         emitted_direct = 1;
       }
       if (depth <= 0)
@@ -5721,9 +5671,6 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
         continue;
       if (!case_has_comptime && !case_has_probe && !emitted_direct &&
           guards == 0 && (arms >= 12 || (arms >= 10 && ranges > 0))) {
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        if (!nyt_ends_with(path, ".ny")) {
-#endif
           issue_push(
               issues, path, start, 1, "NYAUD3103", "note",
               "large literal/range case can specialize when selector is "
@@ -5733,26 +5680,17 @@ static void audit_add_specialize_findings(const char *path, StrVec *lines,
               "compute the selector with comptime{ return ... }");
           stats->findings++;
           stats->trim_targets++;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        }
-#endif
       }
       in_case = 0;
     }
   }
   if (layout_probe_count >= 3) {
-#ifdef NYTRIX_EMBEDDED_TOOLS
-    if (!nyt_ends_with(path, ".ny")) {
-#endif
       issue_push(issues, path, layout_probe_first, 1, "NYAUD3104", "note",
                  "repeated layout metadata probes can be generated",
                  "use comptime fields(Type) as f { emit ... } to generate "
                  "offset/type assertions or accessors once per field");
       stats->findings++;
       stats->trim_targets++;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-    }
-#endif
   }
 }
 
@@ -6090,7 +6028,6 @@ static int audit_extract_branch_condition(const char *line, char *out,
   return out[0] != '\0';
 }
 
-#ifndef NYTRIX_EMBEDDED_TOOLS
 static int audit_condition_has_assignment(const char *cond) {
   int quote = 0, esc = 0;
   for (const char *p = cond ? cond : ""; *p; p++) {
@@ -6113,7 +6050,6 @@ static int audit_condition_has_assignment(const char *cond) {
   }
   return 0;
 }
-#endif
 
 static int audit_condition_is_constant_branch(const char *cond) {
   char buf[128];
@@ -6585,7 +6521,6 @@ static const char *audit_unsafe_c_call(const char *line) {
   return NULL;
 }
 
-#ifndef NYTRIX_EMBEDDED_TOOLS
 static int audit_ny_fn_return_type(const char *sig, char *out, size_t out_sz) {
   if (!out || out_sz == 0)
     return 0;
@@ -6619,7 +6554,6 @@ static int audit_return_type_allows_nil(const char *ret) {
          ret[0] == '?' || strstr(ret, "nil") != NULL ||
          strstr(ret, "optional") != NULL;
 }
-#endif
 
 static int audit_condition_counter_name(const char *cond, char *out,
                                         size_t out_sz) {
@@ -7442,37 +7376,27 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
     return;
 
   int depth = 0;
-#ifndef NYTRIX_EMBEDDED_TOOLS
   int fn_base_depth = -1;
   char fn_return[64] = {0};
   int nil_return_reported = 0;
-#endif
   int dead_indent = -1;
   int dead_line = 0;
   int ny_quote_state = 0;
   int ny_esc_state = 0;
   int c_block_comment_state = 0;
-#ifndef NYTRIX_EMBEDDED_TOOLS
   NySimpleAssign last_write;
   int last_write_live = 0;
   int last_write_line = 0;
   int last_write_decl = 0;
   int previous_code_line = 0;
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   struct {
     char name[64];
     int line;
     int reported;
   } frozen_dicts[32];
   int frozen_dict_count = 0;
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   memset(&last_write, 0, sizeof(last_write));
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   memset(frozen_dicts, 0, sizeof(frozen_dicts));
-#endif
 
   for (size_t i = 0; i < lines->len; i++) {
     int quote_before = ny_quote_state;
@@ -7498,7 +7422,6 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
       continue;
 
     if (is_ny_file) {
-#ifndef NYTRIX_EMBEDDED_TOOLS
       char empty_dict_name[64];
       if (audit_ny_empty_dict_binding(code, empty_dict_name,
                                       sizeof(empty_dict_name)) &&
@@ -7540,8 +7463,6 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
                        "lists are value-typed; reassign the returned list (for "
                        "example, xs = xs.append(value))");
       }
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
       NySimpleAssign write;
       int write_is_decl = 0;
       int simple_write =
@@ -7567,10 +7488,8 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
         last_write_live = 0;
         last_write_decl = 0;
       }
-#endif
     }
 
-#ifndef NYTRIX_EMBEDDED_TOOLS
     if (dead_line > 0) {
       if (*s == '}' || indent < dead_indent) {
         dead_line = 0;
@@ -7587,11 +7506,9 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
         dead_indent = -1;
       }
     }
-#endif
 
     char cond[512];
     if (audit_extract_branch_condition(code, cond, sizeof(cond))) {
-#ifndef NYTRIX_EMBEDDED_TOOLS
       if (is_ny_file && audit_condition_has_assignment(cond)) {
         audit_push_bug(issues, stats, path, ln, "NYAUD1101", "warning",
                        "assignment-like '=' inside branch condition",
@@ -7606,23 +7523,8 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
                        "delete the dead branch or mark the condition as "
                        "comptime when it is intentional");
       }
-#else
-      if (is_c_file && audit_starts_keyword(s, "if") &&
-          audit_condition_is_constant_branch(cond) &&
-          !strstr(path, "/parse/c/tests/")) {
-        audit_push_bug(issues, stats, path, ln, "NYAUD1102", "note",
-                       "constant branch condition",
-                       "delete the dead branch or mark the condition as "
-                       "comptime when it is intentional");
-      }
-#endif
-#ifdef NYTRIX_EMBEDDED_TOOLS
-      if (is_c_file && (audit_starts_keyword(s, "elif") ||
-                        find_outside_string(s, "else if"))) {
-#else
       if ((is_ny_file || is_c_file) && (audit_starts_keyword(s, "elif") ||
                                         find_outside_string(s, "else if"))) {
-#endif
         int prev = audit_previous_branch_same_condition(lines, i, is_ny_file,
                                                         indent, cond);
         if (prev > 0) {
@@ -7635,13 +7537,8 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
       }
       if (is_ny_file || is_c_file) {
         char dup[160], op[4];
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        if (is_c_file && audit_condition_duplicate_logical_operand(
-                             cond, dup, sizeof(dup), op, sizeof(op))) {
-#else
         if (audit_condition_duplicate_logical_operand(cond, dup, sizeof(dup),
                                                       op, sizeof(op))) {
-#endif
           char msg[320];
           snprintf(msg, sizeof(msg), "condition repeats operand '%s' around %s",
                    dup, op);
@@ -7654,13 +7551,8 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
                            "the intended alternate check");
         }
         char lhs[160], rhs_a[160], rhs_b[160];
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        if (is_c_file && audit_condition_self_comparison(cond, lhs, sizeof(lhs),
-                                                         op, sizeof(op))) {
-#else
         if (audit_condition_self_comparison(cond, lhs, sizeof(lhs), op,
                                             sizeof(op))) {
-#endif
           char msg[320];
           snprintf(msg, sizeof(msg),
                    "condition compares '%s' with itself using %s", lhs, op);
@@ -7671,15 +7563,9 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
             audit_push_bug(issues, stats, path, ln, "NYAUD1110", "warning", msg,
                            "replace one side with the intended value or "
                            "delete the tautology");
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        } else if (is_c_file && audit_condition_literal_pair_conflict(
-                                    cond, "&&", "==", lhs, sizeof(lhs), rhs_a,
-                                    sizeof(rhs_a), rhs_b, sizeof(rhs_b))) {
-#else
         } else if (audit_condition_literal_pair_conflict(
                        cond, "&&", "==", lhs, sizeof(lhs), rhs_a, sizeof(rhs_a),
                        rhs_b, sizeof(rhs_b))) {
-#endif
           char msg[640];
           snprintf(msg, sizeof(msg),
                    "condition requires '%s' to equal both %s and %s", lhs,
@@ -7687,15 +7573,9 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
           audit_push_bug(issues, stats, path, ln, "NYAUD1111", "warning", msg,
                          "use || for alternatives, or collapse the condition "
                          "to the reachable value");
-#ifdef NYTRIX_EMBEDDED_TOOLS
-        } else if (is_c_file && audit_condition_literal_pair_conflict(
-                                    cond, "||", "!=", lhs, sizeof(lhs), rhs_a,
-                                    sizeof(rhs_a), rhs_b, sizeof(rhs_b))) {
-#else
         } else if (audit_condition_literal_pair_conflict(
                        cond, "||", "!=", lhs, sizeof(lhs), rhs_a, sizeof(rhs_a),
                        rhs_b, sizeof(rhs_b))) {
-#endif
           char msg[640];
           snprintf(msg, sizeof(msg),
                    "condition is always true: '%s' cannot be both %s and %s",
@@ -7705,7 +7585,6 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
                          "redundant branch");
         }
       }
-#ifndef NYTRIX_EMBEDDED_TOOLS
       if (is_ny_file && audit_starts_keyword(s, "while")) {
         char counter[64];
         if (audit_condition_counter_name(cond, counter, sizeof(counter)) &&
@@ -7719,7 +7598,6 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
               "advance the counter in every live path, or rewrite as for/each");
         }
       }
-#endif
     }
 
     if (is_ny_file || is_c_file) {
@@ -7772,7 +7650,6 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
       }
     }
 
-#ifndef NYTRIX_EMBEDDED_TOOLS
     if (is_ny_file) {
       if (fn_base_depth < 0 && starts_with_word(s, "fn")) {
         char sig[NY_PARAM_BUF_SZ];
@@ -7794,7 +7671,6 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
         nil_return_reported = 1;
       }
     }
-#endif
 
     int stmt_delta_starts_close = 0;
     int stmt_delta = count_brace_delta(s, &stmt_delta_starts_close);
@@ -7810,25 +7686,19 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
     }
 
     depth += audit_line_brace_delta(code);
-#ifndef NYTRIX_EMBEDDED_TOOLS
     if (fn_base_depth >= 0 && depth <= fn_base_depth) {
       fn_base_depth = -1;
       fn_return[0] = '\0';
       nil_return_reported = 0;
     }
-#endif
     if (depth < 0)
       depth = 0;
-#ifndef NYTRIX_EMBEDDED_TOOLS
     previous_code_line = ln;
-#endif
   }
 
   if (is_ny_file) {
-#ifndef NYTRIX_EMBEDDED_TOOLS
     audit_add_duplicate_dict_key_findings(path, lines, issues, stats);
     audit_add_duplicate_case_arm_findings(path, lines, issues, stats);
-#endif
   }
 }
 
@@ -8015,9 +7885,46 @@ static void audit_add_profile_findings(const char *path, const char *txt,
   }
 }
 
+typedef struct {
+  char **marks;
+  char *data;
+  uint64_t *hashes;
+} ConstantAudit;
+
+/* Start one process before the parallel file scan. A source edited between
+ * the two reads must be reclassified from the new contents. */
+static ConstantAudit audit_constant_batch(const StrVec *scan, const char *mode) {
+  ConstantAudit result = {0};
+  if (!scan->len || scan->len > 100000 ||
+      !(audit_wants(mode, "constants") || audit_wants(mode, "trim") ||
+        audit_wants(mode, "dead") || audit_wants(mode, "meta"))) return result;
+  FILE *batch = ny_read_begin();
+  if (!batch) return result;
+  result.hashes = calloc(scan->len, sizeof(*result.hashes));
+  result.marks = calloc(scan->len, sizeof(*result.marks));
+  int ok = result.hashes && result.marks;
+  for (size_t i = 0; ok && i < scan->len; ++i) {
+    if (!is_ny(scan->items[i])) {
+      ok = ny_read_field(batch, "");
+      continue;
+    }
+    size_t n = 0;
+    char *source = ny_read_file_raw(scan->items[i], &n);
+    ok = source && strlen(source) == n && ny_read_field(batch, source);
+    if (ok) result.hashes[i] = ny_hash64(source, n);
+    free(source);
+  }
+  if (ok)
+    result.data = ny_read_blocks(batch, "constants", result.marks, scan->len,
+                                 NY_READ_LIMIT + scan->len * 16);
+  fclose(batch);
+  return result;
+}
+
 static void audit_add_constant_findings(const char *path, const char *txt,
                                         StrVec *lines, IssueVec *issues,
-                                        AuditStats *stats, const char *mode) {
+                                        AuditStats *stats, const char *mode,
+                                        const char *marks) {
   if (!nyt_ends_with(path, ".ny"))
     return;
   if (strstr(path, "/window/platform/") ||
@@ -8027,6 +7934,8 @@ static void audit_add_constant_findings(const char *path, const char *txt,
         audit_wants(mode, "dead") || audit_wants(mode, "meta")))
     return;
 
+  if (marks && (strlen(marks) != lines->len ||
+                strspn(marks, "-UKB") != lines->len)) marks = NULL;
   int depth = 0;
   int first_unused = 0;
   int first_key_unused = 0;
@@ -8038,17 +7947,18 @@ static void audit_add_constant_findings(const char *path, const char *txt,
 
   for (size_t i = 0; i < lines->len; i++) {
     const char *raw = lines->items[i];
-    if (depth == 0) {
+    if (marks && marks[i] == '-') continue;
+    if (marks || depth == 0) {
       char name[128];
       if (audit_parse_top_def_name(raw, name, sizeof(name)) &&
-          audit_is_const_like_name(name)) {
-        if (audit_is_api_const_name(name))
+          (marks || audit_is_const_like_name(name))) {
+        if (!marks && audit_is_api_const_name(name))
           continue;
-        int refs = count_word_occurrences(txt, name);
-        int is_key = audit_is_key_const_name(name);
+        int unused = marks ? marks[i] != 'B' : count_word_occurrences(txt, name) <= 1;
+        int is_key = marks ? marks[i] != 'U' : audit_is_key_const_name(name);
         if (is_key)
           key_total++;
-        if (refs <= 1) {
+        if (unused) {
           unused_total++;
           if (!first_unused)
             first_unused = (int)i + 1;
@@ -8062,7 +7972,7 @@ static void audit_add_constant_findings(const char *path, const char *txt,
         }
       }
     }
-    depth += audit_line_brace_delta(raw);
+    if (!marks) depth += audit_line_brace_delta(raw);
     if (depth < 0)
       depth = 0;
   }
@@ -8923,10 +8833,8 @@ static void audit_scan_file(const char *path, FnVec *fns,
                             FilePressureVec *files,
                             FunctionPressureVec *functions, IssueVec *issues,
                             AuditStats *stats, const char *mode,
-                            CallSeqVec *calls) {
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  const int is_c_file = nyt_ends_with(path, ".c") || nyt_ends_with(path, ".h");
-#endif
+                            CallSeqVec *calls, const ConstantAudit *constants,
+                            size_t index) {
   size_t n = 0;
   char *txt = ny_read_file_raw(path, &n);
   if (!txt)
@@ -8987,7 +8895,6 @@ static void audit_scan_file(const char *path, FnVec *fns,
     fp.eager_defaults += audit_line_eager_default(line);
     fp.eager_ternaries += (strstr(line, " ? ") && strstr(line, " : ")) ? 1 : 0;
     if (nyt_ends_with(path, ".ny")) {
-#ifndef NYTRIX_EMBEDDED_TOOLS
       if (starts_with_word(s, "#main") &&
           audit_trivial_main_wrapper(&lines, i)) {
         issue_push(issues, path, (int)i + 1, 1, "NYAUD4902", "note",
@@ -8998,7 +8905,6 @@ static void audit_scan_file(const char *path, FnVec *fns,
         stats->trim_targets++;
         stats->trivial_main_wrappers++;
       }
-#endif
       char literal_name[128];
       int literal_score = audit_large_literal_decl_score(line, literal_name,
                                                          sizeof(literal_name));
@@ -9089,19 +8995,12 @@ static void audit_scan_file(const char *path, FnVec *fns,
       fpress_push(functions, &f);
     if (audit_wants(mode, "types") && !fn->type_inferred_intent &&
         (fn->untyped_params > 0 || fn->missing_return)) {
-#ifndef NYTRIX_EMBEDDED_TOOLS
       char *fn_src =
           dupe_join_lines(&lines, (size_t)start - 1, (size_t)end - 1);
       audit_add_type_findings_for_fn(path, fn, fn_src, issues, stats);
       free(fn_src);
-#endif
     }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-    if (audit_wants(mode, "bloat") && (f.lines >= 160 || f.score >= 260) &&
-        !nyt_ends_with(path, ".ny")) {
-#else
     if (audit_wants(mode, "bloat") && (f.lines >= 160 || f.score >= 260)) {
-#endif
       issue_push(issues, path, start, 1, "NYAUD1002", "warning",
                  "hot bloated function",
                  "split parsing/state extraction away from the per-frame or "
@@ -9109,12 +9008,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
       stats->findings++;
       stats->hot_functions++;
     }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-    if (audit_wants(mode, "trim") && f.appends >= 12 && f.loops > 0 &&
-        !nyt_ends_with(path, ".ny")) {
-#else
     if (audit_wants(mode, "trim") && f.appends >= 12 && f.loops > 0) {
-#endif
       char msg[256];
       snprintf(msg, sizeof(msg),
                "%s appends %d time(s) across %d loop marker(s)", f.name,
@@ -9133,25 +9027,11 @@ static void audit_scan_file(const char *path, FnVec *fns,
   fpv_push(files, &fp);
   stats->files++;
   stats->repeated_lines += fp.repeated_lines;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  /*
-   * Ny owns Ny source totals; C retains C-family audit totals.
-   */
-  if (!nyt_ends_with(path, ".ny")) {
-#endif
     stats->legacy_calls += fp.legacy_calls;
     stats->receiver_rewrites += receiver_rewrites;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  }
-#endif
   stats->untyped_params += fp.untyped_params;
   stats->missing_returns += fp.missing_returns;
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "bloat") && (fp.score >= 280 || fp.lines >= 2000) &&
-      !nyt_ends_with(path, ".ny")) {
-#else
   if (audit_wants(mode, "bloat") && (fp.score >= 280 || fp.lines >= 2000)) {
-#endif
     issue_push(issues, path, 1, 1, "NYAUD1001", "warning",
                "high refactor pressure file",
                "ranked by size, repeated code, dict lookups, env reads, "
@@ -9159,86 +9039,34 @@ static void audit_scan_file(const char *path, FnVec *fns,
     stats->findings++;
     stats->hot_files++;
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "bugs") && is_c_file)
-    audit_add_bug_findings(path, &lines, issues, stats);
-#else
   if (audit_wants(mode, "bugs"))
     audit_add_bug_findings(path, &lines, issues, stats);
-#endif
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "batteries") && !nyt_ends_with(path, ".ny"))
-#else
   if (audit_wants(mode, "batteries"))
-#endif
     audit_add_battery_findings(path, &lines, issues, stats);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "ffi") && !nyt_ends_with(path, ".ny"))
-#else
   if (audit_wants(mode, "ffi"))
-#endif
     audit_add_ffi_findings(path, &lines, issues, stats);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "dead") && !nyt_ends_with(path, ".ny"))
-#else
   if (audit_wants(mode, "dead"))
-#endif
     audit_add_dead_findings(path, txt, fns, issues, stats);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "profiles") && !nyt_ends_with(path, ".ny"))
-#else
   if (audit_wants(mode, "profiles"))
-#endif
     audit_add_profile_findings(path, txt, &lines, issues, stats);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (!nyt_ends_with(path, ".ny"))
-#endif
-    audit_add_constant_findings(path, txt, &lines, issues, stats, mode);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "contracts") && !nyt_ends_with(path, ".ny"))
-#else
+  const char *marks = constants->data && constants->hashes[index] == ny_hash64(txt, n)
+                          ? constants->marks[index] : NULL;
+  audit_add_constant_findings(path, txt, &lines, issues, stats, mode, marks);
   if (audit_wants(mode, "contracts"))
-#endif
     audit_add_contract_findings(path, &lines, issues, stats);
   if (audit_wants(mode, "specialize"))
     audit_add_specialize_findings(path, &lines, issues, stats);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "meta") && !nyt_ends_with(path, ".ny"))
-    audit_add_metaprog_findings(path, txt, fns, &lines, issues, stats);
-#else
   if (audit_wants(mode, "meta"))
     audit_add_metaprog_findings(path, txt, fns, &lines, issues, stats);
-#endif
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "methods") && !nyt_ends_with(path, ".ny"))
-    audit_add_method_syntax_findings(path, &lines, issues, stats);
-#else
   if (audit_wants(mode, "methods"))
     audit_add_method_syntax_findings(path, &lines, issues, stats);
-#endif
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "trim") && !nyt_ends_with(path, ".ny"))
-#else
   if (audit_wants(mode, "trim"))
-#endif
     audit_add_prealloc_append_findings(path, &lines, issues, stats);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if ((audit_wants(mode, "trim") || audit_wants(mode, "legacy") ||
-       audit_wants(mode, "methods")) &&
-      !nyt_ends_with(path, ".ny"))
-    audit_add_variadic_free_findings(path, &lines, issues, stats);
-#else
   if (audit_wants(mode, "trim") || audit_wants(mode, "legacy") ||
       audit_wants(mode, "methods"))
     audit_add_variadic_free_findings(path, &lines, issues, stats);
-#endif
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (audit_wants(mode, "layout") &&
       (fp.dict_gets >= 40 || fp.dict_sets >= 20)) {
-#else
-  if (audit_wants(mode, "layout") && !nyt_ends_with(path, ".ny") &&
-      (fp.dict_gets >= 40 || fp.dict_sets >= 20)) {
-#endif
     issue_push(issues, path, 1, 1, "NYAUD6001",
                (fp.dict_gets >= 160 || fp.dict_sets >= 80) ? "warning" : "note",
                "layout/codegen candidate",
@@ -9246,14 +9074,8 @@ static void audit_scan_file(const char *path, FnVec *fns,
                "accessors, or generated field unpacking");
     stats->findings++;
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "trim") &&
-      (fp.score >= 180 || fp.repeated_lines >= 20) &&
-      !nyt_ends_with(path, ".ny")) {
-#else
   if (audit_wants(mode, "trim") &&
       (fp.score >= 180 || fp.repeated_lines >= 20)) {
-#endif
     issue_push(issues, path, 1, 1, "NYAUD3001", "note", "trim target",
                "candidate for generated layout accessors, typed records, "
                "table-driven dispatch, or helper extraction");
@@ -9268,12 +9090,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
       case_dispatch_first = case_firsts[si];
     }
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "trim") && case_dispatch_score >= 5 &&
-      !nyt_ends_with(path, ".ny")) {
-#else
   if (audit_wants(mode, "trim") && case_dispatch_score >= 5) {
-#endif
     issue_push(issues, path, case_dispatch_first, 1, "NYAUD3002", "note",
                "if/elif dispatch can become case ranges",
                "use case with comma/range arms, then promote stable "
@@ -9282,17 +9099,10 @@ static void audit_scan_file(const char *path, FnVec *fns,
     stats->findings++;
     stats->trim_targets++;
   }
-#ifndef NYTRIX_EMBEDDED_TOOLS
   if (audit_wants(mode, "trim") || audit_wants(mode, "loops")) {
     audit_add_continue_findings(path, &lines, issues, stats);
   }
-#endif
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "trim") && indexed_set_helpers > 0 &&
-      !nyt_ends_with(path, ".ny")) {
-#else
   if (audit_wants(mode, "trim") && indexed_set_helpers > 0) {
-#endif
     char msg[256];
     snprintf(msg, sizeof(msg), "%d helper indexed write(s)",
              indexed_set_helpers);
@@ -9301,12 +9111,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
     stats->findings++;
     stats->trim_targets++;
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "trim") && literal_table_score >= 8 &&
-      !nyt_ends_with(path, ".ny")) {
-#else
   if (audit_wants(mode, "trim") && literal_table_score >= 8) {
-#endif
     char msg[256];
     snprintf(msg, sizeof(msg), "dense literal table%s%s%s",
              literal_table_name[0] ? " '" : "",
@@ -9322,9 +9127,6 @@ static void audit_scan_file(const char *path, FnVec *fns,
     stats->literal_tables++;
   }
   if (audit_wants(mode, "trim") && get_literal_total >= 12
-#ifdef NYTRIX_EMBEDDED_TOOLS
-      && !nyt_ends_with(path, ".ny")
-#endif
   ) {
     int best = -1;
     for (int gi = 0; gi < get_key_count; gi++) {
@@ -9346,14 +9148,8 @@ static void audit_scan_file(const char *path, FnVec *fns,
       stats->repeated_get_shapes++;
     }
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if ((audit_wants(mode, "legacy") || audit_wants(mode, "methods")) &&
-      receiver_rewrites > 0 && !nyt_ends_with(path, ".ny") &&
-      !nyt_ends_with(path, ".c") && !nyt_ends_with(path, ".h")) {
-#else
   if ((audit_wants(mode, "legacy") || audit_wants(mode, "methods")) &&
       receiver_rewrites > 0) {
-#endif
     char msg[256];
     snprintf(msg, sizeof(msg), "%d receiver-method rewrite candidate(s)",
              receiver_rewrites);
@@ -9365,13 +9161,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
     stats->findings++;
     stats->trim_targets++;
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "legacy") && fp.legacy_calls > 0 &&
-      !nyt_ends_with(path, ".ny") && !nyt_ends_with(path, ".c") &&
-      !nyt_ends_with(path, ".h")) {
-#else
   if (audit_wants(mode, "legacy") && fp.legacy_calls > 0) {
-#endif
     char msg[256];
     snprintf(msg, sizeof(msg), "%d legacy free helper call(s)",
              fp.legacy_calls);
@@ -9382,11 +9172,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
         " and indexed assignment x[i] = value");
     stats->findings++;
   }
-#ifdef NYTRIX_EMBEDDED_TOOLS
-  if (audit_wants(mode, "types") && !nyt_ends_with(path, ".ny") &&
-#else
   if (audit_wants(mode, "types") &&
-#endif
       (fp.untyped_params > 0 || fp.missing_returns > 0)) {
     char msg[256];
     snprintf(msg, sizeof(msg),
@@ -9880,13 +9666,29 @@ static void print_fn_pressure(const FunctionPressureVec *v, int limit) {
   }
 }
 
-#ifdef NYTRIX_EMBEDDED_TOOLS
-static int fmt_render_audit_json_embedded(const AuditStats *stats,
-                                          FilePressureVec *files,
-                                          FunctionPressureVec *functions,
-                                          IssueVec *issues, int limit,
-                                          const char *min_sev);
-#endif
+
+static char *audit_issue_batch(IssueVec *issues, const char *min_sev) {
+  FILE *batch = issues->len ? ny_read_begin() : NULL;
+  if (!batch) return NULL;
+  int ok = 1;
+  size_t count = 0;
+  for (size_t i = 0; ok && i < issues->len; ++i) {
+    Issue *it = &issues->items[i];
+    if (!issue_visible_for_min(it, min_sev)) continue;
+    char id[512];
+    audit_issue_id(it, id, sizeof(id));
+    ok = ++count <= 100000 && ny_read_field(batch, id) &&
+         ny_read_field(batch, it->code) && ny_read_field(batch, it->sev) &&
+         ny_read_field(batch, it->file) && ny_read_decimal(batch, it->line) &&
+         ny_read_decimal(batch, it->col) && ny_read_field(batch, it->msg) &&
+         ny_read_field(batch, audit_rewrite_shape_for_code(it->code)) &&
+         ny_read_field(batch, audit_syntax_hint_for_code(it->code)) &&
+         ny_read_field(batch, it->note);
+  }
+  char *out = ok ? ny_read_records(batch, "audit-issue", count, "{\"id\": ") : NULL;
+  fclose(batch);
+  return out;
+}
 
 static void print_audit_json(const AuditStats *s, IssueVec *issues,
                              FilePressureVec *files,
@@ -9949,6 +9751,8 @@ static void print_audit_json(const AuditStats *s, IssueVec *issues,
   }
   printf("  ],\n");
   printf("  \"issues\": [\n");
+  char *records = audit_issue_batch(issues, min_sev);
+  const char *row = records;
   size_t printed = 0;
   for (size_t i = 0; i < issues->len; i++) {
     Issue *it = &issues->items[i];
@@ -9956,6 +9760,12 @@ static void print_audit_json(const AuditStats *s, IssueVec *issues,
       continue;
     if (printed > 0)
       printf(",\n");
+    if (row) {
+      printf("    %s", row);
+      row += strlen(row) + 1;
+      ++printed;
+      continue;
+    }
     char id[512];
     audit_issue_id(it, id, sizeof(id));
     const char *shape = audit_rewrite_shape_for_code(it->code);
@@ -9982,6 +9792,7 @@ static void print_audit_json(const AuditStats *s, IssueVec *issues,
     printf("}");
     printed++;
   }
+  free(records);
   if (printed > 0)
     putchar('\n');
   printf("  ]\n");
@@ -9990,6 +9801,7 @@ static void print_audit_json(const AuditStats *s, IssueVec *issues,
 
 typedef struct {
   const StrVec *scan;
+  const ConstantAudit *constants;
   const char *mode;
   size_t start_idx;
   size_t end_idx;
@@ -10005,22 +9817,13 @@ static void *audit_worker_run(void *arg) {
   AuditWorkerCtx *w = (AuditWorkerCtx *)arg;
   for (size_t i = w->start_idx; i < w->end_idx; i++) {
     audit_scan_file(w->scan->items[i], w->fns, &w->files, &w->functions,
-                    &w->issues, &w->stats, w->mode, &w->calls);
+                    &w->issues, &w->stats, w->mode, &w->calls, w->constants, i);
   }
   return NULL;
 }
 
 static void print_issues(IssueVec *issues, int limit, const char *min_sev);
-#ifdef NYTRIX_EMBEDDED_TOOLS
-static int fmt_render_issues_embedded(IssueVec *issues, int limit,
-                                      const char *min_sev);
-#endif
 
-#ifdef NYTRIX_EMBEDDED_TOOLS
-static int fmt_render_key_values_embedded(const char *const *keys,
-                                          const char *const *values,
-                                          size_t count, int width);
-#endif
 
 static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
                             int limit, const char *min_sev, int types_strict) {
@@ -10071,6 +9874,7 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
   if (num_threads < 1)
     num_threads = 1;
 
+  ConstantAudit constants = audit_constant_batch(&scan, mode);
   AuditWorkerCtx *workers = NULL;
   pthread_t *tids = NULL;
   if (num_threads > 1) {
@@ -10087,13 +9891,14 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
   if (num_threads == 1) {
     for (size_t i = 0; i < scan.len; i++) {
       audit_scan_file(scan.items[i], &fns, &files, &functions, &issues, &stats,
-                      mode, &calls);
+                      mode, &calls, &constants, i);
     }
   } else {
     size_t chunk = (scan.len + num_threads - 1) / num_threads;
 
     for (size_t t = 0; t < num_threads; t++) {
       workers[t].scan = &scan;
+      workers[t].constants = &constants;
       workers[t].mode = mode;
       /*
        * File-range lookups require the table to stay sorted and immutable.
@@ -10181,6 +9986,9 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
     free(tids);
   }
 
+  free(constants.hashes);
+  free(constants.marks);
+  free(constants.data);
   if (files.len > 1)
     qsort(files.items, files.len, sizeof(FilePressure), cmp_file_score);
   if (functions.len > 1)
@@ -10369,13 +10177,6 @@ static void print_issues(IssueVec *issues, int limit, const char *min_sev) {
            nyt_clr(NYT_GRAY), visible - shown, nyt_clr(NYT_RESET));
 }
 
-#ifdef NYTRIX_EMBEDDED_TOOLS
-static int fmt_render_analyze_json_embedded(const AnalyzeStats *stats,
-                                            IssueVec *issues);
-static int fmt_render_key_values_embedded(const char *const *keys,
-                                          const char *const *values,
-                                          size_t count, int width);
-#endif
 
 static void print_analyze_json(const AnalyzeStats *s, IssueVec *issues) {
   printf("{\n");
@@ -10413,10 +10214,6 @@ static void print_analyze_json(const AnalyzeStats *s, IssueVec *issues) {
   printf("}\n");
 }
 
-#ifdef NYTRIX_EMBEDDED_TOOLS
-static int fmt_analyze_hygiene_embedded(const StrVec *files, IssueVec *issues,
-                                        AnalyzeStats *stats);
-#endif
 
 static int run_analyze_simple(StrVec *paths, int json_mode, int limit) {
   FnVec fns = {0};
@@ -10627,6 +10424,22 @@ static int cloc_count_source(const char *source, size_t length) {
     }
   }
   return loc;
+}
+
+static int *cloc_batch(const StrVec *files) {
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return NULL;
+  int ok = 1;
+  for (size_t i = 0; ok && i < files->len; ++i) {
+    size_t n = 0;
+    char *source = ny_read_file_raw(files->items[i], &n);
+    ok = source && n == strlen(source) && ny_read_field(batch, source);
+    free(source);
+  }
+  int *counts = ok ? ny_read_numbers(batch, "cloc", files->len) : NULL;
+  fclose(batch);
+  return counts;
 }
 
 static int cloc_count_file(const char *path) {
@@ -10951,9 +10764,10 @@ static int run_cloc_mode(const FmtOpts *o) {
     return 1;
   }
 
+  int *counts = cloc_batch(&files);
   for (size_t i = 0; i < files.len; i++) {
     const char *path = files.items[i];
-    int loc = cloc_count_file(path);
+    int loc = counts ? counts[i] : cloc_count_file(path);
     rows[i].path = path;
     rows[i].loc = loc;
     top[i] = rows[i];
@@ -10991,6 +10805,7 @@ static int run_cloc_mode(const FmtOpts *o) {
       stats.h_loc += loc;
     }
   }
+  free(counts);
 
   char repo_root[PATH_MAX];
   repo_root[0] = '\0';
@@ -10999,8 +10814,25 @@ static int run_cloc_mode(const FmtOpts *o) {
   for (size_t i = 0; i < files.len; i++)
     top[i] = rows[i];
 
-  qsort(top, files.len, sizeof(ClocRow),
-        stats.diff_files > 0 ? cmp_cloc_row_churn_desc : cmp_cloc_row_desc);
+  int (*compare)(const void *, const void *) =
+      stats.diff_files > 0 ? cmp_cloc_row_churn_desc : cmp_cloc_row_desc;
+  FILE *batch = files.len > 1 ? ny_read_begin() : NULL;
+  int ordered = 0;
+  if (batch) {
+    int ok = 1;
+    for (size_t i = 0; ok && i < files.len; ++i) {
+      char churn[32], net[32], loc[32];
+      snprintf(churn, sizeof(churn), "%d", cloc_row_churn(&top[i]));
+      snprintf(net, sizeof(net), "%d", cloc_row_abs_net(&top[i]));
+      snprintf(loc, sizeof(loc), "%d", top[i].loc);
+      ok = ny_read_field(batch, churn) && ny_read_field(batch, net) &&
+           ny_read_field(batch, loc) && ny_read_field(batch, top[i].path);
+    }
+    ordered = ok && ny_read_order(batch, "cloc-order", top, files.len,
+                                  sizeof(*top), compare);
+    fclose(batch);
+  }
+  if (!ordered) qsort(top, files.len, sizeof(*top), compare);
   int top_n = o->cloc_top > 0 ? o->cloc_top : 20;
   if ((size_t)top_n > files.len)
     top_n = (int)files.len;

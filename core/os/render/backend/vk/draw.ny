@@ -4,7 +4,7 @@
 ;; - core.os.render.backend.vk
 ;; - core.os.render
 ;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.draw(draw_meadow,draw_meadow_records,draw_meadow_trees,draw_static_instanced,draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_rects_sdf_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
+module core.os.render.backend.vk.draw(draw_meadow,draw_meadow_records,draw_meadow_trees,draw_meadow_culled,draw_meadow_voxels,meadow_voxel_trees,draw_static_instanced,draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_rects_sdf_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, draw_lcd_glyph, begin_lcd_batch, end_lcd_batch, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.mem
@@ -272,6 +272,13 @@ fn _bind_default_texture_fast() any {
 @inline
 fn _begin_ui_triangle_stream(any tex_id) bool {
    if !vk_state.frame_open() { return false }
+   if is_int(tex_id) && tex_id >= 0 && _bindless_ds && tex_id == _current_tex_index &&
+   _current_is_unlit == 1 && _last_is_mask == 0 && _current_base_color_u32 == 0xffffffff &&
+   _current_base_tex_id == -1 && (_current_vc_mode == 12 || _current_vc_mode == 44) &&
+   _current_alpha_u32 == 0 && _unlit_nocull_pipeline != 0 &&
+   _target_pipeline == _unlit_nocull_pipeline && _use_custom_pc == 0 {
+      return true
+   }
    _bind_vertex_texture_fast(tex_id)
    _set_mask_zero_fast()
    _use_default_triangle_pipeline()
@@ -281,6 +288,13 @@ fn _begin_ui_triangle_stream(any tex_id) bool {
 @inline
 fn _begin_ui_default_triangle_stream() bool {
    if !vk_state.frame_open() { return false }
+   if _bindless_ds && _default_texture >= 0 && _current_tex_index == _default_texture &&
+   _current_is_unlit == 1 && _last_is_mask == 0 && _current_base_color_u32 == 0xffffffff &&
+   _current_base_tex_id == -1 && _current_vc_mode == 1 && _current_alpha_u32 == 0 &&
+   _unlit_nocull_pipeline != 0 && _target_pipeline == _unlit_nocull_pipeline &&
+   _use_custom_pc == 0 {
+      return true
+   }
    _bind_default_texture_fast()
    _set_mask_zero_fast()
    _use_default_triangle_pipeline()
@@ -424,6 +438,14 @@ fn _select_static_draw_pipeline(?handle cb, bool is_lines, f64 width, ?handle pi
          || target == _skybox_pipeline
          || target == _meadow_pipeline
          || target == _meadow_water_pipeline
+         || target == vk_state._meadow_p2
+         || target == vk_state._meadow_p4
+         || target == vk_state._meadow_p5
+         || target == vk_state._meadow_p6
+         || target == vk_state._meadow_p7
+         || target == vk_state._meadow_p8
+         || target == vk_state._meadow_p9
+         || target == vk_state._meadow_p10
          || target == _flip_pipeline
          || target == _flip_unlit_pipeline
          || target == _sdf_line_pipeline
@@ -872,16 +894,108 @@ fn draw_glyph(f64 x,
    0
 }
 
+def int _LCD_BATCH_CAP = 512
+def int _LCD_REC_STRIDE = 40
+mut int _lcd_batch_depth = 0
+mut int _lcd_batch_count = 0
+mut int _lcd_batch_tex = -1
+mut bool _lcd_batch_subpixel = false
+mut ptr _lcd_batch_buf = 0
+mut f64 _lcd_prev_right = -1e9
+mut f64 _lcd_prev_top = 1e9
+mut f64 _lcd_prev_bottom = -1e9
+
+fn _lcd_batch_flush() bool {
+   if _lcd_batch_count <= 0 { return true }
+   def int n = _lcd_batch_count
+   def int tex_id = _lcd_batch_tex
+   def bool subpixel = _lcd_batch_subpixel
+   def ptr buf = _lcd_batch_buf
+   _lcd_batch_count = 0
+   _lcd_batch_tex = -1
+   _lcd_prev_right = -1e9
+   _lcd_prev_top = 1e9
+   _lcd_prev_bottom = -1e9
+   if !buf || !vk_state.frame_open() || tex_id < 0 { return false }
+   def int pass_bytes = _VKR_VERT_STRIDE * 6 * n
+   def int total_bytes = subpixel ? pass_bytes * 2 : pass_bytes
+   if !_check_flush(total_bytes) { return false }
+   _begin_ui_triangle_stream(tex_id)
+   _ensure_ui_vertex_material_mode_fast(76)
+   if subpixel {
+      _activate_pipeline_target(_lcd_attenuate_pipeline)
+      def int att_idx = _current_tex_index | 0x40000000
+      mut int i = 0
+      while i < n {
+         def ptr r = buf + i * _LCD_REC_STRIDE
+         _push_rect_tex_direct(_local_vertex_map + _vertex_offset,
+            load32_f32(r, 0), load32_f32(r, 4), load32_f32(r, 8), load32_f32(r, 12),
+            load32_f32(r, 16), load32_f32(r, 20), load32_f32(r, 24), load32_f32(r, 28),
+            int(load32(r, 32)), att_idx)
+         _vertex_offset += _VKR_VERT_STRIDE * 6
+         i += 1
+      }
+      _activate_pipeline_target(_lcd_ink_pipeline)
+   }
+   def int ink_idx = subpixel ? _current_tex_index | 0x20000000 : _current_tex_index
+   mut int j = 0
+   while j < n {
+      def ptr r = buf + j * _LCD_REC_STRIDE
+      _push_rect_tex_direct(_local_vertex_map + _vertex_offset,
+         load32_f32(r, 0), load32_f32(r, 4), load32_f32(r, 8), load32_f32(r, 12),
+         load32_f32(r, 16), load32_f32(r, 20), load32_f32(r, 24), load32_f32(r, 28),
+         int(load32(r, 32)), ink_idx)
+      _vertex_offset += _VKR_VERT_STRIDE * 6
+      j += 1
+   }
+   _use_default_triangle_pipeline()
+   _ensure_ui_vertex_material_mode_fast(44)
+   _prim_rect_quads += subpixel ? n * 2 : n
+   true
+}
+
+fn begin_lcd_batch() {
+   _lcd_batch_depth += 1
+}
+
+fn end_lcd_batch() {
+   if _lcd_batch_depth <= 0 { return }
+   _lcd_batch_depth -= 1
+   if _lcd_batch_depth == 0 {
+      _ = _lcd_batch_flush()
+   }
+}
+
 fn draw_lcd_glyph(f64 x, f64 y, f64 w, f64 h, list uv, int tex_id, int color) bool {
    "Composites one horizontal RGB glyph mask onto the current UI target."
    if !vk_state.frame_open() || tex_id < 0 || uv.len != 4 { return false }
    if is_str(_cfg_frag_spv) && _cfg_frag_spv.len > 0 { return false }
    def subpixel = (_current_window_flags & WINDOW_TRANSPARENT) == 0 && _ensure_lcd_pipelines()
+   def u0, v0 = float(uv[0]), float(uv[1])
+   def u1, v1 = float(uv[2]), float(uv[3])
+   if _lcd_batch_depth > 0 {
+      if !_lcd_batch_buf { _lcd_batch_buf = zalloc(_LCD_BATCH_CAP * _LCD_REC_STRIDE) }
+      if _lcd_batch_buf {
+         def bool overlaps = _lcd_batch_count > 0 && x < _lcd_prev_right && y < _lcd_prev_bottom && (y + h) > _lcd_prev_top
+         if _lcd_batch_count > 0 && (tex_id != _lcd_batch_tex || subpixel != _lcd_batch_subpixel || _lcd_batch_count >= _LCD_BATCH_CAP || overlaps) {
+            _ = _lcd_batch_flush()
+         }
+         def ptr r = _lcd_batch_buf + _lcd_batch_count * _LCD_REC_STRIDE
+         store32_f32(r, x, 0) store32_f32(r, y, 4) store32_f32(r, w, 8) store32_f32(r, h, 12)
+         store32_f32(r, u0, 16) store32_f32(r, v0, 20) store32_f32(r, u1, 24) store32_f32(r, v1, 28)
+         store32(r, color, 32)
+         _lcd_batch_tex = tex_id
+         _lcd_batch_subpixel = subpixel
+         _lcd_batch_count += 1
+         if (x + w) > _lcd_prev_right { _lcd_prev_right = x + w }
+         if y < _lcd_prev_top { _lcd_prev_top = y }
+         if (y + h) > _lcd_prev_bottom { _lcd_prev_bottom = y + h }
+         return true
+      }
+   }
    if !_check_flush(_VKR_VERT_STRIDE * (subpixel ? 12 : 6)) { return false }
    _begin_ui_triangle_stream(tex_id)
    _ensure_ui_vertex_material_mode_fast(76)
-   def u0, v0 = float(uv[0]), float(uv[1])
-   def u1, v1 = float(uv[2]), float(uv[3])
    ;; Keep each glyph's two draws adjacent so overlapping glyphs compose in
    ;; submission order. Neither pass requires copying the framebuffer.
    if subpixel {
@@ -1004,6 +1118,34 @@ fn draw_vertices_raw(any p, int count, int tex_id=-1, ?handle pipe_override=0) b
    true
 }
 
+;; Frame-stable dynamic uploads: [pointer, count, frame, first vertex] x 16.
+def int _STABLE_SLOTS = 16
+mut ?ptr _stable_tab = 0
+mut int _stable_next = 0
+
+fn _stable_find(int p, int count) int {
+   if !_stable_tab { return -1 }
+   def int frame = int(_total_frames)
+   mut int i = 0
+   while i < _STABLE_SLOTS {
+      def ptr e = _stable_tab + i * 32
+      if load64(e, 0) == p && load64(e, 8) == count && load64(e, 16) == frame { return int(load64(e, 24)) }
+      i += 1
+   }
+   -1
+}
+
+fn _stable_keep(int p, int count, int first_vert) {
+   if !_stable_tab {
+      _stable_tab = malloc(_STABLE_SLOTS * 32)
+      if !_stable_tab { return }
+      memset(_stable_tab, 0, _STABLE_SLOTS * 32)
+   }
+   def ptr e = _stable_tab + _stable_next * 32
+   store64(e, p, 0) store64(e, count, 8) store64(e, int(_total_frames), 16) store64(e, first_vert, 24)
+   _stable_next = (_stable_next + 1) % _STABLE_SLOTS
+}
+
 fn draw_vertices_indexed_raw(any p,
    int count,
    int idx_buf,
@@ -1014,7 +1156,8 @@ fn draw_vertices_indexed_raw(any p,
    bool is_lines=false,
    f64 width=1.0,
    ?handle pipe_override=0,
-   bool is_points=false) bool {
+   bool is_points=false,
+   bool frame_stable=false) bool {
    "Streams dynamic vertices but draws them with an existing GPU index buffer."
    if !vk_state.frame_open() || !_current_frame_cb || count <= 0 || !p || !idx_buf || index_count <= 0 { return false }
    if _vertex_offset != _last_flush_offset {
@@ -1029,11 +1172,22 @@ fn draw_vertices_indexed_raw(any p,
    _bind_descriptors(cb)
    gibs_draw_owner(int(p),count)
    _sync_pc()
-   def first_vert = _vertex_offset / _VKR_VERT_STRIDE
-   def dst = _local_vertex_map + _vertex_offset
-   simmd.prefetch_read(p, 3)
-   simmd.prefetch_write(dst, 3)
-   __copy_mem(dst, p, bytes)
+   ;; A CPU-skinned mesh draws once per pass (depth, shadow, colour) from
+   ;; the same vertices: the first draw this frame streams them, the rest
+   ;; point back at that copy (the frame's stream never rewinds).
+   mut int first_vert = _vertex_offset / _VKR_VERT_STRIDE
+   mut bool reused = false
+   if frame_stable {
+      def int hit = _stable_find(int(p), count)
+      if hit >= 0 { first_vert = hit reused = true }
+   }
+   if !reused {
+      def dst = _local_vertex_map + _vertex_offset
+      simmd.prefetch_read(p, 3)
+      simmd.prefetch_write(dst, 3)
+      __copy_mem(dst, p, bytes)
+      if frame_stable { _stable_keep(int(p), count, first_vert) }
+   }
    _vkr_bind_dynamic_vertex_buffer(cb)
    ;; Match the static indexed path: bind aligned index buffers at offset 0
    ;; and pass firstIndex to the draw, so dynamic and static draws sharing a
@@ -1050,7 +1204,7 @@ fn draw_vertices_indexed_raw(any p,
    }
    stream.indexed(cb, index_count, first_index, first_vert)
    if !is_lines && !is_points { vk_state.record_triangles(index_count) }
-   _vertex_offset += bytes
+   if !reused { _vertex_offset += bytes }
    _last_flush_offset = _vertex_offset
    vk_state.record_draw_call(true, true)
    true
@@ -1160,10 +1314,13 @@ fn draw_rect_lines_2d(f64 x, f64 y, f64 w, f64 h, f64 thickness, f64 r, f64 g, f
    if w <= 0.0 || h <= 0.0 { return 0 }
    if !_prepare_sdf_line_vertices(24) { return 0 }
    def c = _pack_color(r, g, b, a)
-   def x0 = float(x)
-   def y0 = float(y)
-   def x1 = x0 + float(w)
-   def y1 = y0 + float(h)
+   ;; Keep the stroke inside the rectangle like the OpenGL and software
+   ;; outlines: a one-pixel border then covers one row instead of two halves.
+   def f64 inset = min(thickness, min(w, h)) * 0.5
+   def x0 = float(x) + inset
+   def y0 = float(y) + inset
+   def x1 = float(x) + float(w) - inset
+   def y1 = float(y) + float(h) - inset
    def base = _local_vertex_map + _vertex_offset
    __vkr_push_line_sdf(base, x0, y0, x1, y0, thickness, c)
    __vkr_push_line_sdf(base + _VKR_VERT_STRIDE * 6, x1, y0, x1, y1, thickness, c)
@@ -1967,7 +2124,7 @@ fn draw_meadow(int vertices) bool {
    def cb=_begin_static_draw(false,1.0,pipe,false)
    if !cb { return false }
    ;; Sun key and probe GI address for the meadow shader (bytes 224..255).
-   blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab+480)
+   if !blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab) { return false }
    invalidate_pc()
    cmd_draw(cb,vertices,1,0,0)
    vk_state.record_draw_call(false,true)
@@ -1981,14 +2138,18 @@ fn draw_meadow_trees() bool {
    if !buf { return false }
    def cb=_begin_static_draw(false,1.0,meadow_pass_pipeline(18),false)
    if !cb { return false }
-   blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab+480)
+   if !blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab) { return false }
    invalidate_pc()
    ;; meadow.glsl TPL_CMDS, 16 bytes per command.
    def int base=(8000*4+884*2+112*112*2+1)*16
-   mut int i=0
-   while i<30 {
-      cmd_draw_indirect(cb,buf,base+i*16,1,16)
-      i+=1
+   if vk_state._multi_draw_indirect {
+      cmd_draw_indirect(cb,buf,base,30,16)
+   } else {
+      mut int i=0
+      while i<30 {
+         cmd_draw_indirect(cb,buf,base+i*16,1,16)
+         i+=1
+      }
    }
    vk_state.record_draw_call(false,true)
    true
@@ -1996,13 +2157,51 @@ fn draw_meadow_trees() bool {
 
 fn draw_meadow_records(int band,int address) bool {
    "Draw one culled grass band (0 near, 1 mid) from its GPU-written records."
-   if !vk_state.frame_open() || address==0 || !_ensure_meadow_pipeline() { return false }
+   if band<0 || band>1 || address==0 || address!=blades.address() { return false }
+   if !vk_state.frame_open() || !_ensure_meadow_pipeline() { return false }
    def cb=_begin_static_draw(false,1.0,_meadow_pipeline,false)
    if !cb { return false }
-   blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab+480)
+   if !blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab) { return false }
    ;; Bytes 224..255 are shared material state for other draws.
    invalidate_pc()
    cmd_draw_indirect(cb,blades.buffer(),band*16,1,16)
+   vk_state.record_draw_call(false,true)
+   true
+}
+
+fn draw_meadow_culled(int kind,int address) bool {
+   "Draw GPU-culled trees (0, mode 19), boulders (1, mode 20), voxel trees (2, mode 21), or voxel boulders (3, mode 24) via indirect draw."
+   if kind<0 || kind>3 || address==0 || address!=blades.address() { return false }
+   if !vk_state.frame_open() || !_ensure_meadow_pipeline() { return false }
+   def int mode=kind==0 ? 19 : kind==1 ? 20 : kind==2 ? 21 : 24
+   def ?handle pipe=meadow_pass_pipeline(mode)
+   def cb=_begin_static_draw(false,1.0,pipe,false)
+   if !cb { return false }
+   if !blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab) { return false }
+   invalidate_pc()
+   cmd_draw_indirect(cb,blades.buffer(),blades.inst_offset()+kind*16,1,16)
+   vk_state.record_draw_call(false,true)
+   true
+}
+
+fn meadow_voxel_trees() bool {
+   "True when Chlorophyll-style 3-tier voxel trees are enabled and baked."
+   blades.voxel_trees_active()
+}
+
+fn draw_meadow_voxels(int tier) bool {
+   "Draw far individual voxel trees (tier=0, mode 22) or merged hillside voxel clusters (tier=1, mode 23)."
+   if !vk_state.frame_open() || !blades.voxel_trees_active() || !_ensure_meadow_pipeline() { return false }
+   def ?handle buf=blades.gi_buffer()
+   if !buf { return false }
+   def int mode=tier==0 ? 22 : 23
+   def ?handle pipe=meadow_pass_pipeline(mode)
+   def cb=_begin_static_draw(false,1.0,pipe,false)
+   if !cb { return false }
+   if !blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab) { return false }
+   invalidate_pc()
+   def int off=tier==0 ? blades.vox_far_cmd_offset() : blades.vox_merged_cmd_offset()
+   cmd_draw_indirect(cb,buf,off,1,16)
    vk_state.record_draw_call(false,true)
    true
 }

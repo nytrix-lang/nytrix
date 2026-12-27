@@ -590,30 +590,39 @@ bool rt_float_registry_has(uintptr_t value) {
   if (rt_flt_interned(value))
     return rt_flt_interned_live(value);
   uintptr_t header = value - 8;
-  uintptr_t page = header >> 12;
-  bool in_chunk = false;
-  rt_float_chunk_table_t *tbl =
-      atomic_load_explicit(&rt_float_chunk_table, memory_order_acquire);
-  if (__builtin_expect(tbl != NULL, 1)) {
-    size_t mask = tbl->capacity - 1;
-    rt_float_chunk_entry_t *entries = tbl->entries;
-    size_t slot = rt_float_chunk_slot(page, mask);
-    for (;;) {
-      uintptr_t ep =
-          atomic_load_explicit(&entries[slot].page, memory_order_acquire);
-      if (!ep)
-        break;
-      uintptr_t base = entries[slot].base;
-      if (ep == page && header >= base &&
-          header - base < RT_FLT_CHUNK_BYTES && ((header - base) & 15) == 0) {
-        in_chunk = true;
-        break;
+  /*
+   * Pool chunks live for the process. Cache the bounds, never the tag:
+   * a freed slot must immediately stop testing as a float.
+   */
+  static __thread uintptr_t last_chunk;
+  uintptr_t base_hint = last_chunk;
+  if (!base_hint || header - base_hint >= RT_FLT_CHUNK_BYTES) {
+    uintptr_t page = header >> 12;
+    bool in_chunk = false;
+    rt_float_chunk_table_t *tbl =
+        atomic_load_explicit(&rt_float_chunk_table, memory_order_acquire);
+    if (__builtin_expect(tbl != NULL, 1)) {
+      size_t mask = tbl->capacity - 1;
+      rt_float_chunk_entry_t *entries = tbl->entries;
+      size_t slot = rt_float_chunk_slot(page, mask);
+      for (;;) {
+        uintptr_t ep =
+            atomic_load_explicit(&entries[slot].page, memory_order_acquire);
+        if (!ep)
+          break;
+        uintptr_t base = entries[slot].base;
+        if (ep == page && header >= base &&
+            header - base < RT_FLT_CHUNK_BYTES && ((header - base) & 15) == 0) {
+          last_chunk = base;
+          in_chunk = true;
+          break;
+        }
+        slot = (slot + 1) & mask;
       }
-      slot = (slot + 1) & mask;
     }
+    if (!in_chunk)
+      return false;
   }
-  if (!in_chunk)
-    return false;
   int64_t tag = 0;
   memcpy(&tag, (const void *)header, sizeof(tag));
   return tag == TAG_FLOAT;

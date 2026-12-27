@@ -1434,6 +1434,7 @@ static bool ny_module_cache_path(const ny_options *opt, const char *module_name,
                                          "NYTRIX_OWNERSHIP_CLEANUP",
                                          "NYTRIX_HEAP_POLICY",
                                          "NYTRIX_SAFE_HEAP_BUILD",
+                                         "NYTRIX_WARN_WORKER_ALLOC",
                                          "NYTRIX_EFFECT_ASYNC_LOWERING",
                                          "NYTRIX_EFFECT_FORBID",
                                          "NYTRIX_EFFECT_POLICY_INCLUDE_STD",
@@ -2015,4 +2016,243 @@ static const char *resolve_std_path(const char *compile_time_path) {
     if (ny_access(common[i], R_OK) == 0)
       return common[i];
   return NULL;
+}
+
+/*
+ * Check uses the loader's freshly resolved, ordered source bundle. Parsing
+ * still runs, including directive validation. Never accept a cached verdict
+ * for programs that may observe inputs outside that bundle.
+ */
+#include "base/strbuf.h"
+typedef struct {
+  char path[4096];
+  uint64_t key, config;
+  size_t reused, modules;
+  bool hit;
+} ny_check_cache;
+
+static bool ny_check_lookup(ny_check_cache *entry, const char *source,
+                            const char *user, uint64_t config) {
+#ifdef _WIN32
+  return false;
+#else
+  if (!source || strstr(source, "embed(") || strstr(user, "embed") ||
+      strstr(user, "comptime") ||
+      strstr(user, "reflect") || strstr(user, "macro ") ||
+      strstr(user, "syntax ") || strstr(user, "attribute ") ||
+      strstr(user, "extern ") || strstr(user, "#include"))
+    return false;
+  const char *exe = ny_get_executable_path();
+  struct stat st;
+  if (!exe || stat(exe, &st) || st.st_size <= 0)
+    return false;
+  size_t bytes = 0;
+  char *image = ny_read_file_raw(exe, &bytes);
+  if (!image || bytes != (size_t)st.st_size) {
+    free(image);
+    return false;
+  }
+  uint64_t h = ny_hash64_u64(config, ny_hash64(image, bytes));
+  free(image);
+  extern char **environ;
+  for (char **e = environ; e && *e; ++e)
+    if (strncmp(*e, "_=", 2))
+      h = ny_hash64_u64(h, ny_hash64_cstr(*e));
+  entry->config = h;
+  h = ny_hash64_u64(h, ny_hash64_cstr(source));
+  char directory[4096];
+  if (snprintf(directory, sizeof(directory), "%s/check", ny_cache_root_dir()) >=
+          (int)sizeof(directory) || !ny_mkdir_p(directory) ||
+      snprintf(entry->path, sizeof(entry->path), "%s/%016" PRIx64 ".manifest",
+               directory, h) >= (int)sizeof(entry->path))
+    return false;
+  entry->key = h;
+  if (stat(entry->path, &st) || st.st_size < 32 || st.st_size > 16777216)
+    return false;
+  char *record = ny_read_file(entry->path);
+  if (!record)
+    return false;
+  uint64_t checksum;
+  size_t diagnostics;
+  int off = 0;
+  if ((size_t)st.st_size == strlen(record) &&
+      sscanf(record, "ny-check-v1 %16" SCNx64 " %zu%n", &checksum,
+             &diagnostics, &off) == 2 && off > 0 && record[off] == '\n') {
+    const char *body = record + off + 1;
+    if (diagnostics < strlen(body) &&
+        checksum == ny_hash64_u64(ny_hash64_u64(h, diagnostics),
+                                  ny_hash64_cstr(body))) {
+      fwrite(body, 1, diagnostics, stderr);
+      entry->hit = true;
+    }
+  }
+  free(record);
+  return entry->hit;
+#endif
+}
+
+static void ny_check_publish(ny_check_cache *entry, program_t *prog,
+                             const char *path) {
+  const char *diag = NULL;
+  size_t len = 0;
+  bool overflow = false;
+  ny_diag_capture_get(&diag, &len, &overflow);
+  if (!entry->key || overflow || ny_diag_error_total_count() ||
+      (ny_diag_warning_total_count() && !len))
+    return;
+  char *symbols = ny_ast_symbols_to_json_filtered(prog, path);
+  if (!symbols) return;
+  size_t size = len + strlen(symbols);
+  char *record = size < 16777000 ? malloc(size + 96) : NULL;
+  if (record) {
+    char *body = record + 95;
+    if (len) memcpy(body, diag, len);
+    strcpy(body + len, symbols);
+    uint64_t sum = ny_hash64_u64(ny_hash64_u64(entry->key, len),
+                                 ny_hash64(body, size));
+    int n = snprintf(record, 95, "ny-check-v1 %016" PRIx64 " %zu\n", sum, len);
+    memmove(record + n, body, size);
+    ny_write_file_atomic(entry->path, record, n + size);
+    free(record);
+  }
+  rt_free((int64_t)(uintptr_t)symbols);
+}
+
+/*
+ * A closed, monomorphic integer signature has no shared inference variables.
+ * Reconstitute its checked ABI facts only for programs made exclusively of
+ * these declarations. The global fingerprint covers every declaration,
+ * export, import, module identity and ordering. Any unsupported construct
+ * falls back to whole-program HM, including attributes and default arguments.
+ * Effect checking, contract preparation, trait and ABI validation still run.
+ */
+typedef struct {
+  const char *file;
+  uint64_t source;
+  ny_strbuf_t signatures;
+  bool hit;
+} ny_checked_module;
+
+static bool ny_check_scalar_decls(ny_stmt_list *body, ny_checked_module *mods,
+                                  size_t n, int phase) {
+  for (size_t i = 0; i < body->len; ++i) {
+    stmt_t *s = body->data[i];
+    if (!s || s->kind == NY_S_USE || s->kind == NY_S_EXPORT) continue;
+    if (s->kind == NY_S_MODULE) {
+      if (!ny_check_scalar_decls(&s->as.module.body, mods, n, phase))
+        return false;
+      continue;
+    }
+    if (s->kind != NY_S_FUNC || !s->tok.filename || !s->as.fn.name ||
+        !s->as.fn.body || s->as.fn.type_params.len ||
+        !s->as.fn.return_type || strcmp(s->as.fn.return_type,"int"))
+      return false;
+    size_t m = 0;
+    while (m < n && strcmp(s->tok.filename, mods[m].file)) ++m;
+    if (m == n) return false;
+    stmt_func_t *fn = &s->as.fn;
+    for (size_t j = 0; j < fn->params.len; ++j) {
+      param_t *p = &fn->params.data[j];
+      if (!p->type || p->def || strcmp(p->type,"int")) return false;
+      if (phase == 1 && mods[m].hit) {
+        p->semantic.rep = NY_SEM_REP_RAW_INT;
+        p->semantic.resolved = true;
+      }
+      if (phase == 2 && (!p->semantic.resolved ||
+                         p->semantic.rep != NY_SEM_REP_RAW_INT)) return false;
+    }
+    if (!phase && !ny_strbuf_appendf(&mods[m].signatures,
+          "%s %zu*int -> int\n",fn->name,fn->params.len)) return false;
+    if (phase == 1 && mods[m].hit) {
+      fn->return_semantic.rep = NY_SEM_REP_RAW_INT;
+      fn->return_semantic.resolved = true;
+    }
+    if (phase == 2 && (!fn->return_semantic.resolved ||
+                       fn->return_semantic.rep != NY_SEM_REP_RAW_INT)) return false;
+  }
+  return true;
+}
+
+static void ny_check_modules(ny_check_cache *entry, program_t *prog,
+                             const char *source, bool publish) {
+  if (!entry->config || ny_diag_warning_total_count() ||
+      ny_diag_error_total_count() || !source || strchr(source,'@')) return;
+  ny_checked_module mods[256] = {0};
+  size_t n = 0;
+  lexer_t lx;
+  lexer_init(&lx,source,"<check>");
+  lx.quiet = true;
+  uint64_t api = entry->config;
+  bool header = false, in_body = false;
+  const char *start = source;
+  for (;;) {
+    token_t tok = lexer_next(&lx);
+    if (tok.kind == NY_T_EOF) break;
+    if (!tok.filename || tok.kind == NY_T_ERROR || tok.kind == NY_T_COMPTIME ||
+        tok.kind == NY_T_EMBED || tok.kind == NY_T_EXTERN ||
+        tok.kind == NY_T_HASH || tok.kind == NY_T_DOLLAR) return;
+    if (!n || strcmp(tok.filename,mods[n-1].file)) {
+      if (in_body || header || n == 256) return;
+      for (size_t j = 0; j < n; ++j)
+        if (!strcmp(tok.filename,mods[j].file)) return;
+      if (n) mods[n-1].source = ny_hash64(start,tok.lexeme-start);
+      start = tok.lexeme;
+      mods[n++].file = tok.filename;
+      api = ny_hash64_u64(api,ny_hash64_cstr(tok.filename));
+    }
+    if (in_body) {
+      if (tok.kind == NY_T_RBRACE) in_body = false;
+      else if (tok.kind != NY_T_IDENT && tok.kind != NY_T_NUMBER &&
+               tok.kind != NY_T_RETURN && tok.kind != NY_T_LPAREN &&
+               tok.kind != NY_T_RPAREN && tok.kind != NY_T_COMMA &&
+               tok.kind != NY_T_DOT && tok.kind != NY_T_PLUS &&
+               tok.kind != NY_T_MINUS && tok.kind != NY_T_STAR) return;
+      continue;
+    }
+    api = ny_hash64_u64(api,ny_hash64(tok.lexeme,tok.len));
+    if (tok.kind == NY_T_FN) header = true;
+    if (header && tok.kind == NY_T_LBRACE) { header = false; in_body = true; }
+  }
+  if (lx.had_error || in_body || header || n < 2) return;
+  mods[n-1].source = ny_hash64_cstr(start);
+  if (!ny_check_scalar_decls(&prog->body,mods,n,0) ||
+      (publish && !ny_check_scalar_decls(&prog->body,mods,n,2))) goto done;
+  for (size_t i = 0; i < n; ++i) {
+    ny_checked_module *m = &mods[i];
+    if (!m->signatures.len) continue;
+    uint64_t key = ny_hash64_u64(ny_hash64_u64(api,ny_hash64_cstr(m->file)),m->source);
+    char file[4096];
+    if (snprintf(file,sizeof(file),"%s/check/module-%016" PRIx64 ".manifest",
+                 ny_cache_root_dir(),key) >= (int)sizeof(file)) continue;
+    ny_strbuf_t record = {0};
+    if (ny_strbuf_appendf(&record,"ny-hm-v1 %016" PRIx64 " %016" PRIx64
+        " %s\n%s",api,m->source,m->file,m->signatures.data)) {
+      if (publish) ny_write_file_atomic(file,record.data,record.len);
+      else {
+        size_t bytes = 0;
+        char *data = ny_read_file_raw(file,&bytes);
+        m->hit = data && bytes == record.len && !memcmp(data,record.data,bytes);
+        free(data);
+        entry->modules++;
+        entry->reused += m->hit;
+      }
+    }
+    ny_strbuf_free(&record);
+  }
+  if (!publish) (void)ny_check_scalar_decls(&prog->body,mods,n,1);
+done:
+  for (size_t i = 0; i < n; ++i) ny_strbuf_free(&mods[i].signatures);
+}
+
+static bool ny_check_imports(ny_stmt_list *body) {
+  bool ok = true;
+  for (size_t i = 0; i < body->len; ++i) {
+    stmt_t *s = body->data[i];
+    if (!s) continue;
+    if (s->kind == NY_S_MODULE)
+      ok &= ny_check_imports(&s->as.module.body);
+    else if (s->kind == NY_S_USE)
+      ok &= ny_check_relative_import(s->tok.filename, s->as.use.module);
+  }
+  return ok;
 }

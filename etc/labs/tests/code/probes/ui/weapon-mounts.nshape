@@ -15,7 +15,7 @@ use core.os.render.viewer.engine.world.attachments as attach
 ;; Stock mount works on the rifles' own stocks (rangeview._stock): the
 ;; Mk18 collapses, the FAL folds, both come off; the pistol has none.
 mut dict d={"held":1}
-assert(attach.MOUNTS().len==5,"five mounts")
+assert(attach.MOUNTS().len==6,"five physical mounts and a finish")
 for m in attach.MOUNTS() { assert(to_str(m)!="Grip","no drawn grip mount") }
 assert(attach.options("Grip").len==0,"no grip options")
 assert(!attach.fit(d,1,"Grip","Vertical grip"),"old grip refused")
@@ -32,15 +32,33 @@ assert(int(attach.fitted(d,1,"Muzzle")["tool"])==attach.GRAPPLE,"grapple tool")
 assert(attach.fit(d,1,"Magazine","Extended"),"magazines stay")
 ;; Credits unlock a part once (attachments.buy); a gun's own parts and the
 ;; utility muzzles are free, and a part found in a save stays unlocked.
+mut dict paint={"credits":70}
+assert(attach.fitted(paint,2,"Finish")["name"]=="Factory","old saves keep the original finish")
+_=attach.buy(paint,2,"Finish","Frost")
+assert(int(paint["credits"])==70 && !attach.owned(paint,"Frost"),"failed purchase changes nothing")
+_=attach.buy(paint,2,"Finish","Lagoon")
+assert(int(paint["credits"])==5 && attach.fitted(paint,2,"Finish")["paint"].len==4,"paint unlocked")
+assert(attach.fitted(paint,3,"Finish")["name"]=="Factory","shared FAL mesh has independent finishes")
+_=attach.buy(paint,3,"Finish","Lagoon")
+assert(int(paint["credits"])==5 && attach.fitted(paint,3,"Finish")["name"]=="Lagoon","pay once")
+assert(attach.stat(paint,3,"damage")==1.0 && !attach.fit(paint,4,"Finish","Lagoon"),"cosmetic only on guns")
 mut dict shop={"held":1,"credits":100}
 assert(attach.buy(shop,1,"Muzzle","Grapple")=="Grapple" && int(shop["credits"])==100,"utility muzzles are free")
 assert(attach.buy(shop,1,"Optic","Holo")=="Holo" && int(shop["credits"])==100,"a gun's own optic is free")
 assert(attach.buy(shop,1,"Optic","5x scope")!="5x scope" && int(shop["credits"])==100,"too dear: nothing changes")
 assert(attach.fitted(shop,1,"Optic")["name"]=="Holo","still the holo")
 assert(attach.buy(shop,1,"Muzzle","Suppressor")=="Unlocked Suppressor, -80 credits" && int(shop["credits"])==20,"bought once")
-assert(attach.buy(shop,1,"Muzzle","None")=="None" && attach.buy(shop,2,"Muzzle","Suppressor")=="Suppressor" && int(shop["credits"])==20,"then free on any gun")
+assert(attach.buy(shop,1,"Muzzle","None")=="Muzzle removed" && attach.buy(shop,2,"Muzzle","Suppressor")=="Suppressor" && int(shop["credits"])==20,"then free on any gun")
 assert(attach.buy(shop,0,"Stock","Stockless")=="Does not fit this gun","fit rules first")
 assert(attach.price(attach.options("Optic")[5],3)==0,"the Ridge's 5x is its own")
+use core.os.render.viewer.engine.world.savegame as save
+use core.str (str_contains)
+def dict smg={"held":5,"credits":85}
+assert(attach.is_gun(5) && !attach.is_gun(4) && !attach.is_gun(6),"non-contiguous firearm slots")
+assert(attach.optic_kind(smg,5)==1 && !attach.fit(smg,5,"Optic","5x scope") && attach.fit(smg,5,"Optic","Holo"),"the AK-12 rail takes reflex sights only")
+assert(attach.buy(smg,5,"Finish","Ochre")=="Unlocked Ochre, -75 credits","SMG colour purchase")
+assert(str_contains(save._text(smg),"fit=5|Finish|Ochre"),"SMG finish saved")
+assert(attach.fit(smg,5,"Muzzle","Gravity") && attach.mode(smg)==attach.GRAVITY,"SMG utility muzzle")
 print("WEAPON-MOUNTS-OK")
 NY
 }

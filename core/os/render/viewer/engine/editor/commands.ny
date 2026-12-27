@@ -1,5 +1,5 @@
 ;; Command descriptions are shared by the dock, keyboard and scripted editor.
-module core.os.render.viewer.engine.editor.commands(sprites,rows,hotkey,draw,draw_compact_menu,preferred_body_width,compact_body_width,remember,restore)
+module core.os.render.viewer.engine.editor.commands(sprites,rows,hotkey,draw,draw_compact_menu,preferred_body_width,compact_body_width,remember,restore,copy_transform)
 use core
 use core.str as str
 use core.os.render.window.input as key
@@ -89,8 +89,8 @@ fn _command_rows() list {
       [5,"Colliders","physics colliders","",0,false],
       [5,"BVH / SDF","physics bvh","",0,false],
       [5,"Hide overlays","physics hide","",0,false],
-      [5,"Output log","drawer console","",0,false],
       _catalog_entry(5,viewport_tools.stats_row({}),key.KEY_F3,false,"Frame Profiler"),
+      [5,"Output log","drawer console","",0,false],
       [5,"Profiler details","stats details","",0,false],
       [4,"Voxelize static asset","voxel build","",0,false],
       [4,"Voxel play","voxel play","",0,false],
@@ -102,8 +102,7 @@ fn _command_rows() list {
       [4,"Voxel reset","voxel reset","",0,false],
       [4,"Voxel command help","voxel help","",0,false],
       [2,"Museum · Servo Lab","museum servo","",0,false],
-      [2,"Museum · Physics Chamber","museum chamber","",0,false],
-      [5,"List Museum tests","museum tests","",0,false],
+      [2,"Museum · List tests","museum tests","",0,false],
       ;; Appended so the action_N ids above keep their numbers.
       [2,"Museum · Edit pieces","museum pieces","",0,false]
    ]
@@ -190,6 +189,32 @@ fn _owned_elsewhere(str cmd,int section,bool viewport,bool tools,bool unified) b
          str.startswith(cmd,"gizmo ") || cmd=="stats"))
 }
 
+fn _terrain_menu(dict scene) str {
+   def bool active=scene.get("procedural_kind","")=="terrain"
+   def str title=active ? "Terrain · #"+to_str(scene.get("procedural_seed",0)) : "Generate terrain"
+   if !gui.begin_menu("terrain",title,true) { return "" }
+   mut str chosen=""
+   def str style=to_str(scene.get("terrain_style",""))
+   if gui.menu_item("valley","River valley","",style=="valley",true) { chosen="terrain valley" }
+   if gui.menu_item("alpine","Alpine ridges","",style=="alpine",true) { chosen="terrain alpine" }
+   if gui.menu_item("mesa","Sandstone mesas","",style=="mesa",true) { chosen="terrain mesa" }
+   gui.menu_separator()
+   if gui.menu_item("prev_seed","Previous seed","",false,active) { chosen="terrain prev" }
+   if gui.menu_item("next_seed","Next seed","",false,active) { chosen="terrain next" }
+   if gui.menu_item("copy_recipe","Copy load command","",false,active) { chosen="terrain copy" }
+   if gui.menu_item("regenerate","Regenerate","",false,active) { chosen="terrain regenerate" }
+   def bool fine=scene.get("terrain_detail","auto")=="fine"
+   if gui.menu_item("terrain_detail","Full detail","",fine,active) {
+      chosen=fine ? "terrain detail auto" : "terrain detail fine"
+   }
+   if active {
+      def str summary=to_str(scene.get("terrain_triangles",0))+" triangles · 16 patches"
+      if gui.menu_item("terrain_info",summary,"",false,true) { chosen="terrain info" }
+   }
+   gui.end_menu()
+   chosen
+}
+
 fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool compact=false,bool viewport=false,bool tool_owner=false,bool camera_selector=false,bool unified=false,dict view_state={}) str {
    mut chosen=""
    mut i=0
@@ -209,7 +234,7 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
             gui.menu_separator()
          }
          mut bool enabled=cmd=="drawer console" || cmd=="stats" || cmd=="stats details" || cmd=="assets" || cmd=="files" ||
-         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum chamber" || cmd=="museum pieces" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
+         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum pieces" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
             ((cmd!="map" && cmd!="camera next" && cmd!="camera prev") || names.len>0) &&
             (cmd!="undo" || state.get("undo",[]).len>0) &&
             (cmd!="redo" || state.get("redo",[]).len>0) &&
@@ -240,6 +265,10 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
    }
    if section==3 && !compact {
       def action=_camera_rows(names,index,0,min(names.len,9))
+      if action.len>0 { chosen=action }
+   }
+   if section==2 {
+      def action=_terrain_menu(state)
       if action.len>0 { chosen=action }
    }
    if section==2 && !tool_owner {
@@ -570,6 +599,12 @@ fn _push(dict scene,str key_name) {
    mut i=history.len>=64 ? 1 : 0
    while i<history.len { next=next.append(history.get(i)) i+=1 }
    scene[key_name]=next.append(entry)
+}
+
+fn copy_transform(dict scene,dict target) {
+   "Keep editor placement and transform history across a procedural rebuild."
+   for k in keys { if scene.contains(k) { target[k]=scene[k] } }
+   for k in ["undo","redo"] { if scene.contains(k) { target[k]=scene[k] } }
 }
 
 fn remember(dict scene) {

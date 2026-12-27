@@ -1,0 +1,107 @@
+shape weapon-wall-climb {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "WEAPON-WALL-CLIMB-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.os.path as path
+use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.geometry.quaternion (qrotate,qinverse)
+use core.os.render.viewer.player.locomotion as body
+use core.os.render.viewer.engine.world.training as drill
+use core.os.render.viewer.engine.world.grips as grips
+use core.os.render.viewer.player.rig.gait as gait
+
+;; An armed player walks up to a wall, stands there, looks down and up, runs
+;; up it and pulls over the top. The arms stay joined, the hands stay out of
+;; the chest while they hold the weapon, and both take the wall on the way up.
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"probe never reads or writes a player save")
+assert(setenv(cstr("NY_ONE_POSE"),cstr("0"),1)==0,"ordinary view selection")
+assert(setenv(cstr("NY_FIT"),cstr(""),1)==0,"default receiver attachments")
+def rig=path.resolve_repo_asset("etc/assets/models/Player.glb")
+def data=gltf.load_gltf_file(rig)
+def nodes=data["gltf"]["nodes"]
+def q=cast.query()
+def pad=tri.create(12)
+tri.add(pad,-200.0,0.10,-200.0,-200.0,0.10,200.0,200.0,0.10,200.0)
+tri.add(pad,-200.0,0.10,-200.0,200.0,0.10,200.0,200.0,0.10,-200.0)
+;; The lab's climb wall: 6 m wide, 3.5 m high, its face at z=-3, 4 m deep.
+tri.add(pad,-3.0,0.1,-3.0,3.0,0.1,-3.0,3.0,3.5,-3.0)
+tri.add(pad,-3.0,0.1,-3.0,3.0,3.5,-3.0,-3.0,3.5,-3.0)
+tri.add(pad,-3.0,3.5,-3.0,3.0,3.5,-3.0,3.0,3.5,-7.0)
+tri.add(pad,-3.0,3.5,-3.0,3.0,3.5,-7.0,-3.0,3.5,-7.0)
+tri.add(pad,-3.0,3.5,-5.0,3.0,3.5,-5.0,3.0,4.6,-5.0)
+tri.add(pad,-3.0,3.5,-5.0,3.0,4.6,-5.0,-3.0,4.6,-5.0)
+tri.add(pad,-3.0,4.6,-5.0,3.0,4.6,-5.0,3.0,4.6,-9.0)
+tri.add(pad,-3.0,4.6,-5.0,3.0,4.6,-9.0,-3.0,4.6,-9.0)
+tri.build(pad)
+def script=[["free",20,"",0.0],["walkin",80,"w",0.0],["stand",40,"",0.0],["down",40,"",-45.0],["up",40,"",45.0],["back",40,"s",0.0],["run",22,"wS",0.0],["climb",130,"w^",0.0],["top",40,"",0.0]]
+def models=["Mk23","Mk18","FAL"]
+fn far(list a,list b) f64 { def d=vec.vsub(a,b) sqrt(vec.vdot(d,d)) }
+for view in [0,1] {
+   for slot in [0,2] {
+      def d=drill.setup()
+      d["save_loaded"]=true d["time_scale"]=1.0
+      def file=path.resolve_repo_asset("etc/assets/models/"+models[slot]+".glb")
+      def gun=gltf.load_gltf_file(file)
+      d["tools"][slot]["hold"]=grips.load(file,rig,gun,[0.0,0.0,0.0],1.0)
+      d["tools"][slot]["imported"]=true
+      gltf.gltf_free_data(gun)
+      def state={"shoulder":view,"drill":d,"slot":slot,"action":"select"}
+      def b=controller.spawn(0.4,0.28,-1.5,0.0)
+      def bind=gait.player_binding(data["gltf"])
+      def sim={"yaw":0.0,"pitch":0.0}
+      mut list bones=[],last=[]
+      mut int planted=0
+      for seg in script {
+         def str keys=seg[2],name=seg[0]
+         for i in range(int(seg[1])) {
+            for k in [["key_w","w"],["key_s","s"],["key_shift","S"]] { sim[k[0]]=keys.contains(k[1]) }
+            sim["key_space"]=keys.contains("^") && i>=2
+            sim["pitch"]=float(sim["pitch"])+float(seg[3])/60.0
+            controller.advance(b,q,pad,sim,1.0/60.0)
+            def eye=controller.view(b,q,pad,view)
+            b["first_person"]=view==0 b["eye_pose"]=view==0
+            b["head_eye"]=controller.head_eye(b)
+            drill.update(state,b,eye,q,pad,sim,1.0/60.0)
+            def pose=gait.player_pose(bind,b,data)
+            def L=body.bone_chain(pose,nodes,bind["ids"],bind["arm"],[1,2,3,4,5,6,7])
+            def R=body.bone_chain(pose,nodes,bind["ids"],bind["arm"],[1,2,3,8,9,10,11])
+            def now=[far(L[0][4],L[0][5]),far(L[0][5],L[0][6]),far(R[0][4],R[0][5]),far(R[0][5],R[0][6])]
+            if bones.len==0 { bones=now }
+            for k in range(4) { assert(abs(float(now[k])-float(bones[k]))<0.001,"arm bones keep their length") }
+            def hands=[L[0][6],R[0][6]]
+            if name=="stand" && i>=20 {
+               for h in hands {
+                  def at=qrotate(qinverse(L[1][2]),vec.vsub(h,L[0][2]))
+                  assert(float(at[2])>0.10,"hands stay in front of the chest at a wall")
+               }
+               for k in range(2) { assert(far(hands[k],last[k])<0.01,"a standing hold is still") }
+            }
+            if name=="climb" && float(b.get("sling",0.0))>=1.0 && float(b.get("mantle",0.0))<0.40 {
+               ;; The firing hand arrives a moment after the weapon is seated.
+               if float(hands[0][1])>float(b["y"])+0.9 && float(hands[1][1])>float(b["y"])+0.9 && abs(float(hands[0][2])+3.0)<0.18 && abs(float(hands[1][2])+3.0)<0.18 { planted+=1 }
+            }
+            last=hands
+         }
+      }
+      assert(planted>=12,"both hands climb the wall with the weapon slung")
+      assert(float(b["y"])>3.5 && b["ground"],"over the top")
+      assert(float(d["sling"])==0.0 && b["grip"].len==4 && far(b["grip"][0],last[1])<0.30,"the weapon is back in the hands")
+   }
+}
+print("WEAPON-WALL-CLIMB-OK")
+NY
+}

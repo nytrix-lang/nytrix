@@ -1,7 +1,8 @@
 ;; Shared by the Environment inspector and the Vulkan sky stream.
 ;; Read settings through typed accessors; configure validates updates together.
-module core.os.render.viewer.environment.weather(coverage,speed,evolving,noise_texture,configure,use_noise)
+module core.os.render.viewer.environment.weather(coverage,speed,evolving,noise_texture,configure,use_noise,sky_time)
 use core
+use core.common as common
 
 mut f64 _coverage=0.36
 mut f64 _speed=1.0
@@ -25,6 +26,14 @@ fn configure(f64 cover,f64 wind,bool evolve) bool {
    _speed=wind
    _evolving=evolve
    true
+}
+
+mut int _pinned= -2
+
+fn sky_time(f64 seconds) f64 {
+   "The clouds' clock. NY_WIND_TIME pins it with the wind and the swell, so that two captures show the same sky."
+   if _pinned== -2 { _pinned=common.env_int_clamped("NY_WIND_TIME",-1,-1,86400) }
+   _pinned>=0 ? float(_pinned) : seconds
 }
 
 fn use_noise(int texture) {

@@ -192,10 +192,12 @@ fn _draw_board_batch(any win,int font_key,f64 scale,f64 sx,f64 sy,f64 mx,f64 my)
          def border=_color(down || hover ? widgets.C_KEY_DOWN : widgets.C_LINE)
          def f64 t=hover ? 3.0 : 2.0
          _rect(n,x,y,w,h,fill)
-         _line(4*n,x,y,x+w,y,t,border)
-         _line(4*n+1,x+w,y,x+w,y+h,t,border)
-         _line(4*n+2,x+w,y+h,x,y+h,t,border)
-         _line(4*n+3,x,y+h,x,y,t,border)
+         ;; Inside the cap, as gfx.draw_rect_lines draws it.
+         def f64 l=x+t*0.5,u=y+t*0.5,r=x+w-t*0.5,b=y+h-t*0.5
+         _line(4*n,l,u,r,u,t,border)
+         _line(4*n+1,r,u,r,b,t,border)
+         _line(4*n+2,r,b,l,b,t,border)
+         _line(4*n+3,l,b,l,u,t,border)
          n+=1
          x+=w+KEY_GAP*scale
       }

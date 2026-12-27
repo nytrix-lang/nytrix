@@ -22,8 +22,9 @@ def f64 GLAZE=15.0
 def f64 GRAVITY=9.8
 
 ;; Openings in museum/design.ny: [x, z, width, sill, head, normal along x].
-;; The close-quarters window wall (design._firing, x 60, z 31.5).
-mut list _openings=[[60.0,31.5,1.4,0.9,2.5,true]]
+;; The range window and the proving ground vault lane (design._kit_wall).
+mut list _openings=[[60.0,31.5,1.4,0.9,2.5,true],
+   [44.5,2.0,1.4,0.9,2.9,true],[51.5,2.0,1.4,0.9,2.9,true]]
 mut ptr _buffer=0
 mut int _used=0
 def int LIMIT=6144
@@ -38,21 +39,25 @@ fn _rand() f64 {
 fn panes(dict d,ptr q,ptr tree) list {
    "The panes, created on first use: centre, right and up axes, normal, size, floor."
    if d.contains("glass") { return d["glass"] }
+   ;; The range and vault lane are lab only.
+   if !island.halls() { d["glass"]=[] return [] }
    mut list out=[]
    for o in _openings {
       def f64 x=float(o[0]),z=float(o[1])
-      mut f64 floor=island.DEPTH
-      def f64 top=island.DEPTH+3.0
+      mut f64 floor=0.0
+      def f64 top=3.0
       ;; The floor beside the wall, not the sill under the opening.
       def f64 fx=bool(o[5]) ? x+0.6 : x
       def f64 fz=bool(o[5]) ? z : z+0.6
       if tree && cast.sphere(q,tree,fx,top,fz,0.0,-6.0,0.0,0.05) { floor=top-6.0*cast.fraction(q)-0.05 }
       def f64 sill=float(o[3]),head=float(o[4])
-      def f64 base=floor+0.1
+      ;; The probe already returns the top of the pad. Adding its 10 cm
+      ;; height twice left a gap at the sill and pushed glass into the lintel.
+      def f64 base=tree ? floor : 0.1
       def normal=bool(o[5]) ? [1.0,0.0,0.0] : [0.0,0.0,1.0]
       def right=bool(o[5]) ? [0.0,0.0,1.0] : [1.0,0.0,0.0]
       out=out.append({"c":[x,base+(sill+head)*0.5,z],"r":right,"u":[0.0,1.0,0.0],"n":normal,
-            "w":float(o[2])-0.04,"h":head-sill-0.04,"floor":floor+0.1,"broken":0.0,"shards":[]})
+            "w":float(o[2])-0.04,"h":head-sill-0.04,"floor":base,"broken":0.0,"shards":[]})
    }
    d["glass"]=out
    out
@@ -318,11 +323,13 @@ mut list _wall_spots=[[52.5,31.5,3.9,2.3,true]]
 fn walls(dict d,ptr q,ptr tree) list {
    "The breakable walls, created on first use."
    if d.contains("walls") { return d["walls"] }
+   ;; In the training wing: lab only.
+   if !island.halls() { d["walls"]=[] return [] }
    mut list out=[]
    for o in _wall_spots {
       def f64 x=float(o[0]),z=float(o[1]),h=float(o[3])
-      mut f64 floor=island.DEPTH
-      def f64 top=island.DEPTH+3.0
+      mut f64 floor=0.0
+      def f64 top=3.0
       if tree && cast.sphere(q,tree,x,top,z,0.0,-6.0,0.0,0.05) { floor=top-6.0*cast.fraction(q)-0.05 }
       def normal=bool(o[4]) ? [1.0,0.0,0.0] : [0.0,0.0,1.0]
       def right=bool(o[4]) ? [0.0,0.0,1.0] : [1.0,0.0,0.0]

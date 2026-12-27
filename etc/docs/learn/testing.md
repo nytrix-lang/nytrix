@@ -53,6 +53,19 @@ For a bounded C differential fuzz run, use `ny-fuzz run --gen builtin
 the compiler, reference programs, and their children. It applies per process,
 so keep the job count low when memory is shared with another build.
 
+### Rerun changed cases
+
+Use a directory and a pattern to select a file while retaining dependency
+tracking. For example, run the following command twice without edits and
+check the second run for `affected=0` and `skipped=2`.
+
+```bash
+ny test --changed --pattern scene.test.ny etc/labs/tests/code/probes/ui
+```
+
+Naming a file or case explicitly forces it to run even with `--changed`.
+Use this form when reproducing a failure.
+
 ## The check gate
 
 `./make check` is the full fail-closed gate: hygiene, format, parse and audit

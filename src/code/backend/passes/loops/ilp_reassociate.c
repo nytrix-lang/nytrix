@@ -19,6 +19,7 @@
  * function is bounded.
  */
 #include "code/backend/passes/util.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -561,8 +562,14 @@ static int ilp_rewrite_once(nyr_func_t *f) {
  * reduction (also correct on the zero-trip path and before a scalar tail).
  */
 static bool ilp_split_vector_acc_once(nyr_func_t *f) {
+  static _Atomic int no_split_cached = -1;
+  int no_split = atomic_load_explicit(&no_split_cached, memory_order_relaxed);
+  if (no_split < 0) {
+    no_split = getenv("NYTRIX_NO_SPLIT_VECTOR_ACC") != NULL ? 1 : 0;
+    atomic_store_explicit(&no_split_cached, no_split, memory_order_relaxed);
+  }
   if (f->is_constant_time || f->len > 4096 || f->next_value > INT32_MAX - 2 ||
-      getenv("NYTRIX_NO_SPLIT_VECTOR_ACC")) return false;
+      no_split) return false;
   size_t adds = 0;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];

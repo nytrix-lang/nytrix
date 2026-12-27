@@ -1,0 +1,196 @@
+shape glvk_gi_parity {
+  family "runtime-ui"
+  generator "regression"
+  features ["ny", "render", "opengl", "vulkan", "bloom", "gi", "fxaa"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "GLVK-GI-PARITY-OK"
+  source ny <<'NY'
+;; The OpenGL view prepass (gl/screen.ny + glscreen.glsl) and FXAA
+;; (gl/post.ny) are fragment twins of Vulkan's geometry pass 2, the
+;; screenLight gather and effects/fxaa.ny. Check, on the CPU:
+;;  1. bloom energy per emissive word equals lit.frag pass 2,
+;;  2. clip W rebuilt from GL window depth equals Vulkan's 1/gl_FragCoord.w,
+;;  3. the GL (y-up) screen ray equals the Vulkan (y-down) ray per pixel,
+;;  4. the radiance read back through neutralInverse round-trips PBR Neutral,
+;;  5. FXAA with window (y-up) neighbours filters a flipped image to the
+;;     flipped Vulkan result, pixel for pixel,
+;; and that the shaders carry those formulas.
+use core
+use core.math (abs,floor,sqrt,min,max,cos,sin)
+use core.str as text
+use core.os (file_read)
+use core.os.path as ospath
+use core.os.render.viewer.geometry.matrix as m
+use core.os.render.backend.gl.screen as screen
+
+fn src(str file) str {
+   match file_read(ospath.resolve_repo_asset(file)) {
+      ok(s) -> { return s }
+      err(e) -> { return "" }
+   }
+}
+fn has(str s,str part) bool { text.find(s,part)>=0 }
+
+;; 1. Bloom energy: lit.frag unpackEmissive + clamp((max3-1)*0.5,0,1).
+fn vk_energy(int word,int alpha) f64 {
+   if (alpha&4)!=0 { return 0.0 }
+   def f64 s=float((word>>24)&255)*(64.0/255.0)
+   def f64 peak=max(float(word&255),max(float((word>>8)&255),float((word>>16)&255)))*(s/255.0)
+   min(1.0,max(0.0,(peak-1.0)*0.5))
+}
+mut int checked=0
+for word in [0,0x04ffffff,0x10ff8040,0x2a5c3a1e,0x80ffffff,0xff102030,0x07ffb866] {
+   for alpha in [0,4] {
+      def f64 g=screen.energy({"emissive_u32":word,"alpha_u32":alpha})
+      def f64 v=vk_energy(word,alpha)
+      assert(abs(g-v)<1e-9,"bloom energy "+to_str(word)+" "+to_str(alpha))
+      ;; Both targets store it as UNORM8.
+      assert(int(floor(g*255.0+0.5))==int(floor(v*255.0+0.5)),"quantised energy")
+      checked+=1
+   }
+}
+
+;; 2/3. One camera. Vulkan clip (z 0..1); GL clip z = 2*z_vk - w.
+def int W=64
+def int H=40
+def view=m.mat4_identity()
+m.mat4_look_at_into_xyz(1.0,2.5,6.0,0.0,0.5,0.0,0.0,1.0,0.0,view)
+def vk=m.mat4_mul(m.mat4_perspective(0.9,float(W)/float(H),0.1,300.0),view)
+fn row(list mat,int r) list { [m.mat4_get(mat,r,0),m.mat4_get(mat,r,1),m.mat4_get(mat,r,2),m.mat4_get(mat,r,3)] }
+def list r0=row(vk,0),r1=row(vk,1),r3=row(vk,3),r2v=row(vk,2)
+def list r2=[2.0*float(r2v[0])-float(r3[0]),2.0*float(r2v[1])-float(r3[1]),2.0*float(r2v[2])-float(r3[2]),2.0*float(r2v[3])-float(r3[3])]
+fn dot3(list a,list b) f64 { float(a[0])*float(b[0])+float(a[1])*float(b[1])+float(a[2])*float(b[2]) }
+fn dot4(list a,list p) f64 { dot3(a,p)+float(a[3]) }
+fn cross(list a,list b) list {
+   [float(a[1])*float(b[2])-float(a[2])*float(b[1]),float(a[2])*float(b[0])-float(a[0])*float(b[2]),float(a[0])*float(b[1])-float(a[1])*float(b[0])]
+}
+;; glscreen.glsl viewDistanceAt: z_clip = a*w + b.
+def f64 ka=dot3(r2,r3)/dot3(r3,r3)
+def f64 kb=float(r2[3])-ka*float(r3[3])
+fn ray_of(f64 nx,f64 ny) list {
+   def forward=[r3[0],r3[1],r3[2]]
+   def right=cross([r1[0],r1[1],r1[2]],forward)
+   def up=cross(forward,[r0[0],r0[1],r0[2]])
+   def f64 det=dot3([r0[0],r0[1],r0[2]],right)
+   def c=cross([r0[0],r0[1],r0[2]],[r1[0],r1[1],r1[2]])
+   [(nx*float(right[0])+ny*float(up[0])+float(c[0]))/det,(nx*float(right[1])+ny*float(up[1])+float(c[1]))/det,(nx*float(right[2])+ny*float(up[2])+float(c[2]))/det]
+}
+for p in [[0.0,0.5,0.0],[1.5,0.0,-2.0],[-2.0,1.0,-8.0],[0.3,2.0,-40.0]] {
+   def f64 w=dot4(r3,p)
+   ;; Vulkan: 1/gl_FragCoord.w is clip W. GL: window depth back to W.
+   def f64 d=(dot4(r2,p)/w)*0.5+0.5
+   def f64 back=kb/((d*2.0-1.0)-ka)
+   ;; Matrices hold f32 words: 1e-4 relative (24-bit depth is coarser still).
+   assert(abs(back-w)<=1e-4*max(1.0,w),"clip W from GL depth")
+   ;; Same physical pixel: Vulkan frag y runs down, GL frag y runs up.
+   def f64 nx=dot4(r0,p)/w,ny=dot4(r1,p)/w
+   def f64 fx=(nx*0.5+0.5)*float(W)
+   def f64 fy_vk=(0.5-0.5*ny)*float(H),fy_gl=(ny*0.5+0.5)*float(H)
+   def rv=ray_of(fx/float(W)*2.0-1.0,1.0-fy_vk/float(H)*2.0)
+   def rg=ray_of(fx/float(W)*2.0-1.0,fy_gl/float(H)*2.0-1.0)
+   for k in range(3) { assert(abs(float(rv[k])-float(rg[k]))<1e-9,"screen ray") }
+   ;; The ray at W reaches the point (relative to the camera).
+   def f64 len=sqrt(dot3(rg,rg))*w
+   assert(len>0.0,"ray length")
+   checked+=1
+}
+
+;; 4. display.glsl neutralToneMap and glscreen.glsl neutralInverse.
+fn neutral(list c) list {
+   def f64 x=min(float(c[0]),min(float(c[1]),float(c[2])))
+   def f64 offset=x<0.08 ? x-6.25*x*x : 0.04
+   mut list o=[float(c[0])-offset,float(c[1])-offset,float(c[2])-offset]
+   def f64 peak=max(float(o[0]),max(float(o[1]),float(o[2])))
+   if peak<0.76 { return [max(float(o[0]),0.0),max(float(o[1]),0.0),max(float(o[2]),0.0)] }
+   def f64 d=0.24
+   def f64 np=1.0-d*d/(peak+d-0.76)
+   def f64 g=1.0-1.0/(0.15*(peak-np)+1.0)
+   [float(o[0])*np/peak*(1.0-g)+np*g,float(o[1])*np/peak*(1.0-g)+np*g,float(o[2])*np/peak*(1.0-g)+np*g]
+}
+fn inverse(list o) list {
+   mut f64 r=float(o[0]),gg=float(o[1]),b=float(o[2])
+   mut f64 p=max(r,max(gg,b))
+   if p>=0.76 {
+      p=min(p,0.9999)
+      def f64 peak=0.24*0.24/(1.0-p)-0.24+0.76
+      def f64 g=1.0-1.0/(0.15*(peak-p)+1.0)
+      def f64 k=peak/p/max(1.0-g,1e-4)
+      r=(r-g*p)*k gg=(gg-g*p)*k b=(b-g*p)*k
+   }
+   def f64 mn=min(r,min(gg,b))
+   mut f64 off=mn<0.04 ? sqrt(max(mn,0.0)/6.25) : 0.04
+   off=mn<0.04 ? off-6.25*off*off : 0.04
+   [r+off,gg+off,b+off]
+}
+for c in [[0.02,0.05,0.01],[0.3,0.2,0.1],[0.7,0.6,0.5],[1.4,0.9,0.4],[3.0,2.5,2.0],[0.05,0.5,1.2]] {
+   def back=inverse(neutral(c))
+   for k in range(3) { assert(abs(float(back[k])-float(c[k]))<=2e-3*max(1.0,float(c[k])),"neutral inverse "+to_str(c)) }
+   checked+=1
+}
+
+;; 5. FXAA on a y-down image (Vulkan) and its flip (GL, y-up neighbours).
+def int N=12
+fn img(int x,int y) f64 {
+   ;; A hard diagonal edge plus a vertical bar: real edge directions.
+   mut f64 v=float(x)*0.7+float(y)*0.35>6.0 ? 0.9 : 0.1
+   if x==4 { v=0.6 }
+   v
+}
+fn px(bool f,int i,int j) f64 { img(i,f ? N-1-j : j) }
+fn at(bool flip,f64 x,f64 y) f64 {
+   ;; Bilinear sample at pixel coordinates with clamp to the edge texel.
+   def f64 cx=max(0.0,min(float(N)-1.0,x-0.5)),cy=max(0.0,min(float(N)-1.0,y-0.5))
+   def int x0=int(floor(cx)),y0=int(floor(cy))
+   def int x1=min(N-1,x0+1),y1=min(N-1,y0+1)
+   def f64 fx=cx-float(x0),fy=cy-float(y0)
+   (px(flip,x0,y0)*(1.0-fx)+px(flip,x1,y0)*fx)*(1.0-fy)+(px(flip,x0,y1)*(1.0-fx)+px(flip,x1,y1)*fx)*fy
+}
+fn fxaa(bool gl,int x,int y) f64 {
+   def f64 u=float(x)+0.5,v=float(y)+0.5
+   def f64 s=gl ? -1.0 : 1.0
+   def f64 c=at(gl,u,v)
+   def f64 nw=at(gl,u-1.0,v-s),ne=at(gl,u+1.0,v-s),sw=at(gl,u-1.0,v+s),se=at(gl,u+1.0,v+s)
+   def f64 lo=min(c,min(min(nw,ne),min(sw,se))),hi=max(c,max(max(nw,ne),max(sw,se)))
+   if hi-lo<max(0.0312,hi*0.125) { return c }
+   mut f64 dx=-((nw+ne)-(sw+se)),dy=(nw+sw)-(ne+se)
+   def f64 reduce=max((nw+ne+sw+se)*(0.25*0.125),1.0/128.0)
+   def f64 k=1.0/(min(abs(dx),abs(dy))+reduce)
+   dx=max(-8.0,min(8.0,dx*k)) dy=max(-8.0,min(8.0,dy*k))
+   if gl { dy= -dy }
+   def f64 a=0.5*(at(gl,u-dx/6.0,v-dy/6.0)+at(gl,u+dx/6.0,v+dy/6.0))
+   def f64 b=0.5*a+0.25*(at(gl,u-dx*0.5,v-dy*0.5)+at(gl,u+dx*0.5,v+dy*0.5))
+   b<lo || b>hi ? a : b
+}
+mut int edges=0
+for y in range(N) {
+   for x in range(N) {
+      def f64 a=fxaa(false,x,y),b=fxaa(true,x,N-1-y)
+      assert(abs(a-b)<1e-9,"fxaa pixel "+to_str(x)+","+to_str(y))
+      if abs(a-img(x,y))>1e-6 { edges+=1 }
+   }
+}
+assert(edges>0,"fxaa touched the edge")
+
+;; The shaders carry what was checked above.
+def glsl=src("etc/assets/shaders/glscreen.glsl")
+def lit=src("etc/assets/shaders/lit.frag.glsl")
+assert(has(lit,"clamp((energy-1.0)*0.5,0.0,1.0)") && has(lit,"uv,3.0).b*0.45"),"lit.frag bloom")
+assert(has(glsl,"neutralInverse") && has(glsl,"rows[2].w-a*rows[3].w") && has(glsl,"texture2D(viewMap,uv,3.0).b*0.45"),"glscreen.glsl formulas")
+;; Screen reflections march with the Vulkan step schedule and roughness cut.
+assert(has(glsl,"float(i)*(0.018+float(i)*0.006)") && has(lit,"float(i)*(0.018+float(i)*0.006)") &&
+   has(glsl,"1.0-smoothstep(0.22,0.44,roughness)"),"reflection march")
+;; Screen radii are authored lengths: the GL pass keeps the viewer unit scale.
+screen.set_unit_scale(0.075)
+assert(abs(screen.unit_scale()-0.075)<1e-12,"unit scale")
+screen.set_unit_scale(0.0)
+assert(screen.unit_scale()==1.0,"unit scale default")
+def post=src("core/os/render/backend/gl/post.ny")
+assert(has(post,"dir.y = -dir.y") && has(post,"vec2(-1.0, 1.0)*texel"),"gl FXAA y-up neighbours")
+def compat=src("etc/assets/shaders/compat.frag.glsl")
+assert(has(compat,"#include \"glscreen.glsl\"") && has(compat,"glowRadiance()") && has(compat,"screenBounce("),"compat uses the view prepass")
+print("GLVK-GI-PARITY-OK "+to_str(checked)+" "+to_str(edges))
+NY
+}

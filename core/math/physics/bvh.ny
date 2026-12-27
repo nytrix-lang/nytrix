@@ -110,6 +110,7 @@ fn area(ptr p,int i) f64 {
    x*y+y*z+z*x
 }
 
+@inline
 fn overlap(ptr p,int i,ptr q,int j) bool {
    read_f(p,i)<=read_f(q,j+3) && read_f(p,i+3)>=read_f(q,j) &&
    read_f(p,i+1)<=read_f(q,j+4) && read_f(p,i+4)>=read_f(q,j+1) &&

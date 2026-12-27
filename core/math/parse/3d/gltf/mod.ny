@@ -28,7 +28,7 @@ module core.math.parse.3d.gltf(
    gltf_morph_target_count,
    gltf_animation_count,
    gltf_animation_info,
-   gltf_sample_animation,
+   gltf_sample_animation, gltf_sample_animation_into,
    gltf_rebuild_animated_mats,
    gltf_skin_joint_mats,
    gltf_skin_palette,
@@ -139,6 +139,8 @@ fn gltf_has_node_visibility(any a, any b) any = sub_scene.gltf_has_node_visibili
 fn gltf_resolve_node_visibility(any a, any b) any = sub_scene.gltf_resolve_node_visibility(a, b)
 
 fn gltf_apply_morph_weights(any a, any b) any = sub_anim.gltf_apply_morph_weights(a, b)
+
+fn gltf_sample_animation_into(any a, any b, any c, any prior=0) any = sub_anim.gltf_sample_animation_into(a, b, c, prior)
 
 fn gltf_sample_animation_merged(any a, any b) any = sub_anim.gltf_sample_animation_merged(a, b)
 

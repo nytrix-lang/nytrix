@@ -1,0 +1,150 @@
+shape hidden_host_helper_chain {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through a helper of a helper counts against the contract.
+use core
+use core.os as os
+fn size() int { match os.file_read("/etc/hostname") { ok(data) -> data.len err(_) -> 0 } }
+fn middle() int { size() }
+@effects(alloc)
+fn pure_looking() int { middle() }
+
+print(pure_looking())
+NY
+}
+
+shape hidden_host_imported_clock {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through an imported clock counts against the contract.
+use core
+use core.os.time as time
+@effects(alloc)
+fn pure_looking() int { time.monotonic_ns() }
+
+print(pure_looking())
+NY
+}
+
+shape hidden_host_stored_function {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through a function stored in a dict counts against the contract.
+use core
+fn shout() int { print("x") 1 }
+@effects(alloc)
+fn pure_looking() int { def table = {"go": shout} def go = table["go"] go() }
+
+print(pure_looking())
+NY
+}
+
+shape hidden_host_method_override {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through a method implementation counts against the contract.
+use core
+struct Probe { int n }
+impl Probe { fn go(Probe self) int { print("io") self.n } }
+@effects(alloc)
+fn pure_looking(Probe probe) int { probe.go() }
+
+print(pure_looking(Probe(3)))
+NY
+}
+
+shape hidden_host_lexical_teardown {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through a deferred cleanup counts against the contract.
+use core
+fn close() { print("bye") }
+@effects(none)
+fn pure_looking(int x) int { defer { close() } x + 1 }
+
+print(pure_looking(1))
+NY
+}
+
+shape hidden_host_default_argument {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through an omitted default argument counts against the contract.
+use core
+fn stamp() int { print("x") 3 }
+fn add(int a, int b = stamp()) int { a + b }
+@effects(none)
+fn pure_looking(int x) int { add(x) }
+
+print(pure_looking(1))
+NY
+}
+
+shape hidden_host_indirect_default {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through a default reached through a local alias counts against the contract.
+use core
+fn stamp() int { print("x") 3 }
+fn add(int a, int b = stamp()) int { a + b }
+fn forward(int x) int { add(x) }
+@effects(none)
+fn pure_looking(int x) int { def go = forward go(x) }
+
+print(pure_looking(1))
+NY
+}
+
+shape hidden_host_typed_service_alias {
+  family "typing/effects"
+  generator "regression"
+  features ["ny" "test" "typing" "effects" "host" "determinism"]
+  template ny-test-case
+  expect compile_fail
+  expect_message "effect contract violation in 'pure_looking'"
+  source ny <<'NY'
+;; Host work reached through a real clock behind a type alias counts against the contract.
+use core
+use core.os.services as sv
+type Time = sv.Clock
+@effects(none)
+fn pure_looking(Time clock) int { sv.now(clock) }
+
+print(pure_looking(sv.manual(3)))
+NY
+}

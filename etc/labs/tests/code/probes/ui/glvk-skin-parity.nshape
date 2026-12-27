@@ -1,0 +1,93 @@
+shape glvk_skin_parity {
+  family "runtime-ui"
+  generator "regression"
+  features ["ny", "render", "opengl", "vulkan", "skin"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "GLVK-SKIN-PARITY-OK"
+  source ny <<'NY'
+;; OpenGL deforms skinned meshes on the CPU (geometry/skin.ny); Vulkan runs
+;; meshlet.skin.mesh.glsl. Both must pose a character identically: this
+;; replays the shader's math (weight-normalised blended matrix, normalised
+;; directions, tangent sign flip on a mirrored joint) against the CPU path.
+use core
+use core.math (sqrt,sin,cos)
+use core.os.render.viewer.geometry.skin as skin
+
+def int V=24
+def int J=3
+def ptr bind=zalloc(V*64)
+def ptr ids=zalloc(V*16)
+def ptr ws=zalloc(V*16)
+def ptr out=zalloc(V*64)
+def ptr pal=zalloc(J*64)
+for v in range(V) {
+   def f64 t=float(v)
+   for k in range(16) { store32_f32(bind,0.25*sin(t*1.7+float(k)*0.9)+(k<3 ? float(k)-1.0 : 0.0),v*64+k*4) }
+   store32(bind,0xff8040c0,v*64+20)
+   store32(bind,v,v*64+60)
+   store32_f32(bind,1.0,v*64+48)
+   if v==5 { for k in range(3) { store32_f32(bind,0.0,v*64+24+k*4) } }
+   ;; Weights do not sum to one; the shader divides by their sum.
+   store32(ids,v%J,v*16) store32_f32(ws,0.5+0.02*t,v*16)
+   store32(ids,(v+1)%J,v*16+4) store32_f32(ws,v%4==0 ? 0.0 : 0.3,v*16+4)
+   store32(ids,(v+2)%J,v*16+8) store32_f32(ws,v%3==0 ? 0.4 : 0.0,v*16+8)
+}
+;; Joint 0 rotates and translates, joint 1 scales, joint 2 mirrors X.
+fn put(int j,list m) { for k in range(16) { store32_f32(pal,float(m[k]),j*64+k*4) } }
+def f64 c=cos(0.7),s=sin(0.7)
+put(0,[c,s,0.0,0.0, -s,c,0.0,0.0, 0.0,0.0,1.0,0.0, 0.3,-0.2,0.5,1.0])
+put(1,[1.5,0.0,0.0,0.0, 0.0,0.8,0.0,0.0, 0.0,0.0,1.2,0.0, -0.4,0.1,0.0,1.0])
+put(2,[-1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.6,-0.3,1.0])
+def ptr sk=skin.create(bind,ids,ws,V,J)
+assert(sk,"skin created")
+assert(skin.set_pose(sk,pal,J),"pose accepted")
+assert(skin.deform(sk,out),"CPU deform")
+
+;; Reference: meshlet.skin.mesh.glsl skinMatrix()/direction() in f64.
+fn blended(int v,int e) f64 {
+   mut f64 acc=0.0
+   mut f64 sum=0.0
+   for k in range(4) {
+      def f64 w=load32_f32(ws,v*16+k*4)
+      if w>0.000001 {
+         acc+=w*load32_f32(pal,load32(ids,v*16+k*4)*64+e*4)
+         sum+=w
+      }
+   }
+   acc/sum
+}
+mut f64 worst=0.0
+fn err(f64 a,f64 b) f64 { abs(a-b)/(1.0+abs(b)) }
+for v in range(V) {
+   mut list m=[]
+   for e in range(16) { m=m.append(blended(v,e)) }
+   def f64 x=load32_f32(bind,v*64),y=load32_f32(bind,v*64+4),z=load32_f32(bind,v*64+8)
+   for r in range(3) {
+      def f64 p=float(m[r])*x+float(m[4+r])*y+float(m[8+r])*z+float(m[12+r])
+      worst=max(worst,err(load32_f32(out,v*64+r*4),p))
+   }
+   for off in [24,36] {
+      def f64 nx=load32_f32(bind,v*64+off),ny=load32_f32(bind,v*64+off+4),nz=load32_f32(bind,v*64+off+8)
+      mut list d=[]
+      for r in range(3) { d=d.append(float(m[r])*nx+float(m[4+r])*ny+float(m[8+r])*nz) }
+      def f64 n=sqrt(float(d[0])*float(d[0])+float(d[1])*float(d[1])+float(d[2])*float(d[2]))
+      for r in range(3) {
+         def f64 want=n>0.000001 ? float(d[r])/n : load32_f32(bind,v*64+off+r*4)
+         worst=max(worst,err(load32_f32(out,v*64+off+r*4),want))
+      }
+   }
+   def f64 det=float(m[0])*(float(m[5])*float(m[10])-float(m[9])*float(m[6]))-float(m[4])*(float(m[1])*float(m[10])-float(m[9])*float(m[2]))+float(m[8])*(float(m[1])*float(m[6])-float(m[5])*float(m[2]))
+   def f64 tw=det<0.0 ? -load32_f32(bind,v*64+48) : load32_f32(bind,v*64+48)
+   worst=max(worst,err(load32_f32(out,v*64+48),tw))
+   ;; UV, colour, UV2 and material index pass through untouched.
+   for k in [3,4,13,14] { assert(load32(out,v*64+k*4)==load32(bind,v*64+k*4),"attribute copied") }
+   assert(load32(out,v*64+20)==0xff8040c0 && load32(out,v*64+60)==v,"colour and material word")
+}
+assert(worst<0.00002,"CPU skin matches the Vulkan skin shader")
+skin.release(sk)
+free(bind) free(ids) free(ws) free(out) free(pal)
+print("GLVK-SKIN-PARITY-OK")
+NY
+}

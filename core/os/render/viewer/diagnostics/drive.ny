@@ -6,7 +6,7 @@
 ;;
 ;;   drive run TAG DIR DRIVE_FILE APP [ARGS...]
 ;;        start APP with its log at DIR/TAG.txt, wait for $WAITFOR (default
-;;        "presented Museum"), replay DRIVE_FILE, shots at DIR/TAG-NAME.png,
+;;        "] presented ", any scene), replay DRIVE_FILE, shots at DIR/TAG-NAME.png,
 ;;        marks to $POSE_MARKS (default DIR/marks.txt), settle $SETTLE seconds
 ;;   drive stat LOG                         frame percentiles of a run log
 ;;   drive cut SUITE OUT.jsonl OUT.marks GROUP/move...   merge pose spans
@@ -54,7 +54,7 @@ fn main() int {
       mut list app = []
       for i in range(5, a.len) { app = append(app, to_str(a[i])) }
       def dict opts = {
-         "waitfor": _env("WAITFOR", "presented Museum"),
+         "waitfor": _env("WAITFOR", "] presented "),
          "marks": _env("POSE_MARKS", dir + "/marks.txt"),
          "settle_ms": int(cstr.atof(_env("SETTLE", "0.8")) * 1000.0),
          "env": ["NY_UI_TIMEOUT=" + _env("NY_UI_TIMEOUT", "150"), "NY_UI_STUDIO_TRACE=0", "NY_UI_STUDIO_BENCH=" + _env("SB", "1")]

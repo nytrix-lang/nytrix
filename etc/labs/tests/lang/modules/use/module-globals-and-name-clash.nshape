@@ -1,0 +1,57 @@
+shape module_globals_and_name_clash {
+  family "runtime/modules/use"
+  generator "regression"
+  features ["ny", "test", "modules", "globals", "platform-guard", "alias"]
+  template ny-test-case
+  timeout 60
+  flags_matrix "--native --run; --native-only -O0; --native-only -O2; --native-only -O3"
+  expect compile_and_run
+  expect_stdout "MODULE-GLOBALS-NAME-CLASH-OK"
+  source ny <<'NY'
+use core
+use "./platform/guarded.ny" as guarded
+use "./platform/dynamic.ny" as dynamic
+use "./platform/reader.ny" as reader
+use "./platform/counts.ny" as counts
+
+#linux { mut list _local = [1, 2, 3] } #else { mut list _local = [1, 2, 3] } #endif
+#linux { mut str _word = "hey" } #else { mut str _word = "hey" } #endif
+#linux { mut dict _map = {"k": 4} } #else { mut dict _map = {"k": 4} } #endif
+mut int _count = 0
+mut int _slot = 1
+mut list _cells = [0, 0, 0, 0]
+
+;; A local initialized from a global that shares its name with another
+;; module's private function is an integer, not that function.
+fn record(int n) list {
+   _count = n
+   _slot = n + 1
+   def int seen = _count
+   [seen, _count, _slot]
+}
+
+fn store(int n) list {
+   _count = n
+   _slot = n + 1
+   def int seen = _count
+   _cells[0] = seen
+   _cells[1] = _count
+   _cells[2] = _slot
+   _cells[_slot - n + 2] = _slot
+   _cells
+}
+
+fn main() int {
+   assert(_local == [1, 2, 3] && _word == "hey" && _map.get("k") == 4, "guarded globals of the program")
+   guarded.rows().append(9)
+   assert(guarded.rows() == [1, 2, 3, 9] && guarded.name() == "host" && guarded.table().get("k") == 4, "guarded globals of a module")
+   assert(reader.go() == [1, 2, 3, 9], "path alias inside an imported module")
+   assert(counts.step() == 2 && counts.slot() == 3, "the clashing functions still run")
+   for n in 0..8 { assert(record(n) == [n, n, n + 1], "clashing int in a list literal") }
+   assert(store(6) == [6, 6, 7, 7], "clashing int stored by index")
+   dynamic.check()
+   print("MODULE-GLOBALS-NAME-CLASH-OK")
+   0
+}
+NY
+}

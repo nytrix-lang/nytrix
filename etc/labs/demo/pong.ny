@@ -278,14 +278,40 @@ fn update(f64 dt,f64 dir) {
    while acc >= FIXED && n < 12 { acc -= FIXED step(dir) n += 1 }
 }
 fn toggle_pause() { paused = !paused sync_pose() }
-fn release() { free(effects) free(trail) }
+def int RECT_BATCH_CAP = 512
+mut ptr rect_batch = zalloc(RECT_BATCH_CAP * 20)
+mut int rect_count = 0
+mut int cached_ps = -1
+mut str cached_ps_str = "0"
+mut int cached_os = -1
+mut str cached_os_str = "0"
+
+fn release() { free(effects) free(trail) if rect_batch { free(rect_batch) rect_batch = 0 } }
+
+fn flush_rects() {
+   if rect_count > 0 && rect_batch {
+      _ = gfx.draw_rects_fast_ptr(rect_batch, rect_count, 20)
+      rect_count = 0
+   }
+}
 
 fn rect(f64 x,f64 y,f64 w,f64 h,int c) {
    def f64 l = lim(x,0.0,court_w)
    def f64 t = lim(y,0.0,court_h)
    def f64 r = lim(x+w,0.0,court_w)
    def f64 b = lim(y+h,0.0,court_h)
-   if r > l && b > t { gfx.draw_rect_fast(l*scale,t*scale,(r-l)*scale,(b-t)*scale,c) }
+   if r > l && b > t {
+      if rect_batch {
+         if rect_count >= RECT_BATCH_CAP { flush_rects() }
+         def ptr p = rect_batch + rect_count * 20
+         store32_f32(p, l * scale, 0) store32_f32(p, t * scale, 4)
+         store32_f32(p, (r - l) * scale, 8) store32_f32(p, (b - t) * scale, 12)
+         store32(p, c, 16)
+         rect_count += 1
+      } else {
+         gfx.draw_rect_fast(l*scale,t*scale,(r-l)*scale,(b-t)*scale,c)
+      }
+   }
 }
 fn draw_effects(f64 blend) {
    mut int i = 0
@@ -370,6 +396,7 @@ fn draw_scene(int font,int font_small) {
    draw_ball(blend)
    draw_effects(blend)
    if pause_fade > 0.0 { rect(0.0,0.0,court_w,court_h,rgba(0,0.78*smooth(pause_fade))) }
+   flush_rects()
    def f64 gap = lim(court_w*0.15,100.0,170.0)
    if font_small > 0 {
       gfx.draw_text_centered(font_small,"YOU",(mid-gap)*scale,21.0*scale,PLAYER)
@@ -377,8 +404,10 @@ fn draw_scene(int font,int font_small) {
       gfx.draw_text_centered(font_small,"W/S OR ARROWS  /  SPACE PAUSE  /  R RESET",mid*scale,(court_h-30.0)*scale,MUTED)
    }
    if font > 0 {
-      gfx.draw_text_centered(font,to_str(player_score),(mid-gap)*scale,(58.0-9.0*player_pop/0.55)*scale,player_pop > 0.0 ? PLAYER : FG)
-      gfx.draw_text_centered(font,to_str(opponent_score),(mid+gap)*scale,(58.0-9.0*cpu_pop/0.55)*scale,cpu_pop > 0.0 ? CPU : FG)
+      if player_score != cached_ps { cached_ps = player_score cached_ps_str = to_str(player_score) }
+      if opponent_score != cached_os { cached_os = opponent_score cached_os_str = to_str(opponent_score) }
+      gfx.draw_text_centered(font,cached_ps_str,(mid-gap)*scale,(58.0-9.0*player_pop/0.55)*scale,player_pop > 0.0 ? PLAYER : FG)
+      gfx.draw_text_centered(font,cached_os_str,(mid+gap)*scale,(58.0-9.0*cpu_pop/0.55)*scale,cpu_pop > 0.0 ? CPU : FG)
       if pause_fade > 0.0 { gfx.draw_text_centered(font,"PAUSED",mid*scale,(court_h*0.5-24.0)*scale,gfx.color_alpha(FG,smooth(pause_fade))) }
    }
    if font_small > 0 && !paused && serve_t > 0.0 && death_t <= 0.0 {

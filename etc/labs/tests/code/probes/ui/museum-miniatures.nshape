@@ -20,6 +20,10 @@ use core.os.render.viewer.engine.world.training as training
 use core.os.render.viewer.engine.world.loose as loose
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.voxel.construction as construction
+use core.os.render.viewer.museum.game as museum_game
+
+;; Route the pre-movement input sample through the same hooks as editor.ny.
+museum_game.register()
 
 fn marker(str kind,list position,list scale) dict {
    {"name":kind,"translation":position,"scale":scale,

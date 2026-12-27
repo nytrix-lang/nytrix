@@ -20,12 +20,26 @@ fn live() bool {
    _seen>0 && ticks()-_seen<1000000000
 }
 
+;; The pause menu's time of day: a start hour and a day length in minutes
+;; that replace the caller's (negative keeps the caller's). Setting either
+;; restarts the clock from that hour.
+mut f64 hour_override= -1.0
+mut f64 minutes_override= -1.0
+
+fn configure(f64 hour,f64 minutes) {
+   "Start hour (0..24, negative: the scene's) and minutes per day (0 holds the hour, negative: the scene's)."
+   if hour!=hour_override || minutes!=minutes_override { _start=0 }
+   hour_override=hour<24.0 ? hour : -1.0
+   minutes_override=minutes
+}
+
 fn advance(f64 start_hour,f64 minutes) f64 {
    "Day fraction (0 midnight, 0.5 noon): start_hour plus real time, a whole day every `minutes` minutes (0 stops the clock)."
    def int now=ticks()
    if _start==0 { _start=now }
-   mut f64 f=start_hour/24.0
-   if minutes>0.0 { f+=float(now-_start)*0.000000001/(minutes*60.0) }
+   mut f64 f=(hour_override>=0.0 ? hour_override : start_hour)/24.0
+   def f64 span=minutes_override>=0.0 ? minutes_override : minutes
+   if span>0.0 { f+=float(now-_start)*0.000000001/(span*60.0) }
    f-float(int(f))
 }
 

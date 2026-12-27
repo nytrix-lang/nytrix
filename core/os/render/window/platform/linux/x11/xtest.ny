@@ -102,8 +102,17 @@ fn _children(ptr d, int w) list {
    out
 }
 
+fn _viewable(ptr d, int w) bool {
+   ;; XWindowAttributes.map_state, 2 = IsViewable. Focusing any other window is
+   ;; a BadMatch error, which ends the process.
+   def ptr attrs = zalloc(256)
+   def bool seen = _x_attrs(d, w, attrs) != 0 && load32(attrs, 92) == 2
+   free(attrs)
+   seen
+}
+
 fn find_window(ptr d, str prefix) int {
-   "Searches the window tree breadth-first for a window whose title starts with `prefix`. Returns 0 when none matches."
+   "Searches the window tree breadth-first for a visible window whose title starts with `prefix`. Returns 0 when none matches."
    if !d { return 0 }
    ;; Breadth-first over an append-only queue.
    mut list todo = [_x_root(d)]
@@ -111,7 +120,7 @@ fn find_window(ptr d, str prefix) int {
    while at < todo.len {
       def int w = todo[at]
       at += 1
-      if cstr.startswith(window_title(d, w), prefix) { return w }
+      if cstr.startswith(window_title(d, w), prefix) && _viewable(d, w) { return w }
       for c in _children(d, w) { todo = append(todo, c) }
    }
    0

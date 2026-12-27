@@ -129,6 +129,13 @@ typedef struct {
   const char *emit_bc_path;
   const char *emit_asm_path;
   const char *emit_wasm_path;
+  bool wasm_freestanding;
+  bool wasm_no_opt;
+  int wasm_simd; /* -1 auto (on for wasm), 0 disabled, 1 enabled */
+  uint64_t wasm_stack_size;
+  uint64_t wasm_initial_memory;
+  char **wasm_exports;
+  size_t wasm_export_count;
   const char *emit_module;
   bool ir_include_std;
   int verbose;
@@ -173,6 +180,7 @@ typedef struct {
   int extract_col;
   const char *stop_after_raw;
   ny_stop_after_stage_t stop_after;
+  uint64_t check_identity; /* nonzero only for the check command */
   const char *type_solver_raw;
   ny_type_solver_t type_solver;
   const char *proof_solver_raw;
@@ -243,6 +251,7 @@ typedef struct {
   int native_tv_seed_trials;
   bool watch_files;
   bool hot_reload;
+  bool no_hot;
   int watch_poll_ms;
   const char *native_result_oracle_expected;
   ny_c_frontend_t c_frontend;

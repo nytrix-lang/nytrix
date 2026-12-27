@@ -168,6 +168,53 @@ for i in range(31) {
    body["pitch"]=float(i)
    frames=frames.append(gait.player_pose(binding,body,data))
 }
+;; Measure wrist contact after IK and the torso clearance pass. One
+;; complete 64 cm cycle follows a warm-up cycle at the same speed.
+for path in [[0.0,-1.0],[0.0,1.0],[1.0,0.0],[-0.8,-0.6]] {
+   def crawler=controller.spawn(0.0,0.18,0.0,0.0)
+   crawler["ground"]=true crawler["prone"]=1.0 crawler["stride"]=0.86/1.65
+   def f64 x=float(path[0]),z=float(path[1])
+   crawler["vx"]=x*0.86 crawler["vz"]=z*0.86 crawler["crawl_back"]=z>0.0
+   crawler["crawl_forward"]=abs(z) crawler["crawl_side"]=x
+   def track=gait.player_binding(doc)
+   def plants={}
+   def shoes={}
+   for sample in range(91) {
+      def f64 t=float(sample)/45.0
+      def f64 phase=z>0.0 ? 2.0-t : t
+      def f64 p=phase-float(int(phase))
+      crawler["phase"]=p
+      crawler["clock"]=t*controller.crawl_stride/0.86
+      crawler["x"]=x*t*controller.crawl_stride crawler["z"]=z*t*controller.crawl_stride
+      def mats=gltf.gltf_rebuild_animated_mats(data,gait.player_pose(track,crawler,data))
+      if sample<=45 || sample>=90 { continue }
+      def int joint=p<0.5 ? 11 : 7
+      def wrist=mats.get(track["ids"][joint])
+      if !plants.contains(joint) { plants[joint]=wrist }
+      def mark=plants[joint]
+      assert(near(float(wrist[13]),0.045,0.001),"palm reaches the floor")
+      for axis in range(15) { assert(near(float(wrist[axis]),float(mark[axis]),0.001),"planted wrist cannot roll or slide") }
+      if track.contains("fingers_left") {
+         def fingers=track[joint==7 ? "fingers_left" : "fingers_right"]
+         for id in fingers["ids"] {
+            def f64 y=float(mats.get(id)[13])
+            assert(y>0.010 && y<0.042,"finger bones stay above and close to the floor")
+         }
+      }
+      if z== -1.0 {
+         ;; A planted left palm pairs with the right shoe and vice versa.
+         for j in (joint==7 ? [20,21] : [16,17]) {
+            def shoe=mats.get(track["ids"][j])
+            if !shoes.contains(j) { shoes[j]=shoe }
+            for axis in range(15) { assert(near(float(shoe[axis]),float(shoes[j][axis]),0.001),"ankle and toe stay planted") }
+            assert(float(shoe[13])>0.035 && float(shoe[13])<0.09,"toes trail close to the ground")
+         }
+      }
+      def other=mats.get(track["ids"][18-joint])
+      if abs(p-0.25)<0.02 || abs(p-0.75)<0.02 { assert(float(other[13])>0.10,"swing hand clears the floor") }
+   }
+   assert(plants.len==2,"alternate both palms")
+}
 def shooter=controller.spawn(0.0,0.18,0.0,0.0)
 shooter["ground"]=true shooter["first_person"]=true shooter["armed"]=true
 shooter["tool"]=0 shooter["aim"]=1.0
@@ -202,9 +249,13 @@ for tick in range(4) {
       def f64 pad_z= -side*0.082*float(wrist[2])-0.081*float(wrist[6])+0.067*float(wrist[10])
       def f64 edge_y=side*0.038*float(wrist[1])-0.008*float(wrist[5])+0.052*float(wrist[9])
       assert(pad_z< -0.126 && edge_y>0.050,"receiver controls finger direction and wrist roll")
-      assert(near(float(wrist[12]),hand==7 ? -0.056 : 0.01495,0.003) &&
-         near(float(wrist[13]),hand==7 ? 1.49931 : 1.42151,0.003) &&
-         near(float(wrist[14]),hand==7 ? -0.52415 : -0.2716,0.003),"tracked rifle wrists stay locked")
+      ;; The receiver may come back a little so both arms reach it. The
+      ;; wrists keep their contacts on it, and it never moves further.
+      def f64 back=float(shooter["grip"][0][2])+0.4152
+      assert(back> -0.001 && back<0.030,"the receiver stays near the shouldered place")
+      assert(near(float(wrist[12]),hand==7 ? -0.056 : 0.01495,0.001) &&
+         near(float(wrist[13]),hand==7 ? 1.49931 : 1.42151,0.001) &&
+         near(float(wrist[14]),(hand==7 ? -0.52415 : -0.2716)+back,0.001),"tracked rifle wrists stay locked")
    }
 }
 shooter["tool"]=2

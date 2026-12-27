@@ -1,0 +1,32 @@
+shape function_value_beats_imported_global {
+  family "runtime/modules/use"
+  generator "regression"
+  features ["ny", "test", "modules", "function-value", "dict", "callback"]
+  template ny-test-case
+  timeout 60
+  flags_matrix "--native --run; --native-only -O0; --native-only -O2; --native-only -O3"
+  expect compile_and_run
+  expect_stdout "FUNCTION-VALUE-NAME-CLASH-OK"
+  source ny <<'NY'
+use core
+use "./nameclash/provider.ny" as provider
+use nameclash.table as hooks
+
+@effects(all)
+fn call2(any f, any a, any b) any { def fnptr g = f g(a, b) }
+@effects(all)
+fn call4(any f, any a, any b, any c, any d) any { def fnptr g = f g(a, b, c, d) }
+
+@effects(all)
+fn main() int {
+   assert(provider.tick() == 1 && provider.opening() == 5, "the provider keeps its own globals")
+   def d = hooks.table()
+   assert(call2(d.get("start"), 1, "two") == [1, "two"], "dict literal, two arguments")
+   assert(call4(d.get("frame"), 1, "two", 3.5, [4]) == [1, "two", 3.5, [4]], "dict literal, four arguments")
+   assert(call2(hooks.held()[0], 1, "two") == [1, "two"], "list element")
+   assert(call2(hooks.stored().get("start"), 1, "two") == [1, "two"], "indexed store")
+   print("FUNCTION-VALUE-NAME-CLASH-OK")
+   0
+}
+NY
+}

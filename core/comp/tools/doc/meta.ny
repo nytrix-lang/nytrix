@@ -26,6 +26,7 @@ fn _lstrip(str value) str {
 fn _header_fields(str source, dict fields) str {
    mut title = ""
    mut keywords = ""
+   mut found = false
    def int source_len = source.len
    mut int start = 0
    while start < source_len {
@@ -37,10 +38,13 @@ fn _header_fields(str source, dict fields) str {
          line = str._substr(line, 0, line.len - 1)
       }
       if str.startswith(str.lower(line), ";; keywords:") {
-         keywords = str._substr(line, 12, line.len)
+         if !found {
+            keywords = _lstrip(str._substr(line,12,line.len))
+            found = true
+         }
       } elif str.startswith(line, ";;") {
          def text = _lstrip(str._substr(line, 2, line.len))
-         if title.len == 0 && text.len > 0 && text.len < 256 {
+         if title.len == 0 && text.len > 0 && text.len < 256 && !str.startswith(str.lower(text),"keywords:") {
             title = text
          }
       } elif line.len > 0 && load8(line, 0) != 35 {

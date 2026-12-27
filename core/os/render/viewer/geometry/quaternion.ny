@@ -1,6 +1,6 @@
 ;; Quaternion helpers shared by the clip pose and the procedural layer.
 ;; Quaternions are [x,y,z,w]. Angles are degrees.
-module core.os.render.viewer.geometry.quaternion(qmul,qnorm,qslerp,qaxis,qrotate,qinverse,qbetween,bound)
+module core.os.render.viewer.geometry.quaternion(qmul,qnorm,qslerp,qaxis,qrotate,qinverse,qbetween,bound,qaxes)
 use core
 use core.math (sin,cos,sqrt,acos,abs)
 
@@ -84,4 +84,25 @@ fn qbetween(list a,list b) list {
    def f64 x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx
    def f64 k=1.0/sqrt(x*x+y*y+z*z+w*w)
    [x*k,y*k,z*k,w*k]
+}
+
+fn qaxes(list x,list y,list z) list {
+   "Rotation whose columns are the three unit axes of a right-handed frame."
+   def f64 a=float(x[0]),b=float(y[1]),c=float(z[2])
+   mut list q=[]
+   if a+b+c>0.0 {
+      def f64 s=sqrt(a+b+c+1.0)*2.0
+      q=[(float(y[2])-float(z[1]))/s,(float(z[0])-float(x[2]))/s,(float(x[1])-float(y[0]))/s,0.25*s]
+   } elif a>b && a>c {
+      def f64 s=sqrt(1.0+a-b-c)*2.0
+      q=[0.25*s,(float(x[1])+float(y[0]))/s,(float(z[0])+float(x[2]))/s,(float(y[2])-float(z[1]))/s]
+   } elif b>c {
+      def f64 s=sqrt(1.0+b-a-c)*2.0
+      q=[(float(x[1])+float(y[0]))/s,0.25*s,(float(y[2])+float(z[1]))/s,(float(z[0])-float(x[2]))/s]
+   } else {
+      def f64 s=sqrt(1.0+c-a-b)*2.0
+      q=[(float(z[0])+float(x[2]))/s,(float(y[2])+float(z[1]))/s,0.25*s,(float(x[1])-float(y[0]))/s]
+   }
+   def f64 n=1.0/sqrt(float(q[0])*float(q[0])+float(q[1])*float(q[1])+float(q[2])*float(q[2])+float(q[3])*float(q[3]))
+   [float(q[0])*n,float(q[1])*n,float(q[2])*n,float(q[3])*n]
 }

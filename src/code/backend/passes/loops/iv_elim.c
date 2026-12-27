@@ -29,6 +29,7 @@
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
 static nyr_cmp_t iv_cmp_invert(nyr_cmp_t c) {
@@ -391,7 +392,33 @@ static bool iv_member_deletable(const nyr_inst_t *in) {
 }
 
 static bool iv_trace_enabled(void) {
-  return getenv("NY_TRACE_IV_ELIM") != NULL;
+  static _Atomic int cached = -1;
+  int v = cached;
+  if (v < 0) {
+    v = getenv("NY_TRACE_IV_ELIM") != NULL ? 1 : 0;
+    cached = v;
+  }
+  return v != 0;
+}
+
+static bool iv_no_budget_enabled(void) {
+  static _Atomic int cached = -1;
+  int v = cached;
+  if (v < 0) {
+    v = getenv("NYTRIX_NO_IV_WORK_BUDGET") != NULL ? 1 : 0;
+    cached = v;
+  }
+  return v != 0;
+}
+
+static bool iv_dump_enabled(void) {
+  static _Atomic int cached = -1;
+  int v = cached;
+  if (v < 0) {
+    v = getenv("NYTRIX_DUMP_IV_ELIM") != NULL ? 1 : 0;
+    cached = v;
+  }
+  return v != 0;
 }
 
 static bool iv_loop_removal_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
@@ -506,25 +533,27 @@ static bool find_loops(const nyr_func_t *f, const nyr_cfg_t *cfg,
       continue;
     size_t latch = cfg->inst_block[back];
     size_t header = SIZE_MAX;
-    for (size_t b = 0; b < cfg->block_count; ++b)
-      if (cfg->block_label[b] == br->imm) {
-        header = b;
-        break;
-      }
-    if (header == SIZE_MAX || !nyr_cfg_is_backedge(cfg, latch, header)) {
+    if (!nyr_cfg_block_for_label(cfg, br->imm, &header) ||
+        !nyr_cfg_is_backedge(cfg, latch, header))
       continue;
-    }
 
     iv_loop_t lp = {.header_label = br->imm,
                     .header_idx = cfg->block_start[header],
                     .back_idx = back,
                     .header_block = header,
                     .latch_block = latch};
-    bool *member = calloc(cfg->block_count, sizeof(*member));
+    bool stk_member[256];
+    bool heap_member = cfg->block_count > 256;
+    bool *member = heap_member
+                       ? calloc(cfg->block_count, sizeof(*member))
+                       : stk_member;
     if (!member)
       return false;
+    if (!heap_member)
+      memset(member, 0, cfg->block_count * sizeof(*member));
     if (!iv_loop_members(cfg, &lp, member)) {
-      free(member);
+      if (heap_member)
+        free(member);
       return false;
     }
     int64_t latch_label = cfg->block_label[latch];
@@ -583,7 +612,8 @@ static bool find_loops(const nyr_func_t *f, const nyr_cfg_t *cfg,
     }
     if (lp.iv_count)
       loops[(*count)++] = lp;
-    free(member);
+    if (heap_member)
+      free(member);
   }
   return true;
 }
@@ -774,6 +804,36 @@ static bool iv_cycle_eval(iv_cycle_eval_t *ev, int value, unsigned depth,
  * number of whole cycles and account for the remainder. No workload names,
  * assumed periods or guessed ranges; unknown states simply stay in the loop.
  */
+static int iv_periodic_sum_disabled(void) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    v = getenv("NYTRIX_NO_PERIODIC_SUM") != NULL ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v;
+}
+
+static int iv_invariant_sum_disabled(void) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    v = getenv("NYTRIX_NO_IV_INVARIANT_SUM") != NULL ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v;
+}
+
+static int iv_exit_value_disabled(void) {
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    v = getenv("NYTRIX_NO_IV_EXIT_VALUE") != NULL ? 1 : 0;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return v;
+}
+
 static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
                             const iv_loop_t *lp, const int *defs,
                             const bool *members, const basic_iv_t *index,
@@ -784,7 +844,7 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
                             iv_cycle_expr_t *total, int *invariant) {
   enum { MAX_PERIOD = 1024, MAX_EVAL_FUEL = 256, MAX_BODY = 128 };
   size_t phi_end = header_phi_end(f, lp->header_idx);
-  if (getenv("NYTRIX_NO_PERIODIC_SUM") || trips < 8 ||
+  if (iv_periodic_sum_disabled() || trips < 8 ||
       exit_cond_block != lp->header_block || exit_idx <= lp->back_idx ||
       exit_idx - lp->header_idx > MAX_BODY ||
       phi_end - lp->header_idx < 4 || phi_end - lp->header_idx > 9 ||
@@ -1085,7 +1145,7 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
         IV_CF_REJECT("additional-loop-exit");
     }
   }
-  if (getenv("NY_TRACE_IV_ELIM"))
+  if (iv_trace_enabled())
     fprintf(stderr,
             "[iv-elim] candidate header=L%lld back=%zu exit=%zu "
             "cmp_predicate=%d exit_taken=%d exit_label=L%lld\n",
@@ -1151,7 +1211,7 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
   if (!index || index->step <= 0 ||
       (runtime_bound &&
        (!index_on_a || (cont_cmp != NYIR_CMP_LT && cont_cmp != NYIR_CMP_LE)))) {
-    if (getenv("NY_TRACE_IV_ELIM"))
+    if (iv_trace_enabled())
       fprintf(
           stderr,
           "[iv-elim] loop header=L%lld cmp=%s a=v%d(root=v%d) b=v%d(root=v%d) "
@@ -1375,7 +1435,7 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
      */
     if (!runtime_bound && dynamic_extra < 0 && other_root >= 0 &&
         other_root < f->next_value && other_root != phi->dst &&
-        other_root != index->iv && !getenv("NYTRIX_NO_IV_INVARIANT_SUM")) {
+        other_root != index->iv && !iv_invariant_sum_disabled()) {
       int def = defs[other_root];
       bool invariant = def < 0;
       if (!invariant && (size_t)def < f->len) {
@@ -1498,7 +1558,7 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
   /*
    * Invariant: after T iterations from i0_for_trips by step, header IV equals i0_for_trips + T*step mod 2^64 at loop exit; NYTRIX_NO_IV_EXIT_VALUE=1 disables.
    */
-  int iv_exit_ok = (!runtime_bound && !getenv("NYTRIX_NO_IV_EXIT_VALUE"))
+  int iv_exit_ok = (!runtime_bound && !iv_exit_value_disabled())
                        ? index->iv
                        : -1;
   if (!iv_loop_removal_safe(f, cfg, loop_member, lp, lp->header_idx, exit_idx,
@@ -3138,7 +3198,7 @@ static int iv_transform_once(nyr_func_t *f) {
     nyr_cfg_free(&cfg);
     return -1;
   }
-  if (getenv("NY_TRACE_IV_ELIM")) {
+  if (iv_trace_enabled()) {
     for (size_t i = 0; i < loop_count; ++i) {
       iv_loop_t *loop = &loops[i];
       fprintf(stderr, "[iv-elim] loop header=L%lld latch=L%lld ivs=%zu",
@@ -3493,7 +3553,13 @@ static int iv_emit_preheader_const(nyr_func_t *f, int64_t pre_label,
 static int iv_merge_offset_promoted_once(nyr_func_t *f, const int *defs,
                                          const iv_loop_t *lp,
                                          const nyr_use_def_t *uses) {
-  if (getenv("NYTRIX_NO_PROMOTED_IV_DISP_MERGE"))
+  static _Atomic int disabled_cached = -1;
+  int disabled = atomic_load_explicit(&disabled_cached, memory_order_relaxed);
+  if (disabled < 0) {
+    disabled = getenv("NYTRIX_NO_PROMOTED_IV_DISP_MERGE") != NULL ? 1 : 0;
+    atomic_store_explicit(&disabled_cached, disabled, memory_order_relaxed);
+  }
+  if (disabled)
     return 0;
   for (size_t i = 0; i < lp->iv_count; ++i) {
     const basic_iv_t *a = &lp->ivs[i];
@@ -3645,7 +3711,13 @@ static bool iv_exact_add_step(const nyr_func_t *f, const int *defs,
 static int iv_merge_promoted_once(nyr_func_t *f, const int *defs,
                                   const iv_loop_t *lp,
                                   const nyr_use_def_t *uses) {
-  if (getenv("NYTRIX_NO_PROMOTED_IV_MERGE"))
+  static _Atomic int disabled_cached = -1;
+  int disabled = atomic_load_explicit(&disabled_cached, memory_order_relaxed);
+  if (disabled < 0) {
+    disabled = getenv("NYTRIX_NO_PROMOTED_IV_MERGE") != NULL ? 1 : 0;
+    atomic_store_explicit(&disabled_cached, disabled, memory_order_relaxed);
+  }
+  if (disabled)
     return 0;
   for (size_t i = 0; i < lp->iv_count; ++i) {
     const basic_iv_t *a = &lp->ivs[i];
@@ -3713,7 +3785,7 @@ done:
  */
 static bool iv_charge_round(const nyr_func_t *f, size_t *remaining,
                             unsigned round) {
-  if (getenv("NYTRIX_NO_IV_WORK_BUDGET"))
+  if (iv_no_budget_enabled())
     return true;
   if (round >= 4 && f->len > *remaining)
     return false;
@@ -3721,8 +3793,49 @@ static bool iv_charge_round(const nyr_func_t *f, size_t *remaining,
   return true;
 }
 
-bool nyr_iv_elim(nyr_func_t *f) {
+static bool iv_has_any_iv_loop(const nyr_func_t *f) {
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f, &cfg))
+    return true;
+  bool has_back = false;
+  if (cfg.backedge_edges && cfg.succ_offsets && cfg.block_count > 0) {
+    size_t edge_count = cfg.succ_offsets[cfg.block_count];
+    for (size_t e = 0; e < edge_count; ++e) {
+      if (cfg.backedge_edges[e]) {
+        has_back = true;
+        break;
+      }
+    }
+  } else {
+    has_back = true;
+  }
+  if (!has_back) {
+    nyr_cfg_free(&cfg);
+    return false;
+  }
+  int *defs = nyr_build_defs(f);
+  if (!defs) {
+    nyr_cfg_free(&cfg);
+    return true;
+  }
+  iv_loop_t loops[32];
+  size_t loop_count = 0;
+  bool ok = find_loops(f, &cfg, defs, loops, &loop_count);
+  free(defs);
+  nyr_cfg_free(&cfg);
+  return !ok || loop_count > 0;
+}
+
+bool nyr_iv_elim_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->len < 8 || f->next_value <= 0)
+    return true;
+  /*
+   * Fast read-only pre-check: hit the CFG cache and skip cloning/verifying
+   * functions with no basic-IV loops (majority of iv_elim calls).
+   */
+  if (!iv_has_any_iv_loop(f))
     return true;
 
   nyr_func_t work = {0};
@@ -3766,8 +3879,19 @@ bool nyr_iv_elim(nyr_func_t *f) {
     changed = true;
   }
 
+  bool has_mem = false;
+  const nyr_func_t *cur = changed ? &work : f;
+  for (size_t i = 0; i < cur->len; ++i) {
+    nyr_op_t op = cur->data[i].op;
+    if (op == NYIR_LOAD_I64 || op == NYIR_STORE_I64) {
+      has_mem = true;
+      break;
+    }
+  }
+  if (has_mem && changed && !iv_has_any_iv_loop(&work))
+    has_mem = false;
   remaining = 8192;
-  for (unsigned round = 0; round < 32; ++round) {
+  for (unsigned round = 0; has_mem && round < 32; ++round) {
     if (!iv_charge_round(changed ? &work : f, &remaining, round))
       break;
     nyr_func_t candidate = {0};
@@ -3804,8 +3928,15 @@ bool nyr_iv_elim(nyr_func_t *f) {
     nyr_ir_func_free(&work);
     return true;
   }
-  if (getenv("NYTRIX_DUMP_IV_ELIM"))
+  if (iv_dump_enabled())
     nyr_dump(stderr, &work, "post-iv-elim");
   nyr_func_replace(f, &work);
+  if (any_change)
+    *any_change = true;
   return true;
+}
+
+bool nyr_iv_elim(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_iv_elim_with_changes(f, &changed);
 }

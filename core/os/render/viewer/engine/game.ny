@@ -25,11 +25,13 @@
 ;;            surface(x,y,z)
 ;;   Play     start() update(state,body,eye,q,tree,sim,dt) background(d,body,dt,fallen)
 ;;            punch(d,dt) resolve_shot(state,body,q,tree) recall(d,body,sim)
-;;            cross(d,body,sim,q,tree,dt) traversal() optic(d,slot)
+;;            cross(d,body,sim,q,tree,dt) traversal(spec) optic(d,slot)
 ;;            platforms(state,body,nodes,q,dt) platforms_after(state,body)
 ;;            mine_context(state,body,sim,eye,forward) frame(state,body,practice,dt)
 ;;            drift(eye,dt) keypad(d,code)
-;;   Draw     draw_world(state,world) hud(state,font,big,w,h,free,vp)
+;;   Draw     draw_world(state,world) draw_held(state,world) view_link(state,eye) straddle(state)
+;;            subview(state) subview_done(state,req)
+;;            hud(state,font,big,w,h,free,vp)
 ;;            inspect_pick(state) inspect_step(state,sx,sy) wheel_pick(state)
 ;;            backdrop_prepare() backdrop_ready(scene) sky_frame(x,y,z)
 ;;            backdrop_draw(args) release_play() release_gpu()
@@ -39,7 +41,7 @@ module core.os.render.viewer.engine.game(register, registered, name, hook_has, a
    water, ground, outside, indoors, underground, surface,
    start, update, background, punch, resolve_shot, recall, cross, traversal, optic,
    platforms, platforms_after, mine_context, frame, drift, keypad,
-   draw_world, hud, inspect_pick, inspect_step, wheel_pick,
+   draw_world, draw_held, held_apart, set_held_apart, view_link, straddle, draw_shadow, apertures, subview, subview_done, in_subview, set_subview, hud, inspect_pick, inspect_step, wheel_pick,
    backdrop_prepare, backdrop_ready, sky_frame, backdrop_draw, release_play, release_gpu,
    panel, NO_WATER)
 use core
@@ -47,7 +49,6 @@ use core.os.render.viewer.toolkit.gui as gui
 
 ;; Water level when the game has no sea: far below any floor.
 def f64 NO_WATER = -1.0e9
-
 mut dict _hooks = {}
 
 fn register(dict hooks) {
@@ -65,23 +66,29 @@ fn autoplay() bool { bool(_hooks.get("play",false)) }
 
 @effects(all)
 fn _c0(str k) any { def fnptr f=_hooks.get(k) f() }
+
 @effects(all)
 fn _c1(str k,any a) any { def fnptr f=_hooks.get(k) f(a) }
+
 @effects(all)
 fn _c2(str k,any a,any b) any { def fnptr f=_hooks.get(k) f(a,b) }
+
 @effects(all)
 fn _c3(str k,any a,any b,any c) any { def fnptr f=_hooks.get(k) f(a,b,c) }
+
 @effects(all)
 fn _c4(str k,any a,any b,any c,any d) any { def fnptr f=_hooks.get(k) f(a,b,c,d) }
+
 @effects(all)
 fn _c5(str k,any a,any b,any c,any d,any e) any { def fnptr f=_hooks.get(k) f(a,b,c,d,e) }
+
 @effects(all)
 fn _c6(str k,any a,any b,any c,any d,any e,any g) any { def fnptr f=_hooks.get(k) f(a,b,c,d,e,g) }
+
 @effects(all)
 fn _c7(str k,any a,any b,any c,any d,any e,any g,any h) any { def fnptr f=_hooks.get(k) f(a,b,c,d,e,g,h) }
 
 ;; ---- Scenes ---------------------------------------------------------------
-
 @effects(all)
 fn is_scene(str spec) bool {
    "True when the spec names a scene the game builds itself (no file on disk)."
@@ -140,7 +147,6 @@ fn console(str cmd,list parts) dict {
 }
 
 ;; ---- World queries ----------------------------------------------------------
-
 @effects(all)
 fn water(f64 x,f64 y,f64 z) f64 {
    if !hook_has("water") { return NO_WATER }
@@ -169,7 +175,7 @@ fn indoors(f64 x,f64 y,f64 z) bool {
 
 @effects(all)
 fn underground(f64 x,f64 y,f64 z) bool {
-   "True inside buried rooms, sunlit openings included (exhibits there stay live)."
+   "True where the game's live halls are (exhibits there move every frame)."
    if !hook_has("underground") { return false }
    bool(_c3("underground", x, y, z))
 }
@@ -182,7 +188,6 @@ fn surface(f64 x,f64 y,f64 z) str {
 }
 
 ;; ---- Play -------------------------------------------------------------------
-
 @effects(all)
 fn start() { if hook_has("start") { _=_c0("start") } }
 
@@ -225,10 +230,10 @@ fn cross(dict d,dict body,dict sim,ptr q,ptr tree,f64 dt) bool {
 }
 
 @effects(all)
-fn traversal() dict {
-   "Ropes, ladders, zips and poles the controller can use."
+fn traversal(str spec) dict {
+   "Ropes, ladders, zips and poles the controller can use in the scene `spec`."
    if !hook_has("traversal") { return {} }
-   def r=_c0("traversal")
+   def r=_c1("traversal", spec)
    is_dict(r) ? r : {}
 }
 
@@ -274,11 +279,77 @@ fn keypad(dict d,str code) bool {
 }
 
 ;; ---- Draw -------------------------------------------------------------------
-
 @effects(all)
 fn draw_world(dict state,list world) {
    "Unlit game pieces drawn after the scene (targets, platforms, effects)."
    if hook_has("draw_world") { _=_c2("draw_world", state, world) }
+}
+
+mut bool _held_apart=false
+
+fn held_apart() bool { _held_apart }
+
+fn set_held_apart(bool on) {
+   "While on, draw_world leaves out the player's weapon; the engine draws it cut at a gate through draw_held."
+   _held_apart=on
+}
+
+@effects(all)
+fn draw_held(dict state,list world) {
+   if hook_has("draw_held") { _=_c2("draw_held", state, world) }
+}
+
+@effects(all)
+fn view_link(dict state,list eye) list {
+   "The world link [ring here, ring there, scene] the eye is beyond, or empty."
+   if !hook_has("view_link") { return [] }
+   def value=_c2("view_link",state,eye)
+   is_list(value) ? value : []
+}
+
+@effects(all)
+fn straddle(dict state) list {
+   "[link, side] while the body reaches through a world gate, or empty."
+   if !hook_has("straddle") { return [] }
+   def value=_c1("straddle",state)
+   is_list(value) ? value : []
+}
+
+@effects(all)
+fn draw_shadow(dict scene,list world) {
+   "Submit additional game casters to the sun pass."
+   if hook_has("draw_shadow") { _=_c2("draw_shadow",scene,world) }
+}
+
+@effects(all)
+fn apertures(dict state) list {
+   if !hook_has("apertures") { return [] }
+   def value=_c1("apertures",state)
+   is_list(value) ? value : []
+}
+
+;; A second camera inside the frame (a rifle scope): subview(state) returns
+;; {} or {"from","dir","up" (source space), "power", "rect":[x,y,w,h] px}.
+;; The engine redraws the world from there, magnified by power about the
+;; point on screen that `dir` projects to, into rect only; draw_world runs
+;; again with in_subview() true. subview_done(state,req) then draws over it
+;; (the lens mask and reticle) with the frame from before the pass captured.
+mut bool _pip_on=false
+
+fn in_subview() bool { _pip_on }
+
+fn set_subview(bool on) { _pip_on=on }
+
+@effects(all)
+fn subview(dict state) dict {
+   if !hook_has("subview") { return {} }
+   def r=_c1("subview", state)
+   is_dict(r) ? r : {}
+}
+
+@effects(all)
+fn subview_done(dict state,dict req) {
+   if hook_has("subview_done") { _=_c2("subview_done", state, req) }
 }
 
 @effects(all)
@@ -338,7 +409,6 @@ fn release_play() { if hook_has("release_play") { _=_c0("release_play") } }
 fn release_gpu() { if hook_has("release_gpu") { _=_c0("release_gpu") } }
 
 ;; ---- Editor -----------------------------------------------------------------
-
 @effects(all)
 fn panel(any scene) {
    "The editor's Game section."

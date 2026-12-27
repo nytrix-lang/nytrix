@@ -16,6 +16,7 @@
 #endif
 
 #include "base/repo.h"
+#include "cmd/tools/read.h"
 #include "base/args.h"
 #include "base/json.h"
 #include "base/strbuf.h"
@@ -621,8 +622,10 @@ static int timing_row_cmp_desc(const void *a, const void *b) {
 typedef struct {
   char *path;
   uint64_t sig;
+  char *inputs;
   int ok;
   int dur_ms;
+  int pending;
 } CacheRow;
 
 typedef struct {
@@ -718,6 +721,81 @@ static void timings_push(TimingVec *v, const char *path, int ms,
     v->len++;
 }
 
+static void timing_profile_write(FILE *f, const SuiteStats *suites,
+                                 const TimingVec *timings) {
+  static const char *names[] = {"Benchmark", "Runtime", "Native", "Interop",
+                                "Repl", "Probe", "Error", "Std"};
+  size_t pass = 0, fail = 0, timeout = 0, skip = 0;
+  for (size_t i = 0; i < timings->len; ++i) {
+    const char *status = timings->items[i].status;
+    if (status && !strcmp(status, "skip")) ++skip;
+    else if (status && !strcmp(status, "timeout")) ++timeout;
+    else if (status && !strcmp(status, "fail")) ++fail;
+    else ++pass;
+  }
+  fprintf(f, "{\n  \"version\": 1,\n"
+             "  \"counts\": {\"pass\": %zu, \"fail\": %zu, \"timeout\": %zu, "
+             "\"skip\": %zu},\n  \"suites\": {\n", pass, fail, timeout, skip);
+  for (size_t i = 0; i < 8; ++i) {
+    const SuiteStats *s = &suites[i];
+    fprintf(f, "    \"%s\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": %d, "
+               "\"max_ms\": %d}%s\n", names[i], s->tests, s->passed, s->sum_ms,
+            s->max_ms, i < 7 ? "," : "");
+  }
+  fprintf(f, "  },\n  \"timings\": [\n");
+  for (size_t i = 0; i < timings->len; ++i) {
+    const TimingRow *t = &timings->items[i];
+    fprintf(f, "    {\"path\": \"%s\", \"ms\": %d, \"suite\": \"%s\", "
+               "\"status\": \"%s\"}%s\n",
+            t->path ? t->path : "", t->ms, t->suite ? t->suite : "",
+            t->status ? t->status : "pass", i + 1 < timings->len ? "," : "");
+  }
+  fprintf(f, "  ]\n}\n");
+}
+
+static char *timing_profile_worker(const SuiteStats *suites,
+                                   const TimingVec *timings) {
+  if (timings->len > 100000) return NULL;
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  int ok = 1;
+  for (size_t i = 0; ok && i < 8; ++i) {
+    const SuiteStats *s = &suites[i];
+    ok = ny_read_decimal(batch, s->tests) && ny_read_decimal(batch, s->passed) &&
+         ny_read_decimal(batch, s->sum_ms) && ny_read_decimal(batch, s->max_ms);
+  }
+  for (size_t i = 0; ok && i < timings->len; ++i) {
+    const TimingRow *t = &timings->items[i];
+    ok = ny_read_field(batch, t->path) && ny_read_decimal(batch, t->ms) &&
+         ny_read_field(batch, t->suite) && ny_read_field(batch, t->status);
+  }
+  FILE *reference = ok ? tmpfile() : NULL;
+  char *out = NULL;
+  if (reference) {
+    timing_profile_write(reference, suites, timings);
+    out = ny_read_verified(batch, "timing-profile", reference);
+    fclose(reference);
+  }
+  fclose(batch);
+  return out;
+}
+
+static int timing_worker_order(TimingVec *v) {
+  if (v->len < 2 || v->len > 100000) return 0;
+  FILE *batch = ny_read_begin();
+  if (!batch) return 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < v->len; ++i) {
+    char ms[32];
+    snprintf(ms, sizeof(ms), "%d", v->items[i].ms);
+    ok = ny_read_field(batch, ms);
+  }
+  ok = ok && ny_read_order(batch, "timing-order", v->items, v->len,
+                           sizeof(*v->items), timing_row_cmp_desc);
+  fclose(batch);
+  return ok;
+}
+
 static void timings_free(TimingVec *v) {
   for (size_t i = 0; i < v->len; i++)
     free(v->items[i].path);
@@ -735,13 +813,16 @@ static void sv_push_unique(StrVec *v, const char *s) {
 }
 
 static void cache_set(CacheDb *db, const char *path, uint64_t sig, int ok,
-                      int dur_ms) {
+                      int dur_ms, const char *inputs) {
   cache_ht_ensure(db);
   size_t existing = cache_ht_find(db, path);
   if (existing != SIZE_MAX) {
+    free(db->items[existing].inputs);
+    db->items[existing].inputs = strdup(inputs ? inputs : "");
     db->items[existing].sig = sig;
     db->items[existing].ok = ok;
     db->items[existing].dur_ms = dur_ms;
+    db->items[existing].pending = 0;
     return;
   }
   if (db->len == db->cap) {
@@ -755,9 +836,11 @@ static void cache_set(CacheDb *db, const char *path, uint64_t sig, int ok,
   db->items[db->len].path = strdup(path ? path : "");
   if (!db->items[db->len].path)
     return;
+  db->items[db->len].inputs = strdup(inputs ? inputs : "");
   db->items[db->len].sig = sig;
   db->items[db->len].ok = ok;
   db->items[db->len].dur_ms = dur_ms;
+  db->items[db->len].pending = 0;
   db->len++;
   cache_ht_insert(db, db->len - 1);
 }
@@ -769,8 +852,10 @@ static CacheRow *cache_find(CacheDb *db, const char *path) {
 }
 
 static void cache_free(CacheDb *db) {
-  for (size_t i = 0; i < db->len; i++)
+  for (size_t i = 0; i < db->len; i++) {
     free(db->items[i].path);
+    free(db->items[i].inputs);
+  }
   free(db->items);
   free(db->ht_slot);
 }
@@ -838,12 +923,13 @@ typedef enum {
  * legacy fixtures. `suite` is explicit, while `family` preserves existing
  * category metadata without forcing duplicate suite declarations everywhere.
  */
-static TestDomain test_metadata_domain(const char *path) {
-  if (!shape_path_is_nshape(path))
-    return TEST_DOMAIN_AUTO;
+static char *test_domain_label(const char *path) {
+  if (!shape_path_is_nshape(path)) return NULL;
   char *suite = shape_meta_string(path, "suite");
-  char *family = suite ? NULL : shape_meta_string(path, "family");
-  const char *value = suite ? suite : family;
+  return suite ? suite : shape_meta_string(path, "family");
+}
+
+static TestDomain test_label_domain(const char *value) {
   TestDomain domain = TEST_DOMAIN_AUTO;
   if (value) {
     if (strcmp(value, "benchmark") == 0 ||
@@ -878,9 +964,40 @@ static TestDomain test_metadata_domain(const char *path) {
              strncmp(value, "verification/oracle/", 20) == 0)
       domain = TEST_DOMAIN_NATIVE;
   }
-  free(suite);
-  free(family);
   return domain;
+}
+
+static TestDomain test_metadata_domain(const char *path) {
+  char *label = test_domain_label(path);
+  TestDomain domain = test_label_domain(label);
+  free(label);
+  return domain;
+}
+
+static int *test_route_batch(const StrVec *files, size_t count) {
+  if (!count || count > 100000) return NULL;
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  int ok = 1;
+  for (size_t i = 0; ok && i < count; ++i) {
+    const char *path = files->items[i];
+    int shape = shape_path_is_nshape(path);
+    char *label = test_domain_label(path);
+    int fallback = shape && test_label_domain(label) == TEST_DOMAIN_AUTO;
+    char *family = fallback ? shape_meta_string(path, "family") : NULL;
+    char *generator = fallback ? shape_meta_string(path, "generator") : NULL;
+    char *backend = fallback ? shape_meta_string(path, "backend") : NULL;
+    ok = ny_read_field(batch, path) && ny_read_field(batch, shape ? "1" : "0") &&
+         ny_read_field(batch, label) && ny_read_field(batch, family) &&
+         ny_read_field(batch, generator) && ny_read_field(batch, backend);
+    free(label);
+    free(family);
+    free(generator);
+    free(backend);
+  }
+  int *routes = ok ? ny_read_numbers(batch, "test-route", count) : NULL;
+  fclose(batch);
+  return routes;
 }
 
 static int test_path_is_language_domain(const char *path) {
@@ -893,7 +1010,7 @@ static int test_path_is_language_domain(const char *path) {
 
 static int test_path_is_runtime_domain(const char *path) {
   TestDomain domain = test_metadata_domain(path);
-  return domain == TEST_DOMAIN_RUNTIME ||
+  return domain == TEST_DOMAIN_RUNTIME || (path && strstr(path, ".test.ny:")) ||
          test_path_in(path, "lang/concurrency/") ||
          test_path_in(path, "lang/execution/") ||
          test_path_in(path, "lang/memory/") ||
@@ -913,7 +1030,9 @@ static int test_path_is_benchmark(const char *path) {
 static size_t shape_names_in_file(const char *path, StrVec *names) {
   if (!path || !names)
     return 0;
-  char *data = read_small_file(path);
+  /* Shape names, metadata and embedded sources can occur beyond the
+   * diagnostic excerpt limit in read_small_file. */
+  char *data = read_whole_file(path);
   if (!data)
     return 0;
   size_t data_len = strlen(data);
@@ -2173,31 +2292,67 @@ static int test_build_missing_archive(const char *archive_path, int force_m32) {
 
 static char *decode_shape_quoted_string(const char *start, size_t len);
 
+static int test_run_io(char *const argv[], int timeout_sec, int use_path_lookup,
+                       const char *output_path, int input_fd, const char *cwd);
+
+static void test_remove_merged(const char *archive) {
+#ifndef _WIN32
+  if (!archive || !*archive)
+    return;
+  remove(archive);
+  char dir[PATH_MAX];
+  snprintf(dir, sizeof(dir), "%s", archive);
+  char *slash = strrchr(dir, '/');
+  if (slash) {
+    *slash = 0;
+    rmdir(dir);
+  }
+#else
+  (void)archive;
+#endif
+}
+
 #ifndef _WIN32
 static int test_merge_link_archives(const StrVec *links, char *out,
                                     size_t out_len) {
-  if (!links || links->len < 2 || !out || out_len == 0)
+  if (!links || links->len < 2 || !out || !out_len)
     return 0;
-  snprintf(out, out_len, "%s/ny-internal-link-libs-%ld-%ld.a", nyt_temp_dir(),
-           (long)getpid(), (long)now_ms());
-  for (size_t i = 0; i < links->len; ++i)
-    if (!links->items[i] || strchr(links->items[i], '\n') ||
-        strchr(links->items[i], '\r'))
-      return 0;
-  FILE *ar = popen("ar -M", "w");
-  if (!ar)
+  char dir[PATH_MAX], path[PATH_MAX];
+  int len = snprintf(dir, sizeof(dir), "%s/ny-link-XXXXXX", nyt_temp_dir());
+  if (len < 0 || (size_t)len + 32 >= sizeof(dir) || !mkdtemp(dir))
     return 0;
-  fprintf(ar, "CREATE %s\n", out);
-  for (size_t i = links->len; i > 0; --i)
-    fprintf(ar, "ADDLIB %s\n", links->items[i - 1]);
-  fputs("SAVE\nEND\n", ar);
-  int status = pclose(ar);
-  if (status != 0 || !nyt_is_file(out)) {
-    remove(out);
-    out[0] = '\0';
-    return 0;
+  /* MRI has its own command syntax. Only feed it generated relative names,
+   * even when a source path has spaces, quotes or a line break. */
+  FILE *script = tmpfile();
+  int ok = script && snprintf(out, out_len, "%s/merged.a", dir) < (int)out_len;
+  size_t linked = 0;
+  if (ok)
+    ok = fputs("CREATE merged.a\n", script) >= 0;
+  while (ok && linked < links->len) {
+    const char *src = links->items[links->len - 1 - linked];
+    char absolute[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%zu.a", dir, linked);
+    if (!src || !realpath(src, absolute) || symlink(absolute, path)) {
+      ok = 0;
+      break;
+    }
+    ok = fprintf(script, "ADDLIB %zu.a\n", linked++) > 0;
   }
-  return 1;
+  char *args[] = {"ar", "-M", NULL};
+  ok = ok && fputs("SAVE\nEND\n", script) >= 0 && !fseek(script, 0, SEEK_SET) &&
+       !test_run_io(args, 30, 1, NULL, fileno(script), dir) && nyt_is_file(out);
+  if (script)
+    fclose(script);
+  while (linked) {
+    snprintf(path, sizeof(path), "%s/%zu.a", dir, --linked);
+    unlink(path);
+  }
+  if (!ok) {
+    snprintf(path, sizeof(path), "%s/merged.a", dir);
+    test_remove_merged(path);
+    out[0] = 0;
+  }
+  return ok;
 }
 #endif
 
@@ -2207,8 +2362,7 @@ static int test_merge_link_archives(const StrVec *links, char *out,
  */
 static int test_link_check_teardown(const char merged[], StrVec *links,
                                     char *expect_val, int rc) {
-  if (merged[0])
-    remove(merged);
+  test_remove_merged(merged);
   sv_free(links);
   free(expect_val);
   return rc;
@@ -2311,7 +2465,7 @@ static int object_link_run_check(const char *shape_path) {
     char file[PATH_MAX];
     const char *shape = NULL;
     shape_path_split(shape_path, file, sizeof(file), &shape);
-    char *data = read_small_file(file);
+    char *data = read_whole_file(file);
     if (data) {
       size_t data_len = strlen(data);
       size_t start = 0, end = data_len;
@@ -2471,8 +2625,7 @@ static int object_link_run_check(const char *shape_path) {
   if (test_has_unsupported_external_runtime_symbol(obj_path)) {
     return test_link_check_teardown(merged_archive, &links, expect_val, 0);
   }
-  if (merged_archive[0])
-    remove(merged_archive);
+  test_remove_merged(merged_archive);
 
 #if !defined(__linux__)
   /*
@@ -2929,7 +3082,7 @@ static char *shape_source_block(const char *shape_path, const char *name) {
   char file[PATH_MAX];
   const char *shape = NULL;
   shape_path_split(shape_path, file, sizeof(file), &shape);
-  char *data = read_small_file(file);
+  char *data = read_whole_file(file);
   if (!data)
     return NULL;
   size_t data_len = strlen(data);
@@ -3055,7 +3208,7 @@ static char *shape_meta_file_cached(const char *path, int *cached) {
       return entries[i].data;
     }
   }
-  char *data = read_small_file(path);
+  char *data = read_whole_file(path);
   if (count == SHAPE_META_FILE_CACHE_CAP)
     return data;
   char *key = strdup(path);
@@ -3464,8 +3617,11 @@ static int test_host_audio_service_available(void) {
 #endif
 }
 
+#include "named.h"
+
 static char *materialize_shape_ny_source(const char *shape_path) {
-  char *source = shape_source_block(shape_path, "ny");
+  NamedCase *named = named_find(shape_path);
+  char *source = named ? strdup(named->source) : shape_source_block(shape_path, "ny");
   if (source) {
     char root[PATH_MAX];
 #ifdef _WIN32
@@ -3486,6 +3642,14 @@ static char *materialize_shape_ny_source(const char *shape_path) {
       return NULL;
     }
 #endif
+    if (named) {
+      char file[PATH_MAX];
+      int len = snprintf(file, sizeof(file), "%s/case.ny", root);
+      bool ok = len > 0 && len < (int)sizeof(file) && shape_write_tree_file(file, source);
+      free(source);
+      if (!ok) { shape_remove_tree(root); return NULL; }
+      return strdup(file);
+    }
     bool has_relative_import = strstr(source, "use \"./") != NULL ||
                                strstr(source, "use '../") != NULL ||
                                strstr(source, "use \"../") != NULL ||
@@ -3710,7 +3874,14 @@ static void debug_replay_env(void) {
 static int run_debug_argv_capture(char *const argv[], int timeout_sec,
                                   int use_path_lookup,
                                   const char *output_path) {
+  return test_run_io(argv, timeout_sec, use_path_lookup, output_path, -1, NULL);
+}
+
+static int test_run_io(char *const argv[], int timeout_sec, int use_path_lookup,
+                       const char *output_path, int input_fd, const char *cwd) {
 #ifdef _WIN32
+  if (input_fd >= 0 || cwd)
+    return 127;
   debug_replay_env();
   /*
    * Replay output feeds failure reports: keep the compiler's own
@@ -3741,19 +3912,19 @@ static int run_debug_argv_capture(char *const argv[], int timeout_sec,
     if (isatty(STDERR_FILENO))
       ny_setenv("FORCE_COLOR", "1", 1);
     apply_core_dump_policy();
+    if ((cwd && chdir(cwd)) ||
+        (input_fd >= 0 && dup2(input_fd, STDIN_FILENO) < 0))
+      _exit(127);
+    if (input_fd > STDERR_FILENO)
+      close(input_fd);
     int out_fd = output_path
-                     ? open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
+                     ? open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0600)
                      : STDERR_FILENO;
-    if (out_fd >= 0) {
-      dup2(out_fd, STDOUT_FILENO);
-      dup2(out_fd, STDERR_FILENO);
-      if (out_fd != fileno(stderr))
-        close(out_fd);
-    }
-    if (out_fd >= 0) {
-      dup2(out_fd, STDOUT_FILENO);
-      dup2(out_fd, STDERR_FILENO);
-    }
+    if (out_fd < 0 || dup2(out_fd, STDOUT_FILENO) < 0 ||
+        dup2(out_fd, STDERR_FILENO) < 0)
+      _exit(127);
+    if (out_fd > STDERR_FILENO)
+      close(out_fd);
     apply_test_child_mem_limit();
     if (use_path_lookup)
       execvp(argv[0], argv);
@@ -4960,14 +5131,26 @@ static int run_repl_paste_case(const char *bin, const char *path,
   snprintf(why, why_len, "repl pty unavailable on Windows");
   return 2;
 #else
-  char *src = read_small_file(path);
-  if (!src || !*src) {
+  /*
+   * REPL cases live in .nshape files: `repl.nshape:test_repl_dict` names a
+   * shape, so the paste is its embedded `ny` source, not the file itself.
+   */
+  char *src = shape_path_is_nshape(path) ? shape_source_block(path, "ny")
+                                         : read_small_file(path);
+  char *expect = shape_meta_string(path, "repl_expect");
+  char *commands = shape_meta_string(path, "repl_commands");
+  /*
+   * A case may be driven by `repl_commands` alone (empty source block).
+   */
+  if (!src && commands && *commands)
+    src = strdup("");
+  if (!src || (!*src && !(commands && *commands))) {
     free(src);
+    free(expect);
+    free(commands);
     snprintf(why, why_len, "empty repl paste fixture");
     return 0;
   }
-  char *expect = shape_meta_string(path, "repl_expect");
-  char *commands = shape_meta_string(path, "repl_commands");
   if (commands && *commands && commands[strlen(commands) - 1] != '\n') {
     size_t n = strlen(commands);
     char *with_newline = (char *)realloc(commands, n + 2);
@@ -5004,7 +5187,10 @@ static int run_repl_paste_case(const char *bin, const char *path,
     snprintf(why, why_len, "out of memory");
     return 0;
   }
-  snprintf(paste_input, paste_len + 1, "%s%s%s", prefix, paste_src, suffix);
+  if (*paste_src)
+    snprintf(paste_input, paste_len + 1, "%s%s%s", prefix, paste_src, suffix);
+  else
+    paste_input[0] = '\0';
   free(src);
   free(paste_src);
 
@@ -5458,6 +5644,38 @@ static bool test_path_contains(const char *path, const char *pattern) {
   }
 }
 
+static uint64_t file_content_hash(const char *p);
+#include "inputs.h"
+
+static bool test_filter_one(const char *path, const StrVec *patterns) {
+  if (!patterns || !patterns->len) return true;
+  for (size_t i = 0; i < patterns->len; ++i)
+    if (test_path_contains(path, patterns->items[i])) return true;
+  return false;
+}
+
+static int *test_filter_batch(const StrVec *files, const StrVec *patterns) {
+  if (!patterns || !patterns->len || patterns->len > 256) return NULL;
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  int ok = 1;
+  for (size_t i = 0; ok && i < patterns->len; ++i)
+    ok = *patterns->items[i] && ny_read_field(batch, patterns->items[i]);
+  ok = ok && ny_read_field(batch, "");
+  for (size_t i = 0; ok && i < files->len; ++i)
+    ok = ny_read_field(batch, files->items[i]);
+  int *mask = ok ? ny_read_numbers(batch, "pattern", files->len) : NULL;
+  fclose(batch);
+  for (size_t i = 0; mask && i < files->len; ++i) {
+    /* Never allow a worker error to silently drop a matching fixture. */
+    if (mask[i] > 1 || mask[i] != (int)test_filter_one(files->items[i], patterns)) {
+      free(mask);
+      return NULL;
+    }
+  }
+  return mask;
+}
+
 static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
                            const char *std_bc, StrVec *patterns, int jobs,
                            int timeout_sec, int *passed, int *failed,
@@ -5466,22 +5684,14 @@ static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
                            int fail_fast, const char *cache_path) {
   if (!files || files->len == 0)
     return 0;
+  int *matches = test_filter_batch(files, patterns);
   StrVec selected = {0};
   for (size_t i = 0; i < files->len; i++) {
     const char *p = files->items[i];
-    int match = 1;
-    if (patterns && patterns->len > 0) {
-      match = 0;
-      for (size_t k = 0; k < patterns->len; k++) {
-        if (test_path_contains(p, patterns->items[k])) {
-          match = 1;
-          break;
-        }
-      }
-    }
-    if (match)
+    if (matches ? matches[i] : test_filter_one(p, patterns))
       sv_push(&selected, p);
   }
+  free(matches);
   if (selected.len == 0) {
     sv_free(&selected);
     return 0;
@@ -5523,6 +5733,7 @@ static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
     if (!expect)
       expect = strdup("error");
     uint64_t sig = test_sig(p, bin, std_path, std_bc);
+    bool complete = sig != 0;
     const char *mode = "error-v2";
     sig = fnv1a_update(sig, mode, strlen(mode));
     if (flags)
@@ -5531,11 +5742,13 @@ static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
       sig = fnv1a_update(sig, matrix, strlen(matrix));
     if (expect)
       sig = fnv1a_update(sig, expect, strlen(expect));
+    if (!complete) sig = 0;
     free(matrix);
     int pct = (int)(((i + 1) * 100) / (selected.len ? selected.len : 1));
     if (use_cache) {
       CacheRow *row = cache_find(cache, p);
-      if (row && row->ok == 1 && row->sig == sig) {
+      if (sig && row && row->ok == 1 && row->sig == sig && !test_forced(p)) {
+        ++test_hits;
         int dur = row->dur_ms;
         (*passed)++;
         if (stats) {
@@ -5562,6 +5775,7 @@ static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
         continue;
       }
     }
+    ++test_affected;
     char why[512];
     why[0] = '\0';
     int dur = 0;
@@ -5627,7 +5841,7 @@ static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
                                time_label, p, suffix);
     }
     if (cache)
-      cache_set(cache, p, sig, ok ? 1 : 0, dur);
+      cache_set(cache, p, sig, ok ? 1 : 0, dur, current_graph.data);
     if (use_cache && cache)
       cache_save(cache, cache_path);
     if (stats) {
@@ -5714,7 +5928,7 @@ static uint64_t fnv1a_update(uint64_t h, const void *ptr, size_t n) {
  */
 static uint64_t file_content_hash(const char *p) {
   uint64_t h = 1469598103934665603ULL;
-  if (!p)
+  if (!p || !nyt_is_file(p))
     return 0;
   FILE *f = fopen(p, "rb");
   if (!f)
@@ -5723,13 +5937,14 @@ static uint64_t file_content_hash(const char *p) {
   size_t n;
   while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
     h = fnv1a_update(h, buf, n);
+  if (ferror(f)) h = 0;
   fclose(f);
   return h;
 }
 
-static uint64_t test_sig(const char *path, const char *bin,
-                         const char *std_path, const char *std_bc) {
-  uint64_t h = 1469598103934665603ULL;
+static bool test_sig_inputs(const char *path, const char *bin,
+                            const char *std_path, const char *std_bc,
+                            uint64_t hashes[4], const char **mode) {
   static uint64_t bin_hash = 0;
   static bool bin_hash_ready = false;
   static const char *std_path_key = NULL;
@@ -5797,30 +6012,95 @@ static uint64_t test_sig(const char *path, const char *bin,
    * Those artifacts are immutable for one ny-test invocation, so hash each
    * once rather than rereading multi-megabyte bundles for every fixture.
    */
-  uint64_t a = file_content_hash(path), b = bin_hash, c = std_path_hash,
-           d = std_bc_hash;
-  const char *mode = path_is_native_test(path) ? "native:x86_64" : "default";
-  h = fnv1a_update(h, &a, sizeof(a));
-  h = fnv1a_update(h, &b, sizeof(b));
-  h = fnv1a_update(h, &bin_hash, sizeof(bin_hash));
-  h = fnv1a_update(h, &c, sizeof(c));
-  h = fnv1a_update(h, &d, sizeof(d));
-  h = fnv1a_update(h, mode, strlen(mode));
-  return h;
+  hashes[0] = ny_hash64_cstr(path);
+  hashes[1] = bin_hash;
+  hashes[2] = std_path_hash;
+  hashes[3] = std_bc_hash;
+  *mode = path_is_native_test(path) ? "native:x86_64" : "default";
+  return bin_hash && (!std_path || std_path_hash) && (!std_bc || std_bc_hash);
+}
+
+static uint64_t test_sig_prefix(const uint64_t hashes[4], const char *mode) {
+  uint64_t h = fnv1a_update(1469598103934665603ULL, hashes, 4 * sizeof(*hashes));
+  return fnv1a_update(h, mode, strlen(mode));
+}
+
+static uint64_t test_sig(const char *path, const char *bin,
+                         const char *std_path, const char *std_bc) {
+  uint64_t hashes[4];
+  const char *mode;
+  if (!test_sig_inputs(path, bin, std_path, std_bc, hashes, &mode)) return 0;
+  return test_input_signature(path, test_sig_prefix(hashes, mode));
+}
+
+/* Validate all prefixes before trusting a cache hit. The live dependency
+ * graph is still walked at lookup and again when each fixture starts. */
+static uint64_t *test_sig_batch(const StrVec *files, const char *bin,
+                                const char *std_path, const char *std_bc) {
+  if (!files->len || files->len > 25000) return NULL;
+  FILE *batch = ny_read_begin();
+  if (!batch) return NULL;
+  uint64_t *prefix = calloc(files->len, sizeof(*prefix));
+  int ok = prefix != NULL;
+  for (size_t i = 0; ok && i < files->len; ++i) {
+    uint64_t hashes[4];
+    const char *mode;
+    if (!test_sig_inputs(files->items[i], bin, std_path, std_bc, hashes, &mode)) {
+      ok = 0;
+      break;
+    }
+    prefix[i] = test_sig_prefix(hashes, mode);
+    unsigned char input[sizeof(hashes) + sizeof("native:x86_64")];
+    memcpy(input, hashes, sizeof(hashes));
+    memcpy(input + sizeof(hashes), mode, strlen(mode));
+    char hex[2 * sizeof(input)];
+    size_t n = sizeof(hashes) + strlen(mode);
+    for (size_t j = 0; j < n; ++j) {
+      hex[j * 2] = "0123456789abcdef"[input[j] >> 4];
+      hex[j * 2 + 1] = "0123456789abcdef"[input[j] & 15];
+    }
+    hex[2 * n] = 0;
+    ok = ny_read_field(batch, hex);
+  }
+  int *words = ok ? ny_read_numbers(batch, "test-signature", files->len * 4) : NULL;
+  fclose(batch);
+  ok = words != NULL;
+  for (size_t i = 0; ok && i < files->len; ++i) {
+    uint64_t key = 0;
+    for (size_t j = 0; j < 4; ++j) {
+      unsigned word = (unsigned)words[4 * i + j];
+      if (word > 65535) ok = 0;
+      key = (key << 16) | word;
+    }
+    if (key != prefix[i]) ok = 0;
+  }
+  free(words);
+  if (!ok) {
+    free(prefix);
+    return NULL;
+  }
+  return prefix;
 }
 
 static void cache_load(CacheDb *db, const char *path) {
   FILE *f = fopen(path, "r");
   if (!f)
     return;
-  char line[8192];
+  char line[32768];
   while (fgets(line, sizeof(line), f)) {
-    unsigned long long sig = 0;
-    int ok = 0, ms = 0;
-    char p[8192];
-    p[0] = '\0';
-    if (sscanf(line, "%llx\t%d\t%d\t%1023[^\n]", &sig, &ok, &ms, p) == 4)
-      cache_set(db, p, (uint64_t)sig, ok, ms);
+    uint64_t sum, sig;
+    int ok, ms, off = 0;
+    size_t n = strlen(line);
+    if (!n || line[n-1] != '\n') continue;
+    line[n-1] = 0;
+    if (sscanf(line, "%16" SCNx64 "%n", &sum, &off) != 1 || off != 16 ||
+        line[16] != '\t' || ny_hash64_cstr(line+17) != sum) continue;
+    if (sscanf(line+17, "%16" SCNx64 "\t%1d\t%9d%n", &sig, &ok, &ms, &off) != 3 ||
+        (ok != 0 && ok != 1) || ms < 0 || line[17+off] != '\t') continue;
+    char *file = line + 18 + off, *inputs = strchr(file, '\t');
+    if (!inputs || inputs == file) continue;
+    *inputs++ = 0;
+    cache_set(db, file, sig, ok, ms, inputs);
   }
   fclose(f);
 }
@@ -5834,10 +6114,17 @@ static void cache_save(CacheDb *db, const char *path) {
   FILE *f = fopen(tmp_path, "w");
   if (!f)
     return;
-  for (size_t i = 0; i < db->len; i++)
-    fprintf(f, "%llx\t%d\t%d\t%s\n", (unsigned long long)db->items[i].sig,
-            db->items[i].ok, db->items[i].dur_ms, db->items[i].path);
-  if (fclose(f) != 0) {
+  for (size_t i = 0; i < db->len; i++) {
+    CacheRow *r = &db->items[i];
+    char row[32748];
+    if (r->pending || !r->inputs || strpbrk(r->path, "\t\r\n")) continue;
+    int n = snprintf(row, sizeof(row), "%016" PRIx64 "\t%d\t%d\t%s\t%s",
+                     r->sig, r->ok, r->dur_ms, r->path, r->inputs);
+    if (n > 0 && (size_t)n < sizeof(row))
+      fprintf(f, "%016" PRIx64 "\t%s\n", ny_hash64_cstr(row), row);
+  }
+  bool io_error = ferror(f);
+  if (fclose(f) != 0 || io_error) {
     remove(tmp_path);
     return;
   }
@@ -6265,6 +6552,27 @@ static int path_is_repl_test(const char *p) {
   return 0;
 }
 
+static TestDomain test_fixture_route(const char *p) {
+  TestDomain domain = test_metadata_domain(p);
+  if (domain == TEST_DOMAIN_REPL || path_is_repl_test(p))
+    return TEST_DOMAIN_REPL;
+  if (domain == TEST_DOMAIN_BENCHMARK || test_path_is_benchmark(p))
+    return TEST_DOMAIN_BENCHMARK;
+  if (domain == TEST_DOMAIN_ERROR || test_path_in(p, "lang/errors/"))
+    return TEST_DOMAIN_ERROR;
+  if (domain == TEST_DOMAIN_RUNTIME || test_path_is_runtime_domain(p) ||
+      test_path_is_language_domain(p))
+    return TEST_DOMAIN_RUNTIME;
+  if (domain == TEST_DOMAIN_INTEROP || test_path_in(p, "lang/interop/"))
+    return TEST_DOMAIN_INTEROP;
+  if (path_is_probe_test(p))
+    return TEST_DOMAIN_PROBE;
+  if (domain == TEST_DOMAIN_NATIVE || test_path_in(p, "code/") ||
+      test_path_in(p, "lang/"))
+    return path_is_native_test(p) ? TEST_DOMAIN_NATIVE : TEST_DOMAIN_RUNTIME;
+  return TEST_DOMAIN_STDLIB;
+}
+
 static int path_is_stdlib_source(const char *p) {
   if (!p)
     return 0;
@@ -6272,6 +6580,8 @@ static int path_is_stdlib_source(const char *p) {
 }
 
 static int test_timeout_for_path(const char *path, int default_timeout_sec) {
+  NamedCase *c = named_find(path);
+  if (c && c->timeout) return c->timeout;
   int timeout = default_timeout_sec;
   char *declared =
       shape_path_is_nshape(path) ? shape_meta_string(path, "timeout") : NULL;
@@ -6563,22 +6873,14 @@ static int run_repl_suite(StrVec *files, const char *bin, const char *std_path,
                           StrVec *failed_paths, int fail_fast) {
   if (!files || files->len == 0)
     return 0;
+  int *matches = test_filter_batch(files, patterns);
   StrVec selected = {0};
   for (size_t i = 0; i < files->len; i++) {
     const char *p = files->items[i];
-    int match = 1;
-    if (patterns && patterns->len > 0) {
-      match = 0;
-      for (size_t k = 0; k < patterns->len; k++) {
-        if (test_path_contains(p, patterns->items[k])) {
-          match = 1;
-          break;
-        }
-      }
-    }
-    if (match)
+    if (matches ? matches[i] : test_filter_one(p, patterns))
       sv_push(&selected, p);
   }
+  free(matches);
   if (selected.len == 0) {
     sv_free(&selected);
     return 0;
@@ -6750,6 +7052,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
   if (!files || files->len == 0)
     return 0;
 
+  int *matches = test_filter_batch(files, patterns);
   StrVec selected = {0};
   for (size_t i = 0; i < files->len; i++) {
     const char *p = files->items[i];
@@ -6767,19 +7070,10 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
       }
       free(source);
     }
-    int match = 1;
-    if (patterns && patterns->len > 0) {
-      match = 0;
-      for (size_t k = 0; k < patterns->len; k++) {
-        if (test_path_contains(p, patterns->items[k])) {
-          match = 1;
-          break;
-        }
-      }
-    }
-    if (match)
+    if (matches ? matches[i] : test_filter_one(p, patterns))
       sv_push(&selected, p);
   }
+  free(matches);
 
   if (selected.len == 0) {
     sv_free(&selected);
@@ -6873,12 +7167,15 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
   size_t completed = 0;
   double last_heartbeat_ms = now_ms();
   double heartbeat_interval_ms = NY_TEST_WAIT_HEARTBEAT_MS;
+  uint64_t *prefixes = use_cache ? test_sig_batch(&selected, bin, std_path, std_bc) : NULL;
   for (size_t i = 0; i < selected.len; i++) {
     const char *p = selected.items[i];
-    uint64_t sig = test_sig(p, bin, std_path, std_bc);
+    uint64_t sig = prefixes ? test_input_signature(p, prefixes[i])
+                            : test_sig(p, bin, std_path, std_bc);
     if (use_cache) {
       CacheRow *row = cache_find(cache, p);
-      if (row && row->ok == 1 && row->sig == sig) {
+      if (sig && row && row->ok == 1 && row->sig == sig && !test_forced(p)) {
+        ++test_hits;
         SuiteStats *row_stats =
             stats_for_path(p, stats, benchmark_stats, runtime_stats,
                            native_stats, interop_stats, probe_stats, std_stats);
@@ -6904,6 +7201,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
       }
     }
   }
+  free(prefixes);
   if (jobs < 1)
     jobs = 1;
   g_test_active_jobs = jobs;
@@ -6911,6 +7209,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
 
   typedef struct {
     ny_test_proc_t pid;
+    uint64_t input_sig;
     const char *path;
     char tmp_out[PATH_MAX];
     char materialized_path[PATH_MAX];
@@ -6992,12 +7291,14 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
         break;
       const char *p = selected.items[candidate];
       started[candidate] = 1;
+      ++test_affected;
+      run[i].input_sig = test_sig(p, bin, std_path, std_bc);
       run[i].tmp_out[0] = '\0';
       run[i].materialized_path[0] = '\0';
       run[i].failure_detail[0] = '\0';
       const char *exec_path = p;
       int is_bench = test_path_is_benchmark(p);
-      if (p && shape_path_is_nshape(p)) {
+      if (p && (shape_path_is_nshape(p) || named_find(p))) {
         char *mat = materialize_shape_ny_source(p);
         if (!mat) {
           (*failed)++;
@@ -7178,8 +7479,8 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
       for (int i = 0; i < jobs; i++) {
         if (!run[i].active)
           continue;
-        double fixture_timeout_ms = (double)run[i].timeout_sec * 1000.0 +
-                                    NY_TEST_PARALLEL_TIMEOUT_GRACE_MS;
+        double fixture_timeout_ms = (double)run[i].timeout_sec * 1000.0;
+        if (!named_find(run[i].path)) fixture_timeout_ms += NY_TEST_PARALLEL_TIMEOUT_GRACE_MS;
         if (run[i].timed_out || t - run[i].start_ms < fixture_timeout_ms)
           continue;
         run[i].timed_out = 1;
@@ -7315,6 +7616,17 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
        */
       if (rc == 3 && path_is_native_test(run[i].path))
         rc = 0;
+      NamedCase *named = named_find(run[i].path);
+      if (rc && named) named_replay(named, run[i].tmp_out);
+      if (rc == 0 && named && named->budget) {
+        char *output = read_whole_file(run[i].tmp_out);
+        if (!output || !strstr(output, "ny-budget-complete")) {
+          rc = 1;
+          snprintf(run[i].failure_detail, sizeof(run[i].failure_detail),
+                   "allocation measurement did not finish");
+        }
+        free(output);
+      }
       if (rc == 0 && run[i].matrix_variant + 1 < run[i].matrix_count) {
         run[i].accumulated_ms += dur;
         run[i].matrix_variant++;
@@ -7412,6 +7724,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
       }
       if (cache) {
         uint64_t sig = test_sig(run[i].path, bin, std_path, std_bc);
+        if (sig != run[i].input_sig) sig = 0;
         if (run[i].split_total > 1) {
           int est = dur * run[i].split_total;
           bool first = true;
@@ -7422,13 +7735,17 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
           int ok = rc == 0 && (!prev || prev->ok == 1);
           if (prev && prev->dur_ms > est)
             est = prev->dur_ms;
-          cache_set(cache, run[i].path, sig, ok, est);
+          if (prev && prev->sig != sig) sig = 0;
+          int pending = prev ? prev->pending : run[i].split_total;
+          cache_set(cache, run[i].path, sig, ok, est, current_graph.data);
+          CacheRow *updated = cache_find(cache, run[i].path);
+          if (updated) updated->pending = pending - 1;
           if (first)
             sv_push(&split_seen, run[i].path);
         } else {
-          cache_set(cache, run[i].path, sig, rc == 0 ? 1 : 0, dur);
+          cache_set(cache, run[i].path, sig, rc == 0 ? 1 : 0, dur, current_graph.data);
         }
-        if (use_cache)
+        if (use_cache && run[i].split_total <= 1 && !(completed % 128))
           cache_save(cache, cache_path);
       }
       timings_push(timings, run[i].path, dur, row_suite,
@@ -7562,7 +7879,7 @@ static int run_reader_atoms_nshape(const char *bin, const char *path) {
     return 1;
   }
   char *atoms_start = NULL;
-  for (char *line = data; line && *line; line = strchr(line, '\n') + 1) {
+  for (char *line = data; line && *line;) {
     const char *p = line;
     while (*p == ' ' || *p == '\t')
       p++;
@@ -7573,6 +7890,9 @@ static int run_reader_atoms_nshape(const char *bin, const char *path) {
         break;
       }
     }
+    line = strchr(line, '\n');
+    if (line)
+      ++line;
   }
   if (!atoms_start) {
     fprintf(stderr, "reader-atoms: %s: missing 'atoms {' block\n", path);
@@ -7644,21 +7964,10 @@ static int run_reader_atoms_nshape(const char *bin, const char *path) {
     xfail = status && strcmp(status, "known-bug") == 0;
     free(status);
     char out_path[PATH_MAX];
-    out_path[0] = '\0';
-#ifdef _WIN32
-    FILE *of = fopen(out_path, "wb");
-    (void)of;
-#else
-    int have_out_fd =
-        make_test_capture_tmp(out_path, sizeof(out_path), "reader-atom");
-    if (have_out_fd >= 0)
-      close(have_out_fd);
-#endif
-    char cmd[8192];
+    char *args[] = {(char *)bin, "-e", source, NULL};
+    int ready = make_test_capture_path(out_path, sizeof(out_path), "reader-atom") == 0;
+    int rc = ready ? bench_run_capture(args, 30, out_path) : 127;
     if (expect && *expect) {
-      snprintf(cmd, sizeof(cmd), "%s -e '%s' > '%s' 2>&1", bin, source,
-               out_path[0] ? out_path : "/dev/null");
-      int rc = system(cmd);
       char *out = rc == 0 ? read_small_file(out_path) : NULL;
       if (out) {
         trim_inplace(out);
@@ -7670,18 +7979,22 @@ static int run_reader_atoms_nshape(const char *bin, const char *path) {
                 out ? out : "<no output>");
       free(out);
     } else {
-      snprintf(cmd, sizeof(cmd), "%s -e '%s' > /dev/null 2>&1", bin, source);
-      int rc = system(cmd);
-      if (diagnostic && *diagnostic)
-        ok = rc != 0;
-      else
+      if (diagnostic && *diagnostic) {
+        char *out = ready ? read_small_file(out_path) : NULL;
+        ok = rc > 0 && rc < 126 && rc != NY_TEST_TIMEOUT_RC && out &&
+             strstr(out, diagnostic);
+        free(out);
+      } else {
         ok = rc == 0;
+      }
       if (!ok && !xfail)
         fprintf(stderr, "FAIL: %s (%s): rc=%d%s%s\n", name,
                 purpose && *purpose ? purpose : "", rc,
                 diagnostic && *diagnostic ? " expected diagnostic: " : "",
                 diagnostic && *diagnostic ? diagnostic : "");
     }
+    if (ready)
+      remove(out_path);
     if (ok) {
       passed++;
     } else if (xfail) {
@@ -7699,7 +8012,7 @@ static int run_reader_atoms_nshape(const char *bin, const char *path) {
   free(data);
   printf("Reader atoms: %d total | %d passed | %d failed | %d xfail (%s)\n",
          total, passed, failed, xfailed, path);
-  return failed ? 1 : 0;
+  return failed || !total || depth ? 1 : 0;
 }
 
 static const char *bench_dir_root(void);
@@ -7910,6 +8223,9 @@ static void print_test_help(void) {
   printf("  %s--smoke --no-smoke --with-stdlib --no-stdlib%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   nyt_subheading("Caching and targets");
+  puts("  --list -k TEXT --tag TAG  Select named cases in *.test.ny");
+  puts("  --seed N --seeds N --trials N --replay TOKEN  Configure core.verify.runner");
+  puts("  --changed  Skip unchanged passing tests. Explicit files always run.");
   printf("  %s--cold --no-cold (re-execute fixtures; keep reusable stdlib "
          "source cache)%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -8484,30 +8800,39 @@ static int bench_check_pass_switches_main(int argc, char **argv) {
         files[file_count++] = argv[++i];
   }
   if (file_count == 0) {
-    static char list_buf[1 << 16];
     static char names[64][512];
-    char cmd[1024];
-    snprintf(cmd, sizeof(cmd), "git diff --name-only %s...HEAD 2>/dev/null",
-             base);
-    FILE *pipe = popen(cmd, "r");
-    if (!pipe) {
-      fprintf(stderr, "check-pass-switches: git diff failed\n");
+    char range[1024], tmp[PATH_MAX];
+    if (!*base || *base == '-' ||
+        snprintf(range, sizeof(range), "%s...HEAD", base) >= (int)sizeof(range) ||
+        make_test_capture_path(tmp, sizeof(tmp), "pass-diff") != 0)
       return 2;
-    }
-    size_t used = fread(list_buf, 1, sizeof(list_buf) - 1, pipe);
-    list_buf[used] = '\0';
-    pclose(pipe);
-    int n = 0;
-    for (char *line = strtok(list_buf, "\n");
-         line && n < (int)(sizeof(names) / sizeof(names[0]));
-         line = strtok(NULL, "\n")) {
-      static const char pass_prefix[] = "src/code/backend/passes/";
-      if (!strncmp(line, pass_prefix, sizeof(pass_prefix) - 1) &&
-          strlen(line) > 2 && !strcmp(line + strlen(line) - 2, ".c")) {
-        snprintf(names[n], sizeof(names[n]), "%s", line);
-        files[n] = names[n];
-        ++n;
+    char *args[] = {"git", "diff", "--name-only", "-z", range, "--",
+                    "src/code/backend/passes/", NULL};
+    int rc = bench_run_capture(args, 30, tmp);
+    FILE *changes = rc == 0 ? fopen(tmp, "rb") : NULL;
+    int n = 0, ch;
+    size_t used = 0;
+    while (changes && (ch = fgetc(changes)) != EOF) {
+      if (n == 64 || used == sizeof(names[0])) {
+        rc = 2;
+        break;
       }
+      names[n][used++] = (char)ch;
+      if (!ch) {
+        if (nyt_ends_with(names[n], ".c")) {
+          files[n] = names[n];
+          ++n;
+        }
+        used = 0;
+      }
+    }
+    int failed = !changes || rc || used || ferror(changes);
+    if (changes)
+      fclose(changes);
+    remove(tmp);
+    if (failed) {
+      fprintf(stderr, "check-pass-switches: git diff failed or exceeded limits\n");
+      return 2;
     }
     file_count = n;
   }
@@ -8594,30 +8919,31 @@ static int bench_capture_matrix_main(int argc, char **argv) {
   ny_setenv("NY_UI_BACKEND", "none", 1);
   ny_setenv("NY_UI_HEADLESS_GUI", "1", 1);
   ny_setenv("NY_UI_GUI_PROBE", "1", 1);
-  char cmd[4096];
   int captures = 0;
-  if (!dry) {
-    snprintf(cmd, sizeof(cmd), "mkdir -p %s", out);
-    if (system(cmd) != 0) {
-      fprintf(stderr, "capture-matrix: cannot create %s\n", out);
-      return 1;
-    }
+  if (!dry && !ny_mkdir_p(out)) {
+    fprintf(stderr, "capture-matrix: cannot create %s\n", out);
+    return 1;
   }
   for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
     for (int t = 0; t < theme_count; ++t) {
+      if (strpbrk(themes[t], "/\\") || strlen(themes[t]) >= 128)
+        return 2;
       char slug[128];
       size_t k = 0;
       for (const char *c = themes[t]; *c && k + 1 < sizeof(slug); ++c)
         slug[k++] = *c == ' ' ? '-' : *c;
       slug[k] = '\0';
       char width[16], height[16], fw[16], fh[16];
-      char layout[512];
+      char layout[PATH_MAX], png[PATH_MAX];
       snprintf(width, sizeof(width), "%d", sizes[s].w);
       snprintf(height, sizeof(height), "%d", sizes[s].h);
       snprintf(fw, sizeof(fw), "%d", sizes[s].w);
       snprintf(fh, sizeof(fh), "%d", sizes[s].h);
-      snprintf(layout, sizeof(layout), "%s/%s-%dx%d-%sx.layout.txt", out, slug,
-               sizes[s].w, sizes[s].h, sizes[s].scale);
+      if (snprintf(layout, sizeof(layout), "%s/%s-%dx%d-%sx.layout.txt", out,
+                   slug, sizes[s].w, sizes[s].h, sizes[s].scale) >= (int)sizeof(layout) ||
+          snprintf(png, sizeof(png), "%s/%s-%dx%d-%sx.png", out, slug,
+                   sizes[s].w, sizes[s].h, sizes[s].scale) >= (int)sizeof(png))
+        return 2;
       if (dry) {
         printf("NY_UI_THEME=%s NY_UI_WIDTH=%s NY_UI_HEIGHT=%s NY_UI_SCALE=%s "
                "NY_UI_LAYOUT_FILE=%s %s",
@@ -8633,15 +8959,18 @@ static int bench_capture_matrix_main(int argc, char **argv) {
         printf("NY_UI_THEME=%s %dx%d@%s", themes[t], sizes[s].w, sizes[s].h,
                sizes[s].scale);
       }
-      snprintf(cmd, sizeof(cmd),
-               "xvfb-run -a %s --run=jit --warn=none --no-progress "
-               "etc/labs/editor.ny -- --engine -vk --headless --studio --museum-motion "
-               "--camera 2 --gui-shot full_editor --dump-path %s/%s-%dx%d-%sx.png "
-               "--dump-png-level 2 --dump-settle-frames %s",
-               ny_bin, out, slug, sizes[s].w, sizes[s].h, sizes[s].scale, settle);
+      char *args[] = {"xvfb-run", "-a", (char *)ny_bin, "--run=jit",
+                      "--warn=none", "--no-progress", "etc/labs/editor.ny",
+                      "--", "--engine", "-vk", "--headless", "--studio",
+                      "--museum-motion", "--camera", "2", "--gui-shot",
+                      "full_editor", "--dump-path", png, "--dump-png-level",
+                      "2", "--dump-settle-frames", (char *)settle, NULL};
       if (dry) {
-        printf(" # %s\n", cmd);
-      } else if (system(cmd) != 0) {
+        printf(" #");
+        for (size_t i = 0; args[i]; ++i)
+          printf(" %s", args[i]);
+        printf("\n");
+      } else if (run_debug_argv(args, 180, 1) != 0) {
         fprintf(stderr, "\ncapture-matrix: capture failed: %s %dx%d@%s\n",
                 themes[t], sizes[s].w, sizes[s].h, sizes[s].scale);
         return 1;
@@ -8902,6 +9231,41 @@ int ny_test_main(int argc, char **argv) {
         sv_free(&patterns);
         return 2;
       }
+    } else if (!strcmp(a, "--list")) {
+      list_cases = true;
+    } else if (ny_arg_match_with_value(a, "-k") || ny_arg_match_with_value(a, "--tag") ||
+               ny_arg_match_with_value(a, "--replay")) {
+      const char *value = NULL;
+      if (!ny_arg_take_value(a, &i, argc, argv, &value, err, sizeof(err)) || !*value) {
+        nyt_err("ny-test", "expected a value for %s", a);
+        return 2;
+      }
+      if (a[1] == 'k') name_filter = value;
+      else if (ny_arg_match_with_value(a, "--tag")) tag_filter = value;
+      else {
+        if (!named_token(value)) {
+          nyt_err("ny-test", "invalid replay token");
+          return 2;
+        }
+        ny_setenv("NY_VERIFY_REPLAY", value, 1);
+      }
+    } else if (ny_arg_match_with_value(a, "--seed") ||
+               ny_arg_match_with_value(a, "--seeds") ||
+               ny_arg_match_with_value(a, "--trials")) {
+      bool seed = ny_arg_match_with_value(a,"--seed");
+      bool trials = ny_arg_match_with_value(a,"--trials");
+      int value = 0;
+      if (!ny_arg_take_int(a,&i,argc,argv,seed ? 0 : 1,
+                           seed ? 1073741823 : trials ? 1000000 : 10000,
+                           &value,"verification option",err,sizeof(err))) {
+        nyt_err("ny-test", "%s",err);
+        return 2;
+      }
+      char text[32];
+      snprintf(text,sizeof(text),"%d",value);
+      ny_setenv(seed ? "NY_VERIFY_SEED" : trials ? "NY_VERIFY_TRIALS" : "NY_VERIFY_SEEDS",text,1);
+    } else if (!strcmp(a, "--changed")) {
+      changed_only = true;
     } else if (!strcmp(a, "--cold")) {
       ny_setenv("NYTRIX_TEST_COLD", "1", 1);
       ny_setenv("NYTRIX_TEST_CACHE", "0", 1);
@@ -9166,6 +9530,7 @@ int ny_test_main(int argc, char **argv) {
         }
       } else {
         sv_push(&files, a);
+        sv_push_unique(&force_files, a);
       }
     }
   }
@@ -9322,6 +9687,13 @@ int ny_test_main(int argc, char **argv) {
      */
     expand_multi_shape_files(&files);
   }
+  atexit(named_free);
+  int discovery = named_expand(&files);
+  if (discovery || list_cases || (!files.len && named_matches)) {
+    sv_free(&files);
+    sv_free(&patterns);
+    return discovery;
+  }
   if (files.len > 1)
     qsort(files.items, files.len, sizeof(char *), path_lex_cmp);
 
@@ -9439,10 +9811,16 @@ int ny_test_main(int argc, char **argv) {
    * scheduling hints. Cache hits remain gated by use_cache; loading estimates
    * does not skip or weaken any fixture execution.
    */
+  test_config = test_configuration(timeout_sec, triple, emulator);
   cache_load(&cache, cache_path);
+  int *routes = test_route_batch(&files, limit);
+  StrVec *const destinations[] = {
+      [TEST_DOMAIN_REPL] = &repl, [TEST_DOMAIN_BENCHMARK] = &benchmark,
+      [TEST_DOMAIN_ERROR] = &error_tests, [TEST_DOMAIN_RUNTIME] = &runtime,
+      [TEST_DOMAIN_INTEROP] = &interop, [TEST_DOMAIN_PROBE] = &probe,
+      [TEST_DOMAIN_NATIVE] = &native, [TEST_DOMAIN_STDLIB] = &std};
   for (size_t i = 0; i < limit; i++) {
     const char *p = files.items[i];
-    TestDomain domain = test_metadata_domain(p);
     /*
      * Browser fixtures belong to the dedicated web-test runner. Honour other
      * ci skip/optional probes only when explicitly requested; these require a
@@ -9546,38 +9924,22 @@ int ny_test_main(int argc, char **argv) {
     } else if (test_is_unsupported_native_host(p)) {
       skipped_native_host++;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (domain == TEST_DOMAIN_REPL || path_is_repl_test(p))
-      sv_push(&repl, p);
-    else if (domain == TEST_DOMAIN_BENCHMARK || test_path_is_benchmark(p))
-      sv_push(&benchmark, p);
-    else if (domain == TEST_DOMAIN_ERROR || test_path_in(p, "lang/errors/"))
-      sv_push(&error_tests, p);
-    else if (domain == TEST_DOMAIN_RUNTIME || test_path_is_runtime_domain(p) ||
-             test_path_is_language_domain(p))
-      sv_push(&runtime, p);
-    else if (domain == TEST_DOMAIN_INTEROP || test_path_in(p, "lang/interop/"))
-      sv_push(&interop, p);
-    else if (domain == TEST_DOMAIN_NATIVE || test_path_in(p, "code/") ||
-             test_path_in(p, "lang/")) {
-      if (path_is_probe_test(p)) {
-        sv_push(&probe, p);
-      } else if (path_is_native_test(p)) {
-        sv_push(&native, p);
-      } else
-        sv_push(&runtime, p);
-    } else if (domain == TEST_DOMAIN_PROBE || path_is_probe_test(p))
-      sv_push(&probe, p);
-    else if (path_is_probe_test(p))
-      sv_push(&probe, p);
-    else if (test_path_in(p, "lang/errors/"))
-      sv_push(&error_tests, p);
-    else if (skip_system_stdlib && test_is_optional_system_stdlib(p)) {
-      skipped_system_stdlib++;
-      timings_push(&timings, p, 0, "Skipped", "skip");
-    } else
-      sv_push(&std, p);
+    } else {
+      /* A wrong but in-range result could send a test to a different runner. */
+      TestDomain expected = test_fixture_route(p);
+      TestDomain route = routes && routes[i] == (int)expected
+                             ? (TestDomain)routes[i] : expected;
+      if (route == TEST_DOMAIN_STDLIB && skip_system_stdlib &&
+          test_is_optional_system_stdlib(p)) {
+        skipped_system_stdlib++;
+        timings_push(&timings, p, 0, "Skipped", "skip");
+      } else {
+        sv_push(destinations[route], p);
+      }
+    }
   }
 
+  free(routes);
   if (skipped_system_stdlib > 0)
     printf("%s[note]%s skipped %zu optional system stdlib modules "
            "(UI/audio/clipboard)\n",
@@ -9591,7 +9953,8 @@ int ny_test_main(int argc, char **argv) {
            "object/runtime format\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_native_platform);
   if (skipped_ci > 0)
-    printf("%s[note]%s skipped %zu nshape fixtures marked ci skip\n",
+    printf("%s[note]%s skipped %zu nshape fixtures marked ci skip/optional "
+           "(set NYTRIX_TEST_INCLUDE_CI=1 to run them)\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_ci);
   if (skipped_web_browser > 0)
     printf("%s[note]%s skipped %zu browser-only fixtures under "
@@ -9697,78 +10060,23 @@ int ny_test_main(int argc, char **argv) {
   cache_save(&cache, cache_path);
 
   if (pj && *pj) {
+    const SuiteStats suites[] = {sb, sr, sn, si, srepl, sp, se, ss};
+    char *profile = timing_profile_worker(suites, &timings);
     FILE *f = fopen(pj, "wb");
     if (f) {
-      size_t profile_pass = 0, profile_fail = 0, profile_timeout = 0,
-             profile_skip = 0;
-      for (size_t i = 0; i < timings.len; i++) {
-        const char *status = timings.items[i].status;
-        if (status && strcmp(status, "skip") == 0)
-          profile_skip++;
-        else if (status && strcmp(status, "timeout") == 0)
-          profile_timeout++;
-        else if (status && strcmp(status, "fail") == 0)
-          profile_fail++;
-        else
-          profile_pass++;
-      }
-      fprintf(f, "{\n");
-      fprintf(f, "  \"version\": 1,\n");
-      fprintf(f,
-              "  \"counts\": {\"pass\": %zu, \"fail\": %zu, \"timeout\": %zu, "
-              "\"skip\": %zu},\n",
-              profile_pass, profile_fail, profile_timeout, profile_skip);
-      fprintf(f, "  \"suites\": {\n");
-      fprintf(f,
-              "    \"Benchmark\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": "
-              "%d, \"max_ms\": %d},\n",
-              sb.tests, sb.passed, sb.sum_ms, sb.max_ms);
-      fprintf(f,
-              "    \"Runtime\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": "
-              "%d, \"max_ms\": %d},\n",
-              sr.tests, sr.passed, sr.sum_ms, sr.max_ms);
-      fprintf(f,
-              "    \"Native\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": %d, "
-              "\"max_ms\": %d},\n",
-              sn.tests, sn.passed, sn.sum_ms, sn.max_ms);
-      fprintf(f,
-              "    \"Interop\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": "
-              "%d, \"max_ms\": %d},\n",
-              si.tests, si.passed, si.sum_ms, si.max_ms);
-      fprintf(f,
-              "    \"Repl\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": %d, "
-              "\"max_ms\": %d},\n",
-              srepl.tests, srepl.passed, srepl.sum_ms, srepl.max_ms);
-      fprintf(f,
-              "    \"Probe\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": %d, "
-              "\"max_ms\": %d},\n",
-              sp.tests, sp.passed, sp.sum_ms, sp.max_ms);
-      fprintf(f,
-              "    \"Error\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": %d, "
-              "\"max_ms\": %d},\n",
-              se.tests, se.passed, se.sum_ms, se.max_ms);
-      fprintf(f,
-              "    \"Std\": {\"tests\": %d, \"passed\": %d, \"sum_ms\": %d, "
-              "\"max_ms\": %d}\n",
-              ss.tests, ss.passed, ss.sum_ms, ss.max_ms);
-      fprintf(f, "  },\n");
-      fprintf(f, "  \"timings\": [\n");
-      for (size_t i = 0; i < timings.len; i++) {
-        const TimingRow *t = &timings.items[i];
-
-        fprintf(f,
-                "    {\"path\": \"%s\", \"ms\": %d, \"suite\": \"%s\", "
-                "\"status\": \"%s\"}%s\n",
-                t->path ? t->path : "", t->ms, t->suite ? t->suite : "",
-                t->status ? t->status : "pass",
-                (i + 1 < timings.len) ? "," : "");
-      }
-      fprintf(f, "  ]\n");
-      fprintf(f, "}\n");
+      if (profile)
+        fprintf(f, "%s\n", profile);
+      else
+        timing_profile_write(f, suites, &timings);
       fclose(f);
     }
+    free(profile);
   }
 
+  printf("[inputs] affected=%zu cached=%zu skipped=%zu\n", test_affected,
+         changed_only ? 0 : test_hits, changed_only ? test_hits : 0);
+  sv_free(&force_files);
+  ny_strbuf_free(&current_graph);
   print_section("Timing Summary");
   int compact_timing = ny_ui_width() < 88;
   if (!compact_timing)
@@ -9788,7 +10096,8 @@ int ny_test_main(int argc, char **argv) {
     fprintf(stderr, "No test fixtures matched the supplied filter.\n");
 
   if (timings.len > 0) {
-    qsort(timings.items, timings.len, sizeof(TimingRow), timing_row_cmp_desc);
+    if (!timing_worker_order(&timings))
+      qsort(timings.items, timings.len, sizeof(TimingRow), timing_row_cmp_desc);
     size_t slow_count = 0;
     for (size_t i = 0; i < timings.len; i++) {
       const TimingRow *row = &timings.items[i];

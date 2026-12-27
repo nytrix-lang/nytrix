@@ -141,12 +141,15 @@ fn _group_header(str id,str label,bool default_open,bool compact,bool force_open
 fn _studio_category(str id,str label,bool default_open=false,bool force_open=false) bool {
    ;; Category bands are distinct from component disclosures. Indentation
    ;; beneath them expresses the hierarchy without changing any widget ID.
-   def accent=gui.theme_color("accent")
-   def style={"active":{"background":gui.theme_color("surface"),"border":accent,"text":gui.theme_color("text")},
-      "hovered":{"background":gui.theme_color("surface_hover"),"border":accent,"text":gui.theme_color("text")},
-      "pressed":{"background":gui.theme_color("surface_active"),"border":accent,"text":gui.theme_color("text")}}
+   ;; A filled band with a short accent mark; an accent outline is reserved for
+   ;; focus, and four of them at once read as four focused controls.
+   def style={"active":{"background":gui.theme_color("surface"),"text":gui.theme_color("text")},
+      "hovered":{"background":gui.theme_color("surface_hover"),"text":gui.theme_color("text")},
+      "pressed":{"background":gui.theme_color("surface_active"),"text":gui.theme_color("text")}}
    def reveal=id==_reveal_group
    def open=gui.collapsing_header(id,label,bool(_studio_defaults.get(id,default_open)),style,force_open || reveal)
+   def list band=gui.last_item_rect()
+   gui.paint_rect(float(band[0]),float(band[1]),2.0*gui.scale(),float(band[3]),gui.theme_color("accent"))
    if reveal {
       def r=gui.last_item_rect()
       _reveal_y=float(r[1])-gui._current_body_y_cache
@@ -244,15 +247,16 @@ fn _axis_styles(dict drag) list {
    out
 }
 
-def axis_styles=_axis_styles(axis_drag)
-def snap_styles=_axis_styles(snap_drag)
-def fine_styles=_axis_styles(fine_snap_drag)
+mut list _transform_styles=[]
 
 fn _axis_fields(str idp,str title,list values,f64 speed,f64 lo,f64 hi,any drag) list {
    mut list out=[]
    def axes=["X","Y","Z"]
    def step=float(drag.get("pixels_per_step",0.0))
-   def styles=step==0.0 ? axis_styles : (step==10.0 ? snap_styles : fine_styles)
+   if _transform_styles.len==0 {
+      _transform_styles=[_axis_styles(axis_drag),_axis_styles(snap_drag),_axis_styles(fine_snap_drag)]
+   }
+   def styles=_transform_styles[step==0.0 ? 0 : (step==10.0 ? 1 : 2)]
    for i in range(3) {
       def style=styles[i]
       def label=title+" "+axes[i]
@@ -267,7 +271,8 @@ fn _transform_row(str idp,str title,list values,f64 speed,f64 lo,f64 hi,any drag
    def gap=2.0*gui.scale()
    if field_mode==2 {
       gui.layout_row([label_w,0.0,0.0,0.0],gap)
-      gui.text_cell(title)
+      def short=title=="Position" ? "Pos" : (title=="Rot (°)" ? "Rot°" : title)
+      gui.text_cell(gui._text_fit_width(gui._font_body(),title)+gap>label_w ? short : title)
    } elif field_mode==1 {
       gui.text_colored(title,"text_dim")
       gui.layout_row([0.0,0.0,0.0],gap)
@@ -1156,7 +1161,10 @@ fn _object_transform_tab(any state) dict {
    def axis_w=dense_axes ? min(value_w,41.0*scale)+21.0*scale : value_w+(gui.dense() ? 21.0 : 28.0)*scale
    def gutter=gui._text_fit_width(gui._font_body(),"Rotation (°)")+8.0*scale
    def rotation=!dense_axes && row_w>=gutter+3.0*axis_w+6.0*scale ? "Rotation (°)" : "Rot (°)"
-   def label_w=max(gui._text_fit_width(gui._font_body(),"Position"),gui._text_fit_width(gui._font_body(),rotation))+8.0*scale
+   mut f64 label_w=max(gui._text_fit_width(gui._font_body(),"Position"),gui._text_fit_width(gui._font_body(),rotation))+8.0*scale
+   if dense_axes && row_w<label_w+3.0*axis_w+6.0*scale {
+      label_w=max(gui._text_fit_width(gui._font_body(),"Scale"),gui._text_fit_width(gui._font_body(),"Rot°"))+4.0*scale
+   }
    mut int field_mode=0
    if row_w>=3.0*axis_w+4.0*scale { field_mode=1 }
    if row_w>=label_w+3.0*axis_w+6.0*scale { field_mode=2 }
@@ -1647,16 +1655,16 @@ fn _studio_controls(dict st) {
       if compact && gui.remaining_w()>=224.0*gui.scale() { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
       if _studio_gl(st) {
          def ev=gui.slider_float("studio_ev","Exposure EV",lighting.exposure,-8.0,8.0)
-         def cast=gui.checkbox("studio_shadows","Directional shadows",lighting.shadows)
+         def cast=gui.checkbox("studio_shadows","Sun shadows",lighting.shadows)
          if lighting.set_surface(view,lighting.tone,ev,cast,lighting.contact,lighting.bloom) { st["lighting_changed"]=true }
          if !compact { _studio_sun_controls(st) }
          return
       }
       def curve = gui.combo_box("studio_curve", "Tone map", lighting.TONES, lighting.tone, 0.0, 3)
       def ev = gui.slider_float("studio_ev", "Exposure EV", lighting.exposure, -8.0, 8.0)
-      mut shadow=lighting.shadows
-      mut ao=lighting.contact
-      mut glow=lighting.bloom
+      mut bool shadow=bool(lighting.shadows)
+      mut f64 ao=lighting.contact
+      mut f64 glow=lighting.bloom
       if !compact || _group_header("inspect_studio_transport","Light transport",false,true) {
          if !compact {
             def sky = gui.checkbox("studio_overcast", "Overcast environment", lighting.overcast)
@@ -1664,7 +1672,7 @@ fn _studio_controls(dict st) {
          }
          def reflect = gui.checkbox("studio_ssr", "Hi-Z screen-space reflections", lighting.reflections)
          if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
-         shadow = gui.checkbox("studio_shadows", "Directional shadows", lighting.shadows)
+         shadow = gui.checkbox("studio_shadows", "Sun shadows", lighting.shadows)
          if shadow {
             def sm=gui.combo_box("studio_shadow_method","Shadow method",lighting.SHADOW_METHODS,lighting.shadow_mode,0.0,3)
             if lighting.set_shadow_mode(sm) { st["lighting_changed"]=true }
@@ -1865,13 +1873,13 @@ fn _renderer_tab(any state) dict {
    def compact=bool(st.get("compact_studio",false))
    def rs = st.get("renderer", dict(0))
    if compact {
+      _studio_controls(st)
       ;; Actual frame timing stays visible, with detailed counters and
       ;; diagnostics available on demand. Startup options belong here too.
       _context_row("Renderer",_prop_value(rs.get("backend",st.get("backend","")))+" · "+f"{_num(st.get('last_frame_ms',0.0)):.2f} ms")
       if preview.is_live() { _context_row("CPU preview",preview.busy() ? "Live GI · updating" : "Live GI") }
       elif preview.busy() { _context_row("CPU preview","Rendering") }
       if detail.enabled() { _context_row("Distance geometry","Enabled") }
-      _studio_controls(st)
    }
    if _group_header("inspect_antialiasing",compact ? "Post-process AA" : "Antialiasing",!compact || taa.requested() || fxaa.requested(),compact) {
       if taa.supported() {

@@ -32,10 +32,10 @@ fn pieces() list {
       def f64 k=float(i)
       all=all.append(["Course / Block","box",i%2==0 ? "stone" : "mineral",[1.5,0.05+0.25*(i%2==0 ? 0.0 : 1.0),84.0-5.4*k],[2.4,1.3+0.5*(i%2==0 ? 0.0 : 1.0),0.9],true])
    }
-   ;; Laid out over the beach, moved into the course hall under the meadow.
+   ;; Laid out over the beach, moved into the course hall (lab floor).
    for piece in all {
       def p=piece[3]
-      piece[3]=[float(p[0])+island.COURSE_DX,float(p[1])+island.DEPTH,float(p[2])+island.COURSE_DZ]
+      piece[3]=[float(p[0])+island.COURSE_DX,float(p[1]),float(p[2])+island.COURSE_DZ]
    }
    for pad in platforms.springs {
       all=all.append([pad[0],"box","ghost",[float(pad[1]),float(pad[2])-0.6,float(pad[3])],[1.4,1.2,1.4],true])

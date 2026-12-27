@@ -260,8 +260,10 @@ bool ny_pipeline_jit_compile(const program_t *program,
   bool built = nyr_build_ir(program, options, &entry, functions, &count,
                             names, NYR_BUNDLE_MAX_FUNCS, err, err_len);
   const char *hot_only = getenv("NYTRIX_HOT_ONLY");
-  /* A partial build may ask for another attempt that also rebuilds the live
-   * callers of functions whose facts changed. */
+  /*
+   * A partial build may ask for another attempt that also rebuilds the live
+   * callers of functions whose facts changed.
+   */
   for (int attempt = 0; !built && attempt < 4 && hot_only && *hot_only &&
                         getenv("NYTRIX_HOT_EMIT") && nyr_hot_build_retry();
        ++attempt) {
@@ -281,8 +283,10 @@ bool ny_pipeline_jit_compile(const program_t *program,
                          NYR_BUNDLE_MAX_FUNCS, err, err_len);
   }
   if (!built && hot_only && *hot_only && getenv("NYTRIX_HOT_EMIT")) {
-    /* A live-reload child could not build just the changed modules: build
-     * the whole program, as without NYTRIX_HOT_ONLY. */
+    /*
+     * A live-reload child could not build just the changed modules: build
+     * the whole program, as without NYTRIX_HOT_ONLY.
+     */
     char why[256] = {0};
     (void)nyr_hot_build_abandoned(why, sizeof(why));
     if (getenv("NYTRIX_HOT_TRACE"))
@@ -316,7 +320,9 @@ bool ny_pipeline_jit_compile(const program_t *program,
   if (program->raw_src && program->raw_src_len > 0)
     cache_path = ny_pipeline_native_cache_path(program->raw_src, options);
 #endif
-  /* Dependency record for live reload (next to the native cache). */
+  /*
+   * Dependency record for live reload (next to the native cache).
+   */
   nyr_hot_build_commit(cache_path);
   nyr_backend_module_t module = {&entry, functions, names, count,
                                  &ny_pipeline_runtime_services};

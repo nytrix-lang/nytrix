@@ -639,8 +639,15 @@ done:
   free(iv_max);
 }
 
-bool nyr_irce(nyr_func_t *f) {
+bool nyr_irce_with_changes(nyr_func_t *f, bool *any_change) {
+  if (any_change)
+    *any_change = false;
   if (!f || f->next_value <= 0)
+    return true;
+  size_t checks_before = 0;
+  for (size_t i = 0; i < f->len; ++i)
+    checks_before += f->data[i].op == NYIR_BOUNDS_CHECK;
+  if (checks_before == 0)
     return true;
   nyr_scev_info_t info = {0};
   int *defs = nyr_build_defs(f);
@@ -655,9 +662,6 @@ bool nyr_irce(nyr_func_t *f) {
   }
   size_t relational_elided = 0, guarded_elided = 0;
   size_t dynamic_loop_elided = 0, static_loop_elided = 0;
-  size_t checks_before = 0;
-  for (size_t i = 0; i < f->len; ++i)
-    checks_before += f->data[i].op == NYIR_BOUNDS_CHECK;
   nyr_cfg_t cfg = {0};
   bool cfg_ok = nyr_cfg_build(f, &cfg);
   bool *in_loop = cfg_ok ? calloc(cfg.block_count, sizeof(*in_loop)) : NULL;
@@ -781,12 +785,23 @@ bool nyr_irce(nyr_func_t *f) {
                   checks_before, checks_after, loops_analyzed,
                   relational_elided, guarded_elided, dynamic_loop_elided,
                   static_loop_elided);
+  bool hoisted_any = false;
   for (;;) {
     bool moved = false;
     if (!irce_hoist_one_invariant_check(f, &moved))
       return false;
     if (!moved)
       break;
+    hoisted_any = true;
   }
+  if (any_change)
+    *any_change = (hoisted_any || relational_elided > 0 || guarded_elided > 0 ||
+                   dynamic_loop_elided > 0 || static_loop_elided > 0 ||
+                   checks_after != checks_before);
   return true;
+}
+
+bool nyr_irce(nyr_func_t *f) {
+  bool changed = false;
+  return nyr_irce_with_changes(f, &changed);
 }

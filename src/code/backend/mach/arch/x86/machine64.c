@@ -5436,8 +5436,13 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
     bool indirect = (in->flags & NYIR_INST_F_INDIRECT) != 0;
     int first_call_arg = indirect ? 1 : 0;
     const char *sym_name = in->symbol ? in->symbol : "<null>";
-    if (in->flags & NYIR_INST_F_EXTERN)
-      sym_name = ny_x64_nir_link_symbol(sym_name);
+    /*
+     * An extern call targets code: strip the C prefix, but never take the
+     * `nyg.` cell of a root global that shares the C name.
+     */
+    if ((in->flags & NYIR_INST_F_EXTERN) &&
+        strncmp(sym_name, "__nyc_extern_", 13) == 0)
+      sym_name += 13;
     if (!indirect && (in->flags & NYIR_INST_F_SYMBOL_NONPREEMPTIBLE) &&
         !nyr_printf(c->w, "\t.hidden\t%s\n", sym_name))
       return false;

@@ -1,0 +1,56 @@
+shape typed_global_reassign_rejects_string {
+  family "typing/assignment"
+  generator "error"
+  features ["error", "typing", "global", "assignment"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only"
+  expect compile_fail
+  expect_message "cannot assign string literal to int"
+  source ny <<'NY'
+use core
+;; A reassignment must fit the declared type; it was accepted and later reads
+;; saw the string handle as an integer.
+mut int count = 10
+count = "not an integer"
+print(count)
+NY
+}
+
+shape typed_global_reassign_in_function_rejects_string {
+  family "typing/assignment"
+  generator "error"
+  features ["error", "typing", "global", "assignment"]
+  template ny-compile-fail
+  flags_matrix "--native --run; --native-only"
+  expect compile_fail
+  expect_message "cannot assign string literal to int"
+  source ny <<'NY'
+use core
+mut int count = 10
+fn clobber() { count = "text" }
+clobber()
+NY
+}
+
+shape typed_reassign_accepts_same_type {
+  family "typing/assignment"
+  generator "regression"
+  features ["ny", "typing", "global", "assignment"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only"
+  expect compile_and_run
+  expect_message "TYPED-REASSIGN-OK"
+  source ny <<'NY'
+use core
+mut int count = 10
+count = count + 1
+mut str name = "a"
+name = name + "b"
+mut any loose = 1
+loose = "now a string"
+fn bump() { count = 20 }
+bump()
+assert(count == 20 && name == "ab" && loose == "now a string", "valid reassignments")
+print("TYPED-REASSIGN-OK")
+NY
+}

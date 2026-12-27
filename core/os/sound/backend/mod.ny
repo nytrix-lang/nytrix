@@ -46,10 +46,15 @@ mut _idle_sleep_ms = 0
 mut _next_inst_id = 1
 mut int _fade_frames_done = 0
 mut int _fade_frames_total = 0
-;; Stall gate: after the device runs dry (the mixer thread was stalled, as
-;; by a GC pause while a scene loads), stay quiet until writes have been on
-;; time for a while, then fade back in. Repeated stalls stay silent rather
-;; than stuttering.
+
+;; Stall gate: when the device keeps running dry (DRY_LIMIT times within a
+;; second, as while a scene loads), stay quiet until writes have been on
+;; time for a while, then fade back in, rather than stuttering. A lone dry
+;; period passes: the backend already decays and ramps across the gap, and
+;; muting for it swallowed half a second of shots and impacts.
+def int DRY_LIMIT = 4
+mut int _dry_count = 0
+mut int _dry_window = 0
 mut int _seen_underruns = 0
 mut int _quiet_frames = 0
 
@@ -406,9 +411,13 @@ fn _audio_thread(any arg) int {
       }
       mutex_unlock(_mtx)
       def int underruns = outstream_underruns(_stream)
+      _dry_window -= period_frames
+      if _dry_window <= 0 { _dry_window = 0 _dry_count = 0 }
       if underruns != _seen_underruns {
+         if _dry_window == 0 { _dry_window = out_rate }
+         _dry_count += underruns - _seen_underruns
          _seen_underruns = underruns
-         _quiet_frames = (out_rate * 300) / 1000
+         if _dry_count >= DRY_LIMIT { _quiet_frames = (out_rate * 300) / 1000 }
       }
       if _quiet_frames > 0 {
          memset(mix_buf, 0, buf_size)
