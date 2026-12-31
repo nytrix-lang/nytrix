@@ -9,9 +9,9 @@ shape stdlib_module_global_init {
 use core
 use core.os.render.window as window
 use core.math.parse.data.lz4 as lz4
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.graphics.lighting as lighting
 use core.os.render.backend.gl.state as glstate
-use core.os.render.viewer.term.runtime as terminal
+use core.os.render.viewer.apps.term.runtime as terminal
 use core.os.sound.backend as mixer_backend
 
 ;; Stdlib module bodies do not run as program code, so their `mut` globals

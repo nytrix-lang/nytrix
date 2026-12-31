@@ -314,8 +314,8 @@ fn _reach(ptr w,int j,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz) f64 {
 
 ;; Friction acts where the normal does. Slots 46..48 hold the first
 ;; tangent t1 (t2 = n x t1); 49..72 the arm rows r x t and I^-1 (r x t)
-;; for (A,t1), (B,t1), (A,t2), (B,t2); 73 and 74 each tangent's full
-;; inverse effective mass. Slot 73 > 0 turns on friction torque.
+;; for (A,t1), (B,t1), (A,t2), (B,t2); 73, 74 and 14 the diagonal and
+;; cross entries of the inverse tangent mass. Slot 73 > 0 turns on friction torque.
 ;;
 ;; A patch also resists tilting, as a real face does through its spread
 ;; load, up to N times its reach from the pressure point: slots 75..86 are
@@ -348,7 +348,19 @@ fn _tangent_rows(ptr w,int j,int a,int b,f64 x,f64 y,f64 z) {
       m1+=_inverse(w,b,j+78,t1x,t1y,t1z)
       m2+=_inverse(w,b,j+84,t2x,t2y,t2z)
    }
-   write_f(w,j+73,k1) write_f(w,j+74,k2)
+   ;; An off-centre impulse in one tangent also changes speed along the
+   ;; other. Invert the symmetric 2x2 contact mass once per manifold.
+   ;; Slot 14 is the cross term on a live row. Only the separate warm
+   ;; cache uses that offset as a link. Keep the 103-double row layout.
+   def f64 cross=_dot_plane(w,j+64,read_f(w,j+49),read_f(w,j+50),read_f(w,j+51))+
+   _dot_plane(w,j+70,read_f(w,j+55),read_f(w,j+56),read_f(w,j+57))
+   def f64 det=k1*k2-cross*cross
+   if det>1e-10*k1*k2 {
+      write_f(w,j+73,k2/det) write_f(w,j+74,k1/det) write_f(w,j+14,-cross/det)
+   } elif k1>0.0 && k2>0.0 {
+      ;; Near singular: under-relax the two diagonal estimates.
+      write_f(w,j+73,0.5/k1) write_f(w,j+74,0.5/k2)
+   }
    ;; A moment about t1 tilts the patch along t2, so its arm is the reach along t2.
    def r1,r2=_reach(w,j,x,y,z,t2x,t2y,t2z),_reach(w,j,x,y,z,t1x,t1y,t1z)
    write_f(w,j+87,m1>1e-12 && r1>0.0 ? m1 : 0.0) write_f(w,j+88,m2>1e-12 && r2>0.0 ? m2 : 0.0)
@@ -386,11 +398,26 @@ fn _balanced(ptr w,int top,int j,f64 x,f64 z) bool {
    false
 }
 
+fn _project_friction(ptr w,int j) {
+   ;; Cached impulses are in world space. As a normal turns, the old
+   ;; tangent can otherwise deliver a spurious kick along the new normal.
+   def f64 x,y,z=read_f(w,j+7),read_f(w,j+8),read_f(w,j+9)
+   if x==0.0 && y==0.0 && z==0.0 { return }
+   def f64 nx,ny,nz=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def f64 d=x*nx+y*ny+z*nz
+   def f64 u,v,t=x-d*nx,y-d*ny,z-d*nz
+   def f64 limit=read_f(w,j+10)*read_f(w,j+6)
+   def f64 mag=u*u+v*v+t*t
+   def f64 scale=mag>limit*limit ? limit/sqrt(mag) : 1.0
+   write_f(w,j+7,u*scale) write_f(w,j+8,v*scale) write_f(w,j+9,t*scale)
+}
+
 fn prepare_patch(ptr w,int j,int ca,int cb) {
+   _project_friction(w,j)
    ;; Slots 32..43 are r cross n and I^-1 (r cross n) for A and B.
    ;; Slot 44 is the angular contribution to the inverse effective mass.
-   ;; Slots 46..93 carry the same arm for friction and the patch moment (_tangent_rows).
-   write_f(w,j+44,0.0) write_f(w,j+45,0.0) write_f(w,j+73,0.0) write_f(w,j+87,0.0) write_f(w,j+88,0.0) write_f(w,j+100,0.0)
+   ;; Slots 46..102 carry the same arm for friction and the patch moment (_tangent_rows).
+   write_f(w,j+14,0.0) write_f(w,j+44,0.0) write_f(w,j+45,0.0) write_f(w,j+73,0.0) write_f(w,j+87,0.0) write_f(w,j+88,0.0) write_f(w,j+100,0.0)
    if cb==arena.body(0) && point_count(w,j)==0 { return }
    def ta,tb=int(read_f(w,ca+10)),int(read_f(w,cb+10))
    if (ta==arena.FIELD || tb==arena.FIELD) && point_count(w,j)==0 { return }
@@ -405,7 +432,14 @@ fn prepare_patch(ptr w,int j,int ca,int cb) {
    read_f(w,a+47)==0.0 && read_f(w,b+47)==0.0 {
       def top=read_f(w,j+3)>0.0 ? a : b
       def x,z=read_f(w,top),read_f(w,top+2)
-      if _balanced(w,top,j,x,z) { return }
+      if _balanced(w,top,j,x,z) {
+         ;; Negative 73 tags an exact vertical, torque-free box support.
+         ;; Even a slight tilt needs a full 3D tangent projection.
+         if read_f(w,j+2)==0.0 && read_f(w,j+4)==0.0 && read_f(w,j+3)*read_f(w,j+3)==1.0 {
+            write_f(w,j+73,-1.0)
+         }
+         return
+      }
    }
    mut x,y,z=0.0,0.0,0.0
    if cb==arena.body(0) {

@@ -4,10 +4,10 @@
 ;;   etc/labs/tests/code/probes/ui/visual/vulkan_gibs.ny
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.backend.vk.renderer as vr
 use core.os.render.backend.vk.lighting.gibs as gibs
-use core.os.render.viewer.effects.postfx as postfx
+use core.os.render.viewer.graphics.effects.postfx as postfx
 
 def int W=65, H=49
 def list ID=mat.mat4_identity()

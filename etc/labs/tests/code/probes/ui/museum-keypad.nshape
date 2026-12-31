@@ -9,8 +9,8 @@ shape museum_keypad {
   source ny <<'NY'
 use core
 use core.os.render.viewer.engine.ui.keypad as pad
-use core.os.render.viewer.engine.world.doors as doors
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.parts.doors as doors
+use core.os.render.viewer.engine.world.ground.island as island
 use core.os.render.window.consts as key
 ;; The keypad: digits from the number row or the keypad, the fourth submits.
 pad.open()

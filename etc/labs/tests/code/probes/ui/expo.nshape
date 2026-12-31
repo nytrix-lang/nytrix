@@ -1,0 +1,120 @@
+shape studio_engine_expo {
+  ci windows-skip
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "EXPO-OK"
+  timeout 180
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.editor.materials as mat
+use core.os.render.viewer.graphics.scene as meshes
+use core.os.render.viewer.apps.expo as expo
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.ui.sections as sections
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render as gfx
+
+use core.str as str
+use core.os.render.viewer.engine.editor.motion as author
+use core.os.render.viewer.play.player.motion_graph as motion
+def idle={"name":"idle","seconds":1.0,"tracks":[[3,0,[[0.0,0.0],[1.0,4.0]]]],"ik":[[5,"left",0.5]],"edges":[[1,"speed",1.0,true,0.2]]}
+def hold=author.pose(idle,0.5)
+assert(hold["tracks"][0][2][0][1]==2.0,"sample smooth pose")
+def parent={"name":"blend","seconds":1.0,"tracks":[],"blend":["speed",[[0.0,0],[1.0,1]]]}
+def lib=author.library({"version":1,"clips":[idle,hold,parent]})
+def track=lib["draft"]["clips"][0]["tracks"][0]
+track[2]=author.insert_key(track[2],0.5,5.0)
+track[2]=author.insert_key(track[2],0.5,9.0)
+assert(track[2].len==3 && author.commit(lib),"insert and replace")
+assert(author.travel(lib,-1) && lib["draft"]["clips"][0]["tracks"][0][2].len==2,"undo keys")
+assert(author.travel(lib,1),"restore keys")
+def front=author.preview(lib["draft"],2,0.5,0.0)
+def back=author.preview(lib["draft"],2,0.5,1.0)
+assert(front.len==22 && front[13][2]!=back[13][2],"live rig follows blend")
+def runner=motion.create(lib["draft"])
+motion.advance(runner,{"speed":2.0},0.1)
+assert(runner["index"]==1,"transition")
+lib["draft"]["clips"][2]["blend"][1][0][1]=2
+assert(!author.commit(lib) && author.travel(lib,0),"reject blend recursion")
+
+use core.os.render.viewer.apps.editor.input.commands as main_commands
+use core.os.render.viewer.apps.editor.project.packaging as package
+assert(main_commands.has_id("workspace-expo"),"editor palette entry")
+assert(package.arguments("game one.ny","demo")==["./make","export-game","--name","demo","--","game one.ny"],"single argument")
+
+use core.os.render.viewer.engine.ui.traceview as trace
+trace.begin()
+for i in range(125) { trace.append({"gpu_ms":float(i)},nil,1.0,2.0,3.0,4.0,5.0) }
+assert(trace.frames.len==120 && !trace.recording() && trace.frames[119][5]==119.0,"bounded capture")
+trace.reset()
+def checker=mat.compile([["RGB",1.0,0.0,0.0],["RGB",0.0,1.0,0.0],["Check",0,1,0.5],["Multiply",2,0,1.0]])
+assert(checker["rgba"]==[1.0,0.0,0.0,1.0] && checker["alternate"]==[0.0,0.0,0.0,1.0],"checker composition")
+assert(str.str_contains(checker["glsl"],"gl_FragCoord") && str.str_contains(checker["wgsl"],"@builtin(position)"),"checker shaders")
+def state={"nodes":mat.preset(0)}
+assert(!mat.edit(state,mat.preset(0)),"no duplicate undo on idle frame")
+for i in range(3) {
+   def result=mat.compile(mat.preset(i))
+   assert(result["error"]=="" && result["links"].len==2 && result["rgba"].len==4,"presets")
+   assert(str.find(result["glsl"],"outColor = vec4(c2")>=0 && str.find(result["wgsl"],"return vec4<f32>(c2")>=0,"fragment outputs")
+
+}
+assert(mat.edit(state,mat.preset(1)) && mat.travel(state,false) && state["nodes"]==mat.preset(0),"undo")
+assert(mat.travel(state,true) && state["nodes"]==mat.preset(1),"redo")
+assert(!mat.edit(state,[["Mix",0,1,1.0]]) && state["nodes"]==mat.preset(1),"reject cycles")
+assert(!mat.edit(state,[["RGB",0.0,2.0,0.0]]),"invalid color")
+assert(mat.edit(state,mat.preset(2)) && mat.travel(state,false) && mat.edit(state,mat.preset(0)) && !mat.travel(state,true),"branch clears redo")
+def scene={"procedural_spec":"museum:lab","physics":{"walk":true,"player":{"x":0.0}}}
+for lab in expo.labs() {
+   for name in lab[1] { assert(expo.visit(scene,name),"station "+name) }
+}
+def stops=["range","yard","key"]
+def world=scene["physics"]
+assert(expo.visit(scene,"key") && expo.step(scene,stops,1) && world["expo_station"]=="range","next wraps")
+def snap={"draws":18,"cpu_ms":0.5,"gpu_ms":1.25}
+assert(!expo.sample(world,snap,10).contains("samples"),"discard old snapshot")
+_=expo.sample(world,snap,28)
+_=expo.sample(world,snap,28)
+def meter=expo.sample(world,{"draws":22,"cpu_ms":0.75},46)
+assert(int(meter["samples"])==2 && int(meter["draws"])==40,"deduplicate frame")
+assert(int(meter["timed"])==1 && float(meter["cpu"])==1.25,"missing GPU time")
+world["player"]["x"]=0.0
+assert(expo.sample(world,snap,64).len==0,"outside station")
+assert(expo.step(scene,stops,-1) && world["expo_station"]=="key" && world["expo_sample"].len==0,"previous wraps and resets counters")
+scene["physics"]["driving"]=true
+assert(!expo.visit(scene,"range"),"driver cannot move on foot")
+assert(sections.find("Engine Expo")=="studio_expo" && sections.find("materials")=="materials","window names")
+assert(expo.search(commands.catalog(),"prof frame")[0][2]=="stats","palette multiword")
+assert(expo.search(commands.catalog(),"neoquartz")==[],"no match")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Expo"),"mock")
+def left_part={"mat_idx":0,"tex_id":30,"base_color_u32":0x40121212}
+def right_part={"mat_idx":1,"tex_id":31}
+def model={"mat_records":[{"base":30,"base_color_u32":0x40121212,"base_uv_xf0":123},{"base":31}],"parts":[left_part,right_part]}
+def tile_bytes=bytes(64*64*4)
+assert(meshes.scene_material_preview(model,0,tile_bytes),"bind preview")
+def int handle_id=int(model.get("preview_texture",-1))
+assert(left_part["tex_id"]==handle_id && right_part["tex_id"]==31 && left_part["base_color_u32"]==0x40ffffff,"preserve alpha and selection")
+assert(!meshes.scene_material_preview(model,1,bytes(4)) && left_part["tex_id"]==handle_id,"reject short upload")
+assert(meshes.scene_material_preview(model,1,tile_bytes),"change selection")
+assert(left_part["tex_id"]==30 && left_part["base_uv_xf0"]==123 && right_part["tex_id"]==handle_id,"restore atlas and reuse texture")
+assert(meshes.scene_material_preview(model,-1) && right_part["tex_id"]==31,"clear preview")
+_=meshes.destroy_scene(model)
+gui.set_headless_input(true)
+for i in range(9) {
+   gui.prepare_input(0,1000.0,800.0)
+   gui.begin_frame(0,0,1000.0,800.0)
+   gui.begin_window("demo","",0.0,0.0,380.0,750.0,{"titlebar":false,"pinned":true})
+   if i==0 { mat.draw({}) } elif i==3 { package.draw_analysis() } elif i>=4 { author.draw(i-4) } else {
+      if i==2 { expo.focus() }
+      _=expo.draw(scene,{},commands.catalog(),{})
+   }
+   gui.end_window()
+   gui.end_frame()
+   assert(gui.accessibility_tree()["children"].len>0,"accessible")
+}
+
+print("EXPO-OK")
+NY
+}

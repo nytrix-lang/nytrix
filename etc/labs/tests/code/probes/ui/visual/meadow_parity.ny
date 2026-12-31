@@ -14,15 +14,16 @@ use core.str as text
 use core.math (sin,cos,abs)
 use core.os (env,file_read,file_write)
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.engine.world.meadow as meadow
-use core.os.render.viewer.engine.world.island as island
-use core.os.render.viewer.environment.ocean as ocean
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.engine.world.ground.meadow as meadow
+use core.os.render.viewer.engine.world.ground.island as island
+use core.os.render.viewer.graphics.environment.ocean as ocean
+use core.os.render.viewer.graphics.lighting as lighting
 use core.os.render.backend.vk.renderer as vk_pass
 
 def int W=320
 def int H=200
+
 ;; name, x, z, height above ground (absolute when the ground is ignored), yaw, pitch
 def list VIEWS=[
    ["meadow",-30.0,20.0,1.7,45.0,-8.0,false],
@@ -50,6 +51,7 @@ fn _view(list v) list {
 }
 
 mut any _fb=0
+
 ;; MEADOW_PARITY_CULL=1: the default game path (compute blade/tree cull,
 ;; voxel trees and probe GI) instead of the direct passes.
 def bool _cull=_str_env("MEADOW_PARITY_CULL","0")=="1"
@@ -132,4 +134,5 @@ fn _compare(str dir) {
 
 def str mode=_str_env("MEADOW_PARITY","compare")
 def str dir=_str_env("MEADOW_PARITY_DIR","build/meadow-parity")
+
 if mode=="compare" { _compare(dir) } else { _render(mode,dir) }

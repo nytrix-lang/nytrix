@@ -6,7 +6,7 @@ shape portable-contract {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.render.viewer.shared.contract as render
+use core.os.render.viewer.base.shared.contract as render
 
 ;; Conformance of the shared rendering contract (core.os.render.
 ;; portable_contract): every guarantee must be reported and every named

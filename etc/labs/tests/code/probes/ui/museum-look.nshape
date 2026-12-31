@@ -12,13 +12,13 @@ use core
 use core.math (abs)
 use core.os (file_remove,file_read)
 use core.os.path as path
-use core.os.render.viewer.shared.sessionfile as sessionfile
+use core.os.render.viewer.base.shared.sessionfile as sessionfile
 use core.os.render.viewer.engine.ui.pausemenu as menu
 use core.os.render.viewer.engine.ui.options as options
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.engine.world.physics as physics
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.engine.world.parts.physics as physics
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.os.render.window.consts as key
 use core.mem (cstr)
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }

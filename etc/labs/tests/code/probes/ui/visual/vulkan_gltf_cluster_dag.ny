@@ -3,7 +3,7 @@
 ;; NY_UI_CLUSTER_DAG=1 NY_UI_MESH_TASKS=1
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.geometry.tasks as tasks
 use core.math.parse.3d.meshopt as dag

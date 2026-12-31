@@ -4,11 +4,11 @@
 module core.os.render.backend.gl.resolve(initialize,release,begin_read,end_read,copy_color,samples)
 use core
 use core.mem
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 mut int count=1
-fn samples() int { count }
 
+fn samples() int { count }
 #linux {
    #link "libGL.so"
    extern "" {
@@ -32,7 +32,6 @@ fn samples() int { count }
    mut ptr slots=0
    mut int width=0,height=0
    mut bool available=false,reading=false
-
    fn release() {
       if slots {
          if reading { end_read() }
@@ -42,7 +41,6 @@ fn samples() int { count }
       }
       slots=0 width=0 height=0 count=1 available=false
    }
-
    fn initialize(bool supported) {
       release()
       slots=zalloc(24)
@@ -53,7 +51,6 @@ fn samples() int { count }
       available=supported && count>1 && profile.env_toggle_cached("NY_GL_RESOLVE",true)
       if profile.env_truthy_cached("NY_GL_CAPTURE_TRACE") { print("[gl:resolve] samples",count,"enabled",available) }
    }
-
    fn _target(int w,int h) bool {
       if !load32(slots,0) {
          glGenFramebuffers(1,slots)
@@ -71,7 +68,6 @@ fn samples() int { count }
       width=w height=h
       true
    }
-
    fn begin_read(int x,int y,int w,int h) bool {
       "Bind a resolved read surface at origin zero. Pair a successful call with end_read."
       if !available || reading || w<=0 || h<=0 { return false }
@@ -93,11 +89,9 @@ fn samples() int { count }
       reading=true
       true
    }
-
    fn end_read() {
       if reading { glBindFramebuffer(READ,0) reading=false }
    }
-
    fn copy_color(int x,int y,int w,int h) {
       "Copy the resolved viewport to the bound 2D color texture without changing the draw target."
       if begin_read(x,y,w,h) {

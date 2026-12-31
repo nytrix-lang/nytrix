@@ -46,6 +46,7 @@ their full contracts.
 
 Compiler architecture and compile-time facilities:
 
+- [Compiler architecture](architecture.md)
 - [Compile-time execution](comptime.md)
 - [Effect rows](functions.md#effect-rows)
 - [Compiler pipeline](pipeline.md)

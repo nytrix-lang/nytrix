@@ -3,8 +3,8 @@
 use core
 use core.os (msleep)
 use core.os.render as gfx
-use core.os.render.viewer.editor.preview.shader as live
-use core.os.render.viewer.host.batch as batch
+use core.os.render.viewer.apps.editor.preview.shader as live
+use core.os.render.viewer.base.host.batch as batch
 
 fn pixel(f64 x,bool alpha=false) int {
    batch.queue_begin_frame(gfx.BLACK)

@@ -11,8 +11,8 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source)
 use core.os.render.backend.vk.buffers (mapped_commands)
-use core.os.render.viewer.geometry.meshlets as meshlets
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.geometry.meshlets as meshlets
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 use core.os.render.backend.vk.depth as current_depth
 use core.math.parse.3d.meshopt as dag
 
@@ -49,7 +49,7 @@ mut bool _attempted=false
 ;; that frame slot's fence is waited at the next reuse.
 ;; 16-byte header, up to 256 mat4 joints, and 256-byte alignment.
 def int _variant_stride=16640
-def int _variant_slots=64
+def int _variant_slots=192
 mut ?handle _variant_dsl=0
 mut ?handle _variant_layout=0
 mut ?handle _variant_pool=0
@@ -201,7 +201,7 @@ fn _make_pipeline(?handle task,?handle mesh,bool nocull,?handle layout_override=
    def vp=VkPipelineViewportStateCreateInfo(1,0,1,0)
    def rs=VkPipelineRasterizationStateCreateInfo(0,0,0,nocull ? 0 : 2,0,0,0.0,0.0,0.0,1.0)
    def ms=VkPipelineMultisampleStateCreateInfo(_cfg_msaa,0,0.0,0,0,0)
-   def compare=common.env_truthy("NYTRIX_VK_REVERSE_Z") ? 6 : 3
+   def compare=common.reverse_depth() ? 6 : 3
    def dss=VkPipelineDepthStencilStateCreateInfo(1,1,compare,0,0,0,0,0.0,1.0)
    def cba=VkPipelineColorBlendAttachmentState(0,1,7,0,1,7,0,15)
    def blend=VkPipelineColorBlendStateCreateInfo(0,0,1,cba,0)
@@ -327,7 +327,7 @@ fn _ensure_pipeline() bool {
 
 fn _hiz_shader_defines(str source,bool cone=false) str {
    mut str flags="#extension GL_EXT_mesh_shader : require"
-   if common.env_truthy("NYTRIX_VK_REVERSE_Z") { flags+="\n#define NY_VK_REVERSE_Z 1" }
+   if common.reverse_depth() { flags+="\n#define NY_VK_REVERSE_Z 1" }
    if common.env_truthy("NYTRIX_VK_SUBPIXEL_CULL") { flags+="\n#define HIZ_SAMPLE_FREE 1" }
    if common.env_truthy("NYTRIX_VK_HIZ_STATS") { flags+="\n#define HIZ_STATS 1" }
    if cone { flags+="\n#define HIZ_CONE_BACKFACE 1" }

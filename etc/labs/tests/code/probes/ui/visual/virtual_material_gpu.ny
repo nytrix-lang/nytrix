@@ -8,11 +8,11 @@ use core.os.subprocess (run_capture)
 use core.str as str
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.texture as tex
-use core.os.render.viewer.texture.virtual as vt
-use core.os.render.viewer.texture.virtual.registry as registry
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.texture as tex
+use core.os.render.viewer.graphics.texture.virtual as vt
+use core.os.render.viewer.graphics.texture.virtual.registry as registry
+use core.os.render.viewer.graphics.scene as scene
 
 fn fixture(str dir) {
    def size = 2048

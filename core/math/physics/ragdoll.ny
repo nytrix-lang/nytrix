@@ -82,7 +82,19 @@ fn bind(ptr w,dict data,int skin= -1,f64 x=0.0,f64 y=0.0,f64 z=0.0,dict start_po
             def knee=str.find(parent_name,"shin")>=0
             def elbow=str.find(parent_name,"forearm")>=0
             def joint_type=knee || elbow ? links.REVOLUTE : links.SWING_TWIST
-            def k=links.attach(w,parent,h,joint_type,1000-level,axis_x,0.0,axis_z,
+            ;; Joints fold about the body's side axis. A forearm held out
+            ;; along that axis, as in a T-pose, folds forward instead.
+            mut f64 hinge_x=axis_x,hinge_y=0.0,hinge_z=axis_z
+            if elbow {
+               def up=arena.resolve(w,parent)
+               def f64 dx=read_f(w,a)-read_f(w,up),dy=read_f(w,a+1)-read_f(w,up+1),dz=read_f(w,a+2)-read_f(w,up+2)
+               def f64 along=dx*axis_x+dz*axis_z
+               if along*along>0.5*(dx*dx+dy*dy+dz*dz) {
+                  hinge_x=0.0 hinge_z=0.0
+                  hinge_y=along<0.0 ? 1.0 : -1.0
+               }
+            }
+            def k=links.attach(w,parent,h,joint_type,1000-level,hinge_x,hinge_y,hinge_z,
                knee ? -2.35 : -0.3,elbow ? 2.45 : knee ? 0.15 : 1.65)
             if k<0 { return 0 }
             def upper=str.find(parent_name,"upperarm")>=0

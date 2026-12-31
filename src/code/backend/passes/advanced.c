@@ -2421,9 +2421,11 @@ static uint64_t nyr_inline_name_hash(const char *name) {
 static const nyr_func_t *nyr_reference_funcs;
 static size_t nyr_reference_func_count;
 
-/* Lazily built O(1) lookup set for nyr_inline_callees_reference_symbol.
+/*
+ * Lazily built O(1) lookup set for nyr_inline_callees_reference_symbol.
  * `owner` records the single referencing function when `multi == false` so an
- * `exclude` query stays exact without rescanning every body. */
+ * `exclude` query stays exact without rescanning every body.
+ */
 typedef struct {
   const char *symbol;
   uint64_t hash;
@@ -5225,6 +5227,7 @@ bool nyr_inline_small(nyr_func_t *f) {
     return true;
   size_t wrapper_inlines = 0;
   for (size_t i = 0; i < f->len; ++i) {
+    const char *path_from = NULL, *path_owned = NULL;
     nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_CALL || !in->symbol)
       continue;
@@ -5838,6 +5841,17 @@ bool nyr_inline_small(nyr_func_t *f) {
               continue;
             }
             nyr_inst_t ni = *c;
+            /*
+             * The callee is optimized again later and then frees the paths it
+             * owns, so the caller needs its own copy.
+             */
+            if (ni.debug.file) {
+              if (ni.debug.file != path_from) {
+                path_from = ni.debug.file;
+                path_owned = nyr_func_own_symbol_copy(f, path_from);
+              }
+              ni.debug.file = path_owned;
+            }
             if (ni.dst >= 0) {
               int nd = f->next_value++;
               if (vmap && ni.dst < callee->next_value)

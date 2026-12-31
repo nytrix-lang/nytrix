@@ -8,16 +8,17 @@ use core
 use core.os.render.backend.gl.resolve as color_resolve
 use core.mem
 use core.math (max)
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.shared (VERTEX_STRIDE)
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.base.shared (VERTEX_STRIDE)
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 ;; World units per authored unit (viewer fit/edit scale), the Vulkan
 ;; scene.params.x: screen radii and reflection steps are authored lengths.
 mut f64 _unit=1.0
-fn set_unit_scale(f64 scale) { _unit=scale>0.0 ? scale : 1.0 }
-fn unit_scale() f64 { _unit }
 
+fn set_unit_scale(f64 scale) { _unit=scale>0.0 ? scale : 1.0 }
+
+fn unit_scale() f64 { _unit }
 #linux {
    #link "libGL.so"
    extern "" {
@@ -78,7 +79,6 @@ fn unit_scale() f64 { _unit }
    mut bool failed=false,captured=false,have_radiance=false
    mut f64 glow=0.0,gain=0.0
    mut bool mirror=false
-
    fn release() {
       if storage {
          if color { glDeleteTextures(1,storage+64) }
@@ -90,7 +90,6 @@ fn unit_scale() f64 { _unit }
       storage=0 color=0 depth=0 radiance=0 fbo=0 width=0 height=0 shader=0
       failed=false captured=false have_radiance=false
    }
-
    fn energy(dict m) f64 {
       "Bloom energy of one part, as lit.frag pass 2: clamp((max emissive-1)/2)."
       def any slab=m.get("material_slab",0)
@@ -104,7 +103,6 @@ fn unit_scale() f64 { _unit }
       def f64 e=(peak-1.0)*0.5
       e<0.0 ? 0.0 : (e>1.0 ? 1.0 : e)
    }
-
    fn configure(int program) {
       "Bind the uniforms of the lit program; no glow or bounce until a capture."
       if shader!=program {
@@ -124,15 +122,13 @@ fn unit_scale() f64 { _unit }
       glUniform4f(trace_slot,0.0,0.0,0.0,0.0)
       if profile.env_truthy_cached("NY_GL_VIEW_TRACE") { print("[gl:view] configure") }
    }
-
    fn wanted() bool {
       "The prepass feeds bloom and the screen bounce, as the Vulkan depth pass."
       if failed || !shader || info_slot<0 || lighting.display!=0 { return false }
       ;; NY_GL_VIEW_PREPASS=0 turns the pass off for A/B captures.
       if !profile.env_toggle_cached("NY_GL_VIEW_PREPASS",true) { return false }
-      lighting.bloom>0.0 || lighting.contact>0.0 || lighting.reflections || (lighting.indirect>0.0 && !lighting.sun_blocked)
+      lighting.trace_contacts() || lighting.bloom>0.0 || lighting.contact>0.0 || lighting.reflections || (lighting.indirect>0.0 && !lighting.sun_blocked)
    }
-
    fn _texture(ptr slot,int internal,int format,int typ,bool mips) int {
       glGenTextures(1,slot)
       def int id=load32(slot,0)
@@ -146,7 +142,6 @@ fn unit_scale() f64 { _unit }
       if mips { glGenerateMipmap(texture2d) }
       id
    }
-
    fn _target(int w,int h) bool {
       if w<=0 || h<=0 { return false }
       if fbo && (w!=width || h!=height) {
@@ -175,7 +170,6 @@ fn unit_scale() f64 { _unit }
       glReadBuffer(0x8CE0)
       glCheckFramebufferStatus(framebuffer)==0x8CD5
    }
-
    fn begin_capture() bool {
       if !wanted() { return false }
       if !storage { storage=zalloc(112) }
@@ -219,7 +213,6 @@ fn unit_scale() f64 { _unit }
       glEnableClientState(0x8074)
       true
    }
-
    fn submit(dict m,ptr model) {
       if !model { return }
       def f64 e=energy(m)
@@ -245,14 +238,12 @@ fn unit_scale() f64 { _unit }
       if ix && count>0 { glDrawElements(4,count,m.get("index_type_u32",false) ? 0x1405 : 0x1403,ix) }
       else { glDrawArrays(4,0,n) }
    }
-
    fn _restore() {
       glBindFramebuffer(0x8CA9,load32(storage,80))
       glBindFramebuffer(0x8CA8,load32(storage,84))
       glPopClientAttrib()
       glPopAttrib()
    }
-
    fn end_capture() {
       glMatrixMode(modelview)
       glPopMatrix()
@@ -280,7 +271,6 @@ fn unit_scale() f64 { _unit }
       glUniform4f(trace_slot,mirror && have_radiance ? 1.0 : 0.0,_unit,0.0,0.0)
       if profile.env_truthy_cached("NY_GL_VIEW_TRACE") { print("[gl:view] prepass",width,height,glow,gain,have_radiance,_unit) }
    }
-
    fn keep_radiance() {
       "Copy this frame's lit scene for next frame's bounce gather."
       if profile.env_truthy_cached("NY_GL_VIEW_TRACE") { print("[gl:view] keep",captured,radiance,gain) }

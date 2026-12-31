@@ -4,6 +4,18 @@ set -eu
 # All pre-push policy belongs to the canonical, fail-closed repository gate.
 cd "$(git rev-parse --show-toplevel)"
 
+# Inspect outgoing trees before running the publication helper.
+while read -r local_ref local_oid remote_ref remote_oid; do
+  case "$local_oid" in
+    *[!0]*) ;;
+    *) continue ;; # Deleted ref
+  esac
+  if git cat-file -e "$local_oid:etc/assets/website/rendering" 2>/dev/null; then
+    echo "Refusing $local_ref with generated documentation footage. Keep it under build/." >&2
+    exit 1
+  fi
+done
+
 # Publish the rendered docs alongside the push when the local private helper exists.
 # A missing helper skips silently; a failed publish aborts the push (set -eu).
 if [ -x ~/.local/bin/ny-remote ]; then

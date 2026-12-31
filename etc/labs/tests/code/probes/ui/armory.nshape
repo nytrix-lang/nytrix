@@ -1,0 +1,119 @@
+shape mesh_port_surface {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0;--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "SURFACE-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf.surface as s
+use core.math.parse.3d.gltf.builder as gb
+use core.math.parse.3d.gltf.meshport as port
+use core.math.parse.data.json (json_decode)
+use core.math (abs)
+use core.str (str_contains)
+def shape=s.sweep([[0,0,0,0.1],[0,1,0,0.2],[0.2,2,0,0.1]],8)
+assert(shape["indices"].len==96 && shape["positions"].len==81,"3 rings with split seam")
+for k in range(3) { assert(shape["normals"][k]==shape["normals"][24+k],"smooth seam") }
+assert(shape["uv"][0]==0.0 && shape["uv"][16]==1.0,"wrap u")
+assert(s.grid([[[0,0,0]],[]]).len==0 && s.sweep([[0,0,0,1],[0,0,0,1]]).len==0,"reject malformed lofts")
+def mirror=s.stamp(shape,[[2,0,0],[-1,0,0],[0.2,1,0],[0,0,1]])
+assert(abs(float(mirror["min"][0])-1.9)<0.00001 && shape["indices"][1]==mirror["indices"][2],"shear, reflection and winding")
+assert(s.stamp(shape,[[0,0,0],[1,0,0],[1,0,0],[0,0,1]]).len==0,"reject singular frame")
+def sets=s.batches([[2,shape],[4,shape],[2,mirror]])
+assert(sets.len==2 && sets[0][1]["positions"].len==162 && sets[0][1]["indices"][96]==27,"stable indexed material groups")
+def ctx=gb.document()
+def part=gb.primitive(ctx,sets[0][1])
+assert(part.len>0,"unit normals and valid attributes")
+def doc=ctx["doc"]
+mut list weights=[],joints=[],tan=[]
+for i in range(54) {
+   weights=weights.extend([0.25,0.75,0,0])
+   joints=joints.extend([0,1,0,0])
+   tan=tan.extend([1,0,0,1])
+}
+def a=part["attributes"]
+a["JOINTS_0"]=gb.add_accessor(ctx,gb.pack_uint(joints,2),5123,"VEC4",54)
+a["WEIGHTS_0"]=gb.add_accessor(ctx,gb.pack_f32(weights),5126,"VEC4",54)
+a["TANGENT"]=gb.add_accessor(ctx,gb.pack_f32(tan),5126,"VEC4",54)
+doc["meshes"]=[{"primitives":[part]}]
+doc["nodes"]=[{"mesh":0,"skin":0},{},{}]
+doc["skins"]=[{"joints":[1,2]}]
+def str code=port.source(gb.model(ctx),"test.weighted",0)
+assert(str_contains(code,"s.attribute(") && str_contains(code,"JOINTS_0") && str_contains(code,"TANGENT"),"portable weighted source")
+def matrix=json_decode("[-1.0,0,0,0,0,1,0,0,0,0,-1.0,0,0,0,0,1,null]")
+assert(is_int(matrix[8]) && matrix[8]==0 && is_nil(matrix[16]),"mixed numeric array preserves zero and null")
+print("SURFACE-OK")
+NY
+}
+
+shape armory_streams {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0;--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "ARMORY-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.checksum as checksum
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.builder as gb
+use core.math.parse.3d.gltf.geometry as geometry
+use core.os.render.viewer.play.props as props
+use core.os.render.viewer.engine.world.weapons.service as service
+use core.os.render.viewer.engine.world.weapons.grips as grips
+use core.os.render.viewer.engine.world.weapons.muzzle as muzzle
+
+;; Golden packed streams after independent comparison against the source
+;; accessors (AK reflected X with reversed winding, uint16 indices).
+for spec in [["Mk23",0,4244484425,4709],["Mk18",1,3526015534,9002],["FAL",2,3948699314,7873],["Ak12",5,591890356,25142]] {
+   def str name=spec[0]
+   def ctx=props.create(name)
+   def raw=gb.model(ctx)["bin"]
+   print(name,raw.len,checksum.crc32(raw))
+   assert(checksum.crc32(raw)==spec[2],"vertex, skin, face and animation streams "+name)
+   def data=props.load(name)
+   def doc=data["gltf"]
+   assert(doc.get("animations",[]).len==(name=="Ak12" ? 0 : 1),"source clips")
+   for node in doc["nodes"] {
+      for value in node.get("matrix",[]) { assert(is_int(value) || is_float(value),"all transform coefficients survive JSON") }
+   }
+   def soup=geometry.soup(data)
+   assert(soup["faces"]==spec[3],"mesh triangles")
+   def a=service.anatomy(data,soup)
+   def tip=muzzle.muzzle([[0,0,0],[1,0,0],[0,1,0],[0,0,1]],int(spec[1]),true)
+   print("crown",a["crown"],"tip",tip,"control",a["latch_at"],"travel",a["travel"])
+   for i in range(3) { assert(abs(float(tip[i])-float(a["crown"][i]))<0.001,"barrel calibration") }
+   if name=="Ak12" { assert(a["linked"] && float(a["latch_at"][0])<0.0,"mirrored receiver") }
+   def hold=grips.load(name,data,[0,0,0],1.0)
+   def weapon={"rounds":0,"capacity":8,"hold":hold,"anatomy":a}
+   def rest=hold["contacts"]
+   def hand=[rest[0],rest[1],rest[2],rest[3],rest[4],rest[5],rest[12],rest[13],rest[14]]
+   def job=service.begin(weapon,int(spec[1]))
+   mut list cues=[]
+   mut f64 start=0.0
+   def f64 hit=float(job["latch"])
+   for step in range(221) {
+      def next=service.advance(job,weapon,hand,[-0.22,-0.46,-0.12],0.01*float(job["pace"]))
+      cues=cues.extend(job["cues"])
+      def f64 t=float(job["t"])
+      if a["pull"] && abs(t-hit+0.15)<0.00001 { start=float(next["hand"][2]) }
+      if a["pull"] && t>hit-0.149 && t<hit+0.001 {
+         assert(abs(start-float(next["hand"][2])-float(a["travel"])*float(next["draw"]))<1e-5 && float(next["grip"])>0.70,"finger and mechanism move together")
+      }
+      if next["done"] { break }
+   }
+   assert(cues==(a["pull"] ? ["out","spill","in","grab","bolt"] : ["out","spill","in","bolt"]) && weapon["rounds"]==8,"single service cycle")
+   geometry.release(soup)
+   gltf.gltf_free_data(data)
+}
+print("ARMORY-OK")
+NY
+}

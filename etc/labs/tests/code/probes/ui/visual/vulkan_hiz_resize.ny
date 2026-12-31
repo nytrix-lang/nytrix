@@ -8,13 +8,13 @@
 use core
 use core.common as common
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.state as state
 use core.os.render.backend.vk.depth as depth
 use core.os.render.backend.vk.geometry.tasks as tasks
-use core.os.render.viewer.effects.postfx as postfx
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.effects.postfx as postfx
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 
 def bool hierarchy=common.env_truthy("NY_HIZ_RESIZE_DAG")
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&

@@ -11,17 +11,18 @@ shape weapon-wall-climb {
   source ny <<'NY'
 use core
 use core.math (abs,sqrt)
+use core.os.render.viewer.play.player.rig.player as player
 use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.play.props as props
 use core.math.physics.controller as controller
 use core.math.physics.bvh as tri
 use core.math.physics.trace as cast
-use core.os.path as path
-use core.os.render.viewer.geometry.vector as vec
-use core.os.render.viewer.geometry.quaternion (qrotate,qinverse)
-use core.os.render.viewer.player.locomotion as body
-use core.os.render.viewer.engine.world.training as drill
-use core.os.render.viewer.engine.world.grips as grips
-use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.graphics.geometry.vector as vec
+use core.os.render.viewer.graphics.geometry.quaternion (qrotate,qinverse)
+use core.os.render.viewer.play.player.locomotion as body
+use core.os.render.viewer.engine.world.range.training as drill
+use core.os.render.viewer.engine.world.weapons.grips as grips
+use core.os.render.viewer.play.player.rig.gait as gait
 
 ;; An armed player walks up to a wall, stands there, looks down and up, runs
 ;; up it and pulls over the top. The arms stay joined, the hands stay out of
@@ -30,11 +31,10 @@ extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"probe never reads or writes a player save")
 assert(setenv(cstr("NY_ONE_POSE"),cstr("0"),1)==0,"ordinary view selection")
 assert(setenv(cstr("NY_FIT"),cstr(""),1)==0,"default receiver attachments")
-def rig=path.resolve_repo_asset("etc/assets/models/Player.glb")
-def data=gltf.load_gltf_file(rig)
+def data=player.load()
 def nodes=data["gltf"]["nodes"]
 def q=cast.query()
-def pad=tri.create(12)
+def pad=tri.create(16)
 tri.add(pad,-200.0,0.10,-200.0,-200.0,0.10,200.0,200.0,0.10,200.0)
 tri.add(pad,-200.0,0.10,-200.0,200.0,0.10,200.0,200.0,0.10,-200.0)
 ;; The lab's climb wall: 6 m wide, 3.5 m high, its face at z=-3, 4 m deep.
@@ -46,6 +46,11 @@ tri.add(pad,-3.0,3.5,-5.0,3.0,3.5,-5.0,3.0,4.6,-5.0)
 tri.add(pad,-3.0,3.5,-5.0,3.0,4.6,-5.0,-3.0,4.6,-5.0)
 tri.add(pad,-3.0,4.6,-5.0,3.0,4.6,-5.0,3.0,4.6,-9.0)
 tri.add(pad,-3.0,4.6,-5.0,3.0,4.6,-9.0,-3.0,4.6,-9.0)
+;; A short grade and a flat cab roof away from the climb route.
+tri.add(pad,14.0,0.1,-3.0,14.0,1.3,3.0,20.0,1.3,3.0)
+tri.add(pad,14.0,0.1,-3.0,20.0,1.3,3.0,20.0,0.1,-3.0)
+tri.add(pad,24.0,1.8,-2.0,24.0,1.8,2.0,26.0,1.8,2.0)
+tri.add(pad,24.0,1.8,-2.0,26.0,1.8,2.0,26.0,1.8,-2.0)
 tri.build(pad)
 def script=[["free",20,"",0.0],["walkin",80,"w",0.0],["stand",40,"",0.0],["down",40,"",-45.0],["up",40,"",45.0],["back",40,"s",0.0],["run",22,"wS",0.0],["climb",130,"w^",0.0],["top",40,"",0.0]]
 def models=["Mk23","Mk18","FAL"]
@@ -54,9 +59,9 @@ for view in [0,1] {
    for slot in [0,2] {
       def d=drill.setup()
       d["save_loaded"]=true d["time_scale"]=1.0
-      def file=path.resolve_repo_asset("etc/assets/models/"+models[slot]+".glb")
-      def gun=gltf.load_gltf_file(file)
-      d["tools"][slot]["hold"]=grips.load(file,rig,gun,[0.0,0.0,0.0],1.0)
+      def file=models[slot]
+      def gun=props.load(file)
+      d["tools"][slot]["hold"]=grips.load(file,gun,[0.0,0.0,0.0],1.0)
       d["tools"][slot]["imported"]=true
       gltf.gltf_free_data(gun)
       def state={"shoulder":view,"drill":d,"slot":slot,"action":"select"}
@@ -65,6 +70,8 @@ for view in [0,1] {
       def sim={"yaw":0.0,"pitch":0.0}
       mut list bones=[],last=[]
       mut int planted=0
+      mut f64 previous=0.0
+      mut bool drawing=false,returned=false
       for seg in script {
          def str keys=seg[2],name=seg[0]
          for i in range(int(seg[1])) {
@@ -83,6 +90,20 @@ for view in [0,1] {
             if bones.len==0 { bones=now }
             for k in range(4) { assert(abs(float(now[k])-float(bones[k]))<0.001,"arm bones keep their length") }
             def hands=[L[0][6],R[0][6]]
+            if name=="climb" {
+               def f64 phase=float(b.get("sling",0.0))
+               if previous==1.0 && phase<previous { drawing=true }
+               if drawing {
+                  assert(phase<=previous,"clearing the lip must not restart the fold")
+                  if phase==0.0 && !returned {
+                     def c=b["contacts"],g=b["grip"]
+                     def target=vec.vadd(g[0],vec.vadd(vec.vscale(g[1],c[6]),vec.vmad(vec.vscale(g[2],c[7]),g[3],c[8])))
+                     assert(far(hands[1],target)<0.01,"firing hand on the receiver at the first ready frame")
+                     returned=true
+                  }
+               }
+               previous=phase
+            }
             if name=="stand" && i>=20 {
                for h in hands {
                   def at=qrotate(qinverse(L[1][2]),vec.vsub(h,L[0][2]))
@@ -98,8 +119,63 @@ for view in [0,1] {
          }
       }
       assert(planted>=12,"both hands climb the wall with the weapon slung")
+      assert(returned,"draw completes over the lip")
       assert(float(b["y"])>3.5 && b["ground"],"over the top")
       assert(float(d["sling"])==0.0 && b["grip"].len==4 && far(b["grip"][0],last[1])<0.30,"the weapon is back in the hands")
+      ;; Jump up to a bar, hold on while pulling the trigger, then drop. Both
+      ;; views use the same weapon and the exact same contact geometry.
+      def hanging=controller.spawn(9.0,0.28,1.0,0.0)
+      def bar_bind=gait.player_binding(data["gltf"])
+      def controls={"yaw":0.0,"bars":[[9.0,2.85,1.0,1.25]]}
+      def rounds=d["tools"][slot]["rounds"]
+      mut f64 error=0.0
+      for i in range(120) {
+         controls["key_space"]=i>=20 && i<72
+         controls["key_ctrl"]=i>=72 && i<76
+         state["trigger"]=i==56
+         controller.advance(hanging,q,pad,controls,1.0/60.0)
+         def eye=controller.view(hanging,q,pad,view)
+         hanging["first_person"]=view==0 hanging["eye_pose"]=view==0
+         hanging["head_eye"]=controller.head_eye(hanging)
+         drill.update(state,hanging,eye,q,pad,controls,1.0/60.0)
+         def pose=gait.player_pose(bar_bind,hanging,data)
+         if i>=58 && i<72 {
+            assert(hanging.get("on_bar",false) && float(d["sling"])==1.0,"hands free on the bar")
+            for j in [5,9] {
+               def arm=body.bone_chain(pose,nodes,bar_bind["ids"],bar_bind["arm"],[1,2,3,j-1,j,j+1,j+2])
+               error=tri.high(error,far(arm[0][6],[9.0+(j==9 ? 0.19 : -0.19),2.85-0.092,1.055]))
+            }
+         }
+      }
+      print("armed hang",view,slot,"wrist error",error)
+      assert(error<0.01,"stowed weapon leaves both wrists on the bar")
+      assert(d["tools"][slot]["rounds"]==rounds,"no firing from the sling")
+      assert(!hanging["on_bar"] && float(d["sling"])==0.0 && hanging["grip"].len==4,"draw after dropping")
+      ;; Cycle away and back with the muzzle pointed at the feet. Stop
+      ;; movement so that only the draw and collision response move the gun.
+      d["tools"][0]["owned"]=true d["tools"][2]["owned"]=true
+      for centre in [[0.0,0.28,-2.74],[17.0,0.89,0.0],[25.0,1.98,0.0]] {
+         def low=controller.spawn(centre[0],centre[1],centre[2],0.0)
+         def aim={"yaw":0.0,"pitch":-85.0}
+         def original=d["held"]
+         for tick in range(90) {
+            if tick==10 || tick==50 {
+               state["action"]="cycle"
+               state["cycle_steps"]=tick==10 ? 1 : -1
+            }
+            controller.advance(low,q,pad,aim,1.0/60.0)
+            def lens=controller.view(low,q,pad,view)
+            low["first_person"]=view==0 low["eye_pose"]=view==0
+            low["head_eye"]=controller.head_eye(low)
+            drill.update(state,low,lens,q,pad,aim,1.0/60.0)
+            if tick==40 { assert(d["held"]!=original,"scroll changes weapon") }
+            if tick==89 {
+               assert(d["held"]==original && low["grip"].len==4 && float(low["pitch"])<= -84.0,"draw at full depression")
+               def origin=low["grip"][0]
+               assert(float(origin[1])>float(centre[1]) && far(origin,lens)<5.0,"receiver above ground "+to_str([centre,low["y"],origin,lens,view,slot]))
+            }
+         }
+      }
    }
 }
 print("WEAPON-WALL-CLIMB-OK")

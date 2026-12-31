@@ -15,14 +15,14 @@ use core.os (temp_dir,pid,ticks,file_remove,file_exists)
 use core.os.path as path
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as source
-use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.play.player.rig.gait as gait
 use core.math.parse.3d.gltf.cameras as cameras
-use core.os.render.viewer.shared.utils as utils
-use core.os.render.viewer.museum.author as author
-use core.os.render.viewer.museum.design as design
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.base.shared.utils as utils
+use core.os.render.viewer.play.museum.author as author
+use core.os.render.viewer.play.museum.design as design
+use core.os.render.viewer.play.museum.session as session
 use core.os.render.viewer.engine.assets.museum as route
-use core.os.render.viewer.engine.world.blocks as blocks
+use core.os.render.viewer.engine.world.parts.blocks as blocks
 use core.os.render.viewer.engine.cli as cli
 use core.os.render.viewer.engine.shots as shots
 
@@ -51,8 +51,9 @@ assert(cli.startup_plan(["engine","--museum-servo"]).get("direct_scene")==route.
 assert(cli.startup_plan(["engine","--empty"])["direct_scene"]=="","explicit blank requests no load")
 assert(cli.startup_plan(["engine","--empty","load","Duck"])["direct_scene"]=="Duck","model beats empty")
 assert(cli.startup_plan(["engine","--museum-lab"])["direct_scene"]==route.lab,"Lab CLI")
-assert(cli.startup_plan(["engine","--museum-terrain"])["direct_scene"]==route.park,"Terrain CLI")
-assert(author.available(),"six bundled model sources available")
+assert(cli.startup_plan(["engine","--museum-terrain"])["direct_scene"]=="museum:quarry","Terrain CLI")
+assert(cli.startup_plan(["engine","--museum-park"])["direct_scene"]==route.park,"Island CLI")
+assert(author.available("/missing"),"all exhibits available without model files")
 def dict ready=session.prepare(route.lab)
 assert(!ready.contains("error"),"native scene generated")
 def str file=ready.get("path","")
@@ -77,7 +78,9 @@ for root in roots {
    def dict node=nodes[id]
    if node.contains("mesh") && !node.contains("skin") { physical+=1 }
    for scale in node.get("scale",[]) {
-      assert(float(scale)>0.0 && float(scale)<1000.0,"valid finite dimensions")
+      ;; Only the floor round the lab runs to the horizon.
+      def f64 most=to_str(node.get("name","")).startswith("Lab / Plain") ? 20000.0 : 1000.0
+      assert(float(scale)>0.0 && float(scale)<most,"valid finite dimensions "+to_str(node.get("name","")))
    }
    if node.contains("children") {
       def str label=node.get("name","")
@@ -105,23 +108,7 @@ assert(physical+non_root_meshes==recipe.get("objects",[]).len,"all architecture,
 mut int projected=0
 mut int ramp_edges=0
 mut int pad_edges=0
-mut int castings=0
-def profiles={}
 for item in recipe["objects"] {
-   if item["name"]=="Loggia / Beam" || item["name"]=="Loggia / Pier" {
-      def shape=item["primitive"]
-      def form=recipe["geometry"].get(shape)
-      def coords=form["uv"]
-      for v in range(0,coords.len,2) {
-         if item["name"]=="Loggia / Beam" {
-            assert(float(coords[v+1])>0.09 && float(coords[v+1])<0.41,"no cropped tie rows on narrow beam")
-         } else {
-            assert(float(coords[v])>0.35 && float(coords[v])<0.65,"centre narrow pier faces")
-         }
-      }
-      profiles[shape]=true
-      castings+=1
-   }
    if !str.startswith(item["primitive"],"Grid / ") && !str.startswith(item["primitive"],"Merged / Prototype / Promenade") { continue }
    def dict shapes=recipe["geometry"]
    def str key=item["primitive"]
@@ -146,27 +133,28 @@ for item in recipe["objects"] {
    }
    projected+=1
 }
-def bool compact_hall=common.env_toggle("NY_MUSEUM_COMPACT",true)
-assert(castings==(compact_hall ? 0 : 14) && profiles.len==(compact_hall ? 0 : 2),
-   "compact avenue is clear; wide hall keeps two shared concrete profiles across both canopies")
 assert(ramp_edges>0,"checked sloping faces")
 assert(pad_edges>0,"checked gallery pad faces")
 assert(projected>20,"projection covers the plaza, ramps and paths")
 assert(meshes.len<physical,"primitive variants share meshes")
 def list views=gltf.gltf_camera_instances(data)
-assert(views.len==92 && doc.get("cameras",[]).len==views.len,"all lab bookmarks active, no detached source cameras")
+assert(views.len==recipe["cameras"].len && doc.get("cameras",[]).len==views.len,"all lab bookmarks active, no detached source cameras")
 def lenses={}
 for lens in doc["cameras"] { lenses[lens["name"]]=lens }
+for cam in recipe["cameras"] { assert(lenses.contains(cam["name"]),"missing authored camera "+cam["name"]) }
+assert(!lenses.contains("Milky / Exhibit"),"no retired exhibit camera")
 assert(lenses["Color transfer"]["type"]=="orthographic","color transfer uses parallel projection")
 assert(!lenses["Transmission archive"]["perspective"].contains("zfar"),"infinite perspective archive")
-def list expected=["Cow","Dragon","Milky","Suzanne","Teapot"]
+assert(lenses.contains("Lab / Gallery approach") && !lenses.contains("Lab / Gates") && lenses.contains("Lab / Spaces"),"entry bookmarks")
+def list expected=["Mannequin","Katana","Target","Medkit"]
+for made in expected { assert(design.model_path(".",made)=="",made+" exhibit is procedural") }
 assert(names==expected && design.model_path(".","../Museum")=="","exact import policy")
 mut list camera_names=[]
 mut list controls=[]
 mut int dynamic_count=0,cascade=0,patches=0,fixtures=0,stops=0,baked=0,scaled=0
 for node in nodes {
    def str label=node.get("name","")
-   for excluded in ["Clock /","Chronograph","Chess","Salon /","Armadillo","Study / Armadillo","Legend / ARMADILLO","Servo","Lagoon","Prism / Reflecting basin"] {
+   for excluded in ["Milky /","Sign / Milky","Clock /","Chronograph","Chess","Salon /","Armadillo","Study / Armadillo","Legend / ARMADILLO","Servo","Lagoon","Prism / Reflecting basin"] {
       assert(!str.startswith(label,excluded),"retired display "+label)
    }
    if str.startswith(label,"Sample ") || str.startswith(label,"Reference ") {
@@ -191,7 +179,7 @@ for node in nodes {
    }
 }
 for name in expected { assert(camera_names.contains(name+" / Exhibit"),"each exhibit has its own lens") }
-for name in ["Lab Entry","Lab / Plan","Museum hall / Entry","Museum / East concourse","Museum / Materials laboratory","Museum / Surface","Museum / Optics","Museum / Kinetics","Museum / Light","Reflectance chart","Daylight stair","Contacts","Material library","Skylight gallery","Tessellation","Cascade","Morph storage","Hill climb","Winding / Normal Basis","Stained Glass Lamp"] {
+for name in ["Lab Entry","Lab / Plan","Museum hall / Entry","Museum / East concourse","Museum / Materials laboratory","Museum / Surface","Museum / Optics","Museum / Kinetics","Museum / Light","Reflectance chart","Contacts","Material library","Skylight gallery","Tessellation","Cascade","Morph storage","Winding / Normal Basis","Stained Glass Lamp"] {
    assert(camera_names.contains(name),"gallery camera "+name)
 }
 assert(controls.len==6,"one sampler bench with three pairs")
@@ -210,7 +198,7 @@ for node in nodes {
 assert(controlled==1,"the gallery skin is independent of the walk update")
 def binding=gait.player_binding(doc)
 assert(binding["skin"]==1 && binding["clips"].len==9,"only the walker owns player input and locomotion")
-assert(gltf.gltf_skin_count(data)==5 && doc["skins"][0]["name"]=="Player / Humanoid" &&
+assert(gltf.gltf_skin_count(data)==5 && doc["skins"][0]["name"]=="Player" &&
    doc["skins"][0]["joints"].len==52 && doc["skins"][1]["joints"].len==52,"walker and motion exhibit keep articulated hands")
 mut list motion_joints=[]
 for joint in doc["skins"][0]["joints"] { motion_joints=motion_joints.append(nodes[int(joint)]["name"]) }
@@ -220,60 +208,12 @@ for side in [".L",".R"] {
    }
 }
 for i in [2,3,4] { assert(doc["skins"][i]["joints"].len==3,"three-joint kinetic studies") }
-assert(gltf.gltf_morph_target_count(data)==12 && gltf.gltf_animation_count(data)==30,"complete kinetic archive")
+assert(gltf.gltf_morph_target_count(data)==12 && gltf.gltf_animation_count(data)==29,"complete kinetic archive")
 def named={}
 for i in range(nodes.len) { named[nodes[i].get("name","")]=i }
 def world=gltf.gltf_rebuild_animated_mats(data,{})["__world_list"]
-mut int miniature_count=0
-for node in nodes {
-   def dict extra=node.get("extras",{})
-   if extra.contains("miniature") { miniature_count+=1 }
-}
-assert(miniature_count==2,"exactly two interactive Museum miniatures")
-def list live_miniatures=blocks.anchors(data)
-assert(live_miniatures.len==2,"runtime reads both real authored marker transforms")
-for spec in [["River Crossing","river",0.06],["Construction Yard","yard",0.15]] {
-   def str title=to_str(spec[0]),name="Miniatures / "+title
-   assert(named.contains(name+" / Anchor") && camera_names.contains(name),"named miniature anchor and camera")
-   def int anchor_id=int(named[name+" / Anchor"])
-   def dict anchor=nodes[anchor_id]
-   def dict tag=anchor["extras"]["miniature"]
-   assert(!anchor.contains("mesh") && tag["version"]==1 && tag["recipe"]==spec[1] &&
-      tag["title"]==title && tag["seed"]==24681357,"meshless canonical recipe marker survives glTF authoring")
-   def list frame=world[anchor_id]
-   mut dict authored={}
-   for item in recipe["objects"] {
-      if item["name"]==name+" / Anchor" { authored=item break }
-   }
-   assert(authored.len>0,"miniature marker belongs to the current authored hall")
-   for axis in range(3) {
-      assert(abs(float(frame[12+axis])-float(authored["translation"][axis]))<0.00001,
-         "miniature frame follows actual buried hall placement")
-   }
-   for axis in [0,5,10] { assert(abs(float(frame[axis])-float(spec[2]))<0.000001,"one local voxel has the authored metre scale") }
-   mut bool live=false
-   for place in live_miniatures {
-      if place["kind"]!=spec[1] { continue }
-      live=true
-      assert(place["name"]==title && abs(float(place["cell"])-float(spec[2]))<0.000001,
-         "runtime preserves the exhibit title and cell size")
-      for axis in range(3) {
-         assert(abs(float(place["origin"][axis])-float(frame[12+axis]))<0.00001,
-            "rendered table and interactive collision use the same world origin")
-      }
-   }
-   assert(live,"each marker creates its canonical runtime exhibit")
-   def dict top=nodes[named[name+" / Top"]]
-   def dict top_primitive=doc["meshes"][top["mesh"]]["primitives"][0]
-   def dict top_bounds=doc["accessors"][top_primitive["attributes"]["POSITION"]]
-   def list top_frame=world[named[name+" / Top"]]
-   def f64 top_y=float(top_frame[13])+float(top_frame[5])*float(top_bounds["max"][1])
-   def f64 recess=spec[1]=="yard" ? 0.02 : 0.0
-   assert(abs(top_y+recess-float(frame[13]))<0.00001,"recipe base meets its support without coplanar yard faces")
-   def list eye=world[named[name]]
-   assert(float(eye[13])>float(frame[13])+1.0 && float(eye[14])>float(frame[14])+2.0,
-      "bookmark views the miniature from its clear approach")
-}
+assert(blocks.anchors(data).len==0,"no miniature collision or editing targets in the Lab")
+assert(camera_names.contains("Lab / Spaces"),"walkable Spaces exhibits in the Lab")
 def clips={}
 for i in range(doc["animations"].len) {
    def a=doc["animations"][i]
@@ -364,7 +304,7 @@ for image in doc["images"] {
    grids=grids.append(key)
 }
 def list expected_grids=["prototype_grid_light_dotted","prototype_grid_dark_large","prototype_grid_dark_dotted","prototype_grid_dark_small"]
-assert(grids.len==expected_grids.len,"only the selected hall's distinct prototype grids are embedded")
+assert(grids.len==expected_grids.len,"only the distinct prototype grids are embedded")
 for name in expected_grids { assert(grids.contains(name),"required prototype grid "+name) }
 def book=shots.catalog(data,views)
 assert(shots.for_clip(book,data,-1)== -1 && shots.for_clip(book,data,doc["animations"].len)== -1,"free camera for merged and absent clips")

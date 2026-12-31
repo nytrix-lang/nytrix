@@ -1,13 +1,13 @@
 ;; Joint outlines use the same projected points for rendering and hit tests.
 module core.os.render.viewer.engine.editor.inspect.bones(draw, hit, drag, point, index_of)
 use core
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.math (sqrt, abs, atan2, clamp)
-use core.os.render.viewer.toolkit.gizmo as gizmo
+use core.os.render.viewer.interface.toolkit.gizmo as gizmo
 use core.os.render as gfx
-use core.os.render.viewer.shared (color_u32)
-use core.os.render.viewer.geometry.pose as pose
-use core.os.render.viewer.geometry.snapping as grid
+use core.os.render.viewer.base.shared (color_u32)
+use core.os.render.viewer.graphics.geometry.pose as pose
+use core.os.render.viewer.graphics.geometry.snapping as grid
 
 fn index_of(list ids, int id) int {
    mut i = 0

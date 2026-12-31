@@ -1,0 +1,53 @@
+shape rise {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "RISE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.trace as cast
+use core.math.physics.bvh as tri
+use core.os.render.viewer.engine.world.parts.rise as rise
+def q=cast.query()
+for extent in [0.0,0.3,1.8] {
+   def t=tri.create(4)
+   tri.add(t,-4.0,0.0,-4.0,-4.0,0.0,4.0,4.0,0.0,4.0)
+   tri.add(t,-4.0,0.0,-4.0,4.0,0.0,4.0,4.0,0.0,-4.0)
+   if extent>0.0 {
+      tri.add(t,-extent,1.28,-4.0,extent,1.28,4.0,-extent,1.28,4.0)
+      tri.add(t,-extent,1.28,-4.0,extent,1.28,-4.0,extent,1.28,4.0)
+   }
+   assert(tri.build(t),"floor")
+   def at=rise.spot(q,t,0.0,0.22,0.0,0.68)
+   print("canopy",extent,at)
+   if extent>1.0 { assert(at.len==0,"no standing through a low ceiling") }
+   else {
+      assert(at.len==3 && abs(float(at[1])-0.184)<0.001,"capsule support")
+      if extent>0.0 { assert(abs(float(at[0]))>extent+0.17,"move off the lip before rising") }
+      else { assert(at[0]==0.0 && at[2]==0.0,"no unnecessary sideways motion") }
+      assert(rise.spot(q,t,0.0,2.4,0.0,0.68).len==0,"no midair recovery")
+   }
+   tri.destroy(t)
+}
+free(q)
+assert(rise.lead(5,1.0)==rise.lead(9,-1.0) && rise.lead(5,1.0)<rise.lead(9,1.0),"lower shoulder goes first")
+for hz in [30,60,120] {
+   for up in [-1.0,-0.5,0.0,0.5,1.0] {
+      def seconds=rise.duration(up,0.55)
+      assert(seconds>=1.0 && seconds<=1.42,"bounded animation")
+      mut f64 prev=0.0
+      for i in range(2*hz) {
+         def f64 v=rise.phase({"clock":float(i)/float(hz),"rise_time":seconds})
+         assert(v>=prev && v-prev<=1.001/float(hz),"bounded camera and pose clock")
+         prev=v
+      }
+      assert(prev==1.0,"input restored")
+   }
+}
+print("RISE-OK")
+NY
+}

@@ -58,11 +58,11 @@ use core.os.render.window as window
 use core.os.render.window.consts as keyc
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.host.runtime as runtime
-use core.os.render.viewer.diagnostics.dump (auto_dump_delay_frames, auto_dump_pre_frame, auto_dump_post_frame)
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.base.host.runtime as runtime
+use core.os.render.viewer.base.diagnostics.dump (auto_dump_delay_frames, auto_dump_pre_frame, auto_dump_post_frame)
 
 def TYPES = ["Auto", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
    "Float32", "Float64", "Pointer", "Size", "Bool"]

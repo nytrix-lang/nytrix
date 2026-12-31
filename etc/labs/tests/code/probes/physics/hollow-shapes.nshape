@@ -12,7 +12,7 @@ shape hollow-shapes {
 use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 def path = museum.lab
 mut data = session.load(path)
 data["scene_index"] = museum.embedded_scene
@@ -27,7 +27,7 @@ assert(parts.len>0,"the lab must contain collision geometry")
 use core.math.physics.sdf as sdf
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
-use core.math.physics.bvh (read_f,write_f,low)
+use core.math.physics.bvh (read_f,write_f,low,high)
 def fields=sdf.cache()
 def w=st.create(16)
 def peg=st.add_body(w,0,3,0.0,1.87,0.0,0.092,0.092,0.89)
@@ -127,6 +127,12 @@ for ra in rings {
    assert(abs(read_f(bw,a+1)-1.788)<0.02 && read_f(bw,a+26)>0.999,"rings hang plumb from the bore")
    assert(read_f(bw,a+2)> -12.88 && read_f(bw,a+2)< -12.42,"stacked along the peg against the mount")
 }
+;; A shove toward the aisle should stop at the retaining shoe.
+for k in range(220) {
+   if k<150 { st.wake(bw,outer) write_f(bw,outer+5,high(read_f(bw,outer+5),1.7)) }
+   assert(solver.step(bw),"retainer step")
+}
+assert(read_f(bw,outer+2)< -11.0 && read_f(bw,outer+2)> -11.5 && read_f(bw,outer+1)>1.70,"outer ring stays threaded at the stop")
 world.release(bay)
 print("PHYSICS-OK")
 NY

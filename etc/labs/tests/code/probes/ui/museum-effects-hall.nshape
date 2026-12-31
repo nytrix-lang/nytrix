@@ -1,0 +1,90 @@
+shape museum_effects_hall {
+  family "runtime-ui"
+  generator "embedded"
+  features [particles render]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "EFFECTS-HALL-OK"
+  source ny <<'NY'
+;; Every piece in the Effects hall draws at any time, all of them together fit
+;; the two buffers, and none of it touches the game's particle pool.
+use core
+use core.math (abs)
+use core.os.render.viewer.engine.world.exhibits.plan as plan
+use core.os.render.viewer.engine.world.parts.effects as effects
+use core.os.render.viewer.play.museum.effectshall as hall
+use core.os.render.viewer.play.museum.design as design
+def list all=plan.hall()
+assert(all.len==32,"32 exhibits")
+for i in range(all.len) { for j in range(i) { assert(abs(float(all[i][3])-float(all[j][3]))+abs(float(all[i][4])-float(all[j][4]))>2.5,"two pieces share a place "+all[i][0]) } }
+def names={}
+for i in range(all.len) {
+   def e=all[i]
+   def f64 x=e[3],z=e[4],face=e[5]
+   assert(!names.contains(e[0]) && to_str(e[1]).len>0 && to_str(e[2]).len>0,"unique name, title and caption")
+   names[e[0]]=true
+   assert(plan.zone_at(x,z)=="effects" && x>plan.HALL_X0+1.5 && x<plan.HALL_X1-1.5 && z>plan.HALL_Z0+1.0 && z<plan.HALL_Z1-1.0,"inside the room "+e[0])
+   def p=plan.station(e[0])
+   assert(p.len==5 && abs(float(p[0])-x)<0.001 && (float(p[2])-z)*face>2.0,"station on its open side "+e[0])
+}
+mut int peak=0,solid=0
+def heavy={}
+for step in range(60) {
+   def f64 t=float(step)*0.73
+   mut int total=0,body=0
+   for i in range(all.len) {
+      def e=all[i]
+      def int n=hall.emit(i,[e[3],1.7,float(e[4])+3.0*float(e[5])],t)
+      assert(n>=6 && n%3==0,"draws whole triangles at any time "+e[0])
+      def u=hall.used()
+      total+=int(u[0]) body+=int(u[1])
+      if n>int(heavy.get(e[0],0)) { heavy[e[0]]=n }
+   }
+   if total>peak { peak=total }
+   if body>solid { solid=body }
+}
+print("peak",peak,solid,heavy)
+assert(peak<hall.CAPACITY && solid<hall.SOLIDS,"all pieces at full detail fit the buffers "+to_str(peak)+" "+to_str(solid))
+def first=all[3],eye=[first[3],1.7,float(first[4])+3.0]
+assert(hall.strike(eye,[first[3],1.5,float(first[4])-1.8])==3 && hall.charge(3)==1.0 && hall.charge(4)==0.0,"a shot sets off the piece it passes through")
+assert(hall.strike(eye,[float(first[3])+2.15,3.4,float(first[4])-1.8])== -1,"a shot between two pieces does nothing")
+def int lit=hall.emit(3,eye,0.2)
+assert(lit>int(heavy["shield"]),"impact adds a shock front")
+for speed in [-3.0,0.0,3.0] {
+   mut f64 distance=0.0,previous=1.2
+   mut int hits=0
+   for tick in range(480) {
+      def pos=hall.spark(1.2,speed,float(tick)/240.0)
+      assert(float(pos[1])>=0.0 && float(pos[0])>=distance && float(pos[0])-distance<0.005,"no tunneling or jump in travel")
+      if float(pos[1])>previous && hits==0 && speed<=0.0 { hits+=1 }
+      distance=float(pos[0]) previous=float(pos[1])
+   }
+   assert(previous<0.0001 && (speed>0.0 || hits==1),"impact rebounds then rests")
+}
+assert(effects.counts()[0]==0,"the game's particle pool stays free")
+hall.release() hall.release()
+def scene=design.create({"merge":false,"lab":true})
+for id in ["jets","forms","particlefx"] {
+   def at=plan.station(id)
+   assert(plan.zone_at(at[0],at[2])=="effects","particle station inside hall "+id)
+}
+mut int lenses=0
+for o in scene["objects"] {
+   def pos=o["translation"]
+   assert(o["name"]!="Particles / Emitter" && o["name"]!="Gallery / Nozzle","no stray emitters")
+   if o["material"]=="hall_core" && o["primitive"]=="cylinder" {
+      def f64 z=float(pos[2])
+      if z==plan.JET_Z || z==plan.FORMS_Z {
+         assert(abs(float(pos[0])-plan.FORMS_X)<=plan.JET_STEP+0.001,"nozzles aligned")
+         lenses+=1
+      }
+   }
+}
+assert(lenses==6,"two banks of three")
+mut int captions=0
+for o in scene["objects"] { if o["material"]=="hall_note" { captions+=1 } }
+assert(captions>=all.len,"a caption for every piece")
+print("EFFECTS-HALL-OK")
+NY
+}

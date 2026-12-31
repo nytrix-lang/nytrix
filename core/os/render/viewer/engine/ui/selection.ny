@@ -2,7 +2,7 @@
 ;; Selection and transform target helpers for engine gizmos and model editing.
 ;; References:
 ;; - core.os.render.viewer.engine.state
-;; - core.os.render.viewer.toolkit.gizmo
+;; - core.os.render.viewer.interface.toolkit.gizmo
 module core.os.render.viewer.engine.ui.selection(selection_bounds_valid, selection_bounds_from_part_bounds, selection_bounds_from_parts, selection_bounds_from_gpu_parts, selection_bounds_from_scene, selection_gizmo_label, selection_gizmo_mode, selection_rect, selection_rect_contains, selection_overlay_rects, selection_overlay_hit_test)
 use core
 use core.math

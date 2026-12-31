@@ -1,7 +1,7 @@
 ;; Gain points are [time, level, incoming, outgoing]. Handles sit at one
 ;; third of the adjacent interval. Warp markers are [playback, source].
 ;; Both axes are normalized to the song or to the trimmed sample.
-module core.os.sound.daw.curves(limit,words,valid,compile,evaluate,split,preview)
+module core.os.sound.daw.curves(limit,words,valid,compile,evaluate,split,preview,shape,reverse_time,preset)
 use core
 use core.tbuf (i64buf_store,i64buf_load,f64buf_store,f64buf_load)
 
@@ -81,6 +81,7 @@ fn split(list points,int index,bool warp) list {
    if !valid(points,warp) || points.len>=limit || index<0 || index+1>=points.len { return points }
    def a=points[index]
    def b=points[index+1]
+   if float(b[0])-float(a[0])<0.000002 || (warp && float(b[1])-float(a[1])<0.000002) { return points }
    def x=(float(a[0])+float(b[0]))*0.5
    def y=float(a[1])
    def end=float(b[1])
@@ -102,6 +103,24 @@ fn split(list points,int index,bool warp) list {
    result
 }
 
+fn shape(list points,bool smooth) list {
+   "Rebuild handles without moving knots. Harmonic means flatten peaks and preserve monotonic segments."
+   if !valid(points,false) || points.len<2 { return points }
+   mut list out=[]
+   for i in range(points.len) {
+      def a=points[i],b=points[i>0 ? i-1 : i],c=points[i+1<points.len ? i+1 : i]
+      def f64 y=float(a[1]),left=float(a[0])-float(b[0]),right=float(c[0])-float(a[0])
+      mut f64 u=left>0.0 ? (y-float(b[1]))/left : 0.0
+      mut f64 v=right>0.0 ? (float(c[1])-y)/right : 0.0
+      if smooth && left>0.0 && right>0.0 {
+         u=u*v>0.0 ? 2.0*u*v/(u+v) : 0.0
+         v=u
+      }
+      out=out.append([a[0],y,y-u*left/3.0,y+v*right/3.0])
+   }
+   out
+}
+
 fn preview(list points,bool warp) list {
    "Sample the same polynomial as the audio thread, in plot coordinates."
    def p=malloc(words*8)
@@ -112,4 +131,22 @@ fn preview(list points,bool warp) list {
    }
    free(p)
    values
+}
+
+fn reverse_time(list points,bool warp=false) list {
+   "Mirror knots and swap handle roles. Reverse both axes for a monotone warp."
+   if !valid(points,warp) { return points }
+   mut list out=[]
+   for i in range(points.len) {
+      def row=points[points.len-1-i]
+      def f64 x=1.0-float(row[0])
+      out=out.append(warp ? [x,1.0-float(row[1])] : [x,row[1],row[3],row[2]])
+   }
+   valid(out,warp) ? out : points
+}
+
+fn preset(bool swell) list {
+   "A gentle swell or a plucked envelope with a short attack."
+   def f64 at=swell ? 0.62 : 0.016
+   [[0.0,0.0,0.0,0.0],[at,1.0,1.0,swell ? 1.0 : 0.28],[1.0,0.0,0.0,0.0]]
 }

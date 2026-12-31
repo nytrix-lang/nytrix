@@ -8,9 +8,9 @@
 ;; size and mtime (the executable's in an installed build) with
 ;; CACHE_EDITION and the rate, so editing the synthesis regenerates and
 ;; older versions are removed. NY_SYNTH_CACHE=0 turns it off.
-module core.os.sound.game.synth(footstep,surf,breeze,bird,spring,shot,strike,plate,thud,swish,service,release,marker,boom,casing,clunk,crate,whoosh,chime,hushed,tail,rocket,splash,zap,scrape,servo,beat,gale,click)
+module core.os.sound.game.synth(layer,habitat,footstep,surf,breeze,bird,spring,shot,strike,plate,thud,swish,service,release,rain,thunder,marker,boom,casing,clunk,crate,whoosh,chime,hushed,tail,rocket,splash,zap,scrape,servo,beat,gale,click,swim,deep,lap,breath)
 use core
-use core.math (sin,cos,exp,sqrt,tan)
+use core.math (sin,cos,exp,sqrt,tan,log)
 use core.os.sound.source as source
 use core.os (file_write,file_rename,file_remove)
 use core.os.path as path
@@ -297,17 +297,51 @@ fn _blast(ptr clip,f64 at,f64 gain,f64 width) {
    }
 }
 
-fn _drop(ptr clip,f64 at,f64 gain,f64 from,f64 to,f64 sweep,f64 decay) {
-   "Sine that falls onto its final pitch: the push felt in the chest."
+fn _drop(ptr clip,f64 at,f64 gain,f64 from,f64 to,f64 sweep,f64 decay,f64 rough=1.0,f64 pan=0.0) {
+   "A push that falls onto its final pitch. `rough` lets pitch and level waver as a real body does; 0 is a plain tone."
    def ptr mix=_mix(clip)
    def int first=int(at*RATE)
+   mut f64 phase=0.0,waver=0.0,grain=0.0
    for i in range(first,_frames(clip)) {
       def f64 t=float(i-first)/RATE
       def f64 level=exp(-decay*t)
       if level<0.0005 { break }
-      def f64 y=gain*level*(1.0-exp(-700.0*t))*sin(TURN*(to*t+(from-to)*(1.0-exp(-sweep*t))/sweep))
-      f64buf_store(mix,i*2,f64buf_load(mix,i*2)+y)
-      f64buf_store(mix,i*2+1,f64buf_load(mix,i*2+1)+y)
+      if rough>0.0 { waver+=0.005*(_noise()-waver) grain+=0.045*(_noise()-grain) }
+      phase+=TURN*(to+(from-to)*exp(-sweep*t))*(1.0+3.2*rough*waver)/RATE
+      def f64 y=gain*level*(1.0-exp(-700.0*t))*(sin(phase)*(1.0+1.8*rough*grain)+1.5*rough*grain)
+      f64buf_store(mix,i*2,f64buf_load(mix,i*2)+y*(1.0-pan))
+      f64buf_store(mix,i*2+1,f64buf_load(mix,i*2+1)+y*(1.0+pan))
+   }
+}
+
+;; Uniform between two values.
+fn _any(f64 a,f64 b) f64 { a+(b-a)*(0.5+0.5*_noise()) }
+
+fn _bubbles(ptr clip,f64 at,f64 span,int count,f64 lowest,f64 highest,f64 gain,f64 rise=0.6) {
+   ;; Air closing under water. A bubble rings at a pitch set by its size, the
+   ;; small ones briefly, and climbs a little as it nears the surface. Most
+   ;; are small and faint, early ones crowd together.
+   for k in range(count) {
+      def f64 u=_any(0.0,1.0),size=_any(0.0,1.0),hz=lowest*exp(log(highest/lowest)*(1.0-size*size))
+      def f64 fall=9.0+0.072*hz+0.00086*hz*sqrt(hz)
+      _drop(clip,at+span*u*u,gain*(0.25+0.75*size)*_any(0.4,1.0),hz,hz*(1.0+rise*_any(0.1,0.6)),0.35*fall,fall,0.12,0.55*_noise())
+   }
+}
+
+fn _grit(ptr clip,f64 at,f64 span,int count,f64 dark,f64 bright,f64 gain) {
+   ;; Loose grains: many tiny contacts, thinning out.
+   for k in range(count) {
+      def f64 u=_any(0.0,1.0),hz=_any(dark,bright)
+      _air(clip,at+span*u*u,gain*_any(0.15,1.0)*(1.0-0.6*u),16000.0,_any(500.0,1300.0),hz,hz*0.7,200.0,1.2,1,0.5*_noise())
+   }
+}
+
+fn _knock(ptr clip,f64 at,f64 gain,list hz,f64 fall,f64 q,f64 pan=0.0) {
+   ;; A body struck: noise pushed through its own few resonances, so it has
+   ;; a colour and not a note.
+   for i in range(hz.len) {
+      def f64 f=float(hz[i])*(1.0+0.02*_noise())
+      _air(clip,at,gain/(1.0+0.35*float(i)),7000.0,fall*(1.0+0.45*float(i)),f*1.08,f,60.0,q,1,pan+0.12*_noise())
    }
 }
 
@@ -328,7 +362,7 @@ fn shot(int tool,int variant) list {
    ;; Report body: noise through a low-pass closing onto the chest range,
    ;; so the weight comes from air, not a tone.
    _air(clip,0.0,tool==2 ? 2.4 : 1.8,4000.0,tool==2 ? 16.0 : 24.0,1400.0*v,(tool==2 ? 180.0 : 240.0)*v,40.0,0.8,0,0.25)
-   _drop(clip,0.0,tool==0 ? 0.42 : (tool==1 ? 0.42 : 0.44),tool==2 ? 165.0 : 215.0,v*(tool==0 ? 78.0 : (tool==1 ? 66.0 : (tool==4 ? 55.0 : 47.0))),46.0,tool==2 ? 14.0 : 21.0)
+   _drop(clip,0.0,tool==2 ? 0.30 : 0.22,tool==2 ? 165.0 : 215.0,v*(tool==0 ? 78.0 : (tool==1 ? 66.0 : (tool==4 ? 55.0 : 47.0))),46.0,tool==2 ? 14.0 : 21.0)
    if tool==3 {
       ;; A short crack and two later returns from the range walls.
       _blast(clip,0.001,2.1,0.00031*v)
@@ -336,8 +370,9 @@ fn shot(int tool,int variant) list {
       _blast(clip,0.173*v,-0.38,width*2.8)
    }
    ;; Short, low receiver resonance carries the report on small speakers.
-   _mode(clip,0.008,tool==1 ? 0.12 : 0.18,(tool==0 ? 265.0 : 188.0)*v,51.0)
-   _drive(clip,1.06)
+   _knock(clip,0.004,tool==1 ? 0.75 : 1.0,[(tool==0 ? 330.0 : 240.0)*v,(tool==0 ? 720.0 : 560.0)*v,1250.0*v],30.0,1.3,0.0)
+   _grit(clip,0.02,0.16,14,1400.0,4200.0,0.10)
+   _drive(clip,1.7)
    ;; No baked room: the acoustics (acoustics.ny, spatial.ny) add the room
    ;; the shooter actually stands in, dry on the meadow, ringing in halls.
    ;; Slide or bolt travels back, then home, just behind the blast.
@@ -359,7 +394,8 @@ fn boom(int variant) list {
    def ptr clip=_open(2.0)
    ;; Punch: a fast pulse and a kick that drops from 150 to 48 Hz in 0.1 s.
    _blast(clip,0.0,2.6,0.0028*v)
-   _drop(clip,0.0,0.75,150.0*v,52.0*v,26.0,13.0)
+   _drop(clip,0.0,0.55,150.0*v,52.0*v,26.0,13.0)
+   _grit(clip,0.10,1.1,46,500.0,2600.0,0.42)
    ;; Crunch: dense low-mid noise that closes fast; no high hiss.
    _air(clip,0.0,4.4,2500.0,9.0,1800.0*v,220.0,14.0,0.75,0,0.3)
    _air(clip,0.0,2.0,4000.0,22.0,1100.0,450.0,18.0,1.0,1,0.25)
@@ -402,9 +438,9 @@ fn crate(int variant) list {
    def f64 v=1.0+0.06*(float(variant)-1.0)
    def ptr clip=_open(0.30)
    _air(clip,0.0,1.3,5000.0,36.0,1100.0*v,240.0,35.0,0.8,0,0.2)
-   _mode(clip,0.0,0.09,176.0*v,38.0,0.2,0.05)
-   _mode(clip,0.0,0.11,402.0*v,44.0,0.9,-0.08)
-   _mode(clip,0.0,0.07,731.0*v,62.0,1.7,0.08)
+   _knock(clip,0.0,1.5,[182.0*v,402.0*v,731.0*v,1240.0*v],30.0,2.4)
+   _knock(clip,0.055+0.01*_noise(),0.45,[430.0*v,890.0*v],46.0,2.0,0.2)
+   _grit(clip,0.02,0.16,7,900.0,2600.0,0.22)
    _drop(clip,0.0,0.09,120.0*v,80.0*v,50.0,36.0)
    _finish(clip,0.76)
 }
@@ -438,25 +474,26 @@ fn whoosh(f64 seconds,int seed) list {
 }
 
 fn casing(int variant) list {
-   "Spent brass on a hard floor: a thin tube rings in several inharmonic partials for a few tens of milliseconds, over a gritty contact, then hops twice more, each softer."
+   "Spent brass on a hard floor: a thin tube rings in several inharmonic partials for a tenth of a second over a gritty contact. One landing: the game plays one for every hop, as hard as it lands."
    def list cached=_recall("casing"+"-"+to_str(variant)) if cached.len>0 { return cached }
    _seed(3301+variant*61)
    def f64 v=1.0+0.06*(float(variant)-1.0)
-   def ptr clip=_open(0.42)
+   def ptr clip=_open(0.30)
    ;; Thin-walled tube modes (shell bending), not a free bar.
    def list ratio=[1.0,1.53,2.19,2.94,3.81]
    mut f64 at=0.0,hit=1.0
-   for hop in range(3) {
-      def f64 pan=0.25*_noise()
+   ;; The rim touches first, the body a few milliseconds later.
+   for hop in range(2) {
+      def f64 pan=0.12*_noise()
       for k in range(5) {
          def f64 r=float(ratio[k])*(1.0+0.012*_noise())
-         _mode(clip,at,0.11*hit/(1.0+0.6*float(k)),2900.0*v*r,(70.0+38.0*float(k))*(1.0+0.6*float(hop)),0.7*float(k),pan)
+         _mode(clip,at,0.11*hit/(1.0+0.6*float(k)),2900.0*v*r,(34.0+22.0*float(k))*(1.0+0.6*float(hop)),0.7*float(k),pan)
       }
       ;; The contact itself: a short grain of noise, darker than the ring.
       _air(clip,at,0.55*hit,16000.0,420.0,3800.0,1600.0,200.0,0.9,1,pan)
       _air(clip,at,0.30*hit,9000.0,260.0,900.0,500.0,100.0,0.8,0,0.0)
-      at+=(0.085+0.03*_noise())*(1.0-0.35*float(hop))
-      hit*=0.42
+      at+=0.011+0.005*_noise()
+      hit*=0.45
    }
    _finish(clip,0.62)
 }
@@ -471,52 +508,46 @@ fn strike(f64 pitch,f64 decay,f64 seconds,int seed) list {
 }
 
 fn marker(int seed) list {
-   "Hit confirmation: a tight tick over a soft wooden body, gone in 80 ms."
+   "Hit confirmation: a soft, dry tick, gone in 60 ms."
    def list cached=_recall("marker"+"-"+to_str(seed)) if cached.len>0 { return cached }
    _seed(seed)
-   def ptr clip=_open(0.08)
-   ;; Two inharmonic upper partials give the tick its edge; a low body
-   ;; partial keeps it from sounding like a click track.
-   _mode(clip,0.0,0.42,2870.0,150.0)
-   _mode(clip,0.0,0.22,4410.0,210.0,0.6)
-   _mode(clip,0.0,0.30,1180.0,95.0,0.3)
-   _air(clip,0.0,0.45,14000.0,750.0,7200.0,4300.0,260.0,0.8,1,0.0)
-   ;; A transient, not a loop: take the normal end fade so it stops on 0.
-   _finish(clip,0.74)
+   def ptr clip=_open(0.09)
+   _knock(clip,0.0,0.9,[1150.0,2350.0,3900.0],95.0,2.6)
+   _mode(clip,0.0,0.10,1730.0,120.0)
+   _finish(clip,0.60)
 }
 
 fn chime(int seed) list {
-   "Pickup: two glassy bell notes a fifth apart (A5, then E6 70 ms later), 0.45 s."
+   "Pickup: two muted mallet notes a fourth apart, soft at the front and short."
    def list cached=_recall("chime"+"-"+to_str(seed)) if cached.len>0 { return cached }
    _seed(seed)
-   def ptr clip=_open(0.45)
-   for note in [[0.0,880.0,-0.15],[0.07,1318.5,0.15]] {
-      def f64 at=float(note[0]),f=float(note[1]),pan=float(note[2])
-      ;; A bell-like set: the fundamental rings longest, the upper
-      ;; partials (2, 3 and an inharmonic 4.2) sparkle and die first.
-      _mode(clip,at,0.34,f,9.0,0.0,pan)
-      _mode(clip,at,0.16,f*2.0,14.0,0.3,pan)
-      _mode(clip,at,0.09,f*3.0,22.0,0.7,pan)
-      _mode(clip,at,0.05,f*4.2,34.0,0.2,pan)
+   def ptr clip=_open(0.75)
+   for note in [[0.0,523.3,-0.18,0.8],[0.085,698.5,0.18,1.0]] {
+      def f64 at=float(note[0]),f=float(note[1]),pan=float(note[2]),g=float(note[3])
+      ;; A wooden bar over a tube: strong fundamental, one far partial, and
+      ;; the felt of the mallet. The pair beats slowly.
+      _mode(clip,at,0.26*g,f,8.5,0.0,pan) _mode(clip,at,0.14*g,f*1.0042,7.0,0.9,-pan)
+      _mode(clip,at,0.050*g,f*3.93,26.0,0.3,pan) _mode(clip,at,0.018*g,f*9.1,60.0,0.2,-pan)
+      _air(clip,at,0.30*g,1500.0,110.0,1300.0,700.0,60.0,0.8,1,pan)
    }
-   _finish(clip,0.62)
+   _hall(clip,0.22,0.7,0.35)
+   _finish(clip,0.50)
 }
 
 fn plate(f64 pitch,f64 seconds,int seed) list {
-   "Hanging steel target. Each mode is a close pair, so the ring beats slowly."
+   "Hanging steel target: the blow first, then many short plate modes, no single note."
    def list cached=_recall("plate"+"-"+to_str(pitch)+"-"+to_str(seconds)+"-"+to_str(seed)) if cached.len>0 { return cached }
    _seed(seed)
    def ptr clip=_open(seconds)
    for i in range(_flat.len) {
-      def f64 r=float(_flat[i])
-      def f64 gain=(i%3==1 ? 0.75 : 0.5)/(0.7+0.3*r),fall=(4.2+2.9*r+0.58*r*r)/seconds
-      def f64 pan=i%2==0 ? 0.22 : -0.22
-      _mode(clip,0.0,gain,pitch*r,fall,0.3*float(i),pan)
-      _mode(clip,0.0,gain*0.6,pitch*r*1.0035+1.3,fall*1.1,1.1*float(i),-pan)
+      def f64 q=float(_flat[i])*(1.0+0.012*_noise())
+      def f64 gain=(0.16+0.10*_any(0.0,1.0))*(i==0 ? 0.6 : 1.0)/(0.8+0.16*q),fall=(5.0+3.2*q+0.7*q*q)/seconds,pan=0.3*_noise()
+      _mode(clip,0.0,gain,pitch*q,fall,0.3*float(i),pan)
+      _mode(clip,0.0,gain*0.7,pitch*q*1.006+1.9,fall*1.15,1.1*float(i),-pan)
    }
-   _air(clip,0.0,1.15,6700.0,440.0,4900.0,2200.0,200.0,0.8,1,0.0)
-   _drop(clip,0.0,0.7,320.0,170.0,60.0,38.0)
-   _finish(clip,0.82)
+   _knock(clip,0.0,1.1,[pitch*0.7,pitch*1.9,pitch*4.4],52.0,1.4)
+   _air(clip,0.0,1.3,9000.0,420.0,5200.0,2600.0,200.0,0.8,1,0.0)
+   _finish(clip,0.72)
 }
 
 fn thud(f64 pitch,f64 bright,f64 decay,f64 seconds,int seed) list {
@@ -525,7 +556,9 @@ fn thud(f64 pitch,f64 bright,f64 decay,f64 seconds,int seed) list {
    _seed(seed)
    def ptr clip=_open(seconds)
    ;; Mostly the dull noise of the contact; the falling sine is only body.
-   _drop(clip,0.0,0.34,pitch*1.9,pitch,70.0,decay*1.3)
+   _drop(clip,0.0,0.20,pitch*1.9,pitch,70.0,decay*1.3)
+   _knock(clip,0.0,0.9,[pitch*2.1,pitch*4.6],decay,1.2)
+   _grit(clip,0.006,0.09,8,bright*0.6,bright*1.6,0.10)
    _air(clip,0.0,1.5,3200.0,decay*1.8,bright*0.55,pitch*2.4,60.0,0.75,0,0.15)
    _air(clip,0.0,1.1,2600.0,decay*1.5,bright,bright*0.35,55.0,0.7,0,0.0)
    _air(clip,0.004,0.22,1800.0,decay*0.9,bright*2.2,bright,30.0,0.8,1,0.35)
@@ -609,51 +642,53 @@ fn _wrap(ptr clip,f64 fade) list {
 }
 
 fn footstep(str ground,int variant) list {
-   "One step on grass, sand, rock or in water."
+   "One step: heel, the roll onto the toe, and what the ground does under the sole."
    def list cached=_recall("footstep"+"-"+to_str(ground)+"-"+to_str(variant)) if cached.len>0 { return cached }
    _seed(1500+variant*37+ground.len*101)
-   def f64 v=1.0+0.07*(float(variant)-1.0)
-   def ptr clip=_open(ground=="water" ? 0.42 : 0.24)
-   if ground=="grass" {
-      ;; Muffled: a soft heel into turf, the sole rolling onto the toe,
-      ;; and stems brushing low and quiet. No bright crackle.
-      _drop(clip,0.0,0.14,96.0*v,72.0,55.0,44.0)
-      _air(clip,0.0,1.10,700.0,30.0,430.0*v,220.0,24.0,1.40,1,0.12)
-      _air(clip,0.058+0.01*_noise(),0.42,500.0,34.0,620.0*v,260.0,20.0,0.70,0,0.18)
-      for i in range(2) { _air(clip,0.020+0.045*float(i)+0.008*_noise(),0.10,420.0,58.0,(1350.0+260.0*_noise())*v,980.0,18.0,0.60,1,0.35) }
+   def f64 v=1.0+0.05*(float(variant)-2.0)+0.02*_noise(),toe=0.066+0.014*_noise(),soft=_any(0.75,1.0)
+   def ptr clip=_open(ground=="water" ? 0.55 : 0.30)
+   if ground=="snow" || ground=="gravel" {
+      def bool snow=ground=="snow"
+      _knock(clip,0.0,0.8,[98.0*v,177.0*v],42.0,0.8)
+      _grit(clip,0.003,0.12,snow ? 86 : 32,snow ? 510.0 : 1200.0,snow ? 2600.0 : 5100.0,snow ? 0.09 : 0.18)
+      _air(clip,toe,0.46*soft,230.0,26.0,1850.0*v,snow ? 380.0 : 910.0,14.0,1.3,1,0.18)
+   } elif ground=="grass" {
+      _knock(clip,0.0,1.0,[120.0*v,260.0*v],34.0,0.9)
+      _air(clip,0.0,0.62,260.0,24.0,620.0*v,300.0,18.0,0.7,0,0.15)
+      _air(clip,toe,0.42*soft,240.0,30.0,760.0*v,340.0,18.0,0.7,0,0.20)
+      ;; Blades bend and slip past each other.
+      _grit(clip,0.010,0.17,26,1500.0,4200.0,0.10)
    } elif ground=="sand" {
-      ;; Grains shear under the heel and again under the toe.
-      _drop(clip,0.0,0.18,92.0*v,58.0,60.0,55.0)
-      _air(clip,0.0,0.62,260.0,27.0,2300.0*v,900.0,14.0,0.6,0,0.12)
-      _air(clip,0.055,0.50,190.0,30.0,3200.0*v,1500.0,16.0,0.7,1,0.20)
+      _knock(clip,0.0,0.7,[105.0*v,210.0*v],38.0,0.9)
+      _air(clip,0.0,0.50,170.0,24.0,1700.0*v,700.0,14.0,0.6,0,0.14)
+      _air(clip,toe,0.44*soft,130.0,25.0,2100.0*v,900.0,14.0,0.6,0,0.20)
+      _grit(clip,0.004,0.20,60,1800.0,5200.0,0.13)
    } elif ground=="water" {
-      _drop(clip,0.0,0.50,150.0*v,62.0,30.0,22.0)
-      _air(clip,0.0,0.95,420.0,17.0,2600.0*v,620.0,9.0,0.7,0,0.35)
-      for i in range(6) { _drop(clip,0.05+0.040*float(i)+0.012*_noise(),0.105,(440.0+170.0*_noise())*v,(810.0+290.0*_noise())*v,38.0,62.0) }
+      _air(clip,0.0,0.80,500.0,20.0,1500.0*v,420.0,14.0,0.7,0,0.25)
+      _air(clip,0.040,0.55*soft,70.0,10.0,2300.0*v,800.0,7.0,0.7,1,0.40)
+      _bubbles(clip,0.03,0.30,16,420.0,2600.0,0.10)
+      _grit(clip,0.10,0.34,20,2400.0,6000.0,0.07)
    } elif ground=="metal" {
-      ;; Heel on a steel plate: a dull knock, then the plate rings a little,
-      ;; inharmonic and short so a run does not turn into chimes.
-      _drop(clip,0.0,0.20,150.0*v,104.0,90.0,62.0)
-      _air(clip,0.0,0.55,4200.0,80.0,2100.0*v,900.0,50.0,1.0,0,0.1)
-      _mode(clip,0.002,0.075,(612.0+18.0*_noise())*v,24.0,0.0,-0.05)
-      _mode(clip,0.002,0.050,(1427.0+40.0*_noise())*v,31.0,0.4,0.05)
-      _mode(clip,0.002,0.030,(2573.0+60.0*_noise())*v,40.0,1.1,0.0)
-      _mode(clip,0.041,0.035,(1427.0+40.0*_noise())*v,36.0,0.7,0.04)
+      _knock(clip,0.0,1.2,[205.0*v,430.0*v,910.0*v],46.0,1.7)
+      for f in [612.0,947.0,1427.0,2110.0,2873.0] { _mode(clip,0.001,_any(0.010,0.024),float(f)*v*(1.0+0.02*_noise()),_any(24.0,46.0),3.0*_noise(),0.3*_noise()) }
+      _knock(clip,toe,0.55*soft,[330.0*v,1180.0*v],60.0,1.6,0.1)
+      _grit(clip,0.004,0.10,8,1800.0,4600.0,0.09)
    } elif ground=="wood" {
-      ;; Heel on boards: a hollow mid thump from the cavity under the deck.
-      _drop(clip,0.0,0.26,180.0*v,118.0,70.0,52.0)
-      _mode(clip,0.001,0.070,(232.0+8.0*_noise())*v,30.0,0.0,0.0)
-      _air(clip,0.0,0.60,3800.0,60.0,900.0*v,480.0,40.0,1.4,0,0.1)
-      _air(clip,0.038,0.18,1400.0,55.0,1300.0*v,700.0,30.0,1.0,1,0.2)
+      ;; Boards over a cavity, and one of them shifting.
+      _knock(clip,0.0,1.6,[128.0*v,236.0*v,410.0*v,780.0*v],36.0,1.9)
+      _knock(clip,toe,0.75*soft,[250.0*v,520.0*v,1050.0*v],48.0,1.7,0.08)
+      _grit(clip,0.006,0.12,8,1200.0,3400.0,0.10)
    } else {
-      ;; Heel on stone: a short dull knock of noise, a little grit after.
-      _drop(clip,0.0,0.24,165.0*v,96.0,90.0,70.0)
-      _air(clip,0.0,0.85,5000.0,70.0,1500.0*v,420.0,60.0,0.8,0,0.1)
-      _tap(clip,0.0,0.20,870.0*v,190.0,0.0)
-      _air(clip,0.001,0.22,2200.0,80.0,3000.0*v,1600.0,40.0,0.9,1,0.1)
-      _air(clip,0.040,0.10,1100.0,60.0,2400.0*v,1400.0,30.0,0.9,1,0.2)
+      ;; Stone and concrete: a rubber heel, dry and close, then the sole
+      ;; peeling off with a little dust under it.
+      def bool rock=ground=="rock"
+      _knock(clip,0.0,1.25,[112.0*v,245.0*v,560.0*v],50.0,1.1)
+      _air(clip,0.0,0.80,6000.0,105.0,2300.0*v,900.0,70.0,0.8,0,0.08)
+      _knock(clip,toe,0.60*soft,[190.0*v,480.0*v,1150.0*v],66.0,1.1,0.06)
+      _air(clip,toe+0.010,0.17*soft,220.0,34.0,2100.0*v,1200.0,14.0,0.8,1,0.22)
+      _grit(clip,0.004,0.15,rock ? 24 : 11,1700.0,rock ? 5200.0 : 3800.0,rock ? 0.15 : 0.08)
    }
-   _finish(clip,0.72)
+   _finish(clip,0.66)
 }
 
 ;; Noise through a moving low-pass on each ear, under a slow envelope.
@@ -701,27 +736,82 @@ fn breeze(int seed) list {
    _wrap(clip,1.0)
 }
 
+fn rain(int seed) list {
+   "Seamless rain on grass and stone: a soft even fall with nearer drops in it."
+   def list cached=_recall("rain"+"-"+to_str(seed)) if cached.len>0 { return cached }
+   _seed(seed)
+   def ptr clip=_open(9.0)
+   _wash(clip,0.60,700.0,4200.0,4.5,0.2,0.75,0.10)
+   _wash(clip,0.45,240.0,1100.0,3.0,0.5,0.70,-0.14)
+   _wash(clip,0.16,2600.0,6200.0,2.2,0.1,0.60,0.18)
+   for k in range(420) {
+      def f64 hz=_any(900.0,3800.0)
+      _air(clip,0.05+8.6*_any(0.0,1.0),_any(0.05,0.30),14000.0,_any(180.0,600.0),hz,hz*0.6,120.0,1.1,1,0.6*_noise())
+   }
+   _wrap(clip,1.0)
+}
+
+fn thunder(int variant) list {
+   "Lightning heard from afar: a torn crack, then long rolls that sink into the ground."
+   def list cached=_recall("thunder"+"-"+to_str(variant)) if cached.len>0 { return cached }
+   _seed(4400+variant*31)
+   def ptr clip=_open(6.5)
+   if variant==0 {
+      for k in range(7) { _air(clip,0.02+0.045*float(k)+0.02*_noise(),1.5-0.14*float(k),3000.0,26.0,2200.0,500.0,14.0,0.9,0,0.4*_noise()) }
+   }
+   for k in range(9) {
+      def f64 at=0.12+0.46*float(k)+0.16*_noise()
+      _air(clip,at,(2.6-0.22*float(k))*(0.75+0.25*_noise()),14.0,1.5,260.0-14.0*float(k),62.0,1.6,0.8,0,0.5*_noise())
+   }
+   _air(clip,0.05,2.6,20.0,0.75,140.0,48.0,0.8,0.7,0,0.0)
+   _drive(clip,1.5)
+   _finish(clip,0.9)
+}
+
+fn _sing(ptr clip,f64 at,f64 long,f64 gain,f64 from,f64 over,f64 to,f64 reed,f64 pan) {
+   ;; One note of a call: the pitch bends from-over-to, breath in and out,
+   ;; a few overtones by `reed`.
+   def ptr mix=_mix(clip)
+   def int first=int(at*RATE),n=int(long*RATE),last=_frames(clip)
+   mut f64 phase=0.0,waver=0.0,air=0.0
+   for i in range(n) {
+      if first+i>=last { break }
+      def f64 u=float(i)/float(n),w=1.0-u
+      waver+=0.004*(_noise()-waver) air+=0.25*(_noise()-air)
+      phase+=TURN*(w*w*from+2.0*u*w*over+u*u*to)*(1.0+0.5*waver)/RATE
+      def f64 swell=sin(3.14159265*sqrt(u))
+      def f64 y=gain*swell*swell*(sin(phase)+reed*(0.55*sin(2.0*phase+0.4)+0.34*sin(3.0*phase+1.1)+0.16*sin(4.0*phase))+(0.05+0.35*reed)*air)
+      f64buf_store(mix,(first+i)*2,f64buf_load(mix,(first+i)*2)+y*(1.0-pan))
+      f64buf_store(mix,(first+i)*2+1,f64buf_load(mix,(first+i)*2+1)+y*(1.0+pan))
+   }
+}
+
 fn bird(int kind) list {
    "Short calls: 0 and 1 songbirds, 2 a gull."
    def list cached=_recall("bird"+"-"+to_str(kind)) if cached.len>0 { return cached }
    _seed(2100+kind)
-   def ptr clip=_open(kind==2 ? 1.5 : 1.1)
+   def ptr clip=_open(kind==2 ? 2.2 : 1.9)
    if kind==2 {
-      for i in range(3) {
-         def f64 at=0.02+0.40*float(i)
-         _drop(clip,at,0.42,1650.0-90.0*float(i),1040.0,7.0,7.5)
-         _drop(clip,at+0.004,0.20,3300.0-180.0*float(i),2080.0,7.0,9.0)
-         _air(clip,at,0.10,60.0,9.0,2600.0,1900.0,6.0,3.0,1,0.0)
+      ;; A long cry that breaks downward, then shorter ones.
+      mut f64 at=0.03
+      for i in range(4) {
+         def f64 long=i==0 ? 0.52 : 0.27-0.02*float(i),f=_any(0.94,1.05)
+         _sing(clip,at,long,0.34-0.05*float(i),820.0*f,1420.0*f,960.0*f,0.85,0.15*_noise())
+         at+=long+_any(0.05,0.12)
       }
+   } elif kind==0 {
+      ;; Two clear whistles and a quick falling trill.
+      _sing(clip,0.02,0.17,0.30,3050.0,3500.0,3320.0,0.03,0.05) _sing(clip,0.25,0.21,0.34,3900.0,4150.0,3560.0,0.03,0.05)
+      for k in range(9) { _sing(clip,0.54+0.058*float(k),0.044,0.26-0.018*float(k),4500.0-85.0*float(k),4900.0-120.0*float(k),3700.0-70.0*float(k),0.05,0.05) }
    } else {
-      for i in range(kind==0 ? 6 : 4) {
-         def f64 at=0.02+(kind==0 ? 0.115 : 0.19)*float(i)+0.012*_noise()
-         def f64 from=kind==0 ? 3900.0+700.0*_noise() : 2700.0+260.0*float(i)
-         _drop(clip,at,0.34,from,from*(kind==0 ? 1.32 : 0.80),36.0,kind==0 ? 44.0 : 22.0)
+      for k in range(5) {
+         def f64 f=_any(0.92,1.10),at=0.02+0.215*float(k)+0.03*_noise()
+         _sing(clip,at,_any(0.07,0.13),0.30,2500.0*f,3300.0*f,2300.0*f,0.10,-0.05)
+         if k%2==1 { _sing(clip,at+0.13,0.05,0.18,3900.0*f,4300.0*f,3600.0*f,0.05,-0.05) }
       }
    }
-   _hall(clip,0.30,1.1,0.42)
-   _finish(clip,0.62)
+   _hall(clip,0.42,1.3,0.36)
+   _finish(clip,0.50)
 }
 
 fn spring() list {
@@ -783,16 +873,95 @@ fn rocket() list {
 }
 
 fn splash(int variant) list {
-   "A body meeting water: a slap, the hollow it leaves closing, then drops."
+   "Something small meeting water: the slap, the hollow closing over it, drops falling back."
    def list cached=_recall("splash"+"-"+to_str(variant)) if cached.len>0 { return cached }
    _seed(5701+variant*37)
+   def ptr clip=_open(1.2)
+   _air(clip,0.0,1.5,1300.0,19.0,1700.0,420.0,16.0,0.7,0,0.2)
+   _air(clip,0.030,0.62,70.0,7.0,2600.0,900.0,5.0,0.7,1,0.40)
+   _bubbles(clip,0.05,0.55,34,260.0,2400.0,0.11)
+   _grit(clip,0.16,0.85,60,2200.0,6200.0,0.09)
+   _finish(clip,0.70)
+}
+
+fn swim(int part,int variant) list {
+   "Moving through water: 0 plunging in, 1 breaking the surface, 2 an arm stroke, 3 a stroke below the surface, 4 wading."
+   def list cached=_recall("swim"+"-"+to_str(part)+"-"+to_str(variant)) if cached.len>0 { return cached }
+   _seed(8101+part*211+variant*59)
    def f64 v=1.0+0.07*(float(variant)-1.0)
-   def ptr clip=_open(0.95)
-   _air(clip,0.0,2.0,1500.0,13.0,2100.0*v,480.0,14.0,0.7,0,0.25)
-   _air(clip,0.012,0.7,260.0,8.0,3400.0,1500.0,7.0,0.8,1,0.35)
-   _drop(clip,0.045,0.34,210.0*v,95.0,18.0,13.0)
-   for k in range(7) { _drop(clip,0.16+0.085*float(k)+0.02*_noise(),0.055*exp(-0.22*float(k)),900.0+500.0*_noise(),1500.0+500.0*_noise(),45.0,60.0) }
-   _finish(clip,0.76)
+   def ptr clip=_open(part==0 ? 2.4 : (part==1 ? 1.7 : (part==2 ? 1.15 : (part==3 ? 1.1 : 0.85))))
+   if part==0 {
+      ;; The slap, the cavity behind the body collapsing, spray, and a long
+      ;; column of bubbles going up past the ears.
+      _knock(clip,0.0,1.3,[86.0*v,170.0*v,330.0*v],15.0,0.9)
+      _air(clip,0.0,1.7,900.0,12.0,2200.0*v,380.0,11.0,0.65,0,0.25)
+      _air(clip,0.085,1.5,34.0,6.0,420.0*v,150.0,5.0,0.8,0,0.35)
+      _air(clip,0.060,0.62,24.0,3.6,2500.0,700.0,2.6,0.7,1,0.45)
+      _bubbles(clip,0.10,1.7,120,130.0,1500.0,0.13,0.9)
+      _grit(clip,0.25,1.6,110,2200.0,6200.0,0.10)
+   } elif part==1 {
+      ;; Water parting, then running off head and shoulders.
+      _air(clip,0.0,0.95,46.0,6.5,1500.0*v,600.0,6.0,0.65,0,0.35)
+      _air(clip,0.070,0.55,18.0,3.4,3000.0,1400.0,2.4,0.7,1,0.45)
+      _bubbles(clip,0.05,0.70,34,300.0,2600.0,0.075)
+      _grit(clip,0.15,1.35,130,2000.0,6400.0,0.13)
+   } elif part==2 {
+      ;; The hand slips in, water folds over it, the pull sweeps past.
+      _air(clip,0.0,0.50,130.0,17.0,1700.0*v,620.0,12.0,0.7,0,0.30)
+      _air(clip,0.060,0.92,11.0,5.0,880.0*v,300.0,3.0,0.75,0,variant%2==0 ? 0.40 : -0.40)
+      _air(clip,0.10,0.20,14.0,4.8,2300.0,1200.0,3.0,0.7,1,0.45)
+      _bubbles(clip,0.05,0.60,26,280.0,2000.0,0.070)
+      _grit(clip,0.22,0.75,34,2200.0,5600.0,0.06)
+   } elif part==3 {
+      ;; Below: only the push of water and the air it drags along.
+      _air(clip,0.0,1.6,9.0,5.4,460.0*v,130.0,3.4,0.8,0,variant%2==0 ? 0.35 : -0.35)
+      _air(clip,0.030,0.34,12.0,6.0,1100.0*v,420.0,4.0,0.8,1,0.4)
+      _bubbles(clip,0.12,0.75,30,170.0,1300.0,0.12,1.0)
+   } else {
+      _air(clip,0.0,0.95,26.0,9.0,1050.0*v,380.0,7.0,0.7,0,0.30)
+      _air(clip,0.050,0.32,22.0,7.0,2400.0,1100.0,5.0,0.7,1,0.40)
+      _bubbles(clip,0.03,0.42,26,300.0,2200.0,0.085)
+      _grit(clip,0.10,0.55,30,2200.0,5600.0,0.07)
+   }
+   _finish(clip,0.66)
+}
+
+fn deep(int seed) list {
+   "Under water, seamless: the weight of it, slow swells, bubbles now and then."
+   def list cached=_recall("deep"+"-"+to_str(seed)) if cached.len>0 { return cached }
+   _seed(seed)
+   def ptr clip=_open(15.0)
+   _wash(clip,1.6,60.0,150.0,7.0,0.1,0.62,0.10)
+   _wash(clip,0.55,170.0,420.0,4.7,0.6,0.35,-0.22)
+   _wash(clip,0.10,500.0,1100.0,3.5,0.3,0.20,0.25)
+   for k in range(9) { _bubbles(clip,0.6+1.45*float(k)+0.4*_noise(),_any(0.4,1.0),int(_any(5.0,16.0)),190.0,1200.0,0.022,1.0) }
+   _wrap(clip,1.0)
+}
+
+fn lap(int seed) list {
+   "Water lapping round a swimmer's shoulders, seamless."
+   def list cached=_recall("lap"+"-"+to_str(seed)) if cached.len>0 { return cached }
+   _seed(seed)
+   def ptr clip=_open(11.0)
+   _wash(clip,0.60,260.0,900.0,2.5,0.1,0.22,0.22)
+   _wash(clip,0.40,200.0,1300.0,3.3333,0.55,0.12,-0.28)
+   for k in range(14) { _bubbles(clip,0.2+0.72*float(k)+0.2*_noise(),0.45,int(_any(3.0,9.0)),380.0,2000.0,0.030) }
+   _wrap(clip,1.0)
+}
+
+fn breath(int part) list {
+   "0 a gasp after coming up for air, 1 a calmer breath out."
+   def list cached=_recall("breath"+"-"+to_str(part)) if cached.len>0 { return cached }
+   _seed(8903+part*17)
+   def ptr clip=_open(part==0 ? 0.62 : 0.85)
+   ;; Air over an open throat: three broad bands, the lowest strongest.
+   def list wide=[820.0,1650.0,3100.0]
+   def list calm=[560.0,1250.0,2500.0]
+   for k in range(3) {
+      def f64 hz=part==0 ? float(wide[k]) : float(calm[k]),g=part==0 ? 1.4-0.42*float(k) : 1.4-0.56*float(k)
+      _air(clip,0.0,g,part==0 ? 11.0 : 7.0,part==0 ? 6.0 : 4.6,hz*0.82,hz*(part==0 ? 1.12 : 0.9),7.0,2.6,1,0.10)
+   }
+   _finish(clip,0.55)
 }
 
 fn zap(int variant) list {
@@ -840,7 +1009,7 @@ fn beat() list {
    def list cached=_recall("beat") if cached.len>0 { return cached }
    _seed(6500)
    def ptr clip=_open(0.46)
-   _drop(clip,0.0,0.62,78.0,46.0,20.0,22.0) _air(clip,0.0,0.45,900.0,40.0,210.0,90.0,30.0,0.7,0,0.0)
+   _drop(clip,0.0,0.62,78.0,46.0,20.0,22.0,0.3) _air(clip,0.0,0.45,900.0,40.0,210.0,90.0,30.0,0.7,0,0.0)
    _drop(clip,0.19,0.44,70.0,42.0,20.0,24.0) _air(clip,0.19,0.30,900.0,44.0,190.0,85.0,30.0,0.7,0,0.0)
    _finish(clip,0.80)
 }
@@ -860,10 +1029,78 @@ fn click(int variant) list {
    def list cached=_recall("click"+"-"+to_str(variant)) if cached.len>0 { return cached }
    _seed(6700+variant)
    def ptr clip=_open(0.16)
-   _clack(clip,0.0,0.50,variant==0 ? 900.0 : 420.0,variant==0 ? 3200.0 : 1500.0)
-   if variant==0 { _mode(clip,0.018,0.10,1240.0,48.0) }
-   else { _drop(clip,0.02,0.20,190.0,150.0,12.0,26.0) _drop(clip,0.085,0.18,170.0,132.0,12.0,34.0) }
-   _finish(clip,0.62)
+   if variant==0 {
+      ;; Down against its stop, then the smaller sound of letting go.
+      _knock(clip,0.0,0.9,[620.0,1650.0,3300.0],150.0,1.8) _knock(clip,0.052,0.36,[840.0,2200.0,4100.0],190.0,1.8,0.05)
+   } else {
+      for k in range(2) { _knock(clip,0.09*float(k),1.0-0.2*float(k),[210.0,470.0,980.0],62.0,1.7) }
+   }
+   _finish(clip,0.60)
 }
 
 fn release(list clip) { free(clip[1]["ptr"]) }
+
+fn layer(int part,int seed) list {
+   "Four bars at 96 BPM. Common harmonic clock, independent seeded articulations."
+   def cached=_recall("layer-"+to_str(part)+"-"+to_str(seed))
+   if cached.len>0 { return cached }
+   def ptr clip=_open(10.0)
+   _seed((seed&65535)+7919*part)
+   def roots=[73.416,97.999,65.406,87.307]
+   def intervals=[2.0,3.0,4.0,4.5,6.0]
+   for beat in range(16) {
+      def f64 t=0.625*float(beat),root=float(roots[beat/4])
+      def f64 lean=_any(-0.45,0.45),weight=_any(0.78,1.0)
+      if part==0 && beat%2==0 {
+         ;; Two slightly detuned felt strings and a wide fifth.
+         _mode(clip,t,0.55*weight,root*2.0,1.7,0.0,lean)
+         _mode(clip,t+0.013,0.39,root*2.006,2.1,0.0,-lean)
+         _mode(clip,t+0.046,0.24,root*3.0,1.9,0.0,0.3)
+      } elif part==1 {
+         _mode(clip,t,weight,root,4.8)
+         _mode(clip,t+0.3125,0.42,root*1.5,8.5,0.0,lean)
+      } elif part==2 {
+         if beat%4!=3 { _drop(clip,t,0.86,156.0,46.0,45.0,13.0,0.0) }
+         if beat%2==1 { _air(clip,t,0.68,1200.0,23.0,3400.0,900.0,25.0,0.9,1,0.2) }
+         _air(clip,t+0.318,0.22*weight,1000.0,50.0,7200.0,4800.0,65.0,1.2,1,lean)
+      } elif part==3 {
+         def f64 hz=root*float(intervals[int(_any(0.0,4.99))])
+         def f64 at=t+(beat%3==1 ? 0.3125 : 0.0)
+         _mode(clip,at,weight,hz,3.1,0.0,lean)
+         _mode(clip,at,0.16,hz*3.01,8.0,0.0,-lean)
+         _mode(clip,at+0.237,0.24,hz,4.3,0.0,-lean)
+      } elif part==4 && beat%4==0 {
+         _drop(clip,t,0.62,root*1.03,root,3.6,0.81,0.02,lean)
+         _bubbles(clip,t+0.3,1.7,8,2.0*root,6.0*root,0.075)
+      }
+   }
+   _finish(clip,0.26)
+}
+
+fn habitat(str kind,int seed) list {
+   "Crossed stereo loop, rendered once per active habitat."
+   def cached=_recall("habitat-"+kind+"-"+to_str(seed))
+   if cached.len>0 { return cached }
+   _seed(seed)
+   def ptr clip=_open(6.5)
+   if kind=="kelp" {
+      _wash(clip,0.9,65.0,240.0,3.1,0.1,0.6,0.08)
+      _bubbles(clip,0.12,5.9,34,170.0,880.0,0.07)
+   } elif kind=="urban" {
+      _wash(clip,0.9,90.0,470.0,4.6,0.3,0.55,-0.2)
+      _drop(clip,1.0,0.042,147.0,114.0,0.75,0.74,0.1,0.48)
+   } elif kind=="forest" {
+      _wash(clip,0.8,610.0,2900.0,3.7,0.2,0.31,0.12)
+      _grit(clip,0.15,5.9,85,1800.0,5100.0,0.08)
+   } elif kind=="snow" {
+      _wash(clip,0.7,170.0,880.0,4.2,0.1,0.18,-0.15)
+      _air(clip,0.7,0.11,1.3,0.72,1060.0,640.0,0.5,6.0,1,0.4)
+   } elif kind=="radio" {
+      _air(clip,0.0,0.38,240.0,0.013,2100.0,1400.0,0.4,1.2,1,0.05)
+      for i in range(9) { _air(clip,_any(0.2,6.0),0.66,850.0,56.0,3900.0,600.0,60.0,2.0,1,0.08) }
+   } else {
+      _wash(clip,0.72,220.0,1300.0,5.1,0.14,0.25,0.18)
+      _grit(clip,1.6,1.3,32,880.0,3100.0,0.21)
+   }
+   _wrap(clip,0.5)
+}

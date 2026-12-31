@@ -5,6 +5,7 @@ use core
 use core.os (ticks)
 use core.os.render as gfx
 use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.model as model_loader
 use core.math.parse.3d.gltf.source as source
 use core.os.render.viewer.engine.game as game
 
@@ -18,7 +19,7 @@ fn prepare(str spec,str path) dict {
    }
    if file=="" { return {"error":"Missing asset path"} }
    def parse=ticks()
-   def data=gltf.load_gltf_file(file)
+   def data=model_loader.load_model_file(file)
    if !is_dict(data) || data.contains("error") {
       def message=is_dict(data) ? to_str(data.get("error")) : "Could not parse glTF"
       return {"error":message,"path":file,"data":data}

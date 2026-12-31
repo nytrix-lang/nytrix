@@ -6,7 +6,7 @@
 use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render as render
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 
 assert(render.set_backend_type(render.BACKEND_MOCK), "CPU-only backend")
 def str path="etc/labs/tests/code/probes/ui/fixtures/standard-static-batch.gltf"
@@ -17,7 +17,6 @@ def list source_meshes=document.get("meshes",[])
 def list source_accessors=document.get("accessors",[])
 def list source_views=document.get("bufferViews",[])
 assert(source_meshes.len>0 && source_accessors.len>1 && source_views.len>1,"fixture source arrays")
-
 mut list meshes=list(539)
 mut int i=0
 while i<539 { meshes[i]=source_meshes[0] i+=1 }
@@ -30,7 +29,6 @@ mut list views=list(2107)
 i=0
 while i<2107 { views[i]=source_views[i%source_views.len] i+=1 }
 document["bufferViews"]=views
-
 mut list nodes=list(1258)
 mut list roots=list(1258)
 i=0
@@ -43,10 +41,10 @@ while i<1258 {
    roots[i]=i
    i+=1
 }
+
 document["nodes"]=nodes
 document["scenes"]=[{"nodes":roots}]
 document["scene"]=0
-
 def int begin=ticks()
 def scene_data=scene.load_scene_mesh(path,"Startup fixture",0,0,0,0,0,-1,data)
 def int elapsed=ticks()-begin
@@ -82,6 +80,7 @@ for part in parts {
       if int(part.get("mat_idx",-1))==0 { has_materials+=1 }
    }
 }
+
 assert(meshes_with_cpu==1011,"CPU drawable meshes intact")
 assert(scene_named==1011,"part scene names intact")
 assert(has_vertex_ptr==1011 && has_index_ptr==1011,"vertex/index sources intact")

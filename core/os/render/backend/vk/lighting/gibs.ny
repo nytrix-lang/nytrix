@@ -7,9 +7,9 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.buffers as buffers
 use core.os.render.backend.vk.pipeline as pipeline
 use core.os.render.backend.vk.texture as tex
-use core.os.render.viewer.geometry.skin as skin_data
+use core.os.render.viewer.graphics.geometry.skin as skin_data
 use core.math.simd as simmd
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 ;; std430 layout: 16 uints, 4096 stack entries, 4096 80-byte surfels,
 ;; 4 x 256 80-byte transforms, per-surfel outgoing RGB, 20480 cell heads,

@@ -3,12 +3,12 @@
 ;; NYTRIX_VK_ALLOW_HEADLESS=1 NY_UI_BACKEND=none NY_UI_HEADLESS=1 NY_GLTF_AUTO_FIT=0 NY_TEX_MIPS=0
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.depth as depth
 use core.os.render.backend.vk.geometry.tasks as tasks
-use core.os.render.viewer.effects.postfx as postfx
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.effects.postfx as postfx
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(320,240,"Grouped PBR hierarchy HZB",0,false,false,1),"native Vulkan")

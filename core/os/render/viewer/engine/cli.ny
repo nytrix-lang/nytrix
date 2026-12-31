@@ -2,7 +2,7 @@
 ;; Command-line option parsing for engine viewer startup and model loading.
 ;; References:
 ;; - core.os.args
-;; - core.os.render.viewer.assets.viewer
+;; - core.os.render.viewer.graphics.assets.viewer
 module core.os.render.viewer.engine.cli(has_help_arg, print_help, museum_path, motion_scene, argv_list, parse_options, startup_plan, option_takes_value)
 use core
 use core.common as common
@@ -250,7 +250,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
       ;; --museum-chamber is deprecated: the Physics Chamber was removed and
       ;; its fixtures (contact bay, calibrated stair) stand in the lab.
       if token_l == "--museum" || token_l == "--museum-park" || token_l == "--museum-lab" || token_l == "--museum-terrain" || token_l == "--museum-chamber" {
-         direct_scene = token_l=="--museum-park" || token_l=="--museum-terrain" ? "museum:park" : museum_path
+         direct_scene = token_l=="--museum-park" ? "museum:park" : (token_l=="--museum-terrain" ? "museum:quarry" : museum_path)
          actions = actions.append({"kind": "scene", "value": direct_scene})
          i += 1
          continue
@@ -307,13 +307,13 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
 }
 
 #main {
-   def args = ["ny", "--headless-sim", "--gl", "--timeout", "2.5", "--gui-shot", "probe", "load", "Cow"]
+   def args = ["ny", "--headless-sim", "--gl", "--timeout", "2.5", "--gui-shot", "probe", "load", "Milky"]
    def opt = parse_options(args)
    def plan = startup_plan(args, ["load"])
    assert(bool(opt.get("headless", false)) && bool(opt.get("sim", false)) && float(opt.get("timeout_sec", 0.0)) == 2.5, "viewer cli options")
    def actions = plan.get("actions", [])
    assert(to_str(opt.get("render_backend", "")) == "gl", "viewer cli render backend")
-   assert(to_str(opt.get("gui_shot", "")) == "probe" && bool(opt.get("gui_probe", false)) && to_str(plan.get("direct_scene", "")) == "Cow", "viewer cli startup")
+   assert(to_str(opt.get("gui_shot", "")) == "probe" && bool(opt.get("gui_probe", false)) && to_str(plan.get("direct_scene", "")) == "Milky", "viewer cli startup")
    assert(is_list(actions) && actions.len == 1 && actions.get(0, {}).get("kind", "") == "scene", "viewer cli action order")
    print("✓ core.os.render.viewer.engine.cli self-test passed")
 }
@@ -361,7 +361,7 @@ fn print_help() any {
    _ui_help_line("--studio", "Vulkan shadows, horizon AO, indirect light, bloom and AgX")
    _ui_help_line("--spawn NODE", "Duplicate a mesh from the active glTF by node index")
    _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, react, nudge, walk, follow, left, kick, fly, record, replay, colliders, bvh, hide")
-   _ui_help_line("--shading MODE", "Inspect lit, normals, mr, ao, gi or wireframe")
+   _ui_help_line("--shading MODE", "Inspect lit, normals, mr, ao, gi, shadow, refraction, culling, meshlets or wireframe")
    _ui_help_line("F3", "toggle the compact all-in-one frame profiler HUD")
    _ui_help_line("F3 + Tab/arrows", "cycle optional HUD focus modes")
    _ui_help_line("--museum", "open the lab (default when no scene is selected)")
@@ -377,8 +377,8 @@ fn print_help() any {
    _ui_help_line("W / E / T", "move / rotate / scale gizmo; Shift+Tab toggles snapping")
    _ui_help_line("Mouse", "LMB select/edit; hold RMB to fly; MMB pan; Alt+LMB/MMB orbit")
    _ui_help_line("--museum-lab", "open the lab and its test stations")
-   _ui_help_line("--museum-terrain", "open the island without lab fixtures")
-   _ui_help_line("--museum-park", "alias for --museum-terrain")
+   _ui_help_line("--museum-terrain", "open Terrain, the endless land")
+   _ui_help_line("--museum-park", "open the island without lab fixtures")
    _ui_help_line("--camera NAME", "select an embedded camera by name or number")
    _ui_help_line("--save-camera FILE", "append current view to a new glTF or GLB copy")
    _ui_help_line("--scene-index N", "load a zero-based glTF scene")
@@ -405,6 +405,6 @@ fn print_help() any {
    print("")
    print(_ui_cli_color("1;33", "Examples"))
    print("  ./make ny etc/labs/editor.ny --engine -v -vk load BoxAnimated")
-   print("  ./make ny etc/labs/editor.ny --engine --headless --inspect load Cow")
+   print("  ./make ny etc/labs/editor.ny --engine --headless --inspect load Mk23")
    0
 }

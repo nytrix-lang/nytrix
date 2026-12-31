@@ -3,8 +3,8 @@
 use core
 use core.common as common
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.backend.vk.geometry.instancing as instancing
 
 def int W=320

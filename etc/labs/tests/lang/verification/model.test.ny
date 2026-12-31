@@ -3,7 +3,6 @@ use core.test
 use core.verify.model as m
 
 fn increment(int state,int delta) list { [state+delta,state] }
-
 test "safety and refinement" tag "verify" {
    def g = [[["up",1]],[["down",0]]]
    assert_eq(m.try_explore(g,[true,true])["status"],"Proved")
@@ -16,6 +15,7 @@ test "safety and refinement" tag "verify" {
    assert(m.mermaid([0,1]).contains("S0 --> S1"))
    assert(m.statechart(g).contains("up"))
 }
+
 test "fair lasso" tag "verify" {
    def g = [[["idle",0],["send",1]],[["ack",0]]]
    assert_eq(m.try_liveness(g,[false,true],[])["status"],"Violated")
@@ -24,6 +24,7 @@ test "fair lasso" tag "verify" {
    assert_eq(r["witness"]["cycle"],[0,1,0])
    assert_eq(m.try_liveness(g,[false,false],["send","ack"],1)["status"],"Bounded")
 }
+
 test "history replay" tag "verify" {
    def calls = [[0,4,1,1],[1,2,1,0]]
    def r = m.try_linear(calls,0,increment)

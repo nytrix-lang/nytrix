@@ -1,7 +1,7 @@
 use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 
 def path = museum.lab
 mut data = session.load(path)

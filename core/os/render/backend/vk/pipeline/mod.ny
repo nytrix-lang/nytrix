@@ -3,8 +3,8 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.pipeline(prepare_shader_reload, release_shader_module_cache, _ensure_meadow_pipeline, meadow_pipelines_ready, warm_meadow_pipeline_step, meadow_pass_pipeline, release_meadow_passes, _shader_ui_source_text, small_triangle_shade_source,create_peel_flip_pipeline, release_blend_pipelines,create_instanced_pipeline,blend_op_pipeline, _ensure_lcd_pipelines, compile_glsl_to_spirv, create_shader_module_from_source, create_shader_module_from_binary, create_pipeline, create_pipeline_no_vertex_input, bind_pipeline, push_constants, shader_pc_bytes, _get_default_pipeline, _get_nocull_pipeline, _get_unlit_nocull_pipeline, _get_flip_pipeline, _get_flip_unlit_pipeline, _get_mesh_opaque_pipeline, _get_mesh_opaque_nocull_pipeline, _get_mesh_opaque_nocull_flip_pipeline, _get_mesh_opaque_unlit_pipeline, _get_mesh_opaque_unlit_nocull_pipeline, _get_mesh_opaque_unlit_nocull_flip_pipeline, _get_mesh_fast_opaque_pipeline, _get_mesh_fast_opaque_nocull_pipeline, _get_mesh_fast_opaque_flip_pipeline, _get_mesh_fast_opaque_nocull_flip_pipeline, _get_mesh_fast_env_opaque_pipeline, _get_mesh_fast_env_opaque_nocull_pipeline, _get_mesh_fast_env_opaque_flip_pipeline, _get_mesh_fast_env_opaque_nocull_flip_pipeline, _get_mesh_alpha_pipeline, _get_mesh_alpha_nocull_pipeline, _get_mesh_alpha_nocull_flip_pipeline, _get_mesh_alpha_unlit_pipeline, _get_mesh_alpha_unlit_nocull_pipeline, _get_mesh_alpha_unlit_nocull_flip_pipeline, _get_mesh_alpha_flip_pipeline, _get_mesh_alpha_unlit_flip_pipeline, _create_shader_module, _ensure_shader_binaries, _create_graphics_pipeline, _ensure_nocull_pipeline, _ensure_line_pipeline, _ensure_sdf_line_pipeline, _ensure_point_pipeline, _ensure_wire_pipeline, _ensure_circle_pipeline, _ensure_ring_pipeline, _ensure_rounded_rect_pipeline, _ensure_skybox_pipeline)
+;; - core.os.render.viewer.graphics.geometry.matrix
+module core.os.render.backend.vk.pipeline(block_pipeline,block_grass_pipeline, block_tree_pipeline,prepare_shader_reload, release_shader_module_cache, _ensure_meadow_pipeline, meadow_pipelines_ready, warm_meadow_pipeline_step, meadow_pass_pipeline, release_meadow_passes, _shader_ui_source_text, small_triangle_shade_source,create_peel_flip_pipeline, release_blend_pipelines,create_instanced_pipeline,blend_op_pipeline, _ensure_lcd_pipelines, compile_glsl_to_spirv, create_shader_module_from_source, create_shader_module_from_binary, create_pipeline, create_pipeline_no_vertex_input, bind_pipeline, push_constants, shader_pc_bytes, _get_default_pipeline, _get_nocull_pipeline, _get_unlit_nocull_pipeline, _get_flip_pipeline, _get_flip_unlit_pipeline, _get_mesh_opaque_pipeline, _get_mesh_opaque_nocull_pipeline, _get_mesh_opaque_nocull_flip_pipeline, _get_mesh_opaque_unlit_pipeline, _get_mesh_opaque_unlit_nocull_pipeline, _get_mesh_opaque_unlit_nocull_flip_pipeline, _get_mesh_fast_opaque_pipeline, _get_mesh_fast_opaque_nocull_pipeline, _get_mesh_fast_opaque_flip_pipeline, _get_mesh_fast_opaque_nocull_flip_pipeline, _get_mesh_fast_env_opaque_pipeline, _get_mesh_fast_env_opaque_nocull_pipeline, _get_mesh_fast_env_opaque_flip_pipeline, _get_mesh_fast_env_opaque_nocull_flip_pipeline, _get_mesh_alpha_pipeline, _get_mesh_alpha_nocull_pipeline, _get_mesh_alpha_nocull_flip_pipeline, _get_mesh_alpha_unlit_pipeline, _get_mesh_alpha_unlit_nocull_pipeline, _get_mesh_alpha_unlit_nocull_flip_pipeline, _get_mesh_alpha_flip_pipeline, _get_mesh_alpha_unlit_flip_pipeline, _create_shader_module, _ensure_shader_binaries, _create_graphics_pipeline, _ensure_nocull_pipeline, _ensure_line_pipeline, _ensure_sdf_line_pipeline, _ensure_point_pipeline, _ensure_wire_pipeline, _ensure_circle_pipeline, _ensure_ring_pipeline, _ensure_rounded_rect_pipeline, _ensure_skybox_pipeline)
 use core
 use core.mem
 use core.os (file_exists, file_read, file_remove, file_write, file_rename, ticks)
@@ -12,8 +12,8 @@ use core.os.path as ospath
 use core.os.fs as osfs
 use core.os.sys as sys
 use core.os.process as proc
-use core.os.render.viewer.diagnostics.dump as ui_profile
-use core.os.render.viewer.gpu.shader as shader_mod
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
+use core.os.render.viewer.graphics.gpu.shader as shader_mod
 use core.os.render.backend.vk.pipeline.cache as source_cache
 use core.os.render.backend.vk.state
 use core.os.render.backend.vk.vulkan
@@ -269,7 +269,7 @@ fn _shader_ui_source_text(str name) str {
                      }
                   }
                   if name == "lit.frag.glsl" {
-                     for part in ["sunfilter.glsl","suncascade.glsl","portal.glsl"] {
+                     for part in ["air.glsl","clouds.glsl","sunfilter.glsl","suncascade.glsl","portal.glsl"] {
                         def shared=_shader_ui_source_text(part)
                         if shared.len==0 { return "" }
                         expanded=replace(expanded,"#include \""+part+"\"",shared)
@@ -288,7 +288,7 @@ fn _shader_ui_source_text(str name) str {
                      }
                      mut defs=""
                      if common.env_truthy("NY_VK_BRANCHLESS_OFF") { defs+="\n#define NY_VK_BRANCHLESS_OFF 1" }
-                     if common.env_truthy("NYTRIX_VK_REVERSE_Z") { defs+="\n#define NY_VK_REVERSE_Z 1" }
+                     if common.reverse_depth() { defs+="\n#define NY_VK_REVERSE_Z 1" }
                      if common.env_truthy("NYTRIX_VK_STIPPLE") { defs+="\n#define NY_VK_STIPPLE 1" }
                      if common.env_truthy("NYTRIX_VK_DEPTH_PEEL") { defs+="\n#define NY_VK_DEPTH_PEEL 1" }
                      def far=ui_profile.env_int_cached("NYTRIX_VK_FOG_FAR",0,0,1000000)
@@ -304,6 +304,7 @@ fn _shader_ui_source_text(str name) str {
                      }
                      if defs.len>0 { return replace(expanded,"#version 450","#version 450"+defs) }
                   }
+                  if name=="meadow.glsl" && common.reverse_depth() { return replace(expanded,"#version 450","#version 450\n#define NY_VK_REVERSE_Z 1") }
                   return expanded
                }
                return txt
@@ -354,6 +355,14 @@ comptime emit _shader_cache_path_getter(_shader_points_spv, "nytrix_lit.vert.spv
 comptime emit _shader_cache_path_getter(_shader_frag_spv, "nytrix_lit.v29.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_fast_frag_spv, "nytrix_lit_fast.v29.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_fast_env_frag_spv, "nytrix_lit_fast_env.v29.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_block_frag_spv, "nytrix_blocks.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_block_vert_spv, "nytrix_blocks.vert.spv")
+comptime emit _shader_cache_path_getter(_shader_block_veil_spv, "nytrix_blocks_veil.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_block_over_spv, "nytrix_blocks_veil.vert.spv")
+comptime emit _shader_cache_path_getter(_shader_block_grass_spv, "nytrix_blocks_grass.vert.spv")
+comptime emit _shader_cache_path_getter(_shader_block_tree_vert_spv, "nytrix_blocks_tree.vert.spv")
+comptime emit _shader_cache_path_getter(_shader_block_tree_frag_spv, "nytrix_blocks_tree.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_block_fade_spv, "nytrix_blocks_fade.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_flat_frag_spv, "nytrix_lit_flat.v29.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_sdf_spv, "nytrix_sdf.vert.spv")
 comptime emit _shader_cache_path_getter(_shader_sky_vert_spv, "nytrix_sky.v3.vert.spv")
@@ -547,7 +556,7 @@ fn _create_pipeline_ex(?handle vert_mod, ?handle frag_mod, int topology=_VK_TOPO
       cba = VkPipelineColorBlendAttachmentState(blend_enable, 6, 7, 0, 1, 7, 0, 15)
    }
    def cb = VkPipelineColorBlendStateCreateInfo(0, 0, 1, cba, 0)
-   def compare=common.env_truthy("NYTRIX_VK_REVERSE_Z") ? 6 : 3
+   def compare=common.reverse_depth() ? 6 : 3
    def dss = VkPipelineDepthStencilStateCreateInfo(depth_test, depth_write, compare, 0, 0, 0, 0, 0.0, 1.0)
    mut dyn_states = _pipe_alloc(12)
    store32(dyn_states, 0, 0)
@@ -755,6 +764,10 @@ fn _engine_pipeline_handle(?handle p) bool {
    _pipe_eq(p, _mesh_opaque_nocull_pipeline) ||
    _pipe_eq(p, _mesh_opaque_nocull_flip_pipeline) ||
    _pipe_eq(p, _mesh_opaque_unlit_pipeline) ||
+   _pipe_eq(p, _block_fade_pipeline) ||
+   _pipe_eq(p, _block_veil_pipeline) ||
+   _pipe_eq(p, _block_grass_pipeline) ||
+   _pipe_eq(p, _block_tree_pipeline) ||
    _pipe_eq(p, _mesh_opaque_unlit_nocull_pipeline) ||
    _pipe_eq(p, _mesh_opaque_unlit_nocull_flip_pipeline) ||
    _pipe_eq(p, _mesh_fast_opaque_pipeline) ||
@@ -1092,8 +1105,10 @@ mut ?handle _meadow_fg4=0
 mut str _meadow_src_cache=""
 
 fn _meadow_vert_module(str text,int vg) ?handle {
-   def str vspv=replace(_shader_meadow_vert_spv(),".vert.spv",".p"+to_str(vg)+".vert.spv")
-   def vert=replace(text,"#version 450","#version 450\n#define NY_VERTEX 1\n#define NY_PASS "+to_str(vg))
+   def str tag=vg==2 ? ".p2i.vert.spv" : ".p"+to_str(vg)+".vert.spv"
+   def str vspv=replace(_shader_meadow_vert_spv(),".vert.spv",tag)
+   def str extra=vg==2 ? "\n#define NY_TERRAIN_INDEXED 1" : ""
+   def vert=replace(text,"#version 450","#version 450\n#define NY_VERTEX 1\n#define NY_PASS "+to_str(vg)+extra)
    if !_shader_compile_cached(vert,"vert",vspv) { return 0 }
    _create_shader_module(vspv)
 }
@@ -1243,7 +1258,7 @@ fn _create_graphics_layouts() bool {
    def tex_binding = VkDescriptorSetLayoutBinding(0,
       _vk_descriptor_combined_image_sampler(),
       _max_textures_value(),
-      _vk_shader_stage_fragment() | raster_stage,
+      _vk_shader_stage_fragment() | 1 | raster_stage, ;; 1: the vertex stage, which plants grass on the streamed heights
       0)
    defer { free(tex_binding) }
    def tex_ci = VkDescriptorSetLayoutCreateInfo(1, tex_binding)
@@ -1373,7 +1388,11 @@ fn _create_eager_mesh_pipelines() bool {
    _mesh_opaque_nocull_pipeline = _create_mesh_pipeline_with_frag(_frag_module, false, true, false)
    _mesh_opaque_nocull_flip_pipeline = _create_mesh_pipeline_with_frag(_frag_module, false, true, true)
    ;; Unlit uses the same PSOs via push constants, not distinct handles.
-   _mesh_opaque_unlit_pipeline = _mesh_opaque_pipeline
+   _mesh_opaque_unlit_pipeline = 0
+   _block_fade_pipeline = 0
+   _block_veil_pipeline = 0
+   _block_grass_pipeline = 0
+   _block_tree_pipeline = 0
    _mesh_opaque_unlit_nocull_pipeline = _mesh_opaque_nocull_pipeline
    _mesh_opaque_unlit_nocull_flip_pipeline = _mesh_opaque_nocull_flip_pipeline
    _mesh_alpha_pipeline = _create_mesh_pipeline_with_frag(_frag_module, true, false, false)
@@ -1540,6 +1559,74 @@ fn _get_mesh_opaque_nocull_pipeline() ?handle {
 fn _get_mesh_opaque_nocull_flip_pipeline() ?handle {
    if !_mesh_opaque_nocull_flip_pipeline { _ = _ensure_mesh_opaque_nocull_flip_pipeline() }
    _pipeline_or(_mesh_opaque_nocull_flip_pipeline, _fallback_flip_pipeline())
+}
+
+fn _block_variant(int kind) ?handle {
+   def str more=kind==1 ? "\n#define NY_BLOCK_FADE 1" : (kind==2 ? "\n#define NY_BLOCK_VEIL 1" : "")
+   def str head="#version 450\n#define NY_BLOCK_WORLD 1"+more
+   def src=replace(_shader_ui_source_text("lit.frag.glsl"),"#version 450",head)
+   def above=replace(_shader_ui_source_text("lit.vert.glsl"),"#version 450",kind==2 ? head : "#version 450\n#define NY_BLOCK_WORLD 1")
+   def out=kind==1 ? _shader_block_fade_spv() : (kind==2 ? _shader_block_veil_spv() : _shader_block_frag_spv())
+   def over=kind==2 ? _shader_block_over_spv() : _shader_block_vert_spv()
+   mut ?handle made=0
+   if src.len>0 && above.len>0 && _shader_compile_cached(src,"frag",out) && _shader_compile_cached(above,"vert",over) {
+      def ?handle frag=_create_shader_module(out),vert=_create_shader_module(over)
+      if frag && vert {
+         made=kind==2 ? _create_pipeline_ex(vert,frag,_VK_TOPO_TRIANGLES,0,0,_VK_CULL_NONE,_VK_FRONT_DEFAULT,0,0,1.0,_PIPE_BLEND_ALPHA) :
+         _create_pipeline_ex(vert,frag,_VK_TOPO_TRIANGLES,1,1,_VK_CULL_BACK,_VK_FRONT_DEFAULT,0,0,1.0,_PIPE_BLEND_OPAQUE)
+      }
+      if frag { destroy_shader_module(_device,frag,0) }
+      if vert { destroy_shader_module(_device,vert,0) }
+   }
+   made
+}
+
+fn block_grass_pipeline() ?handle {
+   "Grass of the island meadow (meadow.glsl) planted on the streamed heights and shaded as the land around it. 0 where it cannot be built."
+   if _block_grass_pipeline || _block_grass_failed { return _block_grass_pipeline }
+   def str head="#version 450\n#define NY_BLOCK_WORLD 1"
+   def src=replace(_shader_ui_source_text("lit.frag.glsl"),"#version 450",head)
+   def above=replace(_shader_ui_source_text("meadow.glsl"),"#version 450",head+"\n#define NY_VERTEX 1")
+   if src.len>0 && above.len>0 && _shader_compile_cached(src,"frag",_shader_block_frag_spv()) && _shader_compile_cached(above,"vert",_shader_block_grass_spv()) {
+      def ?handle frag=_create_shader_module(_shader_block_frag_spv()),vert=_create_shader_module(_shader_block_grass_spv())
+      if frag && vert { _block_grass_pipeline=_create_pipeline_ex(vert,frag,_VK_TOPO_TRIANGLES,1,1,_VK_CULL_NONE,_VK_FRONT_DEFAULT,0,0,1.0,_PIPE_BLEND_OPAQUE,_VK_POLYGON_FILL,0) }
+      if frag { destroy_shader_module(_device,frag,0) }
+      if vert { destroy_shader_module(_device,vert,0) }
+   }
+   _block_grass_failed= !_block_grass_pipeline
+   _block_grass_pipeline
+}
+
+mut bool _block_grass_failed=false
+mut bool _block_tree_failed=false
+
+fn block_tree_pipeline() ?handle {
+   "The painted trees of the island (meadow.glsl) on the streamed land. 0 where they cannot be built."
+   if _block_tree_pipeline || _block_tree_failed { return _block_tree_pipeline }
+   def str head="#version 450\n#define NY_BLOCK_WORLD 1\n#define NY_BLOCK_TREE 1\n#define NY_BLOCK_FADE 1"
+   def src=replace(_shader_ui_source_text("lit.frag.glsl"),"#version 450",head)
+   def above=replace(_shader_ui_source_text("meadow.glsl"),"#version 450",head+"\n#define NY_VERTEX 1")
+   if src.len>0 && above.len>0 && _shader_compile_cached(src,"frag",_shader_block_tree_frag_spv()) && _shader_compile_cached(above,"vert",_shader_block_tree_vert_spv()) {
+      def ?handle frag=_create_shader_module(_shader_block_tree_frag_spv()),vert=_create_shader_module(_shader_block_tree_vert_spv())
+      if frag && vert { _block_tree_pipeline=_create_pipeline_ex(vert,frag,_VK_TOPO_TRIANGLES,1,1,_VK_CULL_NONE,_VK_FRONT_DEFAULT,0,0,1.0,_PIPE_BLEND_OPAQUE,_VK_POLYGON_FILL,0) }
+      if frag { destroy_shader_module(_device,frag,0) }
+      if vert { destroy_shader_module(_device,vert,0) }
+   }
+   _block_tree_failed= !_block_tree_pipeline
+   _block_tree_pipeline
+}
+
+fn block_pipeline(int kind=0) ?handle {
+   "Pipelines of the voxel chunks: 0 opaque and early-tested, 1 with the dither that blends one level of detail into another, 2 the clouds and rain laid over the finished picture."
+   if kind==2 && _block_veil_pipeline { return _block_veil_pipeline }
+   if kind==1 && _block_fade_pipeline { return _block_fade_pipeline }
+   if kind==0 && _mesh_opaque_unlit_pipeline { return _mesh_opaque_unlit_pipeline }
+   if !_mesh_pipeline_ready_basic() { return _get_mesh_opaque_pipeline() }
+   mut ?handle made=_block_variant(kind)
+   ;; The vertex colours are still usable on devices missing the variant.
+   if !made && kind<2 { made=kind==1 ? block_pipeline(0) : _get_mesh_opaque_pipeline() }
+   if kind==2 { _block_veil_pipeline=made } elif kind==1 { _block_fade_pipeline=made } else { _mesh_opaque_unlit_pipeline=made }
+   made
 }
 
 fn _get_mesh_opaque_unlit_pipeline() ?handle { _get_mesh_opaque_pipeline() }

@@ -11,7 +11,7 @@ use core
 use core.math.physics.storage as st
 use core.math.physics.world as world
 use core.math.physics.bvh (write_f,read_f)
-use core.os.render.viewer.engine.world.suite as suite
+use core.os.render.viewer.engine.world.exhibits.suite as suite
 def ptr w=st.create(2)
 def dict state={}
 state["world"]=w

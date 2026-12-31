@@ -8,7 +8,7 @@ shape editor-cursor-state {
   expect_stdout "editor-cursor-state-ok"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor as ed
+use core.os.render.viewer.apps.editor as ed
 def st = ed.state([ed.buffer("probe.ny", "", "first\nsecond\nthird")])
 st["cursor_line"] = __box_i64(0)
 st["cursor_col"] = __box_i64(1)
@@ -36,7 +36,7 @@ use core
 use core.os (file_exists,file_remove,ticks,msleep,pid)
 use core.os.path as path
 use core.mem (cstr)
-use core.os.render.viewer.editor.daw_link as link
+use core.os.render.viewer.apps.editor.daw_link as link
 
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 
@@ -68,12 +68,12 @@ shape editor-document-inventory {
   expect_stdout "EDITOR-DOCUMENT-INVENTORY-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor as ed
-use core.os.render.viewer.editor.buffer.documents as docs
-use core.os.render.viewer.files.ui.documents as bar
-use core.os.render.viewer.files.runtime as manager
-use core.os.render.viewer.files.ui.commands as center
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.apps.editor as ed
+use core.os.render.viewer.apps.editor.buffer.documents as docs
+use core.os.render.viewer.apps.files.ui.documents as bar
+use core.os.render.viewer.apps.files.runtime as manager
+use core.os.render.viewer.apps.files.ui.commands as center
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 def first=ed.buffer("one.md","README.md","unsaved")
 first["dirty"]=true
@@ -119,7 +119,7 @@ shape editor-edit {
   expect_stdout "EDITOR-EDIT-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor as ed
+use core.os.render.viewer.apps.editor as ed
 
 fn check(bool ok, str what) { assert(ok, what) }
 fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
@@ -216,9 +216,9 @@ use core.os.path as path
 use core.os.subprocess (run_capture)
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.runtime as files
-use core.os.render.viewer.files.system as tasks
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.runtime as files
+use core.os.render.viewer.apps.files.system as tasks
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 
 def int W=1000,H=720
@@ -311,20 +311,20 @@ use core.os.path as path
 use core.os.subprocess (run_capture)
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.runtime as files
-use core.os.render.viewer.files.ui.commands as commands
-use core.os.render.viewer.editor.input.commands as editor_cmd
-use core.os.render.viewer.editor.ui.palette as pal
-use core.os.render.viewer.files.system as tasks
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.ops.actions as actions
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.editor as ed
-use core.os.render.viewer.editor.buffer.session as session
-use core.os.render.viewer.editor.project.files as disk
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.runtime as files
+use core.os.render.viewer.apps.files.ui.commands as commands
+use core.os.render.viewer.apps.editor.input.commands as editor_cmd
+use core.os.render.viewer.apps.editor.ui.palette as pal
+use core.os.render.viewer.apps.files.system as tasks
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.ops.actions as actions
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.editor as ed
+use core.os.render.viewer.apps.editor.buffer.session as session
+use core.os.render.viewer.apps.editor.project.files as disk
 use core.os.render.window.consts as key
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 
@@ -467,9 +467,9 @@ shape editor-flow {
 use core
 use core.os (ticks, pid, file_remove)
 use core.os.path as path
-use core.os.render.viewer.editor as ed
-use core.os.render.viewer.editor.buffer.session as session
-use core.os.render.viewer.editor.buffer.history as history
+use core.os.render.viewer.apps.editor as ed
+use core.os.render.viewer.apps.editor.buffer.session as session
+use core.os.render.viewer.apps.editor.buffer.history as history
 
 fn open_fresh(str file) dict {
    session.open_file(ed.state([ed.buffer("scratch", "", "keep me")]), file)
@@ -607,8 +607,8 @@ shape editor-history {
   expect_stdout "EDITOR-HISTORY-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor as ed
-use core.os.render.viewer.editor.buffer.history as h
+use core.os.render.viewer.apps.editor as ed
+use core.os.render.viewer.apps.editor.buffer.history as h
 
 fn check(bool ok, str what) { assert(ok, what) }
 fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
@@ -845,7 +845,7 @@ use core
 use core.os.render as gfx
 use core.os.render.window as window
 use core.os.render.window.consts as key
-use core.os.render.viewer.events.input as input
+use core.os.render.viewer.interface.events.input as input
 
 fn click(any win,int index,f64 sw,f64 sh,int button=0) int {
    def r=input.tool_layout(sw,sh)[index]
@@ -925,8 +925,8 @@ shape editor-keychord-prefix {
 ;; PREFIX_TIMEOUT, is cancelled by C-M-g, and never leaks into the next chord.
 use core
 use core.os.render.window.consts as key
-use core.os.render.viewer.editor.input.commands as cmd
-use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.viewer.apps.editor.input.commands as cmd
+use core.os.render.viewer.apps.editor.input.keychord as chord
 
 fn press(any st, int k, int mods) list { chord.command_chord(st, {"key": k, "mods": mods}) }
 
@@ -1007,8 +1007,8 @@ shape editor_keymap_profiles {
   expect_message "commands ok"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor.input.commands (rebind, unbind, user_bindings, parse_bindings, load_bindings_file, commands, all_commands, enabled, with_tag, by_id, id_for_chord, which_key, has_id, config, set_enabled, is_enabled, toggle, toggles, row_id, row_key, row_tag, keymap, set_keymap, keymap_names, bindings_for, describe_chord)
-use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.viewer.apps.editor.input.commands (rebind, unbind, user_bindings, parse_bindings, load_bindings_file, commands, all_commands, enabled, with_tag, by_id, id_for_chord, which_key, has_id, config, set_enabled, is_enabled, toggle, toggles, row_id, row_key, row_tag, keymap, set_keymap, keymap_names, bindings_for, describe_chord)
+use core.os.render.viewer.apps.editor.input.keychord as chord
 use core.os.render.window.consts as key
 use core.os (pid, file_write, file_remove)
 use core.os.path as path
@@ -1093,7 +1093,7 @@ assert(!chord.pending(overridden.get(0)) && id_for_chord(overridden.get(1), prev
    id_for_chord("C-c", {"scratch": true}) == "copy", "an exact conditional action overrides copy while and binds before or")
 
 ;; Buffer switcher: the palette over an item list (C-SPC x b).
-use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.apps.editor.ui.palette as pal
 def buf_rows = [["README.md", "buffer:0", "current", "etc/docs/README.md", "buffer"],
                 ["editor.ny", "buffer:1", "", "etc/labs/editor.ny", "buffer"],
                 ["* scratch", "buffer:2", "", "scratch", "buffer"]]
@@ -1132,7 +1132,7 @@ shape editor_lsp_live {
   source ny <<'NY'
 use core
 use core.os as os
-use core.os.render.viewer.editor.tools.lsp as lsp
+use core.os.render.viewer.apps.editor.tools.lsp as lsp
 def path = "/tmp/ny-editor-lsp-live.ny"
 mut st = lsp.new()
 st = lsp.start(st, path, "def answer = 42\nfn demo() { answer }\n", "/tmp")
@@ -1228,7 +1228,7 @@ shape editor_lsp_tokens {
   expect_stdout "editor lsp tokens passed"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor.tools.lsp as lsp
+use core.os.render.viewer.apps.editor.tools.lsp as lsp
 use core.math.parse.syntax as syntax
 
 fn merged_kind(list runs, int col) int {
@@ -1305,7 +1305,7 @@ shape editor-markdown {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.render.viewer.editor.preview.markdown as md
+use core.os.render.viewer.apps.editor.preview.markdown as md
 
 def article=["# Café **été**", "<!-- hidden -->", "> [世界](site) and `a+b`", "| A | **B** |", "```", "**literal**", "```"]
 assert(md.visible_text(article,[0,4,6,3],["","","","","","text",""],[0,-1])=="fé été\n世界 and a+b\nA\tB\n**literal**","copy rendered text across hidden rows, tables and fences")
@@ -1361,7 +1361,7 @@ use core
 use core.os (getcwd)
 use core.os.path as path
 use core.str as str
-use core.os.render.viewer.editor.ui.modeline as m
+use core.os.render.viewer.apps.editor.ui.modeline as m
 
 def glyphs=chr(0x03bb)+chr(0x2192)+chr(0x2713)
 assert(m.safe("a\t\nb"+glyphs)=="a b"+glyphs,"controls replaced, valid glyphs retained")
@@ -1418,11 +1418,11 @@ shape editor_native_preview {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.render.viewer.gpu.shader as shader
-use core.os.render.viewer.host.batch as batch
-use core.os.render.viewer.editor.buffer.session as session
-use core.os.render.viewer.files.preview.audio as audio
-use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.graphics.gpu.shader as shader
+use core.os.render.viewer.base.host.batch as batch
+use core.os.render.viewer.apps.editor.buffer.session as session
+use core.os.render.viewer.apps.files.preview.audio as audio
+use core.os.render.viewer.apps.files.preview as preview
 
 for stage in ["vert","frag","geom","comp","tesc","tese","mesh","task","rgen"] {
    def name="test."+stage+".glsl"
@@ -1476,9 +1476,9 @@ shape editor-palette-picker {
 use core
 use core.os.render.window
 use core.os.render.window.consts as key
-use core.os.render.viewer.editor.tools.find as find
-use core.os.render.viewer.editor.ui.colorpicker as colorpicker
-use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.apps.editor.tools.find as find
+use core.os.render.viewer.apps.editor.ui.colorpicker as colorpicker
+use core.os.render.viewer.apps.editor.ui.palette as pal
 
 mut any V = dict(8)
 fn get(str k) any { borrow(V.get(k, nil)) }
@@ -1558,8 +1558,8 @@ shape editor_pane_bounds_selection {
   expect_message "EDITOR-PANE-BOUNDS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor.window as panes
-use core.os.render.viewer.editor.ui.geom as geom
+use core.os.render.viewer.apps.editor.window as panes
+use core.os.render.viewer.apps.editor.ui.geom as geom
 
 ;; File and terminal rows share their overflow calculations.
 for minimum in [128.0, 88.0] {
@@ -1638,7 +1638,7 @@ shape editor_panel_motion {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.editor.ui.chrome as chrome
+use core.os.render.viewer.apps.editor.ui.chrome as chrome
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.0001 }
 
@@ -1707,11 +1707,11 @@ shape editor-power-modeline {
   expect_stdout "EDITOR-POWER-MODELINE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor.ui.modeline as m
-use core.os.render.viewer.editor.input.commands as cmd
-use core.os.render.viewer.editor.ui.palette as pal
-use core.os.render.viewer.editor.buffer.ring as kills
-use core.os.render.viewer.editor.input.keychord as chord
+use core.os.render.viewer.apps.editor.ui.modeline as m
+use core.os.render.viewer.apps.editor.input.commands as cmd
+use core.os.render.viewer.apps.editor.ui.palette as pal
+use core.os.render.viewer.apps.editor.buffer.ring as kills
+use core.os.render.viewer.apps.editor.input.keychord as chord
 use core.os.render.window.consts as key
 def specs=[["document","project/src/a-long-document.ny","a-long-document.ny","file","text","left",0],["mode","Nytrix | edit","Nytrix","mode","accent","left",2],["selection","Mark 3L","Mark","region","accent","left",0],["git","main +19","main","git","muted","left",5],["message","A very long message that should fit or truncate safely","A message","message","accent","right",0],["performance","60 fps 16.7 ms","60 fps","performance","muted","right",4],["position","Ln 130:20 50%","130:20","position","text","right",0],["keys","C-SPC F1","F1","help","accent","right",0]]
 for width in [240.0,320.0,440.0,800.0,1220.0,1920.0] {
@@ -1801,7 +1801,7 @@ shape editor-find-edits {
   expect_stdout "EDITOR-FIND-EDITS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.editor.tools.find as find
+use core.os.render.viewer.apps.editor.tools.find as find
 
 def st=find.show_replace(find.open(find.state()))
 _=find.set_query(st,"(tw)(o)")
@@ -1830,7 +1830,7 @@ shape editor-responsive-chrome {
   source ny <<'NY'
 use core
 use core.math (abs,max)
-use core.os.render.viewer.editor.ui.chrome as chrome
+use core.os.render.viewer.apps.editor.ui.chrome as chrome
 
 fn bounds(list r,f64 sw,f64 sh) bool {
    float(r[0])>=0.0 && float(r[1])>=0.0 &&
@@ -1997,8 +1997,8 @@ shape editor-runtime-import {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.editor.launch as launch
-use core.os.render.viewer.editor.runtime as editor
+use core.os.render.viewer.apps.editor.launch as launch
+use core.os.render.viewer.apps.editor.runtime as editor
 
 ;; Taking the exported entrypoint is not equivalent to executing it.
 def entry=editor.run
@@ -2033,15 +2033,15 @@ use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.editor.launch as launch
-use core.os.render.viewer.editor.input.commands as commands
-use core.os.render.viewer.editor.ui.chrome as chrome
-use core.os.render.viewer.editor.buffer.session as session
+use core.os.render.viewer.apps.editor.launch as launch
+use core.os.render.viewer.apps.editor.input.commands as commands
+use core.os.render.viewer.apps.editor.ui.chrome as chrome
+use core.os.render.viewer.apps.editor.buffer.session as session
 use core.os.render.viewer.engine.editor.files as assets
-use core.os.render.viewer.files.runtime as files
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.apps.files.runtime as files
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
 
 fn exercise() {
    def root=path.join(path.temp_dir(),"ny-scene-"+to_str(ticks()))
@@ -2071,7 +2071,7 @@ fn exercise() {
    for flag in ["--hot","-hot","--no-hot"] {
       assert(launch.scene_request(["editor","--engine",flag,code,model])["file"]==model,"live editor handoff")
    }
-   for tail in [["--help"],["--studio","--museum"],["load","Cow"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
+   for tail in [["--help"],["--studio","--museum"],["load","Milky"],[model,"--dump"],[model,"--camera","1"],[model,model],["--headless"]] {
       assert(launch.scene_request(["editor","--engine"].extend(tail)).len==0,"preserve scripted launch")
    }
    assert(commands.id_for_chord("C-Shift-g")=="workspace-scene","scene binding")
@@ -2123,8 +2123,8 @@ use core.os.fs as fs
 use core.os.subprocess (run_capture)
 use core.os.sound.source as source
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.editor.player as player
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.editor.player as player
 use core.str as str
 
 fn settle(dict s) {
@@ -2299,7 +2299,7 @@ shape editor-utf8 {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.render.viewer.editor as ed
+use core.os.render.viewer.apps.editor as ed
 
 fn check(bool ok, str what) { assert(ok, what) }
 fn text(dict st) str { ed.join_lines(ed.current_lines(st)) }
@@ -2384,10 +2384,10 @@ use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
 use core.math.hash as digest
-use core.os.render.viewer.editor as ed
-use core.os.render.viewer.editor.buffer.session as session
-use core.os.render.viewer.editor.buffer.history as history
-use core.os.render.viewer.editor.project.files as workspace
+use core.os.render.viewer.apps.editor as ed
+use core.os.render.viewer.apps.editor.buffer.session as session
+use core.os.render.viewer.apps.editor.buffer.history as history
+use core.os.render.viewer.apps.editor.project.files as workspace
 
 fn write(str file,str text) {
    assert(is_ok(file_write(file,text)),"write fixture "+file)

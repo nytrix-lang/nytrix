@@ -2,11 +2,11 @@
 ;; tree, inspector and viewport. Only visible rows submit widgets.
 module core.os.render.viewer.engine.editor.files(draw,open,open_project,visit_folder,close,active,shortcut,focus_filter,focus_pending,set_filter,take_preview,selected_file,select_file,pointer_nav)
 use core
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.browser.picker as picker
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.picker as picker
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.platform.api (MOUSE_BUTTON_4,MOUSE_BUTTON_5)
-use core.os.render.viewer.assets.viewer as assets
+use core.os.render.viewer.graphics.assets.viewer as assets
 use core.os.fs as fs
 
 mut dict model={}

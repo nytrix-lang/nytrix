@@ -8,7 +8,7 @@ use core.str as str
 use core.math.parse.data.json (json_encode)
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.geometry.tasks as tasks
 

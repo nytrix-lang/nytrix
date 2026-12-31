@@ -2,8 +2,9 @@
 ;; fences and optional graphics-consumer semaphores. Submission is render-thread
 ;; owned. A copy lane can use a spare compute/transfer-capable queue when the
 ;; device has no dedicated transfer family.
-module core.os.render.backend.vk.compute.queues(plan_queues,timestamp_extension,init,release,available,queue_family,queue_handle,share_buffer,begin,submit,wait,timings,semaphore,wait_stage,mark_graphics_submitted,retire_graphics,stats,submissions,graphics_dependencies,graphics_begin,graphics_end,graphics_collect,graphics_timings,graphics_mark,last_graphics_ms)
+module core.os.render.backend.vk.compute.queues(plan_queues,timestamp_extension,init,release,available,queue_family,queue_handle,share_buffer,begin,submit,wait,timings,semaphore,wait_stage,mark_graphics_submitted,retire_graphics,stats,submissions,graphics_dependencies,graphics_begin,graphics_end,graphics_collect,graphics_timings,graphics_mark,last_graphics_ms,last_graphics_stages,last_recording_stages)
 use core
+use core.os (monotonic_ns)
 use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state (_device,_graphics_queue,_graphics_family_index,_current_frame,_current_frame_cb,_frame_open)
 use core.common as common
@@ -40,6 +41,8 @@ mut f64 _last_graphics_ms=0.0
 mut bool _async_graphics_log=false
 mut bool _async_graphics_stages=false
 mut int _async_graphics_sequence=0
+mut list _last_recording_ms=[]
+mut list _last_graphics_stage_ms=[]
 
 ;; Slot layout: command buffer, fence, semaphore, state, consumer stage, query pool,
 ;; timestamp start/end, result validity. State 0 idle, 1 recording,
@@ -47,11 +50,14 @@ mut int _async_graphics_sequence=0
 ;; 4 graphics submitted (retire after the graphics fence completes).
 def SLOT_BYTES=64
 
-;; Query indices 0/1 are the existing frame begin/end. 2..7 are
-;; optional ordered stage-boundary timestamps, with a recorded-bit mask.
-;; Keep the old result and state offsets intact.
-def GRAPHICS_QUERY_BYTES=144
-def GRAPHICS_MARK_COUNT=12
+;; Queries 0/1 bracket the frame. Marker IDs identify boundaries, not
+;; chronology. Keep order and host timestamps in the same fence-owned slot.
+def GRAPHICS_MARK_COUNT=14
+def FRAME_SEQUENCE=32+8*GRAPHICS_MARK_COUNT
+def ORDER_COUNT=FRAME_SEQUENCE+8
+def ORDER_IDS=ORDER_COUNT+4
+def HOST_BEGIN=176 ;; aligned after the 14 marker IDs
+def GRAPHICS_QUERY_BYTES=HOST_BEGIN+8*(GRAPHICS_MARK_COUNT+2)
 
 fn _queue_info(ptr ci,int family,int count,ptr priorities) {
    store32(ci,VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0)
@@ -200,6 +206,8 @@ fn release() {
    _async_graphics_query_count=0 _async_graphics_timestamp_bits=0
    _last_graphics_ms=0.0
    _async_graphics_log=false _async_graphics_stages=false _async_graphics_sequence=0
+   _last_recording_ms=[]
+   _last_graphics_stage_ms=[]
    _async_timestamp_period=0.0 _async_calibrated_timestamps=false _async_timestamp_enabled=false
 }
 
@@ -258,13 +266,14 @@ fn init(list plan,any physical,int count,bool calibrated=false) bool {
    _async_calibrated_timestamps=calibrated
    _async_timestamp_enabled=common.env_truthy("NY_VK_QUEUE_TIMESTAMPS")
    _async_graphics_log=_async_timestamp_enabled && common.env_truthy("NY_VK_GRAPHICS_TIMING_LOG")
-   _async_graphics_stages=_async_graphics_log && common.env_truthy("NY_VK_GRAPHICS_STAGE_TRACE")
+   _async_graphics_stages=_async_timestamp_enabled && common.env_truthy("NY_VK_GRAPHICS_STAGE_TRACE")
    _async_compute_lane=_init_lane(plan,1,count,p)
    _async_transfer_lane=_init_lane(plan,5,count,p)
    if queue_handle(true) && queue_handle(true)==queue_handle() {
       _release_lane(_async_transfer_lane) _async_transfer_lane=0
    }
-   if _async_timestamp_enabled && int(plan[9])>0 && _async_timestamp_period>0.0 {
+   def bool graphics_ts_on = _async_timestamp_enabled || !common.env_present("NY_VK_GPU_TIMESTAMPS") || common.env_truthy("NY_VK_GPU_TIMESTAMPS")
+   if graphics_ts_on && int(plan[9])>0 && _async_timestamp_period>0.0 {
       _async_graphics_queries=zalloc(count*GRAPHICS_QUERY_BYTES)
       if _async_graphics_queries {
          _async_graphics_timestamp_bits=plan[9]
@@ -428,8 +437,12 @@ fn graphics_begin(any cb,int slot) {
    if !q { return }
    store32(p,1,24) store32(p,0,28)
    _async_graphics_sequence+=1
-   store64_i(p,_async_graphics_sequence,128)
+   store64_i(p,_async_graphics_sequence,FRAME_SEQUENCE)
    vkCmdResetQueryPool(cb,q,0,_async_graphics_stages ? 2+GRAPHICS_MARK_COUNT : 2)
+   if _async_graphics_stages {
+      store32(p,0,ORDER_COUNT)
+      store64_i(p,monotonic_ns(),HOST_BEGIN)
+   }
    vkCmdWriteTimestamp(cb,1,q,0)
 }
 
@@ -441,6 +454,10 @@ fn graphics_mark(int phase) {
    def int mask=load32(p,28), bit=1<<phase
    if (mask&bit)!=0 { return }
    vkCmdWriteTimestamp(_current_frame_cb,0x2000,load64_h(p,0),2+phase)
+   def int index=load32(p,ORDER_COUNT)
+   store8(p,phase,ORDER_IDS+index)
+   store64_i(p,monotonic_ns(),HOST_BEGIN+8*(index+1))
+   store32(p,index+1,ORDER_COUNT)
    store32(p,mask|bit,28)
 }
 
@@ -448,6 +465,7 @@ fn graphics_end(any cb,int slot) {
    def ptr p=_graphics_query(slot)
    if !p || load32(p,24)!=1 { return }
    vkCmdWriteTimestamp(cb,0x2000,load64_h(p,0),1)
+   if _async_graphics_stages { store64_i(p,monotonic_ns(),HOST_BEGIN+8*(GRAPHICS_MARK_COUNT+1)) }
    store32(p,2,24)
 }
 
@@ -460,26 +478,48 @@ fn graphics_collect(int slot) {
    def int start=load64_h(p,8), finish=load64_h(p,16)
    def f64 ns=_interval_ns(start,finish,_async_graphics_timestamp_bits)
    _last_graphics_ms=ns/1000000.0
+   _last_recording_ms=[]
+   _last_graphics_stage_ms=[]
+   if _async_graphics_stages {
+      def int count=load32(p,ORDER_COUNT)
+      mut int previous=start,host=load64_i(p,HOST_BEGIN)
+      for index in range(count+1) {
+         def bool tail=index==count
+         def int phase=tail ? GRAPHICS_MARK_COUNT : load8(p,ORDER_IDS+index)
+         mut int current=finish
+         if !tail {
+            def ptr dst=p+32+phase*8
+            if vkGetQueryPoolResults(_device,load64_h(p,0),2+phase,1,8,dst,8,1)!=0 {
+               ;; A missing boundary invalidates the adjacent spans.
+               _last_graphics_stage_ms=[]
+               _last_recording_ms=[]
+               break
+            }
+            current=load64_h(dst,0)
+         }
+         def int now=load64_i(p,HOST_BEGIN+8*(tail ? GRAPHICS_MARK_COUNT+1 : index+1))
+         _last_recording_ms=_last_recording_ms.append(float(now-host)/1000000.0)
+         _last_graphics_stage_ms=_last_graphics_stage_ms.append([phase,_interval_ns(previous,current,_async_graphics_timestamp_bits)/1000000.0])
+         previous=current
+         host=now
+      }
+   }
    if _async_graphics_log {
-      def int sequence=load64_i(p,128)
+      def int sequence=load64_i(p,FRAME_SEQUENCE)
       print("[gpu:frame]",sequence,slot,ns)
       if _async_graphics_stages {
-         def int mask=load32(p,28)
-         mut int i=0
-         while i<GRAPHICS_MARK_COUNT {
-            if (mask&(1<<i))!=0 {
-               def ptr dst=p+32+i*8
-               if vkGetQueryPoolResults(_device,load64_h(p,0),2+i,1,8,dst,8,1)==0 {
-                  print("[gpu:mark]",sequence,i,_interval_ns(start,load64_h(dst,0),_async_graphics_timestamp_bits))
-               }
-            }
-            i+=1
+         for row in _last_graphics_stage_ms {
+            print("[gpu:stage]",sequence,row[0],float(row[1])*1000000.0)
          }
       }
    }
 }
 
 fn last_graphics_ms() f64 { _last_graphics_ms }
+
+fn last_recording_stages() list { _last_recording_ms }
+
+fn last_graphics_stages() list { _last_graphics_stage_ms }
 
 fn graphics_timings(int slot) dict {
    def ptr p=_graphics_query(slot)

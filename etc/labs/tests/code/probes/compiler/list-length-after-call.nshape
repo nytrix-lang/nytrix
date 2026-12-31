@@ -1,0 +1,43 @@
+;; A helper that appends to a list must not leave its caller, or the next
+;; helper, with the length from before the call.
+shape list_length_after_call {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "compiler"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn add(list out,str name,int parent) int { append(out,{"name":name,"parent":parent}) out.len-1 }
+fn count(list out) int { out.len }
+fn drop(list out) int { out.pop() out.len }
+fn twice(list out) int { _=add(out,"x",0) _=add(out,"y",0) out.len }
+fn chain() list {
+   mut list out=[]
+   _=add(out,"root",-1)
+   for side in [1,2] {
+      def int a=add(out,"a"+to_str(side),0)
+      def int b=add(out,"b"+to_str(side),a)
+      _=add(out,"c"+to_str(side),b)
+   }
+   out
+}
+def tree=chain()
+def want=[-1,0,1,2,0,4,5]
+assert(tree.len==want.len,"joint count")
+for i in range(want.len) { assert(int(tree[i]["parent"])==int(want[i]),"parent of "+to_str(i)) }
+fn mixed() {
+   mut list xs=[1,2,3]
+   assert(count(xs)==3,"start")
+   assert(twice(xs)==5,"length inside the helper")
+   assert(count(xs)==5 && xs.len==5,"length after growth")
+   assert(drop(xs)==4,"length inside pop")
+   assert(count(xs)==4 && xs.len==4,"length after pop")
+   mut int n=0
+   while xs.len<9 { _=add(xs,"z",n) n+=1 }
+   assert(n==5 && count(xs)==9,"loop bound follows the helper")
+}
+mixed()
+print("list lengths ok")
+NY
+}

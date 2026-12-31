@@ -3,10 +3,12 @@
 ;; References:
 ;; - core.os.sound
 ;; - core.os
-module core.os.sound.mixer(sample_at, mix_sounds, clamp_s16, load16_s, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
+module core.os.sound.mixer(dynamics,status,meters,sample_at, mix_sounds, clamp_s16, load16_s, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
 use core
 use core.math
+use core.reflect as reflect
 use core.os (mutex_lock, mutex_unlock)
+use core.os.sound.buses as buses
 use core.os.sound.spatial as spatial
 
 mut ?ptr _acc_buf = 0
@@ -60,7 +62,7 @@ fn _unlock(any mtx) any { if mtx { mutex_unlock(mtx) } }
 fn _ensure_acc(any frames) ?ptr {
    if frames <= 0 { return 0 }
    if _acc_buf != 0 && _acc_frames >= frames { return _acc_buf }
-   def bytes = frames * 2 * 4
+   def bytes = frames * 2 * 4 * 4
    def next = _acc_buf == 0 ? malloc(bytes) : realloc(_acc_buf, bytes)
    if !next { return 0 }
    _acc_buf = next
@@ -396,7 +398,7 @@ fn _fx_ensure_delay(int rate) any {
    mut frames = rate * 3
    if frames < 4096 { frames = 4096 }
    if _fx_delay_buf != 0 && _fx_delay_frames >= frames { return nil }
-   def bytes = frames * 2 * 4
+   def bytes = frames * 2 * 4 * 4
    def next = _fx_delay_buf == 0 ? malloc(bytes) : realloc(_fx_delay_buf, bytes)
    if next {
       _fx_delay_buf = next
@@ -409,7 +411,7 @@ fn _fx_ensure_mod(int rate) any {
    mut frames = rate / 8
    if frames < 2048 { frames = 2048 }
    if _fx_mod_buf != 0 && _fx_mod_frames >= frames { return nil }
-   def bytes = frames * 2 * 4
+   def bytes = frames * 2 * 4 * 4
    def next = _fx_mod_buf == 0 ? malloc(bytes) : realloc(_fx_mod_buf, bytes)
    if next {
       _fx_mod_buf = next
@@ -685,8 +687,33 @@ fn _fx_apply(?ptr acc, int period_frames, int out_rate) any {
    _fx_delay_pos = v_delay_pos
 }
 
-fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any mtx, any out_rate=44100, any out_format=1) list {
-   "Implements `mix_sounds`."
+mut f64 _master_peak=0.0
+mut f64 _master_mean=0.0
+mut int _master_clips=0
+
+fn meters() list {
+   "Pre-normalization peak and 300 ms RMS, then overload count before limiting."
+   [_master_peak,sqrt(_master_mean),_master_clips]
+}
+
+mut bool _limit=false
+mut f64 _attenuation=1.0
+mut f64 _makeup=1.0
+
+fn dynamics(bool limiter,f64 duck=0.0) {
+   "Reset the buses and master between sessions."
+   _limit=limiter _attenuation=1.0 _makeup=1.0 _master_mean=0.0 _master_peak=0.0 _master_clips=0
+   buses.reset(duck)
+}
+
+fn status() dict {
+   def info=buses.status()
+   info["limiter"]=_limit info["attenuation"]=_attenuation info["meters"]=meters()
+   info
+}
+
+fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any mtx, any out_rate=44100, any out_format=1, bool in_place=false) list {
+   "Mix one period. The device may compact its exclusively owned queue in place."
    def frame_bytes = (out_format == 2) ? 8 : 4
    def period_frames = buf_size / frame_bytes
    if period_frames <= 0 { return [] }
@@ -695,9 +722,11 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       memset(mix_buf, 0, buf_size)
       return []
    }
-   memset(acc, 0, period_frames * 2 * 4)
+   memset(acc, 0, period_frames * 32)
    _lock(mtx)
-   mut new_actives = list()
+   mut bool routed=false
+   mut list new_actives = in_place ? active_sounds : list()
+   mut int keep=0
    mut i = 0
    mut out_rate_f = out_rate + 0.0
    if out_rate_f < 1000.0 { out_rate_f = 44100.0 }
@@ -753,27 +782,61 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       ;; Spatial voices (eighth entry: a spatial.ny slab) run the band, head
       ;; and reverb-send path instead of the plain pan.
       def ?ptr room = inst.len > 7 ? inst.get(7, 0) : 0
+      def int bus=inst.len>8 ? int(inst[8]) : 0
+      def int route=bus>=0 && bus<=3 ? bus : 0
+      if route!=0 { routed=true }
+      def ptr dst=acc+route*period_frames*8
       if room && s_fmt == SAMPLE_FMT_S16 && s_channels <= 2 {
-         new_cursor = spatial.mix(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, step, room, master_vol, int(out_rate_f))
-      } elif fast_s16 { new_cursor = _mix_one_s16(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r, unit_gain) } elif fast_f32 {
-         new_cursor = _mix_one_f32(acc, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r)
+         new_cursor = spatial.mix(dst, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, step, room, master_vol, int(out_rate_f),buses.fader(route))
+      } elif fast_s16 { new_cursor = _mix_one_s16(dst, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r, unit_gain) } elif fast_f32 {
+         new_cursor = _mix_one_f32(dst, s_ptr, s_channels, total_frames, cursor_i, period_frames, looping, gain_l, gain_r)
       } else {
-         new_cursor = _mix_one_generic(acc, s_ptr, s_channels, s_fmt, s_bits, total_frames, cursor_i, period_frames, looping, step, gain_l, gain_r)
+         new_cursor = _mix_one_generic(dst, s_ptr, s_channels, s_fmt, s_bits, total_frames, cursor_i, period_frames, looping, step, gain_l, gain_r)
       }
       if looping || new_cursor < total_frames {
          _write_cursor(inst, new_cursor)
-         new_actives = new_actives.append(inst)
+         if in_place {
+            if keep!=i { new_actives[keep]=inst }
+            keep+=1
+         } else { new_actives = new_actives.append(inst) }
       }
       i += 1
    }
+   if in_place {
+      while new_actives.len>keep {
+         new_actives[new_actives.len-1]=0
+         _=reflect.pop(new_actives)
+      }
+   }
    _unlock(mtx)
+   buses.process(acc,period_frames,out_rate_f,routed)
    spatial.reverb_process(acc, period_frames, int(out_rate_f))
+   mut f64 trim=_makeup
+   _makeup=buses.trim(_master_mean,float(period_frames)/out_rate_f)
+   def f64 delta=(_makeup-trim)/float(period_frames)
    _fx_apply(acc, period_frames, int(out_rate_f))
    mut s = 0
+   mut f64 power=0.0,maximum=0.0
+   mut int clipped=0
    def total_samples = period_frames * 2
    while s < total_samples {
       def off = s * 4
-      def int x = _load32_s(acc, off)
+      mut int x = _load32_s(acc, off)
+      def f64 normalized=float(x)/32768.0
+      power+=normalized*normalized
+      if _size_of(normalized)>maximum { maximum=_size_of(normalized) }
+      if s%2==0 { trim+=delta }
+      x=int(float(x)*trim)
+      if x>32767 || x< -32768 { clipped+=1 }
+      if _limit {
+         if s%2==0 {
+            def f64 l=_size_of(float(x)),r=_size_of(float(_load32_s(acc,off+4))*trim)
+            def f64 peak=l>r ? l : r
+            _attenuation+=(1.0-_attenuation)/(0.08*out_rate_f)
+            if peak*_attenuation>32440.0 { _attenuation=32440.0/peak }
+         }
+         x=int(float(x)*_attenuation)
+      }
       if out_format == 2 {
          mut f64 fv = float(x) / 32768.0
          if fv > 1.0 { fv = 1.0 }
@@ -784,6 +847,8 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       }
       s += 1
    }
+   _master_peak=maximum _master_clips=clipped
+   _master_mean+=(power/float(total_samples)-_master_mean)*float(period_frames)/(0.3*out_rate_f+float(period_frames))
    new_actives
 }
 

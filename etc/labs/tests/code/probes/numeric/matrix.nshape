@@ -9,7 +9,7 @@ use core
 
 use core.math
 
-use core.os.render.viewer.geometry.matrix
+use core.os.render.viewer.graphics.geometry.matrix
 
 fn dump_mat(name, m){
    print(name)

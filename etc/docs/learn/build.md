@@ -65,7 +65,7 @@ a different build configuration.
 | Unexpected cached result | Use the documented cache controls for the failing path; preserve unrelated build data. |
 
 See [Tooling](tooling.md) for format/test commands and
-[Troubleshooting](troubleshooting.md) for source and runtime diagnostics.
+[Troubleshooting](debugging.md#troubleshooting) for source and runtime diagnostics.
 
 ## Compiler builds and test binaries
 
@@ -102,6 +102,6 @@ from the current shell because its pattern may match that shell too.
 
 Next:
 
-- [Testing](testing.md) — run focused compiler and runtime checks.
+- [Testing](debugging.md#testing) — run focused compiler and runtime checks.
 - [Tooling](tooling.md) — use compiler and formatter commands.
-- [Troubleshooting](troubleshooting.md) — diagnose a failing command.
+- [Troubleshooting](debugging.md#troubleshooting) — diagnose a failing command.

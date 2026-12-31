@@ -3,7 +3,7 @@
 use core
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
-use core.os.render.viewer.geometry.meshlets as meshlets
+use core.os.render.viewer.graphics.geometry.meshlets as meshlets
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(320,240,"Meshlet fallback",0,false,false,1),"Vulkan window")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"real Vulkan backend")

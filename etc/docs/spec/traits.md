@@ -247,4 +247,4 @@ See `etc/labs/tests/lang/types/aggregates/types.nshape` and [Types](types.md).
 - [Types](types.md)
 - [Functions](functions.md)
 - [Proofs](../learn/proofs.md)
-- [Troubleshooting](../learn/troubleshooting.md)
+- [Troubleshooting](../learn/debugging.md#troubleshooting)

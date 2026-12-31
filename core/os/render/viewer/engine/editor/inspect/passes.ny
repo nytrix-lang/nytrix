@@ -1,13 +1,13 @@
 ;; Read-only renderer inspection. The renderer owns every texture; an
 ;; inspection borrow expires at the next frame boundary.
-module core.os.render.viewer.engine.editor.inspect.passes(catalog,catalog_for,filtered,selected_id,active,current_label,selector_open,select_target,request_target,clear_target,return_to_lit,reset_frame,capture,draw,draw_selector)
+module core.os.render.viewer.engine.editor.inspect.passes(meshlets_on,set_meshlets,catalog,catalog_for,filtered,selected_id,active,current_label,selector_open,select_target,request_target,clear_target,return_to_lit,reset_frame,capture,draw,draw_selector)
 use core
 use core.math (min,max,clamp)
 use core.str as str
 use core.os.render as gfx
 use core.os.render.backend.vk.renderer as vk
 use core.os.render.backend.vk.state as vks
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 ;; ID, full label, command, compact label, description.
 def list _shading=[
@@ -16,7 +16,11 @@ def list _shading=[
    ["mr","Roughness / metallic","shading mr","Metal/rough","Material roughness and metalness"],
    ["ao","Ambient occlusion","shading ao","AO","Ambient occlusion view"],
    ["gi","Indirect light","shading gi","Indirect","Indirect lighting view"],
-   ["wireframe","Wireframe","shading wireframe","Wireframe","Triangle edges"]
+   ["wireframe","Wireframe","shading wireframe","Wireframe","Triangle edges"],
+   ["meshlets","Meshlets","shading meshlets","Meshlets","Color each geometry cluster"],
+   ["shadow","Sun visibility","shading shadow","Sun","White receives sunlight. Dark pixels are shadowed."],
+   ["refraction","Refraction","shading refraction","Refraction","Transmitted radiance through glass and other optical surfaces"],
+   ["culling","Face culling","shading culling","Culling","Visible front faces in teal and surviving back faces in coral"]
 ]
 
 ;; ID, full label, group, description, viewport-aligned, compact label.
@@ -29,6 +33,11 @@ def list _targets=[
    ["screen_hiz","Screen Hi-Z","Screen-space inputs","Minimum-depth levels in red",false,"Hi-Z"]
 ]
 
+mut bool _clusters=false
+
+fn meshlets_on() bool { _clusters }
+
+fn set_meshlets(bool enabled) { _clusters=enabled }
 mut str _selected=""
 mut str _search=""
 mut bool _open=false
@@ -46,7 +55,7 @@ fn active() bool { _selected.len>0 }
 
 fn selector_open() bool { _open && gui.any_popup_open() }
 
-fn _shading_index(bool wire,int display) int { wire ? 5 : int(clamp(display,0,4)) }
+fn _shading_index(bool wire,int display) int { _clusters ? 6 : wire ? 5 : (display>=5 && display<=7 ? display+2 : int(clamp(display,0,4))) }
 
 fn current_label(bool wire,int display) str {
    if active() {
@@ -147,7 +156,7 @@ fn request_target(str id) bool {
    false
 }
 
-fn clear_target() { _selected="" }
+fn clear_target() { _selected="" _clusters=false }
 
 fn return_to_lit() str {
    clear_target()
@@ -326,7 +335,7 @@ fn draw_selector(bool wire,int display,f64 width=0.0) str {
       ;; space. The popup may shift above the anchor in a short framebuffer.
       def r=gui.last_item_rect()
       def header_h=float(r[1])+float(r[3])-top+gui.layout_gap()
-      def budget=max(34.0*z,min(560.0*z,float(fb[1])-header_h-24.0*z))
+      def budget=max(34.0*z,min(760.0*z,float(fb[1])-header_h-24.0*z))
       def natural=_rows_height(rows,z)
       def scrolling=rows.len>0 && natural>budget
       def focus=gui.focused_id()

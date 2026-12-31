@@ -14,7 +14,7 @@ module core.os.render.backend.vk.compute.tree_lod(build)
 use core
 use core.math (sqrt,min,max)
 use core.math.parse.3d.meshopt as mo
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.buffers (mapped_readback,_copy_buffer_region,_upload_host_to_buffer,_destroy_bound_buffer)
 
 def int TREE_V=4152

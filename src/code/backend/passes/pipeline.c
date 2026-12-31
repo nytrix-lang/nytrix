@@ -2231,7 +2231,9 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
       if (clean_bit)
         scope->clean_pass_mask |= clean_bit;
     } else if (check_fp && r && nyr_debug_fingerprint(f) == pre_fp) {
-      /* Preserve clean_pass_mask when a non-tracked pass left IR unchanged. */
+      /*
+       * Preserve clean_pass_mask when a non-tracked pass left IR unchanged.
+       */
     } else {
       scope->clean_pass_mask = 0ULL;
     }

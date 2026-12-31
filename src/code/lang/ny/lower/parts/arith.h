@@ -1805,7 +1805,7 @@ scalar_multiply:
     const char *constant_module =
         b->module_name && b->module_name[0]
             ? b->module_name
-            : nyr_module_for_initializer_expr(b->prog, e);
+            : nyr_module_for_initializer_expr_cached(b, e);
     int64_t folded = 0;
     bool fold_ok = nyr_fold_top_level_int_in_module(b, NULL, constant_module, e,
                                                     &folded, 0);

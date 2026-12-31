@@ -1,0 +1,100 @@
+shape visibility_rooms {
+  family "runtime-ui"
+  generator "embedded"
+  features [render]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "ROOMS-OK"
+  source ny <<'NY'
+;; What a wall hides is never drawn, and nothing that can be seen is hidden.
+use core
+use core.math (sin,cos,abs)
+use core.os.render as gfx
+use core.os.render.viewer.graphics.visibility.rooms as rooms
+use core.os.render.viewer.graphics.geometry.clusters as clusters
+use core.os.render.viewer.engine.world.exhibits.plan as plan
+def ptr planes=clusters.create(1)
+;; The lab is drawn small and off centre, so the rooms are tested that way.
+def f64 K=0.006,TX=0.31,TY= -0.02,TZ= -0.7
+def world=gfx.mat4_mul(gfx.mat4_translate(TX,TY,TZ),gfx.mat4_scale(K,K,K))
+
+fn look(f64 x,f64 y,f64 z,f64 tx,f64 ty,f64 tz) bool {
+   def view=gfx.mat4_look_at_xyz(x*K+TX,y*K+TY,z*K+TZ,tx*K+TX,ty*K+TY,tz*K+TZ,0.0,1.0,0.0)
+   def vp=gfx.mat4_mul(gfx.mat4_perspective(70.0,1.6,0.0005,20.0),view)
+   rooms.place(world)
+   clusters.frustum_vk(planes,vp) && rooms.aim(planes)
+}
+
+;; One roofed room with a door east, one open court with a door north.
+rooms.build([[0.0,20.0,0.0,20.0,4.0,true,[[0.0,20.0,8.0,12.0,3.0]]],
+   [40.0,60.0,0.0,20.0,4.0,false,[[1.0,0.0,48.0,52.0,3.0]]]])
+assert(rooms.total()==2,"both rooms are kept")
+assert(!rooms.aim(planes) && rooms.shows(-10.0,1.0,10.0,0.5,0.5,0.5),"no room hides anything before it is placed")
+assert(look(5.0,1.7,10.0,30.0,1.7,10.0),"a perspective view has an eye")
+def e=rooms.eye()
+assert(abs(float(e[0])-5.0)<0.02 && abs(float(e[1])-1.7)<0.02 && abs(float(e[2])-10.0)<0.02,"the eye comes out of the planes "+to_str(e))
+assert(rooms.inside()==0,"inside the first room")
+assert(rooms.sees(30.0*K+TX,K+TY,10.0*K+TZ,0.5*K,0.5*K,0.5*K) && !rooms.sees(30.0*K+TX,K+TY,30.0*K+TZ,0.5*K,0.5*K,0.5*K),"world boxes answer alike")
+assert(rooms.shows(10.0,1.0,3.0,0.5,0.5,0.5),"the room itself shows")
+assert(rooms.shows(30.0,1.0,10.0,0.5,0.5,0.5),"straight out of the door")
+assert(!rooms.shows(30.0,1.0,30.0,0.5,0.5,0.5),"not past the door's edge")
+assert(!rooms.shows(-10.0,1.0,10.0,0.5,0.5,0.5),"not behind the back wall")
+assert(!rooms.shows(30.0,30.0,10.0,0.5,0.5,0.5),"not above the lintel")
+assert(rooms.shows(30.0,1.0,30.0,0.5,0.5,25.0),"a long box that reaches the opening")
+assert(rooms.sealed()== -1,"a door in view lets the outside cast shadows")
+assert(look(15.0,1.7,10.0,0.0,1.7,10.0) && rooms.sealed()==0,"with its back to the door the room is sealed")
+;; From outside.
+assert(look(30.0,1.7,10.0,0.0,1.7,10.0) && rooms.inside()== -1,"outside")
+assert(rooms.shows(5.0,1.0,10.0,0.5,0.5,0.5) && !rooms.shows(5.0,1.0,1.5,0.5,0.5,0.5),"in through the door, not round it")
+assert(rooms.shows(10.0,2.0,10.0,10.4,2.4,10.4),"the walls themselves always show")
+assert(look(10.0,30.0,10.0,10.0,0.0,10.1) && !rooms.shows(5.0,1.0,5.0,0.5,0.5,0.5),"the roof hides it from above")
+;; The court: from the ground its walls hide it, from the air they do not.
+assert(look(50.0,1.7,40.0,50.0,1.7,0.0) && !rooms.shows(50.0,1.0,10.0,0.5,0.5,0.5) && rooms.shows(50.0,5.0,10.0,0.5,3.0,0.5),"only what is taller than the wall")
+assert(look(50.0,20.0,40.0,50.0,0.0,10.0) && rooms.shows(50.0,1.0,10.0,0.5,0.5,0.5),"from the air")
+assert(look(50.0,1.7,10.0,80.0,1.7,10.0) && !rooms.shows(80.0,1.0,10.0,0.5,0.5,0.5) && rooms.shows(80.0,30.0,10.0,0.5,0.5,0.5),"out over the wall")
+;; Standing in the doorway hides nothing.
+assert(look(20.0,1.7,10.0,30.0,1.7,10.0) && rooms.shows(5.0,1.0,1.5,0.5,0.5,0.5) && rooms.shows(30.0,1.0,30.0,0.5,0.5,0.5),"in the doorway")
+rooms.off()
+assert(rooms.shows(-10.0,1.0,10.0,0.5,0.5,0.5),"a view without an eye asks nothing")
+
+;; Against the truth: walk rays from many eyes to many points of the first
+;; room's world. A point that a ray reaches through the door must be seen.
+rooms.build([[0.0,20.0,0.0,20.0,4.0,true,[[0.0,20.0,8.0,12.0,3.0]]]])
+mut int checked=0,hidden=0
+for i in range(60) {
+   def f64 a=float(i)*2.399963,far=3.0+float(i%13)*1.9
+   def f64 x=20.0+far*cos(a),z=10.0+far*sin(a),y=0.4+float(i%5)*0.7
+   if !look(x,y,z,20.0,1.0,10.0) || (abs(x-20.0)<0.8) { continue }
+   for j in range(80) {
+      def f64 b=float(j)*1.7,reach=2.0+float(j%17)*1.5
+      def f64 px=20.0+reach*cos(b),pz=10.0+reach*sin(b),py=0.3+float(j%7)*0.5
+      def bool from_in=x>0.0 && x<20.0 && z>0.0 && z<20.0 && y<4.0,to_in=px>0.1 && px<19.9 && pz>0.1 && pz<19.9 && py<3.9
+      if from_in==to_in { continue }
+      def f64 t=(20.0-x)/(px-x),hz=z+(pz-z)*t,hy=y+(py-y)*t
+      def bool clear=t>0.0 && t<1.0 && hz>8.0 && hz<12.0 && hy<3.0
+      def bool says=rooms.shows(px,py,pz,0.01,0.01,0.01)
+      if clear { assert(says,"a visible point was hidden "+to_str([x,y,z,px,py,pz])) checked+=1 }
+      elif !says { hidden+=1 }
+   }
+}
+assert(checked>150 && hidden>300,"the walk met both cases "+to_str(checked)+" "+to_str(hidden))
+
+;; The lab's own rooms: every station inside one can be seen from itself.
+rooms.build(plan.rooms())
+def all=plan.rooms()
+for i in range(all.len) {
+   def r=all[i]
+   for d in r[6] {
+      def bool across=float(d[0])==0.0
+      def f64 mid=(float(d[2])+float(d[3]))*0.5,x=across ? float(d[1]) : mid,z=across ? mid : float(d[1])
+      assert(x>float(r[0])-0.6 && x<float(r[1])+0.6 && z>float(r[2])-0.6 && z<float(r[3])+0.6,"a door in its own wall "+to_str(i))
+   }
+}
+def h=plan.hall()[0]
+assert(look(0.0,1.7,-28.0,0.0,1.7,20.0) && !rooms.shows(float(h[3]),1.6,float(h[4]),0.8,0.8,0.8),"the effects do not show from the spawn")
+rooms.forget()
+assert(rooms.total()==0 && rooms.shows(1.0,1.0,1.0,1.0,1.0,1.0),"no rooms, nothing hidden")
+print("ROOMS-OK",checked,hidden)
+NY
+}

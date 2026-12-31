@@ -9,8 +9,8 @@ shape transform-gizmo {
   source ny <<'NY'
 use core
 use core.math (PI,abs,sqrt)
-use core.os.render.viewer.geometry.matrix as m
-use core.os.render.viewer.toolkit.gizmo as g
+use core.os.render.viewer.graphics.geometry.matrix as m
+use core.os.render.viewer.interface.toolkit.gizmo as g
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.0001 }
 

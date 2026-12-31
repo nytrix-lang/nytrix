@@ -26,6 +26,7 @@ use core.os.path as ospath
 use core.os.render.backend.vk.renderer as vk_renderer
 use core.os.render.backend.vk.lighting.prepass as light_prepass
 use core.os.render.backend.vk.effects.fxaa as fxaa
+use core.os.render.backend.vk.effects.style as vk_style
 use core.os.render.backend.vk.effects.temporal as taa
 use core.os.render.backend.vk.effects.dof as dof
 
@@ -50,7 +51,7 @@ fn generator_key(str name) str {
    "Fingerprint the mesh builder and its scene adapter only when loading or swapping code."
    if name!="terrain" && name!="foliage" { return "" }
    mut str key=name
-   for folder in ["geometry","engine/world"] {
+   for folder in ["graphics/geometry","engine/world/ground"] {
       def str path=ospath.resolve_repo_asset("core/os/render/viewer/"+folder+"/"+name+".ny")
       match file_read(path) {
          ok(source) -> { key+="|"+digest.sha256_hex(source) }
@@ -105,6 +106,7 @@ fn _release_passes() {
    fxaa.release()
    taa.release()
    dof.release()
+   vk_style.release()
    light_prepass.release()
 }
 

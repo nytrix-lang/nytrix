@@ -5,13 +5,13 @@
 use core
 use core.common as common
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.depth as depth
 use core.os.render.backend.vk.geometry.tasks as tasks
-use core.os.render.viewer.effects.postfx as postfx
-use core.os.render.viewer.visibility.hiz as hiz
-use core.os.render.viewer.geometry.meshlets as meshlets
+use core.os.render.viewer.graphics.effects.postfx as postfx
+use core.os.render.viewer.graphics.visibility.hiz as hiz
+use core.os.render.viewer.graphics.geometry.meshlets as meshlets
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(320,240,"Grouped two-stage HZB",0,false,false,1),"native Vulkan")

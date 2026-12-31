@@ -11,11 +11,11 @@ shape widgets_capture_routes {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery as gallery
-use core.os.render.viewer.gallery.registry as registry
-use core.os.render.viewer.gallery.shell as shell
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery as gallery
+use core.os.render.viewer.apps.gallery.registry as registry
+use core.os.render.viewer.apps.gallery.shell as shell
+use core.os.render.viewer.interface.toolkit.theme as appearance
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
 def win=gfx.init_window(1120,720,"Capture routing test")
@@ -184,10 +184,10 @@ use core.os (ticks,file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery as gallery
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.theme as appearance
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 
 fn setting(str name,str value) { assert(setenv(cstr(name),cstr(value),1)==0,"set "+name) }
@@ -582,10 +582,10 @@ shape widgets_showcase {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery as gallery
-use core.os.render.viewer.gallery.shell as shell
-use core.os.render.viewer.gallery.registry as registry
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery as gallery
+use core.os.render.viewer.apps.gallery.shell as shell
+use core.os.render.viewer.apps.gallery.registry as registry
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only renderer")
@@ -882,10 +882,10 @@ use core.common as common
 use core.math (abs,max,min)
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery as gallery
-use core.os.render.viewer.gallery.shell as shell
-use core.os.render.viewer.gallery.registry as registry
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery as gallery
+use core.os.render.viewer.apps.gallery.shell as shell
+use core.os.render.viewer.apps.gallery.registry as registry
 use core.os.render.window.consts as key
 
 def bool native=common.env_trim("NY_WIDGETS_TOUR_NATIVE")=="1"

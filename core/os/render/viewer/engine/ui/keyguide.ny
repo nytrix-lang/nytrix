@@ -4,18 +4,26 @@ use core
 use core.str as str
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.ui.bindings as bindings
+use core.os.render.viewer.engine.world.player.pad as pad
 
 def list entries=[
    ["Movement","W A S D","Move"],["Movement","Shift","Sprint"],["Movement","Space","Jump / mantle / vault"],
    ["Movement","Ctrl","Crouch / slide while running"],["Movement","Hold H","Grapple / release to detach"],["Movement","C","Prone / crawl"],
-   ["Movement","Z","Roll / queue landing roll"],["Movement","W A S D","Double-tap to dash, once in air"],["Movement","Shift + W","Run along wall in air"],
+   ["Movement","Z","Ground roll / front flip in air"],["Movement","S + Z","Backflip in air"],["Movement","A / D + Z","Side flip in air"],["Movement","W A S D","Double-tap to dash, once in air"],["Movement","Shift + W","Run along wall in air"],
    ["Movement","Space","Push away from wall"],["Movement","Hold Space","Catch reachable ledge"],["Movement","Q / E","Lean left / right"],["Movement","F5","Cycle camera view"],["Movement","Space / Ctrl","Swim up / dive"],
-   ["Movement","Hold Tab","Select wings to equip or fold"],["Movement","Space","Jump again in the air to glide"],
+   ["Movement","Hold Tab","Select wings to equip or fold"],["Movement","Space","Triple-jump in the air to glide"],
    ["Movement","A / D","Bank in flight"],["Movement","Z","Barrel roll in flight"],["Movement","S + Z","Loop in flight"],
    ["Movement","Space","Boost in flight"],["Movement","Ctrl","Fold wings"],["Movement","Space twice","Launch at water surface"],
+   ["Practice",", / .","Rewind / forward"],["Practice","L3 + D-pad left","Rewind, then left / right to seek"],
+   ["Practice","Enter / A","Resume from here"],["Practice","Backspace / B","Return to latest checkpoint"],
    ["Practice","T","Inspect weapon / buy parts and finishes"],
+   ["Practice","D-pad Up","Open attachments or building palette"],
+   ["Practice","F","Drive nearby car / exit"],
+   ["Practice","Triangle / Y","Enter nearby car"],
+   ["Building","Middle mouse","Pick the targeted block"],
+   ["Building","T","Select material or brush"],
    ["Practice","1 to 6","Pulse, Relay, Fan, Ridge, Katana, AK-12"],["Practice","0","Holster weapon"],
    ["Practice","Gravity muzzle","Hold RMB to lift, LMB to push"],["Practice","R + mouse","Rotate lifted prop, Q / E roll"],
    ["Practice","Scroll","Adjust lift distance"],["Practice","Gates muzzle","LMB blue, RMB amber"],
@@ -23,7 +31,7 @@ def list entries=[
    ["Practice","F","Use / pick up / set down"],["Practice","Hold F","Throw harder"],["Practice","R","Reload"],["Practice","Tap Tab","Hands / previous weapon"],["Practice","Hold Tab","Weapon wheel"],
    ["Practice","Left mouse","Fire / hold for Relay"],["Practice","Right mouse","Aim down sights"],["Practice","B","Ragdoll / recover"],
    ["Practice","Esc","Pause / resume"],["Practice","X","Bash with a firearm"],["Practice","G","Drop"],
-   ["Practice","V","Frag grenade"],["Practice","Y","Stun grenade"],
+   ["Practice","V","Frag grenade"],["Practice","Y","Stun grenade"],["Practice","L","Smoke grenade"],["Practice","K","Sticky charge"],
    ["Camera","F2","Walk / fly in Museum"],["Camera","Esc","Release pointer / cancel"],
    ["Camera","Right drag","Fly and look"],["Camera","Space / Ctrl","Fly up / down"],["Camera","E / Q","Up / down in right drag"],
    ["Camera","Middle drag","Pan"],["Camera","Alt + drag","Orbit with left / middle"],["Camera","F","Frame selection"],
@@ -58,6 +66,7 @@ fn count() int { found.len }
 ;; Resolve play shortcuts once on open. Studio shortcuts are independent
 ;; of the player's remaps, even where they use the same physical key.
 mut list _catalog=[]
+
 fn _play_keys(str label) str {
    mut str result=""
    for token in str.split(label," ") {
@@ -198,7 +207,7 @@ fn _layout(any font,f64 width,f64 height) {
    def place=to_str(page+1)+" / "+to_str(pages)
    def f64 fy=y+h-(foot+text)*0.5
    def f64 space=w-54.0*u-_width(font,place)
-   def str long_hint="Arrows   Page     Delete   Clear     Esc   Back"
+   def str long_hint=pad.hints() ? "D-pad   Page     "+bindings.pad_label(pad.B,pad.playstation())+"   Back" : "Arrows   Page     Delete   Clear     Esc   Back"
    def str hint=_width(font,long_hint)<=space ? long_hint : (space>210.0*u ? "Arrows Page   Esc Back" : "Esc Back")
    _text(_fit(font,hint,space),x+20.0*u,fy,dim)
    _text(place,x+w-20.0*u-_width(font,place),fy,accent)
@@ -208,10 +217,10 @@ fn draw(any font,any title,f64 width,f64 height) {
    if !visible || width<160.0 || height<140.0 { return }
    ;; The editor palette and the loaded font size drive everything, so the
    ;; guide follows theme and zoom changes.
-   def int look=gui.theme_revision()*4096+int(font)*64+page
+   def int look=gui.theme_revision()*4096+int(font)*64+page+(pad.hints() ? 2048 : 0)
    if look!=_look || width!=_w || height!=_h || query!=_shown || _runs.len==0 {
       _layout(font,width,height)
-      _look=gui.theme_revision()*4096+int(font)*64+page
+      _look=gui.theme_revision()*4096+int(font)*64+page+(pad.hints() ? 2048 : 0)
       _w=width
       _h=height
       _shown=query

@@ -1,6 +1,6 @@
 ;; Reusable compute rasterization context. One context per in-flight slot;
 ;; callers must wait for that slot before changing mapped data or releasing it.
-module core.os.render.backend.vk.compute.triangles(create,release,triangles,pixels,record,dispatch_sync,record_attachments,pack_mesh,mesh_flags,mesh_scratch,lit_available,init_lit)
+module core.os.render.backend.vk.compute.triangles(create,create_pair,dispatch_pair,release,triangles,pixels,record,dispatch_sync,record_attachments,pack_mesh,mesh_flags,mesh_scratch,lit_available,init_lit)
 use core
 use core.os.path as ospath
 use core.os.render.backend.vk.vulkan
@@ -102,7 +102,7 @@ fn init_lit(ptr ctx) bool {
    _init_lit(ctx,p)
 }
 
-fn _init(ptr ctx,int width,int height,int capacity,bool production) bool {
+fn _init(ptr ctx,int width,int height,int capacity,bool production,str source_file,int push_bytes,int input_bytes,int output_bytes,bool cached_readback=false) bool {
    def ptr p=zalloc(320)
    if !p { return false }
    defer { free(p) }
@@ -119,12 +119,12 @@ fn _init(ptr ctx,int width,int height,int capacity,bool production) bool {
    def dr=create_descriptor_set_layout(_device,di,0,ctx)
    free(di)
    if dr!=0 { return false }
-   store32(p,32,0) store32(p,0,4) store32(p,24,8)
+   store32(p,32,0) store32(p,0,4) store32(p,push_bytes,8)
    def li=VkPipelineLayoutCreateInfo(1,ctx,1,p)
    def lr=create_pipeline_layout(_device,li,0,ctx+8)
    free(li)
    if lr!=0 { return false }
-   def res=file_read(ospath.resolve_repo_asset("etc/assets/shaders/raster.comp.glsl"))
+   def res=file_read(ospath.resolve_repo_asset(source_file))
    if !is_ok(res) || !is_str(unwrap(res)) { return false }
    def shader=create_shader_module_from_source(unwrap(res),"comp")
    if !shader { return false }
@@ -136,10 +136,10 @@ fn _init(ptr ctx,int width,int height,int capacity,bool production) bool {
    def cr=create_compute_pipelines(_device,0,1,p,0,ctx+16)
    destroy_shader_module(_device,shader,0)
    if cr!=0 { return false }
-   def t=mapped_commands(40*capacity)
+   def t=mapped_commands(input_bytes)
    if !t { return false }
    memcpy(ctx+40,t,24) free(t)
-   def px=mapped_commands(16*width*height,3)
+   def px=mapped_commands(output_bytes,3,cached_readback)
    if !px { return false }
    memcpy(ctx+64,px,24) free(px)
    if production {
@@ -165,7 +165,7 @@ fn _init(ptr ctx,int width,int height,int capacity,bool production) bool {
       store32(write,i,24) store32(write,1,32) store32(write,7,36)
       store64_h(write,info,48)
       store64_h(info,load64_h(ctx,i==2 ? 304 : 40+i*24),0)
-      store64_h(info,i==0 ? 40*capacity : (i==1 ? 16*width*height : 16+192*capacity),16)
+      store64_h(info,i==0 ? input_bytes : (i==1 ? output_bytes : 16+192*capacity),16)
    }
    update_descriptor_sets(_device,bindings,p,0,0)
    if production { _=_init_lit(ctx,p) }
@@ -182,7 +182,7 @@ fn create(int width,int height,int capacity,bool production=false) ptr {
    def ptr ctx=zalloc(560+(capacity<=32768 ? capacity*193 : 0))
    if !ctx { return 0 }
    store32(ctx,width,88) store32(ctx,height,92) store32(ctx,capacity,96)
-   if !_init(ctx,width,height,capacity,production) { release(ctx) return 0 }
+   if !_init(ctx,width,height,capacity,production,"etc/assets/shaders/raster.comp.glsl",24,40*capacity,16*width*height) { release(ctx) return 0 }
    ctx
 }
 
@@ -190,6 +190,32 @@ fn _barrier(ptr p,any cb,int src_stage,int dst_stage,int src_access,int dst_acce
    memset(p,0,24)
    store32(p,46,0) store32(p,src_access,16) store32(p,dst_access,20)
    cmd_pipeline_barrier(cb,src_stage,dst_stage,0,1,p,0,0,0,0)
+}
+
+fn create_pair(str source_file,int input_bytes,int output_bytes) ptr {
+   "Two mapped storage buffers for an offline 8x8 compute kernel with 128 bytes of push constants."
+   if !_device || input_bytes<1 || output_bytes<1 || input_bytes>134217728 || output_bytes>134217728 { return 0 }
+   def ptr ctx=zalloc(560)
+   if !ctx { return 0 }
+   if !_init(ctx,0,0,0,false,source_file,128,input_bytes,output_bytes,true) { release(ctx) return 0 }
+   ctx
+}
+
+fn dispatch_pair(ptr ctx,ptr pc,int w,int h) bool {
+   "Submit a complete wave. Make previous shader writes visible to this dispatch and the host."
+   if !ctx || !pc || w<1 || h<1 || w>8192 || h>8192 { return false }
+   def cb=_ensure_upload_cb()
+   if !cb || !_begin_upload_cb(cb) { return false }
+   def layout_handle=load64_h(ctx,8)
+   _barrier(ctx+128,cb,2048,2048,64,32|64)
+   cmd_bind_pipeline(cb,1,load64_h(ctx,16))
+   cmd_bind_descriptor_sets(cb,1,layout_handle,0,1,ctx+32,0,0)
+   cmd_push_constants(cb,layout_handle,32,0,128,pc)
+   cmd_dispatch(cb,(w+7)/8,(h+7)/8,1)
+   _barrier(ctx+128,cb,2048,16384,64,8192)
+   if end_command_buffer(cb)!=0 { return false }
+   if !_submit_upload_cb(cb) { _=queue_wait_idle(_graphics_queue) return false }
+   true
 }
 
 fn record(ptr ctx,any cb,int first,int count,bool lequal=true) bool {

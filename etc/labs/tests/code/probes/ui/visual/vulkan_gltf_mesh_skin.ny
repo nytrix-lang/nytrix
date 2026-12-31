@@ -4,7 +4,7 @@
 use core
 use core.common as common
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.geometry.tasks as tasks
 

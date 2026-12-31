@@ -11,7 +11,7 @@ use core
 use core.math.parse.img as image
 use core.os.thread
 use core.os (file_write,file_remove,temp_dir,pid)
-use core.os.render.viewer.texture.prototype as grid
+use core.os.render.viewer.graphics.texture.prototype as grid
 def VARIANTS=["dark_small","light_small","dark_dotted","light_dotted"]
 def FILES = [
    temp_dir()+"/ny-image-parallel-"+to_str(pid())+"-dark-small.png",

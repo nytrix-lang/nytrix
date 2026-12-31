@@ -9,119 +9,39 @@ shape museum_world_gates {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.engine.world.loose as loose
-use core.os.render.viewer.engine.world.portals as gates
-use core.os.render.viewer.engine.world.aperture as ap
+use core.math.physics.world as world
+use core.os.render.viewer.engine.world.parts.portals as gates
+use core.os.render.viewer.engine.world.parts.aperture as ap
 use core.os.render.viewer.engine.assets.museum as route
+use core.os.render.viewer.play.museum.voxel as voxel
+use core.os.render.viewer.graphics.geometry.matrix as m
 
-use core.os.render.viewer.geometry.matrix as m
-use core.os.render.viewer.toolkit.gizmo as gizmo
-
-gates.use_scene(route.lab)
-def exits=gates.gates()
-assert(exits.len==1 && exits[0][2]==route.park,"lab destinations (no Physics Chamber)")
-def g=exits[0]
-;; The aperture and the stone frame share the same world transform.
-for side in [-1.0,1.0] {
-   for fov in [0.75,1.15] {
-      def f64 x=float(g[3]),z=float(g[4]),sign=float(side)
-      def look=m.mat4_look_at_xyz(x+sign*7.0,1.6,z+2.0,x,2.0,z,0.0,1.0,0.0)
-      def vp=m.mat4_mul(m.mat4_perspective(float(fov),1.6,0.04,1500.0),look)
-      def placed=gates._placed(m.mat4_identity(),g)
-      def clip=m.mat4_mul(vp,placed)
-      def centre=gizmo.project_point(clip,960,600,0.0,1.5,0.0)
-      def expected=gizmo.project_point(vp,960,600,x,1.5,z)
-      assert(abs(float(centre[0])-float(expected[0]))<0.01 && abs(float(centre[1])-float(expected[1]))<0.01,"arch follows gate")
+assert(voxel.recipe()["objects"].len==0,"no return frame in the block scene")
+def streamed=world.build({"gltf":{"nodes":[]}},[],false,{},true)
+assert(streamed.get("world",0) && streamed.get("tree",0),"streamed collision can attach before the first block arrives")
+world.release(streamed)
+assert(gates.destinations("unrelated").len==0,"no scene switch in unrelated projects")
+for here in [route.lab,route.park,route.quarry] {
+   def options=gates.destinations(here)
+   ;; One Terrain and the Lab; the first small island can be left but not picked.
+   assert(options.len==(here==route.park ? 2 : 1),"the other worlds")
+   for row in options { assert(row[1]!=here && row[1]!=route.park,"no way to itself or the old island") }
+   for row in options {
+      def dest=row[1]
+      def dict state=borrow({"player":{"x":-27.0,"y":0.2,"z":-27.0}})
+      assert(gates.views(state).len==0 && !state.contains("travel"),"no world views or travel at former arch")
+      assert(!gates.request(state,here,"invalid") && !gates.request(state,here,here),"reject invalid routes")
+      assert(gates.request(state,here,dest),"menu transfer")
+      assert(state["travel"]["spec"]==dest && state["travel"]["arrive"].split(",").len==4,"arrival pose")
+      assert(!gates.request(state,here,dest),"one request at a time")
    }
 }
-def b={"x":float(g[3])+2.0,"y":0.1,"z":g[4]}
-def s={"action":"use","drill":{}}
-def eye=[b["x"],1.6,b["z"]]
-def face=[-1.0,0.0,0.0]
-gates.update(s,b,eye,face,0.1)
-assert(s["action"]=="use" && !s.contains("travel"),"Use never enters a gate")
-assert(!s["drill"].contains("control_hint"),"no gate button or destination prompt")
-assert(!gates.request(s,"invalid") && !gates.request(s,route.lab),"reject unknown and self")
-s["pause_travel"]=true
-gates.update(s,b,eye,face,0.1)
-assert(s["travel"]["spec"]==route.park,"explicit pause menu travel")
-assert(!gates.request(s,route.park),"only one trip at a time")
-_=s.remove("drill")
-assert(s["travel"]["spec"]==route.park && s["travel"]["arrive"].split(",").len==4,"arrival pose")
-def dict fast=borrow({})
-def runner={"x":float(g[3])+0.90,"y":0.1,"z":float(g[4])+0.4}
-gates.update(fast,runner,eye,face,0.05)
-assert(!fast.contains("travel"),"approach alone must not trigger travel")
-runner["vx"]= -7.0 runner["vy"]=2.0 runner["vz"]=1.0 runner["pitch"]=16.0
-runner["x"]=float(g[3])-0.9
-gates.update(fast,runner,eye,face,0.05)
-assert(fast.contains("travel") && fast.get("travel",{}).get("arrive","")!=s["travel"]["arrive"],"swept crossing preserves lane")
-def outside={}
-runner["z"]=float(g[4])+1.2
-gates.update(outside,runner,eye,face,0.05)
-runner["x"]=float(g[3])+0.9
-gates.update(outside,runner,eye,face,0.05)
-assert(!outside.contains("travel"),"crossing beside the arch stays in scene")
-gates.use_scene(route.park)
-def door=gates.gates()[0]
-assert(float(door[5])>270.0 && float(door[5])<360.0,"terrain gate faces the entry path")
-def back={}
-def trip=fast["travel"]
-assert(trip["pitch"]==16.0 && abs(trip["velocity"][1]-2.0)<0.00001,"jump and look pitch survive")
-def link=gates.views(back)[0]
-def reverse=ap.point(link[0],link[1],trip["position"])
-def velocity=ap.direction(link[0],link[1],trip["velocity"])
-for i in range(3) {
-   assert(abs(reverse[i]-[float(g[3])-0.9,0.1,float(g[4])+0.4][i])<0.0001,"round trip position")
-   assert(abs(velocity[i]-[-7.0,2.0,1.0][i])<0.0001,"round trip velocity")
-}
-def base=link[0][0],normal=link[0][1]
-for side in [-1.0,1.0] {
-   def dict st=borrow({})
-   def feet={"x":base[0]+normal[0]*side,"y":base[1]+0.1,"z":base[2]+normal[2]*side}
-   gates.update(st,feet,eye,face,0.1)
-   feet["x"]=base[0]-normal[0]*side feet["z"]=base[2]-normal[2]*side
-   gates.update(st,feet,eye,face,0.1)
-   assert(st["travel"]["spec"]==route.lab,"both sides of terrain gate lead home")
-}
-;; Standing in the opening: small steps over the plane stay in this world,
-;; the threshold beyond it changes worlds, and stepping back forgets.
-gates.use_scene(route.lab)
-def stand={}
-def pair=gates.views(stand)[0]
-def src=pair[0]
-def lane={"x":0.0,"y":0.1,"z":0.0}
-fn put(dict who,list ring,f64 depth) {
-   who["x"]=float(ring[0][0])+float(ring[1][0])*depth
-   who["z"]=float(ring[0][2])+float(ring[1][2])*depth
-}
-fn seen(list ring,f64 depth) list { [ring[0][0]+ring[1][0]*depth,1.7,ring[0][2]+ring[1][2]*depth] }
-stand["player"]=lane
-put(lane,src,0.5)
-gates.update(stand,lane,eye,face,0.02)
-assert(gates.view_link(stand,seen(src,0.3)).len==0,"an eye before the plane sees its own world")
-assert(gates.view_link(stand,seen(src,-0.2))==pair,"an eye ahead of the body is in the paired world")
-for step in range(40) {
-   put(lane,src,step%2==0 ? -0.05 : 0.05)
-   gates.update(stand,lane,eye,face,0.02)
-   assert(!stand.contains("travel"),"standing in the gate must not travel")
-   def cut=gates.straddle(stand)
-   assert(cut.len==2 && cut[0]==pair && cut[1]==1.0,"the body keeps its side while in the plane")
-}
-put(lane,src,-0.05)
-gates.update(stand,lane,eye,face,0.02)
-assert(gates.view_link(stand,seen(src,-0.05))==pair,"the view changes with the eye, not with the body")
-put(lane,src,-0.2)
-gates.update(stand,lane,eye,face,0.02)
-assert(stand.contains("travel"),"past the threshold")
-assert(gates.view_link(stand,seen(src,-0.2))==pair,"the frame of the trip is already drawn from the other side")
-def quick=borrow({"player":lane})
-_=gates.views(quick)
-put(lane,src,0.4) gates.update(quick,lane,eye,face,0.02)
-put(lane,src,-0.4) gates.update(quick,lane,eye,face,0.02)
-assert(quick.contains("travel") && gates.view_link(quick,seen(src,-0.4))==pair,"a fast crossing has no frame of the wrong world")
-put(lane,src,3.0)
-assert(gates.straddle(quick).len==0,"out of reach of the gate")
+def current={"job":{"t":0.31,"dropped":true},"reload":1.0,"kat_a":[0.0,0.0,-1.0],"kat_seen":4.97,"lab_time":5.0}
+def dict destination=borrow({"lab_time":21.0,"katana_stop":0.1})
+ap.handoff(current,destination,90.0)
+assert(current["job"].len==0 && destination["job"]["dropped"] && destination["reload"]==1.0,"transfer the active reload once")
+assert(abs(destination["kat_a"][0]-1.0)<1e-6 && abs(destination["kat_seen"]-20.97)<1e-6 && !destination.contains("katana_stop"),"turn spring into peer frame and reset stale state")
+def pair=[[[0.0,1.0,0.0],[0.0,0.0,1.0],[1.0,0.0,0.0]],[[5.0,1.0,0.0],[1.0,0.0,0.0],[0.0,0.0,-1.0]]]
 ;; The matrix that carries the view and the cut body is the point mapping.
 def carry=ap.link(pair[0],pair[1])
 for q in [[-26.0,1.2,-26.5],[-27.3,0.4,-27.6]] {
@@ -141,29 +61,15 @@ for x in [-0.5,0.5] {
 }
 assert(ap.rect(m.mat4_mul(proj,ap.frame([[0.0,0.0,3.0],[0.0,0.0,1.0],[1.0,0.0,0.0]])),false,800,512).len==0,"behind camera")
 assert(!ap.valid([[1,2,3],[0,0,1],[0,0,1]]) && !ap.valid([[],[]]),"reject degenerate frame")
-gates.use_scene(route.park)
-assert(gates.gates()[0][2]==route.lab,"terrain links home")
 ;; A ray must pass through the opening, before any closer occluder.
 def ringA=[[0.0,1.0,0.0],[0.0,0.0,1.0],[1.0,0.0,0.0]]
 def ringB=[[5.0,1.0,0.0],[1.0,0.0,0.0],[0.0,0.0,-1.0]]
-def pair=[[ringA,ringB,""]]
+def links=gates.views({"drill":{"gates":[ringA,ringB]}})
+assert(links.len==2 && links[0][2]=="" && links[1][2]=="","local gate tool stays in one world")
 def ray=[0.0,0.0,-1.0]
-def sample=ap.intersect(pair,[0.25,1.0,2.0],ray,5.0)
+def sample=ap.intersect(links,[0.25,1.0,2.0],ray,5.0)
 assert(sample.len==3 && sample[1]==2.0 && ap.direction(ringA,ringB,ray)[0]==1.0,"shot turns at disk")
-assert(ap.intersect(pair,[0.25,1.0,2.0],ray,1.9).len==0 && ap.intersect(pair,[0.55,1.9,2.0],ray,5.0).len==0,"cover and elliptical rim block shot")
-def src=loose.create(0),dst=loose.create(0)
-def from={"drill":{"loose":src},"gate_links":[[ringA,ringB,"park"]]}
-def to={"drill":{"loose":dst}}
-def rot=[0.0,0.0,0.0,1.0]
-def int id=loose.toss(src,"cube",[0.1,1.5,0.12],rot,[0.1,0.1,0.1],4.0,ray,ray)
-gates.ferry(from,to)
-assert(dst["items"].len==0,"approach keeps original handle")
-loose.relocate(src,id,[0.1,1.5,-0.06],ray,rot,ray)
-gates.ferry(from,to)
-assert(src["items"].len==0 && dst["items"].len==1,"one owner after crossing")
-def motion=loose.motion(dst,int(dst["items"][0]["id"]))
-assert(abs(motion[0][0]-5.06)<0.0001 && motion[1][0]==1.0 && motion[3][0]==1.0,"overshoot, speed and spin")
-loose.destroy(src) loose.destroy(dst)
+assert(ap.intersect(links,[0.25,1.0,2.0],ray,1.9).len==0 && ap.intersect(links,[0.55,1.9,2.0],ray,5.0).len==0,"cover and elliptical rim block shot")
 print("WORLD-GATES-OK")
 NY
 }
@@ -178,8 +84,8 @@ shape shadow_caster_reuse {
   expect_message "SHADOW-CASTERS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.lighting.cascades as cascades
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.lighting.cascades as cascades
+use core.os.render.viewer.graphics.geometry.matrix as mat
 def dict key=borrow({})
 def scene={"geometry_revision":4}
 def m=mat.mat4_identity()

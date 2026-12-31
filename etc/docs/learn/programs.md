@@ -89,8 +89,8 @@ and focused runtime checks under `etc/labs/tests/`.
 | Terminal demos | [110.ny](../../labs/demo/110.ny), [donut.ny](../../labs/demo/donut.ny) |
 | Compiler demo | [brainfuck.ny](../../labs/demo/brainfuck.ny) |
 | UI demos | [conway.ny](../../labs/demo/conway.ny), [pong.ny](../../labs/demo/pong.ny), [widgets.ny](../../labs/demo/widgets.ny) |
-| Museum miniatures | [River Crossing and Construction Yard](../../../core/os/render/viewer/museum/miniatures.ny), using the shared [voxel recipes](../../../core/os/render/viewer/voxel/diorama.ny) and construction simulation |
-| Applications | [Terminal](../../../core/os/render/viewer/term/app.ny), [editor.ny](../../labs/editor.ny) (code, Files, input, sound player and scene tools), [DAW](../../../core/os/render/viewer/daw/app.ny) (audio workstation), [Atelier](../../../core/os/render/viewer/daw/atelier.ny) |
+| Museum miniatures | [River Crossing and Construction Yard](../../../core/os/render/viewer/play/museum/miniatures.ny), using the shared [voxel recipes](../../../core/os/render/viewer/graphics/voxel/diorama.ny) and construction simulation |
+| Applications | [Terminal](../../../core/os/render/viewer/apps/term/app.ny), [editor.ny](../../labs/editor.ny) (code, Files, input, sound player and scene tools), [DAW](../../../core/os/render/viewer/apps/daw/app.ny) (audio workstation), [Atelier](../../../core/os/render/viewer/apps/daw/atelier.ny) |
 
 Run a project directly, build it as a native executable, or build the browser
 demo runner:

@@ -13,9 +13,9 @@ use core.math (abs,sqrt,is_nan,is_inf)
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.builder as builder
 use core.math.physics.controller as controller
-use core.os.render.viewer.player.rig as rig
-use core.os.render.viewer.player.rig.gait as gait
-use core.os.render.viewer.player.locomotion as locom
+use core.os.render.viewer.play.player.rig as rig
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.locomotion as locom
 
 fn turn_gap(list a,list b) f64 {
    mut f64 same=0.0,opposite=0.0

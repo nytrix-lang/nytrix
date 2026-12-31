@@ -13,8 +13,8 @@ use core.os (ticks,file_write,file_remove)
 use core.mem (cstr)
 use core.os.path as path
 use core.os.fs as fs
-use core.os.render.viewer.toolkit.desktopicons as desktop
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.interface.toolkit.desktopicons as desktop
+use core.os.render.viewer.interface.toolkit.icons as icons
 use core.os.render as gfx
 use core.math.parse.img.png as png
 use core.math.parse.img.ops as image_ops

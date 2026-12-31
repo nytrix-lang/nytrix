@@ -5,7 +5,7 @@ use core.os as os
 use core.os.prim as prim
 use core.math.parse.data.json as json
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk.lighting.clusters as fp
 
 def str path="build/branchless-fast-"+to_str(prim.pid())+".gltf"

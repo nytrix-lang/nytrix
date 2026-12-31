@@ -9,7 +9,7 @@ shape hiz_signature_snapshot {
 ;; A certified occluder signature must remain a snapshot when callers reuse
 ;; their input list. The depth pyramid must fail open after a source mutation.
 use core
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 
 mut list signature=[11,22,33]
 def int initial=hiz.certify_group(signature)

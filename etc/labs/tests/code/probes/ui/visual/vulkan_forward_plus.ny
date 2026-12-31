@@ -4,7 +4,7 @@
 ;; build/release/ny-full --run=jit --no-progress <this file>
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk.lighting.clusters as fp
 use core.os.render.backend.vk.lighting.binning as compute
 use core.os.render.backend.vk.state as vks

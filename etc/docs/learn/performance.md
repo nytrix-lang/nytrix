@@ -506,11 +506,11 @@ release-facing changes under the latest existing changelog version; changing
 that version is a separate user decision. Preserve large capture files outside
 source control and document their limitations when results are summarized.
 
-See [Testing](testing.md) for repeatable fixtures and
+See [Testing](debugging.md#testing) for repeatable fixtures and
 [Status and execution routes](status.md#execution-routes) for backend selection.
 
 Next:
 
-- [Testing](testing.md) — run the workload's correctness check.
+- [Testing](debugging.md#testing) — run the workload's correctness check.
 - [Recorded measurements](../spec/stats.md) — dated results and limits.
 - [Status](status.md) — select the route being measured.

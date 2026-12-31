@@ -3,7 +3,7 @@
 ;; NYTRIX_VK_ALLOW_HEADLESS=1 NY_UI_BACKEND=none NY_UI_HEADLESS=1 NY_GLTF_AUTO_FIT=0 NY_TEX_MIPS=0
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.geometry.tasks as tasks
 use core.math.parse.3d.meshopt as dag

@@ -9,8 +9,8 @@ shape sets-deep-precision {
   source ny <<'NY'
 use core
 use core.math (abs,max)
-use core.os.render.viewer.sets as sets
-use core.os.render.viewer.sets.precision as dd
+use core.os.render.viewer.graphics.sets as sets
+use core.os.render.viewer.graphics.sets.precision as dd
 
 fn point_error(list a,list b,f64 span,f64 h) f64 {
    def list dx=dd.sub([float(a[0]),float(a[2])],[float(b[0]),float(b[2])])
@@ -106,7 +106,7 @@ shape sets-exploration {
 use core
 use core.math (abs,max,exp,log)
 use core.os.render.window.consts as k
-use core.os.render.viewer.sets as sets
+use core.os.render.viewer.graphics.sets as sets
 
 fn point_error(list a,list b,f64 span,f64 h) f64 {
    max(abs(float(a[0])-float(b[0])),abs(float(a[1])-float(b[1])))*h/span
@@ -296,7 +296,7 @@ shape sets-export {
 use core
 use core.os.render as gfx
 use core.math.parse.img.png as png
-use core.os.render.viewer.sets.image as sets_export
+use core.os.render.viewer.graphics.sets.image as sets_export
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(64,48,"Sets export"),"CPU framebuffer")
 assert(gfx.begin_frame_clear([0.0,0.0,0.0,1.0]),"begin frame")

@@ -179,6 +179,11 @@ static const MakeHelp commands[] = {
          "[Example]\n./make docs -o build/docs/out|Build to a custom "
          "directory.\n./make docs -s -p 8090|Serve the portal with the "
          "docs MCP endpoint at /mcp."),
+    HELP("export-game", "./make export-game [file.ny] [options]",
+         "Package the Museum or a saved game under build/exports.",
+         "[Options]\n--name NAME|Choose a new archive name.\n--target native|Build only the host executable.\n"
+         "--target web|Build only WebGL2. Omit --target to build both.\n"
+         "--assets DIR|Pack a project directory. Repeat for more roots."),
     HELP("web", "./make web <file.ny> [options]",
          "Build one Ny source as a deployable WebGL2 app.",
          "[Options]\n--out PATH|Select the deployment directory.\n--renderer "
@@ -307,7 +312,7 @@ static const char global_rows[] =
     "coverage|Run instrumented compiler workflows.\nperf / gprof / "
     "profile|Profile compilation and execution.\n"
     "[Run]\nny / repl / run|Run the compiler or REPL.\ndocs|Build the "
-    "documentation portal.\nweb / web-demos / web-check / web-test|Build or "
+    "documentation portal.\nexport-game|Package a native and browser game.\nweb / web-demos / web-check / web-test|Build or "
     "verify browser targets.\nwasm|Compile WebAssembly.\nc2ny / "
     "py2ny|Translate source to Nytrix.\n"
     "[Inspect]\nenv / targets / doctor / stats|Inspect configuration, targets, "

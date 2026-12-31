@@ -1,0 +1,75 @@
+shape presentation_loft {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0;--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PRESENTATION-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.film.presentation as anim
+use core.str (str_contains)
+use core.math.parse.3d.gltf.loft as loft
+use core.math.parse.3d.gltf.surface as surface
+use core.math.parse.3d.gltf.builder as gb
+use core.os.render.viewer.play.props.armory.mk23 as prop
+use core.math (abs)
+
+def timeline=anim.scene()
+anim.play(timeline,[["line",2,"linear"],["name",1,"in",1.5],["pulse",1,"there_back"]])
+anim.pause(timeline,0.5)
+anim.play(timeline,[["finish",1,"out"]])
+assert(timeline["duration"]==4.0 && anim.progress(timeline,"finish",3.5)==0.875,"parallel span + pause")
+assert(anim.progress(timeline,"name",2.0)==0.125 && anim.progress(timeline,"name",1.0)==0.0,"delay and backwards seek")
+assert(anim.progress(timeline,"line",3.0)==1.0 && anim.progress(timeline,"line",1.0)==0.5,"linear seek")
+assert(anim.progress(timeline,"pulse",0.5)==1.0 && anim.progress(timeline,"pulse",1.0)==0.0,"pulse")
+def path=[[0,0],[3,4],[3,9]]
+def svg=anim.frame(anim.group(anim.label("A&B <C>",1.0,2.0,14)+anim.trace(path,0.5),12.0,0.0,1.0,45.0))
+assert(str_contains(svg,"A&amp;B &lt;C&gt;") && str_contains(svg,"stroke-dasharray='5") && str_contains(svg,"rotate(45"),"safe animated SVG")
+assert(anim.trace(path,0.0)=="" && !str_contains(anim.trace(path,1.0),"dasharray"),"reveal endpoints")
+
+def rings=[[0,1,1,0,0],[1,2,1,0,0]]
+def shell=loft.shell(rings,[[1,0],[0,1],[-1,0],[0,-1]])
+assert(shell["positions"].len==30 && shell["indices"].len==24 && shell["max"][0]==2.0,"custom section seam")
+assert(loft.shell([rings[1],rings[0]]).len==0 && loft.shell(rings,[],2).len==0,"invalid rings")
+mut list net=[]
+for j in range(4) {
+   mut list row=[]
+   for i in range(4) { row=row.append([i,j,(i==1 || i==2) ? 2 : 0]) }
+   net=net.append(row)
+}
+def patch=loft.bezier(net,4,2)
+assert(patch["positions"].len==45 && patch["indices"].len==48 && patch["max"][2]==1.5,"bicubic arch")
+assert(loft.bezier([[]]).len==0 && gb.primitive(gb.document(),patch).len>0,"validated surface")
+
+def batches=surface.batches([[0,shell],[-1,patch],[0,shell]])
+assert(batches.len==2 && batches[0][0]==0 && batches[0][1]["positions"].len==60 && batches[1][0]== -1,"first and default material")
+def control=prop.sections()
+for row in control { row[1]=float(row[1])*2.0 }
+def ctx=prop.model(control)
+def doc=ctx["doc"],raw=gb.model(ctx)["bin"]
+def ptr src=raw
+for part in doc["meshes"][0]["primitives"] {
+   def attrs=part["attributes"]
+   def pos=doc["accessors"][attrs["POSITION"]],norm=doc["accessors"][attrs["NORMAL"]]
+   def int off=int(doc["bufferViews"][norm["bufferView"]]["byteOffset"])
+   def int poff=int(doc["bufferViews"][pos["bufferView"]].get("byteOffset",0))
+   mut f64 high= -100.0
+   for i in range(int(pos["count"])) {
+      def f64 x=load32_f32(src,poff+12*i)
+      if x>high { high=x }
+      mut f64 len2=0.0
+      for k in range(3) {
+         def f64 v=load32_f32(src,off+12*i+4*k)
+         len2+=v*v
+      }
+      assert(abs(len2-1.0)<0.0001,"unit normals after reshape")
+   }
+   assert(abs(high-float(pos["max"][0]))<0.000001,"bounds follow edited vertices")
+}
+assert(float(doc["accessors"][0]["max"][0])>0.02,"custom profile doubles width")
+print("PRESENTATION-OK")
+NY
+}

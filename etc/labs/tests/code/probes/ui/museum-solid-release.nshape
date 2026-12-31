@@ -9,7 +9,7 @@ shape museum_solid_release {
   source ny <<'NY'
 ;; Keep this below one batch so the probe needs no graphics device.
 use core
-use core.os.render.viewer.engine.world.solid as solid
+use core.os.render.viewer.engine.world.parts.solid as solid
 fn keep(any id,list key) {
    def int at=solid.mark()
    solid.vertex(0.0,0.0,0.0,0xff336699)

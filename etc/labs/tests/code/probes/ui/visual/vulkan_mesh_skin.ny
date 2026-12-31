@@ -6,7 +6,7 @@ use core.common as common
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.geometry.tasks as tasks
-use core.os.render.viewer.geometry.skin as skin
+use core.os.render.viewer.graphics.geometry.skin as skin
 
 def str probe=common.env_trim("NY_UI_SKIN_ATTRIBUTE_SPV")
 

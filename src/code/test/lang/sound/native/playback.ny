@@ -8,7 +8,7 @@ use core.os.sound.daw.keyboard as synth
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.device as device
 use core.os.sound.daw.monitor as monitor
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.apps.daw.session as session
 
 def dir=args.value("--dir","build/worker5")
 def backend=args.value("--backend","pulse")

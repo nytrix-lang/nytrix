@@ -1,4 +1,6 @@
-/* SROA must preserve the width of loads and stores through a local address. */
+/*
+ * SROA must preserve the width of loads and stores through a local address.
+ */
 #include "code/backend/passes/util.h"
 #include "opt.h"
 #include <inttypes.h>
@@ -59,8 +61,10 @@ static bool check_narrow_local_access(bool store) {
   return after_ok;
 }
 
-/* A raw address load can return a typed/tagged value.  LOAD_LOCAL is only
- * interchangeable once the scalar ABI is proven to be a raw i64. */
+/*
+ * A raw address load can return a typed/tagged value.  LOAD_LOCAL is only
+ * interchangeable once the scalar ABI is proven to be a raw i64.
+ */
 static bool check_nonraw_local_load(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);

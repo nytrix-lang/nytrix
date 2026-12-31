@@ -2,8 +2,9 @@
 ;; Rendering facade: frame loop, colors, 2D primitives, text, textures, cameras, meshes, capture, and renderer state.
 ;; References:
 ;; - core.os.render.viewer.ui
-;; - core.os.render.viewer.geometry.matrix
-module core.os.render(
+;; - core.os.render.viewer.graphics.geometry.matrix
+module core.os.render(smoke_warm,smoke_begin,smoke_cloud,smoke_end,line_view,
+   upload_begin,upload_end,block_run,mesh_slab,local_planes,
    BACKEND_NONE, BACKEND_GL, BACKEND_VK, BACKEND_MOCK, BACKEND_TTY, BACKEND_AUTO,
    window_error, set_blend_mode, set_blend_factors, blend_mode, blend_factors,
    WHITE, BLACK, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA, ORANGE, PURPLE, GRAY, CLEAR,
@@ -17,7 +18,7 @@ module core.os.render(
    renderer_draw_parts_flat_range_no_restore, renderer_draw_parts_flat_range_state_no_restore,
    renderer_capture_scene_color_resume_pass, renderer_clear_scene_color_capture,
    reset_overlay_state,
-   set_next_frame_load_color, set_skip_default_mvp, set_frame_time_sec, set_skybox_view, draw_skybox, draw_meadow, meadow_blades, meadow_sky, draw_meadow_records, draw_meadow_trees, draw_meadow_culled, draw_meadow_voxels, meadow_voxel_trees, meadow_supported, read_framebuffer,
+   set_next_frame_load_color, set_skip_default_mvp, set_frame_time_sec, set_manual_clock, clear_manual_clock, manual_clock, set_skybox_view, draw_skybox, draw_meadow, meadow_blades, meadow_sky, draw_meadow_records, draw_meadow_trees, draw_meadow_culled, draw_meadow_voxels, meadow_voxel_trees, meadow_supported, read_framebuffer,
    mock_framebuffer_hash_line,
    scene_prefers_studio_env, scene_prefers_neutral_env,
    scene_prefers_compare_reflect_env, scene_prefers_compare_visible_env,
@@ -48,17 +49,17 @@ module core.os.render(
    load_shader_pipeline, load_shader_agnostic, shader_transpile, get_active_backend, compile_shader,
    create_pipeline, bind_pipeline, push_constants, store_mat4_cm, reset_pipeline,
    blit_buffer, set_clear_color, draw_vertices, draw_effect_vertices, draw_effect_buffer, draw_lines_raw, color_pack, set_unlit,
-   set_material, set_collect_growth, set_cam_pos, set_env_tex, set_env_spec_tex, push_vertex, set_view_proj,
+   set_material, set_collect_growth, track_transient_load, set_cam_pos, set_env_tex, set_env_spec_tex, push_vertex, set_view_proj,
    set_ortho, set_ortho_2d, set_perspective, VERTEX_STRIDE, mat4_identity, mat4_mul,
    mat4_ortho, mat4_perspective, mat4_look_at, mat4_look_at_xyz, mat4_rotate_x,
    mat4_rotate_y, mat4_rotate_z, mat4_translate, mat4_scale, init, shutdown,
    get_delta_time, camera_init, camera_update, camera_set_look_at, set_model_matrix,
    set_view, set_projection, set_camera, set_projection_mode, set_ortho_zoom,
    set_win_size, __cam_compute_vectors, log, snapshot,
-   clear_depth, subview_clip, portal_clip, draw_part_at, request_frame_capture, set_backend_type, get_backend_type,
+   clear_depth, subview_clip, portal_clip, block_view, block_grass, block_trees, block_trees_ready, block_tree_vertices, veil_depth, set_lens, draw_part_at, request_frame_capture, set_backend_type, get_backend_type,
    apply_backend_name, apply_backend_env, apply_backend_argv, apply_verbose_argv, scissor_push,
    scissor_push_is_noop, scissor_pop, texture_load, texture_load_ex, texture_load_gltf, texture_load_hdr, texture_upload_hdr, texture_try_load_hdr_cached, texture_hdr_cache_ready,
-   texture_try_load_cached_ex, texture_disk_cache_ready, texture_upload_image_ex, texture_create_rgba, texture_update_rgba,
+   texture_try_load_cached_ex, texture_disk_cache_ready, texture_upload_image_ex, texture_create_rgba, texture_update_rgba, texture_update_part,
    texture_destroy, texture_destroy_generation, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
    texture_size, draw_texture, draw_sprite, draw_underline, draw_squiggly_underline, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
@@ -80,24 +81,29 @@ module core.os.render(
 )
 
 use core
-use core.os.render.viewer.geometry.clusters as clusters
-use core.os.render.viewer.geometry.meshlets as meshlets
-use core.os.render.viewer.geometry.skin as mesh_skin
+use core.os.render.viewer.base.shared.frameheap as frameheap
+use core.os.render.viewer.graphics.geometry.clusters as clusters
+use core.os.render.viewer.graphics.geometry.meshlets as meshlets
+use core.os.render.viewer.graphics.geometry.skin as mesh_skin
 use core.os.render.backend.vk.lighting.gibs as gibs_pool
 use core.math.parse.3d.meshopt as mesh_dag
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.visibility.hiz as hiz
+use core.os.render.viewer.graphics.visibility.rooms as rooms
 use core.os.render.backend.vk.state as vk_state
 use core.os.render.backend.vk.geometry.tasks as mesh_tasks
 use core.os.render.backend.vk.renderer (draw_mesh_tasks,meshlet_depth,draw_small_triangles)
-use core.os.render.viewer.shared.pool as assets
+use core.os.render.viewer.base.shared.pool as assets
 use core.os.args as process_args
 use core.mem
 use core.error
 use core.os.render.window.consts as ui_consts
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.window as lib_uiw
 use core.os.render.window.platform as ui_backend
 use core.os.render.backend.vk as lib_vkr
+use core.os.render.backend.vk.pipeline as vk_pipeline
+use core.os.render.backend.vk.effects.veil as vk_veil
+use core.os.render.backend.vk.effects.smoke as vk_smoke
 use core.os.render.backend.vk.draw as lib_vk_draw
 use core.os.render.backend.vk.font as lib_vk_font
 use core.os.render.backend.gl as lib_glr
@@ -108,14 +114,14 @@ use core.os.render.backend.gl.screen as gl_screen
 use core.os.render.backend.gl.inspect as gl_inspection
 use core.os.render.backend.gl.meadow as gl_meadow
 use core.os.render.window.consts (WINDOW_TRANSPARENT)
-use core.os.render.viewer.texture as render_texture
-use core.os.render.viewer.texture.bcn as render_bcn
+use core.os.render.viewer.graphics.texture as render_texture
+use core.os.render.viewer.graphics.texture.bcn as render_bcn
 use core.math.parse.img.hdr as hdr
 use core.math.parse.img.exr as hdr_exr
-use core.os.render.viewer.shared.utils as render_utils
-use core.os.render.viewer.shared as render_shared
-use core.os.render.viewer.lighting as web_lighting
-use core.os.render.viewer.shared (color_component as _color_at)
+use core.os.render.viewer.base.shared.utils as render_utils
+use core.os.render.viewer.base.shared as render_shared
+use core.os.render.viewer.graphics.lighting as web_lighting
+use core.os.render.viewer.base.shared (color_component as _color_at)
 use core.math.parse.3d.gltf as gltf
 use core.os.render.backend.vk.state (
    _scratch_model_saved_a,
@@ -132,14 +138,14 @@ use core.os.render.backend.vk.state (
 )
 
 use core.os.render.backend.vk.vulkan
-use core.os.render.viewer.gpu.shader as lib_shader
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.gpu.shader as lib_shader
+use core.os.render.viewer.graphics.scene.camera as camera
 
 ;; (camera contract merged into this module)
-use core.os.render.viewer.shared.contract as render_contract
-use core.os.render.viewer.texture.atlas as lib_atlas
+use core.os.render.viewer.base.shared.contract as render_contract
+use core.os.render.viewer.graphics.texture.atlas as lib_atlas
 use core.os.render.backend.tty as render_tty
-use core.os.render.viewer.scene.env as render_env
+use core.os.render.viewer.graphics.scene.env as render_env
 use core.os.ui.font.truetype as lib_ttf
 use core.os.ui.font.shape as lib_shape
 use core.str as lib_str
@@ -152,7 +158,7 @@ use core.os.path as lib_path
 use core.os.thread
 use core.os.time as ostime
 use core.math
-use core.os.render.viewer.geometry.matrix
+use core.os.render.viewer.graphics.geometry.matrix
 use core.math.vector
 use core.math.hash as lib_hash
 use core.math.parse.img as lib_img
@@ -167,6 +173,7 @@ use core.cache as cache
       fn _web_gl_begin_mode_3d(f64 x, f64 y, f64 z) bool as "core.os.render.begin_mode_3d"
       fn _web_matrix(list values,i64 model) bool as "ny_web_3d_matrix"
       fn _web_matrix_f32(ptr raw,i64 model) bool as "ny_web_3d_matrix_f32"
+      fn _web_draw_mesh_f32(ptr mat,ptr data,i64 count,ptr indices,i64 n,i64 flags,i64 color) bool as "ny_web_3d_draw_mesh_f32"
       fn _web_mesh(ptr data,i64 count,ptr indices,i64 n,i64 flags,i64 color) bool as "ny_web_3d_mesh"
       fn _web_sun(f64 az,f64 el,f64 angle,f64 energy) bool as "ny_web_3d_sun"
       fn _web_vertices(ptr data,i64 count,i64 mode) bool as "ny_web_3d_vertices"
@@ -189,6 +196,7 @@ use core.cache as cache
    fn _web_gl_begin_mode_3d(f64 x, f64 y, f64 z) bool { false }
    fn _web_matrix(list values,i64 model) bool { false }
    fn _web_matrix_f32(ptr raw,i64 model) bool { false }
+   fn _web_draw_mesh_f32(ptr mat,ptr data,i64 count,ptr indices,i64 n,i64 flags,i64 color) bool { false }
    fn _web_mesh(ptr data,i64 count,ptr indices,i64 n,i64 flags,i64 color) bool { false }
    fn _web_sun(f64 az,f64 el,f64 angle,f64 energy) bool { false }
    fn _web_vertices(ptr data,i64 count,i64 mode) bool { false }
@@ -318,6 +326,13 @@ mut int _introspect_total_frames = 0
 mut f64 _current_frame_time = 0.0
 mut int _replay_rendered_frames = 0
 mut _frame_time_accum = 0.0
+
+;; Offline capture/simulation clock. While enabled, frame time, delta and
+;; elapsed time come from the caller instead of wall time, so a recording can
+;; hold a frame or fast-forward animation without sleeping for playback.
+mut bool _manual_clock = false
+mut f64 _manual_time_sec = 0.0
+mut f64 _manual_dt_sec = 0.0
 mut _skybox_yaw_deg = 0.0
 mut _skybox_pitch_deg = 0.0
 mut _skybox_fov_deg = 60.0
@@ -1416,7 +1431,7 @@ fn _blend_factor_value(int code, f64 sa, f64 da, f64 sc=0.0, f64 dc=0.0) f64 {
 fn blend_mode() int { "Returns the Porter-Duff operator in effect(0 = source-over)." _blend_op }
 
 fn set_blend_mode(int op) bool {
-   "Selects the Porter-Duff operator for later 2D vertex draws(core.os.render.viewer.geometry.vg's operator numbering; 0 restores straight-alpha source-over). Operators 1..10 expect premultiplied vertex colors. Returns false for an unknown operator."
+   "Selects the Porter-Duff operator for later 2D vertex draws(core.os.render.viewer.graphics.geometry.vg's operator numbering; 0 restores straight-alpha source-over). Operators 1..10 expect premultiplied vertex colors. Returns false for an unknown operator."
    if op < 0 || op > 10 { return false }
    if op == _blend_op { return true }
    return _apply_blend_op(op)
@@ -4177,9 +4192,9 @@ fn renderer_draw_parts_flat_range_state_no_restore(any slab, int start_idx, int 
    0
 }
 
-fn renderer_capture_scene_color_resume_pass() bool {
-   "Resumes scene-color capture pass handling when supported by the active backend."
-   if _backend == BACKEND_VK { return lib_vkr.capture_scene_color_resume_pass() }
+fn renderer_capture_scene_color_resume_pass(bool base_only=false) bool {
+   "Captures the picture so far for refraction; base_only skips its blurred levels."
+   if _backend == BACKEND_VK { return lib_vkr.capture_scene_color_resume_pass(base_only) }
    false
 }
 
@@ -4204,10 +4219,30 @@ fn set_skip_default_mvp(any enabled) bool {
 
 fn set_frame_time_sec(any seconds) bool {
    "Sets the backend frame-time clock used by animated renderer effects."
-   _frame_time_accum = float(seconds)
-   if _backend == BACKEND_VK { lib_vkr.set_frame_time_sec(seconds) }
+   _manual_time_sec = float(seconds)
+   _frame_time_accum = _manual_time_sec
+   if _backend == BACKEND_VK { lib_vkr.set_frame_time_sec(_manual_time_sec) }
    true
 }
+
+fn set_manual_clock(any seconds, any dt= -1.0) bool {
+   "Locks get_time/get_frame_time/get_delta_time to caller-supplied seconds and per-frame delta. Use for deterministic image dumps, fixed-step simulations and instant fast-forward; the wall clock no longer advances the frame clock until clear_manual_clock()."
+   _manual_clock = true
+   _manual_time_sec = max(0.0, float(seconds))
+   if float(dt) >= 0.0 { _manual_dt_sec = float(dt) }
+   _frame_time_accum = _manual_time_sec
+   _current_frame_time = _manual_dt_sec
+   if _backend == BACKEND_VK { lib_vkr.set_frame_time_sec(_manual_time_sec) }
+   true
+}
+
+fn clear_manual_clock() bool {
+   "Returns get_time/get_frame_time to the live wall clock or UI replay clock."
+   _manual_clock = false
+   true
+}
+
+fn manual_clock() bool { "Returns whether the offline manual clock is locked." _manual_clock }
 
 fn set_skybox_view(any yaw_deg, any pitch_deg=0.0, any fov_deg=60.0) bool {
    "Sets camera view parameters used by backend skybox fallbacks."
@@ -4817,13 +4852,16 @@ fn begin_drawing() bool {
    elif _backend == BACKEND_VK { lib_vkr.reset_scissor_rect() }
    if _backend != BACKEND_MOCK && _frame_env_esc_close { if lib_uiw.key_down(_active_win, ui_consts.KEY_ESCAPE) || lib_uiw.key_down(_active_win, 0xFF1B) { lib_uiw.set_should_close(_active_win, true) } }
    def now = ticks()
-   if replay {
+   if _manual_clock {
+      _current_frame_time = _manual_dt_sec
+      _frame_time_accum = _manual_time_sec
+   } elif replay {
       _current_frame_time = float(ui_profile.env_int_cached("NYTRIX_FIXTURE_FRAME_MS", 16, 1, 1000)) / 1000.0
    } else {
       _current_frame_time = (now - _last_frame_time) / 1000000000.0
    }
    _last_frame_time = now
-   _frame_time_accum += _current_frame_time
+   if !_manual_clock { _frame_time_accum += _current_frame_time }
    if _backend == BACKEND_VK {
       if _frame_env_trace { ui_profile.print_text("[gfx] begin_drawing vk begin_frame enter") }
       def bool headless = _frame_env_headless
@@ -5054,7 +5092,7 @@ fn end_frame() bool {
    ;; Keeping it off eliminates userfaultfd write-protect faults, GC worker
    ;; threads, and SIGRTMIN+6 pauses freezing frame pacing and audio.
    ;; A session that keeps growing arms it instead of running out of memory.
-   if _render_gc_enabled() || _memory_pressure() { __heap_collect(0) }
+   if _render_gc_enabled() || _memory_pressure() { frameheap.finish() }
    return ok
 }
 
@@ -5062,32 +5100,43 @@ mut int _pressure_frame=0
 mut int _pressure_last= -1
 mut int _pressure_grown=0
 mut bool _pressure_armed=false
-mut int _pressure_limit=1024
+mut int _pressure_limit=512
+mut int _pressure_spikes=0
 
 fn set_collect_growth(int mb) {
    "How far private memory may creep up, in MB, before unused values are collected. 0 never collects."
    _pressure_limit=mb
 }
 
+fn track_transient_load() bool {
+   "Begin tracking before a temporary world allocates its importer graph."
+   if _render_gc_enabled() || _pressure_armed { return true }
+   if _pressure_frame<0 || ui_profile.env_int_cached("NY_RENDER_GC_GROWTH_MB",_pressure_limit,0,1048576)==0 { return false }
+   _pressure_armed=__heap_collect(4)==1
+   if !_pressure_armed { _pressure_frame= -1 }
+   _pressure_armed
+}
 
 fn _memory_pressure() bool {
    "Whether collection was armed by growth: NY_RENDER_GC_GROWTH_MB (or set_collect_growth, 0 never) of steady private memory growth. Loading does not count."
    if _pressure_armed { return true }
+   if _pressure_frame<0 { return false }
    _pressure_frame+=1
    if _pressure_frame%60!=0 { return false }
    def int allowed=ui_profile.env_int_cached("NY_RENDER_GC_GROWTH_MB",_pressure_limit,0,1048576)
    if allowed==0 { return false }
    def int used=(int(__heap_collect(20))-int(__heap_collect(25)))/1024
    def int step=_pressure_last<0 ? 0 : used-_pressure_last
-   ;; A jump within one second or so is a scene being loaded, a fall is one
-   ;; being released. Only what creeps up in between is garbage.
    _pressure_last=used
-   if step<32 { _pressure_grown=max(0,_pressure_grown+step) }
+   ;; Isolated jumps are asset loads. Repeated jumps can be a leaking
+   ;; scene, so charge growth after the first sample in a run.
+   if step>=32 { _pressure_spikes+=1 } else { _pressure_spikes=0 }
+   if _pressure_spikes!=1 { _pressure_grown=max(0,_pressure_grown+step) }
    if _pressure_grown<allowed { return false }
    _pressure_armed=__heap_collect(4)==1
    if _pressure_armed { print("[render] memory grew "+to_str(_pressure_grown)+" MB: collection is on") }
    ;; Turned off by the environment: stop asking.
-   if !_pressure_armed { _pressure_frame= -9007199254740000 }
+   if !_pressure_armed { _pressure_frame= -1 }
    _pressure_armed
 }
 
@@ -5100,6 +5149,7 @@ fn _render_gc_enabled() bool {
    def str gc = ui_profile.env_lower_cached("NYTRIX_GC")
    if rg == "0" || rg == "false" || rg == "off" || rg == "no" || hc == "0" || hc == "false" || hc == "off" || hc == "no" {
       _render_gc_opt = 0
+      _pressure_frame= -1
       return false
    }
    def str tr = ui_profile.env_lower_cached("NYTRIX_HEAP_COLLECT_TRACE")
@@ -5261,7 +5311,7 @@ fn set_camera(any cam) bool {
       if live_w > 0 && live_h > 0 { set_win_size(live_w, live_h) }
    }
    ;; Accept both camera representations exported by this module: the compact
-   ;; facade list and the named dictionary from core.os.render.viewer.scene.camera.
+   ;; facade list and the named dictionary from core.os.render.viewer.graphics.scene.camera.
    def pos = is_dict(cam) ? cam.get("pos", [0.0, 0.0, 0.0]) : cam.get(0, [0.0, 0.0, 0.0])
    _send_vk_cam_pos(_camera_vec3_component(pos, 0), _camera_vec3_component(pos, 1), _camera_vec3_component(pos, 2))
    def target = is_dict(cam) ? cam.get("target", [0.0, 0.0, -1.0]) : cam.get(1, [0.0, 0.0, -1.0])
@@ -5368,6 +5418,7 @@ fn clear_background(any color=BLACK) bool {
 
 fn get_frame_time() f64 {
    "Returns the duration of the last frame in seconds."
+   if _manual_clock { return _manual_dt_sec }
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") {
       return float(ui_profile.env_int_cached("NYTRIX_FIXTURE_FRAME_MS", 16, 1, 1000)) / 1000.0
    }
@@ -5376,6 +5427,7 @@ fn get_frame_time() f64 {
 
 fn get_delta_time() f64 {
    "Returns the duration of the last frame in seconds."
+   if _manual_clock { return _manual_dt_sec }
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") {
       return float(ui_profile.env_int_cached("NYTRIX_FIXTURE_FRAME_MS", 16, 1, 1000)) / 1000.0
    }
@@ -5384,6 +5436,7 @@ fn get_delta_time() f64 {
 
 fn get_time() f64 {
    "Returns the total elapsed time in seconds since library initialization."
+   if _manual_clock { return _manual_time_sec }
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") {
       return float(_replay_rendered_frames) * float(ui_profile.env_int_cached("NYTRIX_FIXTURE_FRAME_MS", 16, 1, 1000)) / 1000.0
    }
@@ -5544,6 +5597,34 @@ fn draw_vertices(ptr p, int count, int tex_id=-1) bool {
    false
 }
 
+fn block_view(bool enabled,int noise=0xffff,int info=0) {
+   "Brackets the chunks of the block world. `noise` is the cloud sheet's texture, `info` the weather bits and view reach that blockLight reads."
+   if _backend==BACKEND_VK { lib_vkr.block_view(enabled,noise,info) }
+}
+
+fn veil_depth() int {
+   "Copies the depth of the picture so far; its texture, or -1 where that cannot be read."
+   _backend==BACKEND_VK ? vk_veil.depth() : -1
+}
+
+fn smoke_warm() { "Builds the smoke pass while loading." if _backend==BACKEND_VK { _=vk_smoke.warm() } }
+
+fn smoke_begin() int {
+   "Readies the depth of the picture so far for volumetric smoke; its texture, or -1 where smoke cannot be marched."
+   _backend==BACKEND_VK ? vk_smoke.begin() : -1
+}
+
+fn smoke_cloud(ptr words) bool { "Lays one smoke cloud over the picture (64 floats, see viewer/engine/world/range/smoke.ny)." _backend==BACKEND_VK && vk_smoke.cloud(words) }
+
+fn smoke_end() { if _backend==BACKEND_VK { vk_smoke.finish() } }
+
+fn line_view() any { "The view projection set last." _line_view_proj }
+
+fn set_lens(f64 near,f64 far) {
+   "Tells the renderer the clip planes of the projection in use, for depth that stays exact far away."
+   if _backend==BACKEND_VK { lib_vkr.set_lens(near,far) }
+}
+
 fn portal_clip(bool enabled,f64 heading=0.0,f64 distance=0.0) {
    "While enabled, lit draws keep only the positive side of an upright plane (normal heading in radians from +x to +z, distance, both in world units)."
    if _backend==BACKEND_VK { lib_vkr.portal_clip(enabled,heading,distance) }
@@ -5688,6 +5769,7 @@ fn set_view_proj(any mat,bool cull_rigid=false,bool shadow=false) bool {
    ;; world-width lines. It is kept apart from _mvp_matrix on purpose: that
    ;; one also switches CPU frustum culling and the mock 3D path on.
    _planes_ready=false
+   rooms.off()
    _planes_shadow=shadow
    if _mat4_valid(mat) {
       _line_view_proj=mat
@@ -5695,6 +5777,7 @@ fn set_view_proj(any mat,bool cull_rigid=false,bool shadow=false) bool {
       if cull_rigid && _backend!=BACKEND_MOCK && _gltf_frustum_cull_enabled() {
          if !_scene_planes { _scene_planes=clusters.create(1) }
          _planes_ready=_backend==BACKEND_VK ? clusters.frustum_vk(_scene_planes,mat) : clusters.frustum(_scene_planes,mat)
+         if _planes_ready && !shadow { _=rooms.aim(_scene_planes) }
       }
    }
    if _backend == BACKEND_VK { lib_vkr.set_mvp(mat) return true }
@@ -6541,14 +6624,14 @@ fn project_px(f64 x, f64 y, f64 z) list {
    [(cx / cw * 0.5 + 0.5) * vw, (cy / cw * 0.5 + 0.5) * vh, cw]
 }
 
-fn world_box_visible(f64 x,f64 y,f64 z,f64 ex,f64 ey,f64 ez) bool {
+fn world_box_visible(f64 x,f64 y,f64 z,f64 ex,f64 ey,f64 ez,bool cull_shadow=false) bool {
    "Conservative visibility for procedural geometry in world space. Pass half extents."
    ;; The box is in the space of the current model matrix (the lab's props
    ;; draw in game space under _source_to_world), the planes in world space:
    ;; carry the box over first, or every prop is tested in the wrong place
-   ;; (the kinetic gallery figures vanished). Procedural geometry is drawn
-   ;; in every pass, so a shadow map's planes never cull it.
-   if !_planes_ready || _planes_shadow { return true }
+   ;; (the kinetic gallery figures vanished). Only callers with bounds for
+   ;; the complete caster opt into culling against the current light map.
+   if !_planes_ready || (_planes_shadow && !cull_shadow) { return true }
    if is_list(_model_matrix) {
       def list m=_model_matrix
       def int a=_mat4_data_off(m)
@@ -6562,10 +6645,30 @@ fn world_box_visible(f64 x,f64 y,f64 z,f64 ex,f64 ey,f64 ez) bool {
          def f64 wx=abs(xx)*ex+abs(yx)*ey+abs(zx)*ez
          def f64 wy=abs(xy)*ex+abs(yy)*ey+abs(zy)*ez
          def f64 wz=abs(xz)*ex+abs(yz)*ey+abs(zz)*ez
-         return clusters.intersects_extents(_scene_planes,cx,cy,cz,wx,wy,wz)
+         return clusters.intersects_extents(_scene_planes,cx,cy,cz,wx,wy,wz) &&
+         (_planes_shadow ? rooms.casts(cx,cy,cz,wx,wy,wz) : rooms.sees(cx,cy,cz,wx,wy,wz))
       }
    }
-   clusters.intersects_extents(_scene_planes,x,y,z,ex,ey,ez)
+   clusters.intersects_extents(_scene_planes,x,y,z,ex,ey,ez) && (_planes_shadow ? rooms.casts(x,y,z,ex,ey,ez) : rooms.sees(x,y,z,ex,ey,ez))
+}
+
+fn local_planes(ptr out) bool {
+   "Writes the view's six planes (normal and offset, f64 each) in the space of the current model matrix. False when nothing may be culled."
+   if !out || !_planes_ready || _planes_shadow || !_scene_planes { return false }
+   def int a=is_list(_model_matrix) ? _mat4_data_off(_model_matrix) : -1
+   for i in range(6) {
+      def f64 x=f64buf_load(_scene_planes,8+4*i),y=f64buf_load(_scene_planes,9+4*i),z=f64buf_load(_scene_planes,10+4*i),d=f64buf_load(_scene_planes,11+4*i)
+      if a<0 {
+         store64_f64(out,x,32*i) store64_f64(out,y,32*i+8) store64_f64(out,z,32*i+16) store64_f64(out,d,32*i+24)
+         continue
+      }
+      def list m=_model_matrix
+      store64_f64(out,x*float(m[a])+y*float(m[a+1])+z*float(m[a+2]),32*i)
+      store64_f64(out,x*float(m[a+4])+y*float(m[a+5])+z*float(m[a+6]),32*i+8)
+      store64_f64(out,x*float(m[a+8])+y*float(m[a+9])+z*float(m[a+10]),32*i+16)
+      store64_f64(out,x*float(m[a+12])+y*float(m[a+13])+z*float(m[a+14])+d,32*i+24)
+   }
+   true
 }
 
 fn line_view_proj() any {
@@ -9872,8 +9975,21 @@ fn texture_destroy(int tex) bool {
 fn texture_update_rgba(int tex,int w,int h,ptr pixels) bool {
    "Replace a preview texture without allocating another descriptor."
    if tex<0 || w<=0 || h<=0 || !pixels { return false }
+   if _backend==BACKEND_MOCK {
+      if _mock_tex_sizes.get(tex,[])!=[w,h] { return false }
+      _mock_tex_pixels[tex]=pixels
+      return true
+   }
    if _backend==BACKEND_VK { return lib_vkr.update_texture_rect(tex,0,0,w,h,pixels) }
    if _backend==BACKEND_GL { return lib_glr.update_texture_rect(tex,0,0,w,h,pixels) }
+   false
+}
+
+fn texture_update_part(int tex,int x,int y,int w,int h,ptr pixels) bool {
+   "Replace a rectangle of a texture, in the format it was made with."
+   if tex<0 || w<=0 || h<=0 || !pixels { return false }
+   if _backend==BACKEND_VK { return lib_vkr.update_texture_rect(tex,x,y,w,h,pixels) }
+   if _backend==BACKEND_GL { return lib_glr.update_texture_rect(tex,x,y,w,h,pixels) }
    false
 }
 
@@ -11756,7 +11872,8 @@ fn _mesh_static_result(
    res["sbuf_offset"] = go
    res["render_flags"] = flags
    res["gpu_draw"] = indexed ? [gh, go, ih, io, count, final_idx_count, flags, idx_u32] : [gh, go, 0, 0, count, 0, flags]
-   res["gpu_draw_slab"] = _mesh_gpu_draw_slab(gh, go, ih, io, count, final_idx_count, flags, idx_u32)
+   ;; GL buffer names are integers. The pointer slab is for native Vulkan handles.
+   res["gpu_draw_slab"] = res["backend"]=="gl" ? 0 : _mesh_gpu_draw_slab(gh, go, ih, io, count, final_idx_count, flags, idx_u32)
    _hiz_mesh_serial+=1
    res["hiz_mesh_serial"]=_hiz_mesh_serial
    res
@@ -11892,6 +12009,16 @@ fn _lod_pixel_budget() f64 {
       _lod_budget=raw.len>0 ? max(0.0,float(raw)) : 1.0
    }
    _lod_budget
+}
+
+fn upload_begin() {
+   "Collects the static meshes made until upload_end into one upload, instead of a wait for each. Make nothing but meshes in between."
+   if _backend == BACKEND_VK { lib_vkr.upload_begin() }
+}
+
+fn upload_end() {
+   "Sends the collected meshes and waits once."
+   if _backend == BACKEND_VK { lib_vkr.upload_end() }
 }
 
 fn mesh_create_indexed(?ptr p, int count, ?ptr idx_ptr, int idx_count, any opts=0, bool is_lines=false) any {
@@ -12071,7 +12198,7 @@ fn mesh_attach_gltf_skin(dict m,dict part) bool {
       return true
    }
    ;; Lit and textured skins draw through the material task shader (checked
-   ;; against the CPU skin on Player.glb: same image).
+   ;; against the CPU skin on the player: same image).
    ;; (Any material: the material task shader handles lit and textured skins.)
    def int count=int(part.get("skin_vcnt",part.get("vcnt",0)))
    def int jcnt=int(part.get("skin_joint_count",0))
@@ -13251,6 +13378,59 @@ fn _draw_mesh_gl_fast(dict m, bool is_lines=false, f64 width=1.0) bool {
    ok
 }
 
+fn mesh_slab(any m) ptr {
+   "The raw draw record of a mesh that lives on the GPU, for `block_run`; 0 when it has none."
+   if !is_dict(m) || _backend!=BACKEND_VK { return 0 }
+   def ptr slab=_scene_gpu_slab_ptr(m.get("gpu_draw_slab",0))
+   slab
+}
+
+fn block_grass(int sky,int near,int mid) bool {
+   "The island meadow's grass on the block world's own ground. Call inside `block_view` with the world's model matrix set."
+   if _backend!=BACKEND_VK { return false }
+   def ?handle pipe=vk_pipeline.block_grass_pipeline()
+   if !pipe { return false }
+   lib_vkr.set_unlit(true)
+   lib_vkr.bind_default_texture()
+   _set_material_packed_defaults(0x0000ff00,-1,sky,-1,0x80000000,257)
+   lib_vkr.draw_block_grass(pipe,near,mid)
+}
+
+fn block_trees_ready() bool {
+   "Can the block world grow the island's painted trees here?"
+   _backend==BACKEND_VK && bool(vk_pipeline.block_tree_pipeline())
+}
+
+fn block_tree_vertices(f64 tall,f64 away) int {
+   "Vertices to spend on trees up to `tall` metres, `away` metres from the eye. Matches leafShare in meadow.glsl."
+   mut f64 share=5.0*tall/max(away,1.0)
+   if share>1.0 { share=1.0 } if share<0.16 { share=0.16 }
+   def int cards=min(int(460.0*share)+2,460)
+   away<150.0 ? 384+2760+720 : 384+6*cards
+}
+
+fn block_trees(ptr items,int count) bool {
+   "Painted trees on the block world, a chunk an item as `draw_painted_trees` in the Vulkan backend says. Call inside `block_view` with the world's model matrix set."
+   if _backend!=BACKEND_VK || !items || count<=0 { return false }
+   def ?handle pipe=vk_pipeline.block_tree_pipeline()
+   if !pipe { return false }
+   lib_vkr.set_unlit(true)
+   lib_vkr.bind_default_texture()
+   _set_material_packed_defaults(0x0000ff00,-1,load32(items,8),-1,0x80000000,257)
+   lib_vkr.draw_painted_trees(pipe,items,count)
+}
+
+fn block_run(ptr items,int count) bool {
+   "Draws chunks of the block world in one go, inside `block_view`. Items are laid out as `draw_mesh_run` in the Vulkan backend says. False where it is not available: draw the meshes one by one."
+   if _backend!=BACKEND_VK || count<=0 || !items { return false }
+   lib_vkr.set_unlit(true)
+   lib_vkr.bind_default_texture()
+   _set_material_packed_defaults(0x0000ff00,-1,load32(items,8),-1,0x80000000,257)
+   def ?handle solid=vk_pipeline.block_pipeline(0)
+   def ?handle fading=vk_pipeline.block_pipeline(1)
+   lib_vkr.draw_mesh_run(items,count,solid,fading)
+}
+
 fn draw_mesh(dict m, bool is_lines=false, f64 width=1.0) bool {
    "Draws a 3D mesh using the direct GPU-buffer path."
    if !is_dict(m) { return false }
@@ -13744,7 +13924,8 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
       }
    }
    def cpu_rewind = mesh_flip && cpu_ptr && !sbuf_handle && !lines && !points
-   def pipe_override = _mesh_pipe_override(lines,
+   def bool block_world=use_unlit && !mesh_blend && !use_nocull && !mesh_flip && !lines && !points && (int(m.get("vc_mode",0))&256)!=0
+   def pipe_override = block_world ? vk_pipeline.block_pipeline(bool(m.get("veil",false)) ? 2 : (((mesh_alpha_u32>>24)&127)<127 ? 1 : 0)) : _mesh_pipe_override(lines,
       points,
       mesh_blend,
       use_unlit,
@@ -13821,9 +14002,9 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
          skin_drawn=draw_mesh_tasks(gpu,int(m.get("mesh_skin_task_generation",0)),use_nocull,idx_count,
             pipe_override,2,0.0,scene_skin,mesh_skin.pose(skin),mesh_skin.joint_count(skin))
       }
-      ;; Record the colour pass only: a shadow cascade never takes the task
-      ;; path, and flipping this flag there made the update skip the CPU skin
-      ;; on alternate frames.
+      ;; Record the colour pass only: a shadow cascade may miss the task path
+      ;; (no slot left), and flipping this flag there made the update skip
+      ;; the CPU skin on alternate frames.
       if scene_skin && !_planes_shadow && m.get("mesh_skin_gpu_drawn",false)!=skin_drawn {
          m["mesh_skin_gpu_drawn"]=skin_drawn
          if ui_profile.env_truthy_cached("NY_SKIN_TRACE") { print("[skin] gpu_drawn="+to_str(skin_drawn)+" gpu="+to_str(gpu!=0)+" planes="+to_str(_planes_ready)+" simple="+to_str(simple_skin)+" mats="+to_str(_mesh_env_task_materials)+" ready="+to_str(m.get("mesh_skin_pose_ready",false))+" blend="+to_str(mesh_blend)+" flip="+to_str(mesh_flip)) }
@@ -14290,7 +14471,8 @@ fn _scene_part_planes_visible(dict part, list draw_model) bool {
       if !clusters.world_box(part.get("local_bounds"), draw_model, box) { return true }
       part["__world_box_ver"] = ver
    }
-   clusters.intersects_box(_scene_planes, box)
+   clusters.intersects_box(_scene_planes, box) &&
+   (!rooms.on() || rooms.sees(load64_f64(box,0),load64_f64(box,8),load64_f64(box,16),load64_f64(box,24),load64_f64(box,32),load64_f64(box,40)))
 }
 
 mut ptr _scene_raw_base_f32 = 0
@@ -14403,18 +14585,21 @@ fn _scene_draw_cpu_part(
    any saved_model,
    bool have_saved_model,
    bool parts_baked,
-   int last_unlit
+   int last_unlit,
+   int cluster_part= -1
 ) int {
    def cprof = _hy_prof_on
    def cp_t0 = cprof ? ticks() : 0
    if !is_dict(part) || !part.get("visible", true) { return last_unlit }
    def mesh = part.get("mesh", 0)
    def ptr raw_model = __ffi_untag_ptr(part.get("__raw_model", 0))
-   if raw_model && _backend == BACKEND_VK {
+   def offset=part.get("editor_transform",0)
+   if raw_model && _backend == BACKEND_VK && !is_list(offset) {
       def ptr f32m = _scene_raw_part_model_f32(part, raw_model, saved_model, have_saved_model, parts_baked)
       if !f32m { return last_unlit }
       if _sub_cull_on && !_sub_cull_raw_visible(part, f32m) { return last_unlit }
       lib_vkr.set_model_matrix_f32(f32m)
+      if cluster_part>=0 && !part.get("is_lines",false) && is_dict(mesh) && _meshlet_preview(mesh,cluster_part) { return 1 }
       last_unlit = _scene_set_unlit_if_changed(part.get("unlit", false), last_unlit)
       ;; The scene draw paths reset unlit after the whole group; avoiding
       ;; draw_mesh's per-part reset keeps the tracked state coherent and
@@ -14424,7 +14609,18 @@ fn _scene_draw_cpu_part(
       if cprof { _hy_cpu_mesh_ns += ticks() - cp_t0 }
       return last_unlit
    }
-   def part_model = _scene_part_draw_model(part, saved_model, have_saved_model, parts_baked)
+   mut part_model=0
+   if is_list(offset) {
+      mut local=mat4_identity()
+      if raw_model {
+         for i in range(16) { local[i+2]=load64_f64(raw_model,i*8) }
+      } else {
+         def m=_model_matrix_to_render_mat(part.get("model",0))
+         if is_list(m) { local=m }
+      }
+      part_model=mat4_mul(offset,local)
+      if have_saved_model && !parts_baked { part_model=mat4_mul(saved_model,part_model) }
+   } else { part_model=_scene_part_draw_model(part,saved_model,have_saved_model,parts_baked) }
    def draw_model = is_list(part_model) ? part_model : saved_model
    if _sub_cull_on && !_sub_cull_part_visible(part, draw_model) { return last_unlit }
    if _planes_ready && is_list(part_model) {
@@ -14441,13 +14637,29 @@ fn _scene_draw_cpu_part(
    def part_lines=part.get("is_lines",false)
    def part_unlit=part.get("unlit",false)
    def part_width=float(part.get("width",1.0))
+   if _is_web() && _backend == BACKEND_MOCK && !part_lines && cluster_part < 0 && is_list(part_model) && !is_list(offset) && is_dict(mesh) {
+      def ptr raw = __ffi_untag_ptr(part.get("__draw_model_f32", 0))
+      def wd = mesh.get("_web_draw", 0)
+      if raw && is_list(wd) {
+         _model_matrix = part_model
+         last_unlit = _scene_set_unlit_if_changed(part_unlit, last_unlit)
+         def slab = wd[4]
+         def int color = slab ? load32(slab, 0) : wd[6]
+         def int alpha = slab ? load32(slab, 24) : wd[7]
+         mut int flags = wd[5]
+         if _web_unlit && (flags & 2) == 0 { flags += 2 }
+         if (alpha & 3) == 2 { flags += 8 }
+         if _web_draw_mesh_f32(raw, wd[0], wd[1], wd[2], wd[3], flags, color) { return last_unlit }
+      }
+   }
    ;; The part owns its cached draw matrix and rewrites it only when it is
    ;; drawn again, so it can be current without a copy.
-   if is_list(part_model) {
+   if is_list(part_model) && !is_list(offset) {
       _set_model_matrix_owned(part_model, part.get("__draw_model_f32", 0))
    } else {
       set_model_matrix(draw_model)
    }
+   if cluster_part>=0 && !part_lines && is_dict(mesh) && _meshlet_preview(mesh,cluster_part) { return 1 }
    last_unlit = _scene_set_unlit_if_changed(part_unlit, last_unlit)
    def cp_t2 = cprof ? ticks() : 0
    if cprof { _hy_cpu_model_ns += cp_t2 - cp_t1 }
@@ -14780,7 +14992,11 @@ fn _scene_draw_group_cpu(
          def mesh=part.get("mesh",0)
          if !is_dict(mesh) { continue }
          if _scene_part_draw_model(part,saved_model2,have_saved_model,cpu_parts_baked) {
-            gl_shadow.submit(mesh,__ffi_untag_ptr(part.get("__draw_model_f32",0)))
+            ;; Only boxes known to be local, and never a posed part's.
+            def any box=part.get("local_bounds",0)
+            def bool boxed=is_list(box) && box.len>1 && int(part.get("skin_idx",-1))<0 &&
+            !part.get("morphable",false) && !part.get("baked_vertices",false) && _scene_bounds_cullable(box[0],box[1])
+            gl_shadow.submit(mesh,__ffi_untag_ptr(part.get("__draw_model_f32",0)),boxed ? box[0] : 0,boxed ? box[1] : 0)
          }
       }
       gl_shadow.end_depth()
@@ -15245,7 +15461,48 @@ fn hiz_group_signature(any group,any model) list {
    candidate ? signature : []
 }
 
-fn draw_mesh_group(any group) bool {
+;; Use the same triangle boundaries as the culling path. Split shared
+;; vertices only in the transient debug stream so adjacent colors stay flat.
+fn _meshlet_preview(dict m,int part_id) bool {
+   def ptr src=m.get("ptr",0),ix=m.get("idx_ptr",0)
+   def int n=int(m.get("count",0)),ic=int(m.get("index_count",0))
+   if !src || n<3 || (ic>0 && !ix) || m.get("is_points",false) { return false }
+   def bool wide=m.get("index_type_u32",false)
+   def ptr cached=m.get("meshlet_data",0)
+   def bool build=ic>0 && meshlets.source_index_count(cached)!=ic
+   def ptr packed=build ? meshlets.build(src,n,VERTEX_STRIDE,ix,ic,wide) : cached
+   defer { if build { meshlets.release(packed) } }
+   if ic>0 && !packed { return false }
+   def int total=ic>0 ? ic : n-n%3
+   def int cap=min(total,24576)
+   def ptr buf=malloc(cap*VERTEX_STRIDE)
+   if !buf { return false }
+   defer { free(buf) }
+   def ptr records=meshlets.records(packed)
+   mut int first=0,cluster=0,used=0
+   while first<total {
+      ;; In a non-indexed triangle soup each triangle uses three unique vertices.
+      def int end=ic>0 ? first+3*int(load32(records,cluster*48+12)) : min(total,first+255)
+      def int seed=(part_id*307+cluster+1)*2654435761
+      def int rgb=0xff000000 | 0x303030 | ((seed>>8)&0xcfcfcf)
+      while first<end {
+         def int vertex=ic==0 ? first : (wide ? int(load32(ix,first*4)) : int(load16(ix,first*2)))
+         def ptr dst=ptr_add(buf,used*VERTEX_STRIDE)
+         memcpy(dst,ptr_add(src,vertex*VERTEX_STRIDE),VERTEX_STRIDE)
+         store32(dst,rgb,render_shared.OFF_C)
+         store32(dst,0,render_shared.OFF_TEX)
+         used+=1 first+=1
+         if used==cap || first==total {
+            if !draw_effect_vertices(buf,used,true) { return false }
+            used=0
+         }
+      }
+      cluster+=1
+   }
+   true
+}
+
+fn draw_mesh_group(any group,bool color_clusters=false) bool {
    "Draws a grouped mesh scene, binding per-part textures when present."
    if !is_dict(group) { return false }
    def bool hiz_scope=hiz.group_revision()>0 &&
@@ -15296,7 +15553,24 @@ fn draw_mesh_group(any group) bool {
    }
    _active_scene_skip_part_cull = editor_hidden || group_has_edit || bool(group.get("anim_playing", false)) || bool(group.get("anim_time_override", false)) || bool(group.get("anim_gpu_rigid_ready", false))
    def group_scene_lights = (have_scene_lights && !group_scene_light_slab) ? group.get("scene_lights", 0) : 0
-   if _scene_draw_group_gpu(
+   if color_clusters && is_list(render_parts_cached) && render_parts_cached.len>0 {
+      def bool valid=_mat4_valid(_model_matrix)
+      def base=mat4_identity()
+      if valid {
+         def off=_mat4_data_off(_model_matrix)
+         for j in range(16) { base[j+2]=float(_model_matrix[j+off]) }
+      }
+      _=_scene_draw_epoch_note(base,valid,!force_cpu_anim && group_parts_baked)
+      mut int last= -1
+      for i in range(render_parts_cached.len) {
+         last=_scene_draw_cpu_part(render_parts_cached[i],base,valid,!force_cpu_anim && group_parts_baked,last,i)
+      }
+      if valid { set_model_matrix(base) }
+      _reset_material_state()
+      set_unlit(false)
+      return true
+   }
+   if !group.get("parts_moved",false) && _scene_draw_group_gpu(
       gpu_slab,
       gpu_part_count,
       gpu_optical_start,
@@ -15327,7 +15601,7 @@ fn draw_mesh_group(any group) bool {
    ;; GPU-only scene has no CPU records to index when GPU submission fails.
    def int render_count = min((_active_scene_count > 0) ? _active_scene_count : len(render_parts), len(render_parts))
    if render_count <= 0 { return false }
-   if !editor_hidden && !group_has_edit && _scene_draw_group_hybrid(
+   if !group.get("parts_moved",false) && !editor_hidden && !group_has_edit && _scene_draw_group_hybrid(
       group,
       render_parts,
       have_scene_lights,
@@ -15696,7 +15970,8 @@ fn _scene_update_gpu_visibility_slab(ptr slab_ptr, int count, any render_parts, 
       ;; frame keep their own.
       def ptr boxes=_vis_plane_boxes(slab_ptr,gpu_parts,count)
       if !boxes { return count }
-      def int pcount=clusters.cull_boxes(_scene_planes,boxes,_vis_box_flags,count,slab_ptr,rec_stride,vis_off)
+      def int pcount=clusters.cull_boxes(_scene_planes,boxes,_vis_box_flags,count,slab_ptr,rec_stride,vis_off)-
+      (_planes_shadow ? rooms.cast(boxes,_vis_box_flags,count,slab_ptr,rec_stride,vis_off) : rooms.cull(boxes,_vis_box_flags,count,slab_ptr,rec_stride,vis_off))
       ;; The slab now holds this pass's bits: neither cache may answer for it.
       _vis_flat_valid=false
       _vis_cache_slab=0

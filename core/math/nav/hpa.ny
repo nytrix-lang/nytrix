@@ -11,7 +11,7 @@
 ;;   def path = hpa_path(h, 0, 0, 511, 511)   ; cell indices, [] when unreachable
 ;; References:
 ;; - core.math.nav.grid
-;; - etc/docs/learn/navigation.md
+;; - etc/docs/learn/rendering.md
 module core.math.nav.hpa(hpa_new, hpa_rebuild, hpa_nodes, hpa_edges, hpa_path, hpa_last_cost)
 use core
 use core.math.nav.grid (grid_width, grid_height, grid_get, grid_diagonal, astar_in, dijkstra_in, cost_to, last_cost, SQRT2, DIAG_NONE)
@@ -20,7 +20,6 @@ use core.math.nav.heap (heap_new, heap_free, heap_clear, heap_size, heap_push, h
 
 ;; A handle is a list: [grid, cluster size, node cells, adjacency, nodes per cluster, last cost, heap].
 ;; adjacency[i] is a flat list [neighbour, cost, neighbour, cost, ...].
-
 @inline
 fn _cx(int i, int w) int { i-(i/w)*w }
 

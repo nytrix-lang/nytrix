@@ -1,0 +1,39 @@
+shape struct_representation {
+  family "interop/ny"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "STRUCT-REPRESENTATION-OK"
+  source ny <<'NY'
+use core
+struct guard { int code }
+@repr(c) struct Header { u8 tag, u32 units }
+@repr(c) @packed struct Wire { u8 tag, u32 units }
+@repr(c) @align(16) struct Aligned { u8 tag, @offset(8) u32 units }
+fn read_count(any raw) int {
+   struct guard Header h = raw else { return -1 }
+   def result=h.units
+   free(h)
+   return result
+}
+def layout=guard(17)
+assert(layout.code==17,"layout identifier and guard type")
+assert(sizeof(Header)==8 && __layout_offset("Header","units")==4,"natural ABI")
+assert(sizeof(Wire)==5 && __layout_offset("Wire","units")==1,"packed ABI")
+assert(sizeof(Aligned)==16 && __layout_offset("Aligned","units")==8,"explicit offset")
+assert(read_count({"tag":2,"units":31})==31 && read_count(nil)== -1,"guard and fallback")
+print("STRUCT-REPRESENTATION-OK")
+NY
+}
+
+shape removed_layout_declaration {
+  family "compiler-errors/syntax"
+  generator "error"
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "layout declarations have been removed"
+  source ny <<'NY'
+layout OldHeader { u8 tag, u32 units }
+NY
+}

@@ -8,7 +8,6 @@ use core.tbuf (f64buf_new, f64buf_load, f64buf_store, i64buf_new, i64buf_load, i
 def int OBJ_COUNT = 64
 def int WARMUP_FRAMES = 500
 def int TIMED_FRAMES = 20000
-
 def ptr pos_x = f64buf_new(OBJ_COUNT)
 def ptr pos_y = f64buf_new(OBJ_COUNT)
 def ptr pos_z = f64buf_new(OBJ_COUNT)
@@ -19,6 +18,7 @@ def ptr world_m = f64buf_new(OBJ_COUNT * 4)
 
 ;; 6 frustum planes: (nx, ny, nz, d)
 def ptr planes = f64buf_new(24)
+
 ;; Packed draw-command stream: (obj_id, lod)
 def ptr cmd_id = i64buf_new(OBJ_COUNT)
 def ptr cmd_lod = i64buf_new(OBJ_COUNT)
@@ -73,11 +73,11 @@ fn step_frame(f64 cam_x, f64 cam_y, f64 cam_z) int {
       def f64 dz = z - cam_z
       ;; 6-plane bounding-sphere/AABB frustum test + distance-LOD bucket pack.
       if p0x * dx + p0z * dz + p0d >= -r &&
-         p1x * dx + p1z * dz + p1d >= -r &&
-         p2y * dy + p2z * dz + p2d >= -r &&
-         p3y * dy + p3z * dz + p3d >= -r &&
-         dz + p4d >= -r &&
-         -dz + p5d >= -r {
+      p1x * dx + p1z * dz + p1d >= -r &&
+      p2y * dy + p2z * dz + p2d >= -r &&
+      p3y * dy + p3z * dz + p3d >= -r &&
+      dz + p4d >= -r &&
+      -dz + p5d >= -r {
          def f64 d2 = dx * dx + dy * dy + dz * dz
          def int lod = d2 < 256.0 ? 0 : (d2 < 1600.0 ? 1 : 2)
          def int base = i * 4
@@ -111,9 +111,9 @@ while f < TIMED_FRAMES {
    checksum += d
    f += 1
 }
+
 def int t1 = ticks()
 def int alloc_delta = __runtime_alloc_count() - alloc_before
-
 def f64 total_ns = float(t1 - t0)
 def f64 mean_ms = total_ns / (float(TIMED_FRAMES) * 1000000.0)
 def f64 fps = (float(TIMED_FRAMES) * 1000000000.0) / total_ns

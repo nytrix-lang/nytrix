@@ -2,15 +2,15 @@
 ;; Panel layout helpers for hierarchy, inspector, profile, and viewport UI regions.
 ;; References:
 ;; - core.os.render.viewer.engine.state
-;; - core.os.render.viewer.toolkit.gui
+;; - core.os.render.viewer.interface.toolkit.gui
 module core.os.render.viewer.engine.ui.panels(console_body, probe_body, workspace_body, profiler_body, gallery_body)
 use core
 use core.os.render.window.consts (KEY_ENTER)
 use core.str as str
 use core.math (clamp, max, min, sin)
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.editor.ui.colorpicker as colorpicker
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.apps.editor.ui.colorpicker as colorpicker
 use core.os.render as render
 
 fn _action(action="", input="", command="") dict {

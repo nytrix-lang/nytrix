@@ -10,9 +10,11 @@ shape museum-island {
   expect_message "ISLAND-OK"
   source ny <<'NY'
 use core
+use core.math.physics.trace as cast
+use core.os.render.viewer.engine.world.player.pickups as pickups
 use core.math (abs,sqrt)
 use core.math.parse.3d.gltf as gltf
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 use core.os.render.viewer.engine.assets.museum as route
 use core.math.physics.world as world
 use core.math.physics.storage as st
@@ -20,7 +22,7 @@ use core.math.physics.bvh (read_f)
 use core.math.physics.solver as solver
 use core.math.physics.trace as trace
 use core.math.physics.character as mover
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.ground.island as island
 
 def data=session.load(route.lab)
 assert(!data.contains("error"),data.get("error","load"))
@@ -74,10 +76,19 @@ fn walk(ptr q,ptr tree,f64 x,f64 y,f64 z,f64 dx,f64 dz,int steps) list {
 }
 ;; The lab has open crossings where the hall partitions used to be.
 ;; Exercise the actual blocking faces, gaps, pool, and plaza entrances.
-use core.common as cmn
-;; In the expanded gallery z=22 begins inside the sampler plinth.
-def bool compact=cmn.env_toggle("NY_MUSEUM_COMPACT",true)
-def cross_island=walk(q,tree,23.5,0.281,compact ? 22.0 : 20.0,-0.08,0.0,580)
+;; Every pickup and checkpoint stands on something: a moved deck used to
+;; leave its pickup in the air.
+def bool lab_before=island.halls()
+island.set_halls(true)
+assert(pickups.spots().len>=12,"the lab's pickups")
+for s in pickups.spots() {
+   assert(cast.ray(q,tree,float(s[1]),float(s[2])+0.4,float(s[3]),0.0,-0.6,0.0) && abs(0.6*cast.fraction(q)-0.4)<0.05,"a pickup has no floor under it "+to_str(s))
+}
+for s in pickups.checkpoints() {
+   assert(cast.ray(q,tree,float(s[0]),float(s[1])+0.4,float(s[2]),0.0,-0.6,0.0) && abs(0.6*cast.fraction(q)-0.4)<0.05,"a checkpoint has no floor under it "+to_str(s))
+}
+island.set_halls(lab_before)
+def cross_island=walk(q,tree,23.5,0.281,22.0,-0.08,0.0,580)
 assert(float(cross_island[0])< -22.4,"clear cross-gallery path")
 def climb=walk(q,tree,0.0,0.181,-46.0,0.0,-0.05,100)
 assert(abs(float(climb[2])+48.62)<0.04,"climb wall stops the capsule")
@@ -91,14 +102,14 @@ for side in [-1.0,1.0] {
    def aisle=walk(q,tree,11.0*side,0.281,24.0,0.0,-0.05,120)
    assert(float(aisle[2])<18.2 && abs(float(aisle[1])-0.28)<0.01,"clear level aisle crossing")
 }
-def pool=walk(q,tree,19.5,0.181,-40.0,0.05,0.0,100)
-assert(abs(float(pool[0])-21.02)<0.05,"pool wall stops the capsule")
-def pair=walk(q,tree,38.6,0.281,2.0,0.05,0.0,100)
-assert(abs(float(pair[0])-40.67)<0.05,"vault row blocks a walk")
+def rim=walk(q,tree,19.5,0.181,-40.0,0.05,0.0,37)
+assert(abs(float(rim[0])-21.35)<0.01 && abs(float(rim[1])-0.18)<0.01,"the pool rim is level with the floor")
+def pair=walk(q,tree,55.1,0.281,-41.0,0.05,0.0,100)
+assert(abs(float(pair[0])-57.17)<0.05,"vault row blocks a walk")
 def step=walk(q,tree,4.0,0.181,-41.8,0.0,-0.04,43)
 assert(abs(float(step[1])-0.33)<0.01,"first calibration step is walkable")
-def screen=compact ? walk(q,tree,12.0,0.281,39.0,0.0,0.05,140) : walk(q,tree,0.0,0.181,47.0,0.0,0.05,140)
-assert(compact ? float(screen[2])<41.7 : abs(float(screen[2])-48.775)<0.04,"transmission bench blocks forward motion")
+def screen=walk(q,tree,12.0,0.281,39.0,0.0,0.05,140)
+assert(float(screen[2])<41.7,"transmission bench blocks forward motion")
 def nodes=data["gltf"]["nodes"]
 def named={}
 for i in range(nodes.len) { named[nodes[i].get("name","")]=i }
@@ -117,12 +128,12 @@ def lead=mats[named["Cascade / Tile 1"]]
 def last=mats[named["Cascade / Tile 10"]]
 assert(float(lead[14])> -9.08 && abs(float(last[14])+6.56)<0.01,"edge pivot and delayed follower")
 use core.math.physics.controller as fps
-use core.os.render.viewer.engine.world.plan as plan
+use core.os.render.viewer.engine.world.exhibits.plan as plan
 ;; Reach the actual pool coping from all sides, right against the wall,
 ;; and at an angle. A single tap from rest should work like a held ascent.
 for edge in [[22.0,-40.0,-90.0],[29.0,-40.0,90.0],[25.5,-44.5,0.0],[25.5,-35.5,180.0],[21.69,-40.0,-90.0],[22.0,-40.0,-47.0]] {
    for style in range(3) {
-      def swimmer=fps.spawn(edge[0],1.2,edge[1],edge[2])
+      def swimmer=fps.spawn(edge[0],-1.5,edge[1],edge[2])
       swimmer["placed"]=true
       mut bool climbed=false
       for tick in range(90) {
@@ -131,16 +142,23 @@ for edge in [[22.0,-40.0,-90.0],[29.0,-40.0,90.0],[25.5,-44.5,0.0],[25.5,-35.5,1
             "yaw":edge[2],"water_level":wet},1.0/60.0)
          if float(swimmer["mantle"])>0.0 { climbed=true }
       }
-      assert(climbed && swimmer["ground"] && !swimmer["swimming"] && abs(float(swimmer["y"])-2.89)<0.03,
+      assert(climbed && swimmer["ground"] && !swimmer["swimming"] && abs(float(swimmer["y"])-0.19)<0.03,
          "swimmer lands on coping "+to_str(edge)+" input "+to_str(style))
    }
 }
-def diver=fps.spawn(21.72,1.2,-40.0,-90.0)
+def diver=fps.spawn(21.72,-1.5,-40.0,-90.0)
 diver["placed"]=true
 for tick in range(45) {
    fps.advance(diver,q,tree,{"key_w":true,"key_ctrl":true,"water_level":plan.LAB_POOL_LEVEL},1.0/60.0)
    assert(diver["mantle"]==0.0,"no automatic pullout when diving beside a wall")
 }
+;; The steps lead out of the water without a jump, up to the floor.
+def wader=fps.spawn(28.8,-2.3,-40.2,180.0)
+wader["placed"]=true
+for tick in range(420) {
+   fps.advance(wader,q,tree,{"key_w":float(wader["z"])< -34.0,"yaw":180.0,"water_level":plan.pool_level(wader["x"],wader["z"])},1.0/60.0)
+}
+assert(float(wader["z"])> -34.4 && abs(float(wader["y"])-0.18)<0.03 && wader["ground"],"pool steps lead out "+to_str([wader["y"],wader["z"]]))
 def start=plan.station("wallrun")
 def runner=fps.spawn(start[0],start[1],start[2],start[3])
 def move={"key_shift":true,"key_w":true,"yaw":90.0}
@@ -153,32 +171,54 @@ assert(runner["wall"]!=0.0 && abs(float(runner["bank"]))>0.6 && runner["vy"]>0.0
 move["key_space"]=true
 fps.advance(runner,q,tree,move,1.0/60.0)
 assert(float(runner["vz"])>3.0 && runner["vy"]>4.0 && runner["wall"]==0.0,"second press pushes away from the face")
-;; The hall stair is gone; the yard switchback flight carries the check:
+;; The move course's switchback flight carries the check:
 ;; facing west on a riser edge, the right foot stands one tread higher.
-def feet=fps.spawn(59.0,1.2,-11.6,270.0)
+def feet=fps.spawn(59.0+plan.MOVES_DX,1.2,-11.6+plan.MOVES_DZ,270.0)
 for i in range(60) { fps.advance(feet,q,tree,{},1.0/60.0) }
 assert(float(feet["right"])-float(feet["left"])>0.11,"independent support heights on adjacent treads")
 ;; On descending stairs the ground under each sole is flat. A held slide
 ;; must retain momentum over the risers, while the same input on a level
 ;; floor slows back to walking speed.
-def chute=fps.spawn(61.0,2.32,-14.45,180.0)
-def flat=fps.spawn(50.0,0.281,-19.0,180.0)
+def chute=fps.spawn(61.0+plan.MOVES_DX,2.32,-14.45+plan.MOVES_DZ,180.0)
+def flat=fps.spawn(50.0+plan.MOVES_DX,0.281,-19.0+plan.MOVES_DZ,180.0)
 chute["vz"]=6.5 flat["vz"]=6.5
 for i in range(32) {
    fps.advance(chute,q,tree,{"key_w":true,"key_ctrl":true},1.0/60.0)
    fps.advance(flat,q,tree,{"key_w":true,"key_ctrl":true},1.0/60.0)
 }
-assert(float(chute["z"])> -11.5 && float(chute["y"])<1.0,"slide descends the whole stair flight")
+assert(float(chute["z"])> -11.5+plan.MOVES_DZ && float(chute["y"])<1.0,"slide descends the whole stair flight")
 assert(float(chute["vz"])>float(flat["vz"])+1.2 && float(chute["slide"])>0.0,"descending stairs preserve slide momentum")
+;; The three steps to the balance deck rise 0.22 m on 0.40 m treads. The
+;; walker once stopped dead at the first: too tall for its step, too shallow
+;; for the curb climb. Walk and sprint them, straight and at 30 degrees, up
+;; and down, and from a standstill against the first riser.
+for c in [[0.0,-43.2,0.0,false],[0.0,-42.0,0.0,true],[0.0,-44.80,0.0,false],[0.0,-44.80,0.0,true],[-0.75,-44.6,30.0,false],
+   [-0.75,-44.6,30.0,true],[0.75,-44.6,-30.0,false],[0.0,-47.2,180.0,false],[0.0,-47.2,180.0,true],[-0.6,-46.9,150.0,false],[-0.6,-46.9,150.0,true]] {
+   def bool up=float(c[2])<90.0
+   def climber=fps.spawn(plan.BALANCE_X+float(c[0]),up ? 0.3 : 1.1,c[1],c[2])
+   for i in range(30) { fps.advance(climber,q,tree,{"yaw":c[2]},1.0/60.0) }
+   mut f64 eye=float(climber["y"]),px=float(climber["x"]),pz=float(climber["z"])
+   mut int ticks=0,still=0
+   while ticks<150 && (up ? float(climber["z"])> -46.4 : float(climber["z"])< -43.7) {
+      fps.advance(climber,q,tree,{"key_w":true,"key_shift":c[3],"yaw":c[2]},1.0/60.0)
+      def f64 x=float(climber["x"]),z=float(climber["z"]),now=float(climber["y"])-float(climber["stair"])
+      if ticks>25 && (x-px)*(x-px)+(z-pz)*(z-pz)<0.00028 { still+=1 }
+      assert(climber["ground"] && float(climber.get("step_up",0.0))==0.0,"steps are walked, not climbed or fallen "+to_str(c))
+      assert(abs(now-eye)<0.09,"the view rises smoothly on the steps "+to_str(c)+" "+to_str(now-eye))
+      eye=now px=x pz=z ticks+=1
+   }
+   assert(ticks<150 && still==0,"no stop on the steps "+to_str(c))
+   assert(up ? float(climber["y"])>1.05 : float(climber["y"])<0.2,"the whole flight is covered "+to_str(c))
+}
 ;; Yard slope fan: 30 degrees walks up onto the 2 m deck, 60 slides back.
-for ramp in [[70.34,-19.3],[72.65,-13.3]] {
+for ramp in [[70.34,-66.3],[72.65,-60.3]] {
    def walker=fps.spawn(float(ramp[0]),0.281,float(ramp[1]),90.0)
    mut f64 top=0.0
    for i in range(240) {
       fps.advance(walker,q,tree,{"key_w":true},1.0/60.0)
       if float(walker["y"])>top { top=float(walker["y"]) }
    }
-   if float(ramp[1])< -19.0 { assert(top>2.2,"30 degree ramp climbs to the deck") }
+   if float(ramp[1])< -65.0 { assert(top>2.2,"30 degree ramp climbs to the deck") }
    else { assert(top<0.6,"60 degree ramp is too steep to walk") }
 }
 world.release(preview)

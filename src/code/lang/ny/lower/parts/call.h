@@ -2222,7 +2222,7 @@ static int nyr_emit_any_binary(nyr_builder_impl_t *b, const char *fn, int left,
                                      NYIR_SCALAR_I64_TAGGED);
 }
 
-static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
+static int nyr_lower_call_body(nyr_builder_t *b, const expr_t *e) {
   if (!nyr_check_type_param_consistency(b, e))
     return -1;
   /* A statically known dictionary receiver can use the typed stdlib reader.
@@ -2295,7 +2295,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
     direct.as.call.args.data = direct_args;
     direct.as.call.args.len = e->as.call.args.len + 1;
     direct.as.call.args.cap = direct.as.call.args.len;
-    return nyr_lower_call(b, &direct);
+    return nyr_lower_call_body(b, &direct);
   }
   if (e && e->as.call.callee && e->as.call.callee->kind == NY_E_SPLICE) {
     const expr_t *callee = e->as.call.callee;
@@ -2303,7 +2303,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
       callee = callee->as.splice.expr;
     expr_t direct = *e;
     direct.as.call.callee = (expr_t *)callee;
-    return nyr_lower_call(b, &direct);
+    return nyr_lower_call_body(b, &direct);
   }
   /*
    * Semantic completion can canonicalize an explicitly qualified attached
@@ -2337,7 +2337,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
         direct.as.call.args.data++;
         direct.as.call.args.len--;
         direct.as.call.args.cap = direct.as.call.args.len;
-        return nyr_lower_call(b, &direct);
+        return nyr_lower_call_body(b, &direct);
       }
     }
   }
@@ -2375,7 +2375,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
       direct.semantic.canonical_callee = NULL;
       direct.semantic.canonical_callee_stmt = NULL;
       direct.as.call.callee = &callee;
-      return nyr_lower_call(b, &direct);
+      return nyr_lower_call_body(b, &direct);
     }
   }
   /* An eligible @async_effects call constructs a stackless task implicitly.
@@ -3043,7 +3043,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
       direct.semantic.canonical_callee = NULL;
       direct.semantic.canonical_callee_stmt = NULL;
       direct.as.call.callee = &callee;
-      return nyr_lower_call(b, &direct);
+      return nyr_lower_call_body(b, &direct);
     }
   }
   if (e->as.call.callee &&
@@ -4579,6 +4579,16 @@ ordinary_call:
     return value < 0 ? -1
                      : nyr_emit_runtime_call(b, "rt_f64_bits", value, -1, -1, 1,
                                              NYIR_SCALAR_I64_RAW);
+  }
+  if (canon_leaf && strcmp(canon_leaf, "__flt_unbox_val") == 0 &&
+      e->as.call.args.len == 1 && !e->as.call.args.data[0].name) {
+    /* The runtime helper also returns raw bits, for a value typed at run
+     * time. Called tagged, -0.0's 0x8000... never matched the same bits. */
+    const expr_t *arg_expr = e->as.call.args.data[0].val;
+    int value = nyr_operand_as_any(b, arg_expr, nyr_lower_expr(b, arg_expr));
+    return value < 0 ? -1
+                     : nyr_emit_runtime_call(b, "rt_flt_unbox_val", value, -1,
+                                             -1, 1, NYIR_SCALAR_I64_RAW);
   }
   if (canon_leaf &&
       (strcmp(canon_leaf, "__complex_new_bits") == 0 ||
@@ -7365,7 +7375,7 @@ ordinary_call:
         direct.as.call.args.data = direct_args;
         direct.as.call.args.len = e->as.call.args.len + 1;
         direct.as.call.args.cap = direct.as.call.args.len;
-        return nyr_lower_call(b, &direct);
+        return nyr_lower_call_body(b, &direct);
       }
       if (base_expr) {
         int dict = nyr_lower_expr(b, base_read);
@@ -7449,7 +7459,7 @@ ordinary_call:
         direct.as.call.args.data = direct_args;
         direct.as.call.args.len = e->as.call.args.len + 1;
         direct.as.call.args.cap = direct.as.call.args.len;
-        return nyr_lower_call(b, &direct);
+        return nyr_lower_call_body(b, &direct);
       }
       if (local && (local->is_list || !local->is_dyn_list) &&
           strcmp(dot + 1, "get") == 0 &&
@@ -7542,7 +7552,7 @@ ordinary_call:
     direct.as.call.args.data = direct_args;
     direct.as.call.args.len = e->as.call.args.len + 1;
     direct.as.call.args.cap = direct.as.call.args.len;
-    return nyr_lower_call(b, &direct);
+    return nyr_lower_call_body(b, &direct);
   }
   if (dot && dot > name && strcmp(dot + 1, "append") == 0 &&
       e->as.call.args.len == 1 && !e->as.call.args.data[0].name) {
@@ -13787,7 +13797,7 @@ ordinary_call:
       const char *constant_module =
           b->module_name && b->module_name[0]
               ? b->module_name
-              : nyr_module_for_initializer_expr(b->prog, arg_expr);
+              : nyr_module_for_initializer_expr_cached(b, arg_expr);
       int64_t folded_value = 0;
       if (nyr_fold_top_level_int_in_module(b, NULL, constant_module, arg_expr,
                                            &folded_value, 0)) {
@@ -16069,4 +16079,47 @@ static bool nyr_qualified_expr(const expr_t *e, char *out, size_t out_len) {
     return n >= 0 && (size_t)n < out_len;
   }
   return false;
+}
+
+/*
+ * A list handle is shared with the callee, which may append to it or shorten
+ * it. Re-read the companion length of every list local passed to a compiled
+ * function, so the next use of the local does not see the old count.
+ */
+static bool nyr_refresh_list_argument_lengths(nyr_builder_t *b, const expr_t *e,
+                                              size_t start) {
+  bool compiled_call = false;
+  for (size_t i = start; i < b->nyir.len && !compiled_call; ++i) {
+    const nyr_inst_t *in = &b->nyir.data[i];
+    compiled_call = in->op == NYIR_CALL &&
+                    (!in->symbol || strncmp(in->symbol, "rt_", 3) != 0);
+  }
+  if (!compiled_call)
+    return true;
+  for (size_t i = 0; i < e->as.call.args.len; ++i) {
+    const expr_t *arg = e->as.call.args.data[i].val;
+    if (!arg || arg->kind != NY_E_IDENT || !arg->as.ident.name)
+      continue;
+    const nyr_local_t *local = nyr_find_local(b, arg->as.ident.name);
+    if (!local || !local->is_list || local->is_any || local->slot < 0 ||
+        local->list_len_slot < 0)
+      continue;
+    int length_slot = local->list_len_slot;
+    int list = nyr_load_local_value(b, local->slot);
+    int length = list < 0 ? -1
+                          : nyr_emit_runtime_call(b, "rt_tbuf_len_raw", list,
+                                                  -1, -1, 1, 0);
+    if (length < 0 || !nyr_store_local_value(b, length_slot, length))
+      return false;
+  }
+  return true;
+}
+
+static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
+  size_t start = b ? b->nyir.len : 0;
+  int result = nyr_lower_call_body(b, e);
+  if (result >= 0 && e && e->kind == NY_E_CALL &&
+      !nyr_refresh_list_argument_lengths(b, e, start))
+    return -1;
+  return result;
 }

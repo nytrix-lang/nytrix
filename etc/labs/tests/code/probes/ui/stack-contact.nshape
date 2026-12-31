@@ -1,0 +1,65 @@
+shape stack_contact {
+  family "runtime-ui"
+  generator "embedded"
+  features [physics render]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "STACK-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.os.render.viewer.play.museum.smash as stack
+use core.os.render.viewer.engine.world.range.training as range_test
+use core.os.render.viewer.engine.world.parts.effects as effects
+
+def props=[["barrel",0.0,0.47,2.0],["block",0.0,0.36,4.0]]
+stack.prepare(props,false)
+def dir=[0.0,0.0,1.0],eye=[0.0,0.5,0.0]
+def h=stack.ray(eye,dir,6.0)
+assert(h["steel"] && abs(float(h["t"])-1.7)<1e-6 && stack.spot(0,18)==1.0,"nearest drum, passive sight")
+assert(stack.ray(eye,dir,1.6).len==0,"cover wins")
+assert(stack.ray([0.0,2.0,2.0],[0.0,-1.0,0.0],6.0)["n"][1]==1.0,"lid")
+assert(stack.ray([0.32,0.4,0.0],dir,6.0)["steel"]==false,"outside curved edge hits block")
+def b={"x":0.0,"y":0.18,"z":1.56,"vx":0.0,"vz":3.0}
+assert(stack.contact(b)==1 && float(b["z"])<1.52 && stack.spot(0,9)>0.0 && float(b["vz"])<3.0,"shoulder checks drum")
+b["x"]=0.48 b["z"]=4.6 b["vx"]= -3.0
+assert(stack.contact(b)==1 && float(b["x"])>0.52 && stack.spot(1,7)<0.0,"far corner of long block")
+b["y"]=2.2
+assert(stack.contact(b)==0,"pass above")
+def q=cast.query()
+def pad=tri.create(12)
+tri.add(pad,-20.0,0.0,-20.0,-20.0,0.0,20.0,20.0,0.0,20.0)
+tri.build(pad)
+def d=range_test.setup()
+d["eye"]=eye d["forward"]=dir d["right"]=[1.0,0.0,0.0] d["held"]=3 d["targets"]=[] d["queued_shot"]=true
+def player={"grip":[eye,d["right"],[0.0,1.0,0.0],dir],"ground":true,"vx":0.0,"vz":0.0,"aim":1.0}
+def far_wall=tri.create(1)
+tri.add(far_wall,-10.0,-10.0,110.0,0.0,10.0,110.0,10.0,-10.0,110.0)
+tri.build(far_wall)
+stack.reset([])
+range_test.resolve_shot({"drill":d},player,q,far_wall)
+assert(float(d["ends"][0][2])>109.9 && float(d["ends"][0][2])<=110.0,"distant cover stops the tracer beyond 100 m")
+tri.destroy(far_wall)
+d["queued_shot"]=true
+stack.reset(props)
+range_test.resolve_shot({"drill":d},player,q,pad)
+assert(stack.spot(0,9)>0.0 && stack.spot(1,18)==1.0 && d["impacts"][0]["steel"],"firing hits only front drum")
+stack.reset([props[1]])
+d["queued_shot"]=true
+range_test.resolve_shot({"drill":d},player,q,pad)
+assert(stack.spot(7,18)==2.0 && !d["impacts"][0]["steel"],"hard shot splits block into eight live pieces")
+stack.reset(props)
+tri.add(pad,-2.0,-2.0,1.0,0.0,3.0,1.0,2.0,-2.0,1.0)
+tri.build(pad)
+d["queued_shot"]=true
+range_test.resolve_shot({"drill":d},player,q,pad)
+assert(stack.spot(0,18)==1.0 && float(d["ends"][0][2])<1.01,"nearer wall blocks actual shot")
+free(q) tri.destroy(pad) stack.release()
+effects.gizmo(eye,[1.0,1.0,4.0],0.1,0.006,0.42)
+effects.release()
+print("STACK-OK")
+NY
+}

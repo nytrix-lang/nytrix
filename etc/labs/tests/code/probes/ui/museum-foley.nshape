@@ -51,7 +51,11 @@ fn test_bank() {
       game_audio.listen(0,[0.0,1.0,0.0],[0.0,0.0,-1.0],[1.0,0.0,0.0],0.016)
       def heard={}
       game_audio.events({"steps":0,"ground":true,"roll":0.0,"mantle":0.0},{},heard,0)
-      assert(heard["_settle"]==1 && !backend.is_ready(),"inactive player stays silent")
+      game_audio.environment(0.0,1.0,0.0,true,false,[],0.2,0.0,1.0,0.016)
+      game_audio.environment(0.0,1.0,0.0,true,false,[4.0,0.0,1.0],0.2,0.0,1.0,0.016)
+      if game_audio.enabled() { assert(heard["_settle"]==1,"one update per event frame") }
+      else { assert(heard.len==0,"disabled foley leaves player history untouched") }
+      assert(!backend.is_ready(),"inactive player stays silent")
       game_audio.close()
       assert(acoustics.room()==[0.5,0.4,0.3,0.0],"reset room")
    }

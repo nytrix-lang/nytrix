@@ -13,10 +13,10 @@ shape sim_gallery {
 use core
 use core.math (abs)
 use core.os.render as gfx
-use core.os.render.viewer.engine.world.solid as solid
-use core.os.render.viewer.engine.world.gallery as gallery
-use core.os.render.viewer.engine.world.blobs as blobs
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.parts.solid as solid
+use core.os.render.viewer.engine.world.exhibits.gallery as gallery
+use core.os.render.viewer.engine.world.exhibits.blobs as blobs
+use core.os.render.viewer.engine.world.ground.island as island
 
 ;; The gallery lives in the lab scene only.
 island.set_halls(true)
@@ -80,7 +80,7 @@ for i in range(900) {
 assert(down,"a hard shove knocks it down")
 assert(rose,"and it gets back up")
 assert(int(g["hits"])==2,"both impacts registered")
-assert(gallery.parts(d).len>=8,"stands draw")
+assert(gallery.stations().len==2 && gallery.parts(d).len==4,"stands draw")
 ;; Off-centre hits can drive both elbows across the spine. Rendered
 ;; segment lengths must stay constant even during the limp phase.
 for shot in [[1,140.0,0.0,1.0],[8,60.0,1.0,0.0],[2,100.0,0.6,0.8],[5,68.0,-1.0,0.0],[10,70.0,-0.6,0.8]] {

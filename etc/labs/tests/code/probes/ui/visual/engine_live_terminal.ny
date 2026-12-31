@@ -8,7 +8,7 @@ use core.os.render as gfx
 use core.os.render.window as win
 use core.os.render.viewer.engine.runtime as engine
 use core.os.render.viewer.engine.editor.preview as preview
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.scene.identity as scenes
 use core.math.parse.img.png as png
 use core.math.parse.img.exr as exr
 

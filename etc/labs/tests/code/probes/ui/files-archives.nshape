@@ -88,7 +88,7 @@ shape files_large_zip {
 use core
 use core.str as str
 use core.os (msleep, ticks)
-use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.apps.files.preview as preview
 
 fn bytes_from_hex(str hex) str {
    def bytes = hex.unhex

@@ -178,7 +178,7 @@ fn _json_parse_obj(str s, ptr st, int depth) any {
 fn _json_parse_arr(str s, ptr st, int depth) any {
    ;; The caller saw '[' at the cursor.
    store64(st, load64(st, _JS_POS) + 1, _JS_POS)
-   mut l = list(8)
+   mut list l = list(8)
    if _json_skip_ws(s, st) == 93 {
       store64(st, load64(st, _JS_POS) + 1, _JS_POS)
       return l
@@ -186,6 +186,9 @@ fn _json_parse_arr(str s, ptr st, int depth) any {
    while 1 {
       def any val = _json_parse_val(s, st, depth)
       l = l.append(val)
+      ;; On growth a mixed numeric list can store a boxed integer zero as nil.
+      ;; Preserve JSON zero (not null) in long arrays, e.g. glTF matrices.
+      if is_int(val) && val==0 && is_nil(l[l.len-1]) { l[l.len-1]=0 }
       if _json_failed(st) { return 0 }
       def int c = _json_skip_ws(s, st)
       if c == 44 {

@@ -2,13 +2,13 @@ use core
 use core.str as str
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.ui as files
-use core.os.render.viewer.files.routes as routes
-use core.os.render.viewer.files.system as tasks
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.ui as files
+use core.os.render.viewer.apps.files.routes as routes
+use core.os.render.viewer.apps.files.system as tasks
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
@@ -91,4 +91,5 @@ for zoom in [0.85,1.0,1.25] {
       for id in ["lateral::viewfiles","lateral::viewprocesses","lateral::viewperformance","lateral::viewnetwork","lateral::viewstorage","lateral::managerMenu","pane0::folders#tab0","pane0::add","pane0::back","pane0::parentFolder","pane0::edit","pane0::folderMenu","pane0::filter","pane0::viewOptions","pane0::row0"] { within(id,w,h) }
    }
 }
+
 print("CHROME-REDUCE-OK")

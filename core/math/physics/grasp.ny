@@ -3,7 +3,7 @@
 ;; has finger chains; a tool is any collision tree. Fingers close until they
 ;; touch, so no pose has to be authored per tool. Tool space is metres with
 ;; x right, y up and the working end towards -z.
-module core.math.physics.grasp(hand,release,hold,keyed,spec_hold,silhouette_spec,anchors,relaxed,matrices,turn,clips,JOINTS)
+module core.math.physics.grasp(hand,resting,release,hold,keyed,spec_hold,silhouette_spec,anchors,prop_hold,lever_point,lever_hold,relaxed,matrices,turn,clips,JOINTS)
 use core
 use core.math (sqrt,sin,cos,acos,abs)
 use core.tbuf (f64buf_new,f64buf_load,f64buf_store)
@@ -45,6 +45,13 @@ fn turn(list q,list p) list { _hand_turn(q,p) }
 
 fn _hand_back(list q) list { [-float(q[0]),-float(q[1]),-float(q[2]),float(q[3])] }
 
+;; A finger joint's turn in an open resting grip. A model whose bind pose has
+;; straight fingers keeps that turn in extras.grip.
+fn resting(dict node) list {
+   def grip=node.get("extras",{}).get("grip",[])
+   grip.len==4 ? grip : node.get("rotation",[0.0,0.0,0.0,1.0])
+}
+
 ;; Read a hand. `node` is the wrist. Finger chains are its child branches with
 ;; three joints. The thumb is the branch that leaves the shared finger plane.
 fn hand(list nodes,int node,f64 radius=0.0085,f64 thickness=0.021) dict {
@@ -55,7 +62,7 @@ fn hand(list nodes,int node,f64 radius=0.0085,f64 thickness=0.021) dict {
       mut list p=[0.0,0.0,0.0],q=[0.0,0.0,0.0,1.0]
       while at>=0 && chain.len<3 {
          def n=nodes[at]
-         def list t=n.get("translation",[0.0,0.0,0.0]),r=n.get("rotation",[0.0,0.0,0.0,1.0])
+         def list t=n.get("translation",[0.0,0.0,0.0]),r=resting(n)
          p=_hand_add(p,_hand_turn(q,t))
          q=_hand_mul(q,r)
          chain=chain.append([at,t,r,p,q])
@@ -827,6 +834,75 @@ fn silhouette_spec(ptr tree,list box) dict {
    if a.len==0 { return {} }
    def left=a["support"].len==3 ? {"key":"guard","at":a["support"]} : {"key":"cup"}
    {"grip":{"trigger":a["trigger"],"slant":a["slant"]},"right":{"key":"trigger"},"left":left}
+}
+
+;; Generic arbitrary-prop hold. A gun silhouette solves the grip hand from its
+;; trigger/guard; anything else searches the handful of box faces for the
+;; cleanest wrapped hold on the collision tree, so props need no authored spec.
+fn prop_hold(dict h,ptr tree,list box,dict opts={}) dict {
+   if box.len<6 { return {} }
+   def a=anchors(tree,box)
+   if a.len>0 {
+      def spec=silhouette_spec(tree,box)
+      return _spec_hand(h,tree,spec,spec["right"],[],{})
+   }
+   def f64 cx=0.5*(float(box[0])+float(box[3])),cy=0.5*(float(box[1])+float(box[4])),cz=0.5*(float(box[2])+float(box[5]))
+   def list candidates=[
+      [[cx,cy,float(box[5])],[1.0,0.0,0.0],[0.0,0.0,-1.0]],
+      [[cx,cy,float(box[2])],[-1.0,0.0,0.0],[0.0,0.0,1.0]],
+      [[float(box[3]),cy,cz],[0.0,0.0,-1.0],[-1.0,0.0,0.0]],
+      [[float(box[0]),cy,cz],[0.0,0.0,1.0],[1.0,0.0,0.0]],
+      [[cx,float(box[4]),cz],[1.0,0.0,0.0],[0.0,0.0,1.0]],
+      [[cx,float(box[1]),cz],[1.0,0.0,0.0],[0.0,0.0,-1.0]]]
+   def f64 wrap=float(opts.get("wrap",1.0)),gain=float(opts.get("gain",1.0)),side=float(opts.get("side",0.0))
+   def list aheads=opts.get("aheads",[])
+   def list at0=opts.get("at",[]),edge0=opts.get("edge",[]),fingers0=opts.get("fingers",[])
+   mut dict best={}
+   mut f64 top= -1.0e9
+   for cand in candidates {
+      def list at=at0.len==3 ? at0 : cand[0]
+      def list edge=edge0.len==3 ? edge0 : cand[1]
+      def list fingers=fingers0.len==3 ? fingers0 : cand[2]
+      def r=hold(h,tree,at,edge,fingers,[],[],wrap,aheads,gain,side)
+      if float(r.get("score",-1.0e9))>top { top=float(r.get("score",-1.0e9)) best=r }
+   }
+   best
+}
+
+;; Handle point of a lever rotated by `angle` radians about `axis` from `arm`.
+fn _prop_spin(list axis,list arm,f64 angle) list {
+   def f64 ax=float(axis[0]),ay=float(axis[1]),az=float(axis[2])
+   def f64 l=sqrt(ax*ax+ay*ay+az*az)
+   if l<0.000001 { return arm }
+   ax/=l ay/=l az/=l
+   def f64 x=float(arm[0]),y=float(arm[1]),z=float(arm[2])
+   def f64 d=ax*x+ay*y+az*z
+   def f64 cx=ay*z-az*y,cy=az*x-ax*z,cz=ax*y-ay*x
+   def f64 s=sin(angle),c=cos(angle)
+   [x*c+cx*s+ax*d*(1.0-c),y*c+cy*s+ay*d*(1.0-c),z*c+cz*s+az*d*(1.0-c)]
+}
+
+fn lever_point(list pivot,list axis,list arm,f64 angle) list {
+   if pivot.len!=3 || axis.len!=3 || arm.len!=3 { return [] }
+   def r=_prop_spin(axis,arm,angle)
+   [float(pivot[0])+float(r[0]),float(pivot[1])+float(r[1]),float(pivot[2])+float(r[2])]
+}
+
+;; Wrap one hand round a moving lever handle. The knuckle line lies along the
+;; lever axis and the fingers meet the tangent, so the palm faces the pivot.
+fn lever_hold(dict h,ptr tree,list pivot,list axis,list arm,f64 angle,dict opts={}) dict {
+   if pivot.len!=3 || axis.len!=3 || arm.len!=3 { return {} }
+   def p=lever_point(pivot,axis,arm,angle)
+   if p.len!=3 { return {} }
+   def list r=_prop_spin(axis,arm,angle)
+   def list edge=opts.get("edge",[]),fingers=opts.get("fingers",[])
+   def list e=edge.len==3 ? edge : _hand_unit(axis)
+   def list f=fingers.len==3 ? fingers : _hand_unit(_hand_cross(_hand_unit(axis),_hand_unit(r)))
+   def list at=opts.contains("at") ? opts["at"] : p
+   def f64 wrap=float(opts.get("wrap",0.0)),gain=float(opts.get("gain",0.6)),side=float(opts.get("side",0.0))
+   def result=hold(h,tree,at,e,f,[],[],wrap,opts.get("aheads",[]),gain,side)
+   result["point"]=p
+   result
 }
 
 ;; Column-major node matrices of a solved hand, for skinning a preview.

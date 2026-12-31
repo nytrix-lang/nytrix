@@ -732,9 +732,11 @@ bool ny_lookup_tagged_type(codegen_t *cg, const char *name) {
   return false;
 }
 
-/* Signature collection can visit an importer before the module defining a
+/*
+ * Signature collection can visit an importer before the module defining a
  * payload enum. Resolve through the importer's own use declarations while
- * the enum table and alias cache are still being built. */
+ * the enum table and alias cache are still being built.
+ */
 static bool imported_enum_declared(codegen_t *cg, const char *name) {
   const stmt_t *owner = ny_module_lookup_stmt_by_name(cg, cg->current_module_name);
   if (!owner || owner->kind != NY_S_MODULE)

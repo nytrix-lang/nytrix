@@ -10,12 +10,13 @@ module core.os.render.backend.gl.texture(
    last_created_texture_id, read_framebuffer, texture_count, texture_format,
    texture_size, update_texture_rect
 )
+
 use core
 use core.os.render.backend.gl.resolve as color_resolve
 use core.math
 use core.os.ffi as ffi
-use core.os.render.viewer.shared as render_shared
-use core.os.render.viewer.texture as render_texture
+use core.os.render.viewer.base.shared as render_shared
+use core.os.render.viewer.graphics.texture as render_texture
 use core.os.render.backend.gl.constants as gl_constants
 use core.os.render.backend.gl.state as gl_state
 
@@ -56,6 +57,8 @@ fn create_texture_ex(
       _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter, "wrap_s":wrap_s, "wrap_t":wrap_t}
       _tex_formats[id] = format
       _tex_pixels[id] = cp
+      def bool s_srgb = render_texture.texture_format_is_srgb(format)
+      gl_state._set_tex_flags(id, (s_srgb ? 1 : 2) | (format == 141 ? 4 : 0))
       return id
    }
    def id = _gen_name("glGenTextures")
@@ -103,6 +106,8 @@ fn create_texture_ex(
    }
    _tex_live[id] = {"width": width, "height": height, "format": format, "filter": filter, "decoded":decoded, "mipmaps":use_mipmaps}
    _tex_formats[id] = format
+   def bool is_srgb = render_texture.texture_format_is_srgb(format)
+   gl_state._set_tex_flags(id, ((!decoded && is_srgb) ? 1 : 0) | (!is_srgb ? 2 : 0) | (format == 141 ? 4 : 0))
    _last_tex = id
    id
 }
@@ -136,6 +141,7 @@ fn destroy_texture(int tex_id) bool {
    _tex_pixels = _tex_pixels.delete(tex_id)
    _tex_live = _tex_live.delete(tex_id)
    _tex_formats = _tex_formats.delete(tex_id)
+   gl_state._set_tex_flags(tex_id, 0)
    if _bound_tex == tex_id { _bound_tex = -999999 }
    true
 }

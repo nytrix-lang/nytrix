@@ -1,18 +1,18 @@
 ;; Keywords: engine catalog assets search filter os ui render viewer scene
 ;; Catalog panel helpers for filtering, listing, and selecting viewer assets.
 ;; References:
-;; - core.os.render.viewer.assets.catalog
-;; - core.os.render.viewer.assets.viewer
+;; - core.os.render.viewer.graphics.assets.catalog
+;; - core.os.render.viewer.graphics.assets.viewer
 module core.os.render.viewer.engine.assets.catalog(collection, draw_grid, filter_cached, grid_h, invalidate_caches, model_index, pick_index_cached, refresh_names, sync_selected)
 use core
 use core.math (max, min)
 use core.os.path as path
 use core.str as str
-use core.os.render.viewer.assets.catalog as asset_catalog
-use core.os.render.viewer.assets.viewer as ui_assets
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.diagnostics.dump as ui_profile
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.graphics.assets.catalog as asset_catalog
+use core.os.render.viewer.graphics.assets.viewer as ui_assets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
+use core.os.render.viewer.interface.toolkit.icons as icons
 
 mut _row_id_cache = dict(512)
 mut _icon_name_cache = dict(512)
@@ -217,10 +217,10 @@ fn draw_grid(idp, suffix, model_names, win_w, list_h, compact=false, any opts=0)
    assert(invalidate_caches() == 0, "catalog cache reset")
    assert(_row_id("a/b:c.d") == "a_b_c_d" && _icon_name("camera rig") == "asset_camera", "catalog row/icon")
    assert(_detail("lamp", false) == "Light rig" && _detail("x", true) == "Loaded scene", "catalog detail")
-   def names = ["Cow", "Dragon"]
-   assert(model_index(names, "Dragon") == 1 && sync_selected("", "", names) == "Cow", "catalog selection")
-   assert(filter_cached(names, "dra").get("items", []).len == 1, "catalog filter")
-   assert(pick_index_cached({}, names, "Dragon", "").get("idx", -1) == 1, "catalog pick cache")
+   def names = ["Milky", "Target"]
+   assert(model_index(names, "Target") == 1 && sync_selected("", "", names) == "Milky", "catalog selection")
+   assert(filter_cached(names, "mil").get("items", []).len == 1, "catalog filter")
+   assert(pick_index_cached({}, names, "Target", "").get("idx", -1) == 1, "catalog pick cache")
    print("✓ core.os.render.viewer.engine.assets.catalog self-test passed")
 }
 

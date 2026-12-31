@@ -10,10 +10,10 @@ use core.str as str
 use core.math.parse.data.json (json_encode)
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.texture as tx
-use core.os.render.viewer.texture.channels as channels
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.texture as tx
+use core.os.render.viewer.graphics.texture.channels as channels
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.texture as vt
 use core.os.render.backend.vk.vulkan as vulkan

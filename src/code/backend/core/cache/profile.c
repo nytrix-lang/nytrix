@@ -36,9 +36,25 @@ void ny_native_profile_clear(void) {
   ny_native_profile_set_runtime(0, 0);
 }
 
+/*
+ * Bound both sparse indices and dense edge logs from user-supplied files.
+ */
+enum { PROFILE_PC_LIMIT = 1 << 22, PROFILE_EDGE_LIMIT = 1 << 21 };
+
+static int compare_edges(const void *lhs, const void *rhs) {
+  const nyr_profile_edge_t *a = lhs, *b = rhs;
+  if (a->to_pc != b->to_pc)
+    return a->to_pc < b->to_pc ? -1 : 1;
+  return (a->from_pc > b->from_pc) - (a->from_pc < b->from_pc);
+}
+
 static bool profile_pc_reserve(size_t need) {
   if (need <= ny_loaded_profile.pc_len)
     return true;
+  size_t cap = ny_loaded_profile.pc_len ? ny_loaded_profile.pc_len : 32;
+  while (cap < need)
+    cap *= 2;
+  need = cap;
   uint64_t *p = realloc(ny_loaded_profile.pc_counts, need * sizeof(*p));
   if (!p)
     return false;
@@ -78,9 +94,13 @@ bool ny_native_profile_load_path(const char *path, char *err, size_t err_len) {
   char line[512];
   bool header = false;
   while (fgets(line, sizeof(line), in)) {
+    if (!strchr(line, '\n') && !feof(in))
+      goto invalid;
     char name[128] = {0};
     uint64_t steps = 0;
     if (sscanf(line, "NYP2 function=%127s steps=%" SCNu64, name, &steps) == 2) {
+      if (header)
+        goto invalid;
       snprintf(ny_loaded_profile.name, sizeof(ny_loaded_profile.name), "%s",
                name);
       ny_loaded_profile.steps = steps;
@@ -90,6 +110,8 @@ bool ny_native_profile_load_path(const char *path, char *err, size_t err_len) {
     size_t pc = 0;
     uint64_t count = 0;
     if (sscanf(line, "pc %zu count=%" SCNu64, &pc, &count) == 2) {
+      if (!header || pc >= PROFILE_PC_LIMIT)
+        goto invalid;
       if (!profile_pc_reserve(pc + 1))
         goto oom;
       ny_loaded_profile.pc_counts[pc] = count;
@@ -97,10 +119,19 @@ bool ny_native_profile_load_path(const char *path, char *err, size_t err_len) {
     }
     size_t from = 0, to = 0;
     if (sscanf(line, "edge %zu %zu count=%" SCNu64, &from, &to, &count) == 3) {
+      if (!header || from >= PROFILE_PC_LIMIT || to >= PROFILE_PC_LIMIT ||
+          ny_loaded_profile.edge_count >= PROFILE_EDGE_LIMIT ||
+          count > UINT64_MAX - ny_loaded_profile.total_edges)
+        goto invalid;
       if (!profile_edge_push(from, to, count))
         goto oom;
+    } else if (!strncmp(line, "edge ", 5) || !strncmp(line, "pc ", 3) ||
+               !strncmp(line, "NYP2 ", 5)) {
+      goto invalid;
     }
   }
+  if (ferror(in))
+    goto invalid;
   fclose(in);
   if (!header) {
     if (err && err_len)
@@ -108,10 +139,19 @@ bool ny_native_profile_load_path(const char *path, char *err, size_t err_len) {
     ny_native_profile_clear();
     return false;
   }
+  if (ny_loaded_profile.edge_count)
+    qsort(ny_loaded_profile.edges, ny_loaded_profile.edge_count,
+          sizeof(*ny_loaded_profile.edges), compare_edges);
   ny_loaded_profile.loaded = true;
   if (err && err_len)
     err[0] = '\0';
   return true;
+invalid:
+  fclose(in);
+  if (err && err_len)
+    snprintf(err, err_len, "invalid or oversized NyP2 profile '%s'", path);
+  ny_native_profile_clear();
+  return false;
 oom:
   fclose(in);
   if (err && err_len)
@@ -134,24 +174,41 @@ uint64_t ny_native_profile_block_hot(size_t pc) {
   return ny_loaded_profile.pc_counts[pc];
 }
 
+/*
+ * Sorted by destination then source. Every loop backedge into a given
+ * header lies in one consecutive range, even for multiple latches.
+ */
+static size_t first_edge(size_t from, size_t to) {
+  const nyr_profile_edge_t key = {from, to, 0};
+  size_t lo = 0, hi = ny_loaded_profile.edge_count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (compare_edges(&ny_loaded_profile.edges[mid], &key) < 0)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+
 uint64_t ny_native_profile_edge_hot(size_t from_pc, size_t to_pc) {
   if (!ny_profile_active)
     return 0;
-  for (size_t i = 0; i < ny_loaded_profile.edge_count; ++i)
-    if (ny_loaded_profile.edges[i].from_pc == from_pc &&
-        ny_loaded_profile.edges[i].to_pc == to_pc)
-      return ny_loaded_profile.edges[i].count;
-  return 0;
+  size_t i = first_edge(from_pc, to_pc);
+  if (i == ny_loaded_profile.edge_count)
+    return 0;
+  const nyr_profile_edge_t *e = &ny_loaded_profile.edges[i];
+  return e->from_pc == from_pc && e->to_pc == to_pc ? e->count : 0;
 }
 
 uint64_t ny_native_profile_loop_hot(size_t header_pc) {
   if (!ny_profile_active)
     return 0;
   uint64_t n = 0;
-  for (size_t i = 0; i < ny_loaded_profile.edge_count; ++i)
-    if (ny_loaded_profile.edges[i].to_pc == header_pc &&
-        ny_loaded_profile.edges[i].from_pc >= header_pc)
-      n += ny_loaded_profile.edges[i].count;
+  for (size_t i = first_edge(header_pc, header_pc);
+       i < ny_loaded_profile.edge_count &&
+       ny_loaded_profile.edges[i].to_pc == header_pc; ++i)
+    n += ny_loaded_profile.edges[i].count;
   return n;
 }
 

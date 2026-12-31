@@ -16,7 +16,7 @@
 ;; References:
 ;; - core.math.nav.mesh
 ;; - core.math.physics.bvh
-;; - etc/docs/learn/navigation.md
+;; - etc/docs/learn/rendering.md
 module core.math.nav.build(nav_from_triangles, nav_from_bvh, nav_obstacle_add, nav_obstacle_remove, nav_obstacles, nav_rebuild, nav_cells, nav_walkable_cells)
 use core
 use core.math (sqrt, abs, cos, floor)
@@ -70,7 +70,6 @@ fn _fmax(f64 a, f64 b) f64 { a > b ? a : b }
 
 ;; ---------------------------------------------------------------------------------------
 ;; Rasterisation.
-
 fn _clip(ptr src, int n, ptr dst, int axis, f64 v, bool keep_above) int {
    ;; Sutherland-Hodgman against the plane coordinate[axis] = v. Points are xyz triples.
    mut int m = 0
@@ -263,7 +262,6 @@ fn _nodes(ptr hf, ptr pool, ptr head) {
 
 ;; ---------------------------------------------------------------------------------------
 ;; Obstacles, erosion and rectangles.
-
 fn _keep(ptr hf) ptr {
    ;; Per node: 1 when walkable after obstacles and erosion.
    def int nx = _i(hf, H_NX), nz = _i(hf, H_NZ), nn = _i(hf, H_NN)
@@ -441,7 +439,6 @@ fn _polygonize(ptr hf) ptr {
 
 ;; ---------------------------------------------------------------------------------------
 ;; Public API.
-
 fn _build(ptr tris, int ntri, f64 cell, f64 radius, f64 height, f64 step, f64 slope, int max_rect) ptr {
    ;; Bounds of every triangle (walls too: they cut floors).
    mut f64 x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300
@@ -504,8 +501,8 @@ fn _hf(ptr m) ptr {
 fn nav_from_triangles(list tris, f64 cell=0.25, f64 radius=0.3, f64 height=1.8, f64 step=0.4, f64 slope=45.0, int max_rect=64) ptr {
    "Navmesh for an agent of `radius` and `height` that climbs `step` and walks slopes up to
    `slope` degrees, from a flat triangle list [ax,ay,az, bx,by,bz, cx,cy,cz, ...] holding all
-   collision geometry (floors, walls, props). Floors face +y (counter-clockwise seen from above
-   in a right-handed frame); steeper or downward faces only block. `cell` is the voxel size."
+   collision geometry(floors, walls, props). Floors face +y(counter-clockwise seen from above
+   in a right-handed frame) ; steeper or downward faces only block. `cell` is the voxel size."
    def int ntri = tris.len/9
    def ptr buf = malloc(8*(9*ntri+1))
    mut int i = 0
@@ -552,7 +549,7 @@ fn nav_from_bvh(ptr tree, f64 cell=0.25, f64 radius=0.3, f64 height=1.8, f64 ste
 
 fn nav_obstacle_add(ptr m, f64 x, f64 z, f64 r, f64 ymin=-1e30, f64 ymax=1e30) int {
    "Register a cylindrical obstacle (centre x, z, radius r) cutting floors between ymin and
-   ymax. Takes effect at the next nav_rebuild. Returns its id (> 0), or 0 when the mesh has no
+   ymax. Takes effect at the next nav_rebuild. Returns its id(> 0), or 0 when the mesh has no
    heightfield or the table is full."
    def ptr hf = _hf(m)
    if !hf { return 0 }
@@ -594,7 +591,7 @@ fn nav_obstacles(ptr m) int {
 
 fn nav_rebuild(ptr m) ptr {
    "Re-run obstacle stamping, erosion and polygon merging on the kept heightfield. Returns the
-   new mesh and frees `m` (polygon ids change; re-plan paths). Meshes without a heightfield
+   new mesh and frees `m` (polygon ids change ; re-plan paths). Meshes without a heightfield
    are returned unchanged."
    def ptr att = mesh_attachment(m)
    if !att { return m }

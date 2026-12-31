@@ -2133,7 +2133,7 @@ fn get_cursor_pos(dict win) list {
       float(win.get("mouse_y", 0))
    ]
    if _c_xquery_pointer(_x11_raw(display), _x11_raw(handle), root, child, root_x, root_y, win_x, win_y, mask) != 0 {
-      out = [float(load32(win_x, 0)), float(load32(win_y, 0))]
+      out = [float(_signed32(win_x, 0)), float(_signed32(win_y, 0))]
    }
    _free_query_pointer_args(qargs)
    out
@@ -4900,7 +4900,7 @@ fn _translate_button_press_event(any win, any event_ptr, list events, any mouse_
    def raw_state = load32(event_ptr, 80)
    def mods = translate_state(raw_state)
    if button == Button4 || button == Button5 || button == Button6 || button == Button7 {
-      def x, y = load32(event_ptr, 64), load32(event_ptr, 68)
+      def x, y = _signed32(event_ptr, 64), _signed32(event_ptr, 68)
       mut sdx, sdy = 0.0, 0.0
       if button == Button4 { sdy = 1.0 }
       elif button == Button5 { sdy = -1.0 }
@@ -4913,7 +4913,7 @@ fn _translate_button_press_event(any win, any event_ptr, list events, any mouse_
          " mods=0x" + str.to_hex(mods))
       events = _push_translated_event(events, 6, win, data)
    } else {
-      def x, y = load32(event_ptr, 64), load32(event_ptr, 68)
+      def x, y = _signed32(event_ptr, 64), _signed32(event_ptr, 68)
       mut _mb = mouse_buttons
       if !is_dict(_mb) { _mb = dict(8) }
       def ny_button = _x11_button_to_ny(button)
@@ -4939,7 +4939,7 @@ fn _translate_button_press_event(any win, any event_ptr, list events, any mouse_
 fn _translate_button_release_event(any win, any event_ptr, list events, any mouse_buttons) list {
    def button = load32(event_ptr, 84)
    if button <= Button3 || button > Button7 {
-      def x, y = load32(event_ptr, 64), load32(event_ptr, 68)
+      def x, y = _signed32(event_ptr, 64), _signed32(event_ptr, 68)
       def raw_state = load32(event_ptr, 80)
       def mods = translate_state(raw_state)
       mut _mb = mouse_buttons
@@ -4982,7 +4982,7 @@ fn _translate_motion_event(
    bool ignore_warp, int warp_x, int warp_y, int win_w, int win_h, any mouse_x_prev,
    any mouse_y_prev, any display, any window_handle,
 ) list {
-   def x, y = load32(event_ptr, 64), load32(event_ptr, 68)
+   def x, y = _signed32(event_ptr, 64), _signed32(event_ptr, 68)
    if cursor_mode == CURSOR_MODE_DISABLED {
       if xi_available && raw_mouse_motion && win.get("raw_motion_nonzero_seen", false) {
          if ignore_warp {
@@ -5449,8 +5449,19 @@ fn _translate_property_notify_event(any win, any event_ptr, list events, any dis
    [win, events]
 }
 
+;; Pointer places are signed: left of or above the window is negative.
+fn _signed32(any ptr, int offset) int {
+   def int v = load32(ptr, offset)
+   v >= 2147483648 ? v - 4294967296 : v
+}
+
 fn _translate_enter_event(any win, any event_ptr, list events) list {
-   def x, y = load32(event_ptr, 64), load32(event_ptr, 68)
+   def x, y = _signed32(event_ptr, 64), _signed32(event_ptr, 68)
+   if win.get("cursor_mode", CURSOR_MODE_NORMAL) == CURSOR_MODE_DISABLED {
+      ;; The lock's own warp brought the pointer in; the player did not move it.
+      events = _push_translated_event(events, 12, win, {"x": x, "y": y})
+      return [win, events]
+   }
    def prev_x = int(win.get("mouse_x", x))
    def prev_y = int(win.get("mouse_y", y))
    win["mouse_x"] = x
@@ -5634,13 +5645,16 @@ fn _translate_event_input_dispatch(
       }
       LeaveNotify -> {
          def mode = load32(event_ptr, 80)
-         if mode != NotifyGrab && mode != NotifyUngrab {
+         ;; A locked pointer is held by the window. Its own warps still cross
+         ;; the edge, and releasing it for that made the lock and the release
+         ;; feed each other thousands of times a second. Focus loss unlocks.
+         if mode != NotifyGrab && mode != NotifyUngrab && cursor_mode != CURSOR_MODE_DISABLED {
             ;; XCrossingEvent includes actual button state at the crossing.
             ;; A file-drag handoff can occur on this event while Button1 is
             ;; still held; do not turn it into a release or discard its data.
             def raw_state = load32(event_ptr, 96)
             def mods = translate_state(raw_state)
-            def x, y = load32(event_ptr, 64), load32(event_ptr, 68)
+            def x, y = _signed32(event_ptr, 64), _signed32(event_ptr, 68)
             win = _x11_sync_mouse_buttons_from_state(win, raw_state)
             win["mouse_x"] = x
             win["mouse_y"] = y

@@ -9,7 +9,7 @@ module core.os.render.backend.gl.buffer(base, bytes, cp, create_static_buffer, c
 use core
 use core.math
 use core.os.ffi as ffi
-use core.os.render.viewer.shared as render_shared
+use core.os.render.viewer.base.shared as render_shared
 use core.os.render.backend.gl.constants as gl_constants
 use core.os.render.backend.gl.state as gl_state
 use core.os.render.backend.gl.texture as gl_tex
@@ -111,13 +111,12 @@ fn draw_static_buffer_raw(any buf, any voff, int count, bool is_lines=false, f64
       return true
    }
    _enable_draw_state(-2, use_material)
-   _call1f("glLineWidth", max(1.0, width))
+   if is_lines { _call1f("glLineWidth", max(1.0, width)) }
    _bind_buffer(GL_ARRAY_BUFFER, buf)
    _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0)
    _setup_arrays_vbo(voff, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
    _ny_glDrawArrays(_draw_mode(is_lines, is_points), 0, count)
    _record_draw(count, true, false, !is_lines && !is_points)
-   _bind_buffer(GL_ARRAY_BUFFER, 0)
 }
 
 ;; Returns true when draw static buffer indexed.
@@ -136,14 +135,22 @@ fn draw_static_buffer_indexed_raw(any buf, any voff, any idx_buf, any ioff, int 
       return true
    }
    _enable_draw_state(-2, use_material)
-   _call1f("glLineWidth", max(1.0, width))
+   if is_lines { _call1f("glLineWidth", max(1.0, width)) }
    _bind_buffer(GL_ARRAY_BUFFER, buf)
    _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, idx_buf)
-   _setup_arrays_vbo(voff, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
+   def int voff_i = int(voff)
    def idx_ty = index_type == 1 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT
-   _ny_glDrawElementsOffset(_draw_mode(is_lines, is_points), index_count, idx_ty, int(ioff))
+   def int mode = _draw_mode(is_lines, is_points)
+   #linux {
+      if (voff_i & 63) == 0 {
+         _setup_arrays_vbo(0, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
+         _ny_glDrawElementsBaseVertex(mode, index_count, idx_ty, int(ioff), voff_i >> 6)
+         if _gl_finish_each_draw() { _ny_glFinish() }
+         return _record_draw(index_count, true, true, !is_lines && !is_points)
+      }
+   }
+   _setup_arrays_vbo(voff_i, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
+   _ny_glDrawElementsOffset(mode, index_count, idx_ty, int(ioff))
    if _gl_finish_each_draw() { _ny_glFinish() }
    _record_draw(index_count, true, true, !is_lines && !is_points)
-   _bind_buffer(GL_ARRAY_BUFFER, 0)
-   _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0)
 }

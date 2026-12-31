@@ -5,8 +5,8 @@
 ;;   etc/labs/tests/code/probes/ui/visual/engine_irradiance_gpu.ny
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.lighting.irradiance as cache
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.lighting.irradiance as cache
 use core.os.render.backend.vk.lighting.irradiance as gpu
 
 def int W=320, H=240, R=8, T=3

@@ -4,10 +4,10 @@ use core
 use core.math (pow,min,max)
 use core.common as common
 use core.math.parse.img as image
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.theme as appearance
 use core.os.render as gfx
 use core.os.render.viewer as viewer
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 def int W=800,H=460

@@ -4,10 +4,10 @@
 ;; build/release/ny-full --run=jit --no-progress etc/labs/tests/code/probes/ui/visual/vulkan_voxel_palette.ny
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.backend.vk.renderer as vk
-use core.os.render.viewer.shared.utils as ru
-use core.os.render.viewer.voxel.rays as ray
+use core.os.render.viewer.base.shared.utils as ru
+use core.os.render.viewer.graphics.voxel.rays as ray
 
 def int W=160,H=128,R=16,T=4
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(W,H,"Voxel reflection palette",0,false,false,1),"native Vulkan")
@@ -93,4 +93,5 @@ gfx.renderer_set_voxel_irradiance(-1,0,0,[])
 _=gfx.texture_destroy(empty) _=gfx.texture_destroy(legacy) _=gfx.texture_destroy(compact)
 _=gfx.mesh_group_destroy(owner)
 free(base) free(reference) free(actual) free(dense) free(packed)
-gfx.shutdown()
+assert(gfx.shutdown(),"release Vulkan palette resources")
+print("VULKAN-VOXEL-PALETTE-OK")

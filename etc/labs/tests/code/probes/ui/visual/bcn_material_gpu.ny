@@ -8,8 +8,8 @@ use core.os.render as gfx
 use core.os.render.backend.vk as vk
 use core.os.render.backend.gl as gl
 use core.os.render.backend.gl.state as gl_state
-use core.os.render.viewer.shared.utils as ru
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.base.shared.utils as ru
+use core.os.render.viewer.interface.toolkit.icons as icons
 
 def use_gl = common.env_truthy("NY_TEST_BCN_GL")
 def use_soft = use_gl && common.env_truthy("NY_GL_SOFTWARE_DRAW")

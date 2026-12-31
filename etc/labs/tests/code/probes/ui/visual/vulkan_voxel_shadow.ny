@@ -1,9 +1,9 @@
 ;; Native Vulkan: actual authored voxel geometry and moving orthographic shadows.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.effects.postfx as postfx
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.effects.postfx as postfx
 use core.os.render.viewer.engine.editor.voxel as editor
 use core.math.parse.3d.gltf as gltf
 use core.str as str

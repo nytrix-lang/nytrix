@@ -3,8 +3,8 @@
 use core
 use core.os.render as gfx
 use core.os.render.backend.vk.renderer as vk
-use core.os.render.viewer.engine.world.gateview as gate
-use core.os.render.viewer.geometry.matrix as m
+use core.os.render.viewer.engine.world.parts.gateview as gate
+use core.os.render.viewer.graphics.geometry.matrix as m
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(256,128,"Portal targets",0,false,false,1),"Vulkan window")
 assert(gfx.get_active_backend()==gfx.BACKEND_VK,"real Vulkan only")
@@ -59,5 +59,6 @@ for cycle in range(32) {
    vk.portal_release() vk.portal_release()
    for i in range(3) { assert(vk.portal_current(i)<0,"no dangling target") }
 }
+
 assert(gfx.shutdown(),"clean Vulkan shutdown")
 print("PORTAL-TARGETS-OK cycles",32,"texture slots",slots)

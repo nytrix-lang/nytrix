@@ -177,10 +177,10 @@ fn loop_reassignment_source() str {
 }
 
 fn guard_reassignment_source(int lo, int hi) str {
-  "layout AllowanceGuard {\ni32 value\n}\n" +
+  "@repr(c) struct AllowanceGuard {\ni32 value\n}\n" +
       "use core\n@allowance(x, [" + to_str(lo) + "," + to_str(hi) + "])\n" +
       "fn generated(any raw, int x) int {\n   def before = x\n" +
-      "   layout guard AllowanceGuard value = raw else {\n      x = 7\n   }\n" +
+      "   struct guard AllowanceGuard value = raw else {\n      x = 7\n   }\n" +
       "   return before + x\n}\n" +
       "generated(nil, 3)\n0\n"
 }
@@ -915,7 +915,7 @@ fn move_shadow(list operations) bool {
 }
 
 fn move_source(list operations) str {
-  mut str source = "use core\nlinear layout File { int fd }\nfn generated() int {\ndef file = File(7)\n"
+  mut str source = "use core\n@repr(c) linear struct File { int fd }\nfn generated() int {\ndef file = File(7)\n"
   mut int index = 0
   while index < operations.len {
     if operations.get(index, 0) == 1 {
@@ -930,11 +930,11 @@ fn move_source(list operations) str {
 }
 
 fn aggregate_extraction_source() str {
-  "use core\nlinear layout File { int fd }\nlayout Pair { File left, File right }\n@consumes(file)\nfn dispose(File file) int { forget(file) 0 }\nfn generated() int {\ndef Pair pair = Pair(File(1), File(2))\ndef File left = pair.left\ndispose(left)\ndef File right = pair.right\ndispose(right)\n0\n}\ngenerated()\n0\n"
+  "use core\n@repr(c) linear struct File { int fd }\n@repr(c) struct Pair { File left, File right }\n@consumes(file)\nfn dispose(File file) int { forget(file) 0 }\nfn generated() int {\ndef Pair pair = Pair(File(1), File(2))\ndef File left = pair.left\ndispose(left)\ndef File right = pair.right\ndispose(right)\n0\n}\ngenerated()\n0\n"
 }
 
 fn aggregate_source(list operations) str {
-  mut str source = "use core\nlinear layout File { int fd }\nlayout Pair { File left, File right, int tag }\nfn generated() int {\ndef Pair pair = Pair(File(7), File(9), 11)\n"
+  mut str source = "use core\n@repr(c) linear struct File { int fd }\n@repr(c) struct Pair { File left, File right, int tag }\nfn generated() int {\ndef Pair pair = Pair(File(7), File(9), 11)\n"
   mut int index = 0
   while index < operations.len {
     def operation = operations.get(index, 0)
@@ -952,7 +952,7 @@ fn aggregate_source(list operations) str {
 }
 
 fn aggregate_alias_source(bool read_original) str {
-  mut str source = "use core\nlinear layout File { int fd }\nlayout Pair { File left, File right, int tag }\nfn generated() int {\ndef Pair original = Pair(File(7), File(9), 11)\ndef transferred = original\n"
+  mut str source = "use core\n@repr(c) linear struct File { int fd }\n@repr(c) struct Pair { File left, File right, int tag }\nfn generated() int {\ndef Pair original = Pair(File(7), File(9), 11)\ndef transferred = original\n"
   if read_original {
     source += "def observed = original.left.fd\n"
   }
@@ -972,7 +972,7 @@ fn nested_borrow_source(bool conflict) str {
 }
 
 fn place_borrow_source(bool indexed, bool conflict) str {
-  mut str source = "use core\nlayout Pair { int left, int right }\nfn generated() int {\n"
+  mut str source = "use core\n@repr(c) struct Pair { int left, int right }\nfn generated() int {\n"
   if indexed {
     source += "mut list<int> values = [7, 8]\ndef borrowed = &mut values[0]\n"
     if conflict {

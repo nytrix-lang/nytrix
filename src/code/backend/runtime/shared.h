@@ -235,6 +235,9 @@ static inline bool rt_env_enabled_default_on(const char *name) {
 #define RT_ORACLE_EXTRA_MAX 256
 #define RT_ORACLE_DEDUP 8
 #define RT_ORACLE_GAP_DEFAULT ((uintptr_t)1 << 30)
+/* A program linked to load this low has nothing mapped beneath it: the kernel
+ * places the heap above the image and everything else near the stack. */
+#define RT_ORACLE_LOW_IMAGE ((uintptr_t)1u << 24)
 
 typedef struct rt_oracle_range {
   uintptr_t start; /* inclusive */
@@ -456,7 +459,7 @@ RT_ALWAYS_INLINE int rt_map_oracle_check(uintptr_t p, size_t n) {
           atomic_load_explicit(&g_rt_oracle_lo, memory_order_acquire);
       uintptr_t hi =
           atomic_load_explicit(&g_rt_oracle_hi, memory_order_acquire);
-      if (e < lo && lo - e > gap)
+      if (e < lo && (lo - e > gap || lo <= RT_ORACLE_LOW_IMAGE))
         return -1;
       if (p > hi && p - hi > gap)
         return -1;
@@ -814,6 +817,20 @@ static inline uintptr_t rt_page_cache_slot(uintptr_t pg, uintptr_t mask) {
 }
 
 /*
+ * The upper half of a 64-bit address space belongs to the kernel. A small
+ * negative number read from a list lands there once a header offset is taken
+ * off it, and asking the kernel about it cost six system calls a time.
+ */
+static inline int rt_addr_never_user(uintptr_t p) {
+#if UINTPTR_MAX > 0xffffffffu
+  return (intptr_t)p < 0;
+#else
+  (void)p;
+  return 0;
+#endif
+}
+
+/*
  * Classifier chains probe the same unmapped pages over and over: every
  * scalar-looking word that reaches a string/dict/heap probe touches the page
  * below the lowest mapping.  Distant invalid words are rejected by the map
@@ -821,7 +838,7 @@ static inline uintptr_t rt_page_cache_slot(uintptr_t pg, uintptr_t mask) {
  * are never cached because JIT and allocator mappings can be removed/reused.
  */
 static inline int rt_addr_readable(uintptr_t p, size_t n) {
-  if (p < 0x1000 || n == 0)
+  if (p < 0x1000 || n == 0 || rt_addr_never_user(p))
     return 0;
   if (p > UINTPTR_MAX - n)
     return 0;
@@ -894,7 +911,7 @@ int rt_checked_cstr_len(const char *text, size_t max_bytes, size_t *out_len);
  * On Linux the kernel does the copy and reports EFAULT instead of faulting.
  */
 static inline int rt_safe_read_bytes(uintptr_t p, void *out, size_t n) {
-  if (!out || n == 0)
+  if (!out || n == 0 || rt_addr_never_user(p))
     return 0;
 #if defined(__linux__)
   if (p < 0x1000 || p > UINTPTR_MAX - n)

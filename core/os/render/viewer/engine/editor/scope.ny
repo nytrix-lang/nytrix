@@ -3,7 +3,7 @@ module core.os.render.viewer.engine.editor.scope(sample, clear, release, draw, p
 use core
 use core.math (min,max)
 use core.tbuf (f64buf_store,f64buf_load)
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 def int capacity=240
 mut ptr samples=0

@@ -16,11 +16,12 @@ use core
 use core.math (abs,sqrt)
 use core.os.path as path
 use core.math.parse.3d.gltf.load as gltf
-use core.os.render.viewer.player.rig.gait as gait
-use core.os.render.viewer.player.locomotion as bones
-use core.os.render.viewer.geometry.vector as geo
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.locomotion as bones
+use core.os.render.viewer.graphics.geometry.vector as geo
 use core.math.physics.controller as controller
 use core.math.physics.bvh as tri
+use core.os.render.viewer.play.player.rig.player as player
 use core.math.physics.trace as trace
 
 def q=trace.query(),world=tri.create(4)
@@ -91,7 +92,7 @@ for s in range(30) { controller.advance(b,q,world,input,dt) }
 assert(!b.get("on_zip",false),"no instant regrab after a jump-off")
 
 ;; 4. The pose: both hands on the bar.
-def data=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+def data=player.load()
 def binding=gait.player_binding(data["gltf"])
 def nodes=data["gltf"]["nodes"],ids=binding["ids"],arm=binding["arm"]
 b=controller.spawn(-0.6,5.68,0.0,270.0)

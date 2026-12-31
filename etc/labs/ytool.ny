@@ -29,7 +29,7 @@
 
 use core
 use core.os.render.window.platform.linux.x11.xtest as xtest
-use core.os.render.viewer.harness as harness
+use core.os.render.viewer.base.harness as harness
 use core.os (msleep, waitpid, file_read, file_exists)
 use core.common as common
 use core.str as sx
@@ -2007,7 +2007,7 @@ mut str cmd = nargs > 1 ? xt_arg(1) : ""
 
 ;; --------------------------------------------------------------- ytool door
 ;; capture/replay share core.os.render.window.platform.linux.x11.xtest and
-;; core.os.render.viewer.harness with core.os.render.viewer.diagnostics.drive.
+;; core.os.render.viewer.base.harness with core.os.render.viewer.base.diagnostics.drive.
 fn yt_target(ptr d, str spec) int {
    if sx.startswith(spec, "0x") { return parse_int(spec) }
    xtest.find_window(d, spec)

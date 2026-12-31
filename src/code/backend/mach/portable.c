@@ -2244,6 +2244,15 @@ static bool nyr_port_call(nyr_port_ctx_t *c, const nyr_inst_t *in) {
                   c->pretty, argc, c->target->gp_arg_reg_count);
     return false;
   }
+  /*
+   * The module's bump allocator never frees, so releasing a local string or
+   * object (passes/mem/local_free.c) is nothing.
+   */
+  if (c->kind == NY_PORT_WASM && argc == 1 &&
+      (strcmp(sym, "rt_free_local_str") == 0 ||
+       strcmp(sym, "rt_free_local") == 0))
+    return in->dst < 0 || (nyr_port_mov_imm(c, c->tmp0, 0) &&
+                           nyr_port_store_value(c, in->dst, c->tmp0));
   if ((c->kind == NY_PORT_MIPS || c->kind == NY_PORT_POWERPC ||
        c->kind == NY_PORT_AVR) &&
       (is_ext || ny_native_runtime_abi_decl(sym) != NULL)) {

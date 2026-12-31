@@ -2,18 +2,23 @@
 ;; Inspector UI helpers for transforms, materials, camera, and view settings.
 ;; References:
 ;; - core.os.render.viewer.engine.state
-;; - core.os.render.viewer.scene
+;; - core.os.render.viewer.graphics.scene
 module core.os.render.viewer.engine.ui.inspector(TAB_ITEMS, COUNTER_PROPS, draw_body, compact_tabs, scene_context, camera_context, material_context)
 use core
-use core.os.render.viewer.engine.world.practice as tuning
-use core.os.render.viewer.environment.weather as weather
+use core.os.render.viewer.engine.ui.inspector_it as it
+use core.os.render.viewer.engine.world.exhibits.suite as suite
+use core.os.render as gfx
+use core.os.render.viewer.graphics.geometry.meshlets as meshlets
+use core.os.render.viewer.engine.world.player.practice as tuning
+use core.os.render.viewer.graphics.environment.weather as weather
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.editor.inspect.distance as detail
-use core.os.render.viewer.geometry.snapping as grid
-use core.os.render.viewer.geometry.pose as pose
+use core.os.render.viewer.graphics.geometry.snapping as grid
+use core.os.render.viewer.graphics.geometry.pose as pose
 use core.os.render.viewer.engine.editor.inspect.bones as bones
 use core.os.render.viewer.engine.editor.inspect.mesh as mesh_tool
 use core.os.render.viewer.engine.editor.inspect.finishes as finishes
+use core.os.render.viewer.engine.editor.inspect.material_clipboard as material_clipboard
 use core.os.render.viewer.engine.editor.timeline as timeline
 use core.os.render.viewer.engine.editor.wayfinding as wayfinding
 use core.os.render.viewer.engine.editor.inspect.visibility as visibility
@@ -22,20 +27,25 @@ use core.os.render.viewer.engine.shots as shots
 use core.math.physics.instances as instances
 use core.math.physics.ik as ik
 use core.math.physics.reaction as reaction
-use core.os.render.viewer.engine.world.physics as simulation
+use core.os.render.viewer.engine.world.parts.physics as simulation
 use core.math.physics.bvh (read_f)
 use core.os.render.viewer.engine.editor.scope as scopes
 use core.os.render.window.input as key
 use core.str as str
 use core.math (abs, clamp, max, min)
-use core.os.render.viewer.host.app as ui_app
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.gui (_text_focus_id)
-use core.os.render.viewer.editor.ui.colorpicker as colorpicker
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.diagnostics.dump as ui_profile
-use core.os.render.viewer.shared as render_shared
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.base.host.app as ui_app
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui (_text_focus_id)
+use core.os.render.viewer.apps.editor.ui.colorpicker as colorpicker
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.shared as render_shared
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.environment.daylight as daylight
+use core.os.render.viewer.engine.ui.options as options
+use core.os.render.viewer.engine.ui.environs as environs
+use core.os.render.viewer.engine.ui.looks as looks
+use core.os.render.viewer.engine.ui.debugviews as debugviews
 use core.os.render.backend.vk.effects.fxaa as fxaa
 use core.os.render.backend.vk.effects.temporal as taa
 
@@ -53,6 +63,7 @@ def list ALPHA_MODE_ITEMS = ["OPAQUE", "MASK", "BLEND"]
 mut str _reveal_group = ""
 mut f64 _reveal_y = -1.0
 mut dict _studio_defaults = {}
+mut dict _material_clipboard = {}
 
 fn _request_component_focus(str id) {
    ;; These are disclosures and selectors, not text fields. Preserve the
@@ -61,7 +72,7 @@ fn _request_component_focus(str id) {
    _text_focus_id=""
 }
 
-fn _bool_text(any v) str { bool(v) ? "on" : "off" }
+fn _bool_text(any v) str { _tr(bool(v) ? "on" : "off") }
 
 fn _txt(any value, str fallback="") str {
    if value == nil { return fallback }
@@ -83,6 +94,11 @@ fn _rad_to_deg(any value) f64 { _num(value) * 57.29577951308232 }
 
 fn _deg_to_rad(any value) f64 { _num(value) * 0.017453292519943295 }
 
+fn _tr(str label) str {
+   if ui_profile.env_trim_cached("NY_UI_LANG")!="it" { return label }
+   it.translate(label)
+}
+
 fn _safe_id(any label) str {
    str.str_replace(str.str_replace(str.str_replace(to_str(label), "/", "_"), "\\", "_"), ":", "_")
 }
@@ -102,7 +118,7 @@ fn _prop_value(any value) str {
 }
 
 fn _prop(any label, any value, any tone=0) any {
-   gui.property_row("prop_" + _safe_id(label), label, _prop_value(value), tone)
+   gui.property_row("prop_" + _safe_id(label), _tr(to_str(label)), _prop_value(value), tone)
 }
 
 fn _prop_bool(any label, any value) any {
@@ -114,10 +130,10 @@ fn _context_row(str label, any value, any tone=0) {
    ;; narrowest dock width. The full value remains available in the tooltip.
    def z=gui.scale()
    gui.layout_row([0.38,0.0],4.0*z)
-   gui.text_colored(label,"text_dim")
+   gui.text_colored(_tr(label),"text_dim")
    if is_str(tone) || is_list(tone) { gui.text_colored(to_str(value),tone) }
    else { gui.text(to_str(value)) }
-   gui.tooltip(label+": "+to_str(value))
+   gui.tooltip(_tr(label)+": "+to_str(value))
 }
 
 fn _scene_prop(bool compact,any label,any value,any tone=0) {
@@ -126,11 +142,11 @@ fn _scene_prop(bool compact,any label,any value,any tone=0) {
 }
 
 fn _group_header(str id,str label,bool default_open,bool compact,bool force_open=false) bool {
-   if !compact { return gui.collapsing_header(id,label,default_open,nil,force_open) }
+   if !compact { return gui.collapsing_header(id,_tr(label),default_open,nil,force_open) }
    ;; Use a size/context-sensitive fallback only when this disclosure has
    ;; no stored user choice. Never force it open just because it is primary.
    def reveal=id==_reveal_group
-   def open=gui.collapsing_header(id,label,bool(_studio_defaults.get(id,false)),nil,force_open || reveal)
+   def open=gui.collapsing_header(id,_tr(label),bool(_studio_defaults.get(id,false)),nil,force_open || reveal)
    if reveal {
       def r=gui.last_item_rect()
       _reveal_y=float(r[1])-gui._current_body_y_cache
@@ -147,7 +163,7 @@ fn _studio_category(str id,str label,bool default_open=false,bool force_open=fal
       "hovered":{"background":gui.theme_color("surface_hover"),"text":gui.theme_color("text")},
       "pressed":{"background":gui.theme_color("surface_active"),"text":gui.theme_color("text")}}
    def reveal=id==_reveal_group
-   def open=gui.collapsing_header(id,label,bool(_studio_defaults.get(id,default_open)),style,force_open || reveal)
+   def open=gui.collapsing_header(id,_tr(label),bool(_studio_defaults.get(id,default_open)),style,force_open || reveal)
    def list band=gui.last_item_rect()
    gui.paint_rect(float(band[0]),float(band[1]),2.0*gui.scale(),float(band[3]),gui.theme_color("accent"))
    if reveal {
@@ -231,7 +247,7 @@ fn _numeric3(str idp, str title, f64 x, f64 y, f64 z, f64 speed, f64 lo, f64 hi,
       if i>0 && across { gui.same_line(gap) }
       def label=qualified ? title+" "+axes[i] : axes[i]
       out=out.append(gui.drag_float(idp+"_"+str.lower(axes[i]),label,float(values[i]),speed,lo,hi,3,cell,drag))
-      gui.tooltip("Drag to adjust or double-click to type a value")
+      gui.tooltip(_tr("Drag to adjust or double-click to type a value"))
    }
    out
 }
@@ -262,16 +278,17 @@ fn _axis_fields(str idp,str title,list values,f64 speed,f64 lo,f64 hi,any drag) 
       def label=title+" "+axes[i]
       def next=gui.drag_float(idp+"_"+str.lower(axes[i]),label,float(values[i]),speed,lo,hi,3,0.0,style)
       out=out.append(next)
-      if gui.item_hovered() { gui.tooltip(label+" · Drag or double-click to type") }
+      if gui.item_hovered() { gui.tooltip(label+" · "+_tr("Drag or double-click to type")) }
    }
    out
 }
 
-fn _transform_row(str idp,str title,list values,f64 speed,f64 lo,f64 hi,any drag,int field_mode,f64 label_w) list {
+fn _transform_row(str idp,str caption,list values,f64 speed,f64 lo,f64 hi,any drag,int field_mode,f64 label_w) list {
    def gap=2.0*gui.scale()
+   def title=_tr(caption)
    if field_mode==2 {
       gui.layout_row([label_w,0.0,0.0,0.0],gap)
-      def short=title=="Position" ? "Pos" : (title=="Rot (°)" ? "Rot°" : title)
+      def short=caption=="Position" ? "Pos" : (title=="Rot (°)" ? "Rot°" : title)
       gui.text_cell(gui._text_fit_width(gui._font_body(),title)+gap>label_w ? short : title)
    } elif field_mode==1 {
       gui.text_colored(title,"text_dim")
@@ -281,15 +298,16 @@ fn _transform_row(str idp,str title,list values,f64 speed,f64 lo,f64 hi,any drag
       def axes=["X","Y","Z"]
       for i in range(3) {
          out=out.append(gui.drag_float(idp+"_"+str.lower(axes[i]),title+" "+axes[i],float(values[i]),speed,lo,hi,3,0.0,drag))
-         gui.tooltip("Drag to adjust or double-click to type a value")
+         gui.tooltip(_tr("Drag to adjust or double-click to type a value"))
       }
       return out
    }
    _axis_fields(idp,title,values,speed,lo,hi,drag)
 }
 
-fn _gizmo_button(str id,str icon_name,str label,bool selected,f64 width,bool compact=false) bool {
+fn _gizmo_button(str id,str icon_name,str caption,bool selected,f64 width,bool compact=false) bool {
    def f64 scale=gui.scale()
+   def label=_tr(caption)
    def any icon=ui_profile.env_toggle_cached("NY_UI_SVG_INSPECTOR_ICONS",true) ? icons.icon_sprite(icon_name,int(18.0*scale+0.5)) : -1
    def bool show_icon=is_dict(icon) && int(icon.get("tex",-1))>=0
    def bool clicked=gui.icon_button(id,show_icon ? icon : -1,compact && show_icon ? "" : label,width,30.0*scale,selected,nil,label)
@@ -775,6 +793,40 @@ fn material_context(dict scene,int mat_idx) dict {
    {"name":_context_name(raw,"Material "+to_str(mat_idx)),"textures":rows}
 }
 
+mut str _preview_map="base"
+
+fn _texture_preview(any rec) {
+   if !is_dict(rec) { return }
+   mut list maps=[],labels=[],sizes=[]
+   mut int sel=0
+   for entry in [["base","Base color"],["normal","Normal"],["metallic_roughness","Metal / rough"],["occlusion","Occlusion"],["emissive","Emission"]] {
+      def int id=int(rec.get(entry[0],-1))
+      if id<=0 { continue }
+      def sz=gfx.texture_size(id)
+      if sz[0]<=0 || sz[1]<=0 { continue }
+      if entry[0]==_preview_map { sel=maps.len }
+      labels=labels.append(entry[1])
+      sizes=sizes.append(sz)
+      maps=maps.append(entry[0])
+   }
+   if maps.len==0 || !gui.collapsing_header("material_maps_preview",_tr("Texture preview"),true) { return }
+   if maps.len>1 {
+      def gap=3.0*gui.scale()
+      def cell=min(44.0*gui.scale(),(gui.remaining_w()+gap)/float(maps.len)-gap)
+      for j in range(maps.len) {
+         if j>0 { gui.same_line(gap) }
+         if gui.icon_button("preview_"+maps[j],int(rec.get(maps[j],-1)),"",cell,cell,j==sel,nil,_tr(labels[j])) {
+            sel=j _preview_map=maps[j]
+         }
+         gui.tooltip(_tr(labels[j]))
+      }
+   }
+   def size=sizes[sel]
+   def f64 factor=min(gui.remaining_w()/float(size[0]),156.0*gui.scale()/float(size[1]))
+   _context_row(labels[sel],to_str(size[0])+" × "+to_str(size[1]))
+   gui.image("material_preview_image",int(rec.get(maps[sel],-1)),max(1.0,float(size[0])*factor),max(1.0,float(size[1])*factor))
+}
+
 fn _material_texture_summary(any raw, any rec, bool compact=false) any {
    def pbr = _pbr(raw)
    def rows = [
@@ -824,15 +876,16 @@ fn _material_section(any state,bool focus_material=false) dict {
    def items = _material_items(materials, mat_count)
    if items.len > 0 {
       def previous=mat_idx
-      mat_idx = gui.combo_box("inspect_material_select", "Material", items, mat_idx, 0.0, 8)
+      mat_idx = gui.combo_box("inspect_material_select", _tr("Material"), items, mat_idx, 0.0, 8)
       ;; Opening a real material preview by default must not select an
       ;; unrelated material or mutate the editing target on an idle frame.
       if !compact || focus_material || mat_idx!=previous { st["selected_material"] = mat_idx }
-      if compact { gui.tooltip("Edits the chosen material across all assigned draw parts.") }
+      if compact { gui.tooltip(_tr("Edits the chosen material across all assigned draw parts.")) }
       if focus_material { _request_component_focus(gui.last_item_id()) }
    }
    def raw = _raw_material(scene, mat_idx)
    def rec = _mat_record(scene, mat_idx)
+   if int(st.get("studio_page",-1))==9 { _texture_preview(rec) }
    def base0 = _material_base_rgba(raw, rec)
    def metal0 = _material_metallic(raw, rec)
    def rough0 = _material_roughness(raw, rec)
@@ -857,12 +910,47 @@ fn _material_section(any state,bool focus_material=false) dict {
          if spare>=0.0 { gui.layout_row([metal_w+spare*0.5,0.0],10.0*z) }
       }
    }
-   def metal1 = gui.slider_float("inspect_material_metallic", "Metallic", metal0, 0.0, 1.0)
-   def rough1 = gui.slider_float("inspect_material_roughness", "Roughness", rough0, 0.0, 1.0)
+   def metal1 = gui.slider_float("inspect_material_metallic", _tr("Metallic"), metal0, 0.0, 1.0)
+   def rough1 = gui.slider_float("inspect_material_roughness", _tr("Roughness"), rough0, 0.0, 1.0)
+   def optics = is_dict(raw) ? raw.get("extensions", {}) : {}
+   def has_glass = is_dict(optics) && optics.contains("KHR_materials_transmission")
+   def has_ior = is_dict(optics) && optics.contains("KHR_materials_ior")
+   def any glass = has_glass ? optics.get("KHR_materials_transmission", 0) : 0
+   def any dielectric = is_dict(optics) ? optics.get("KHR_materials_ior", 0) : 0
+   def f64 transmission = is_dict(glass) ? float(glass.get("transmissionFactor", 0.0)) : 0.0
+   def f64 ior = is_dict(dielectric) ? float(dielectric.get("ior", 1.5)) : 1.5
    mut finish=0
    if !compact || _group_header("inspect_material_finish","Finish presets",false,true) {
-      finish=gui.combo_box("inspect_surface_finish","Finish",finishes.names,0,0.0,8)
-      gui.tooltip("Apply to all parts sharing this material. Restore returns to the first finish.")
+      finish=gui.combo_box("inspect_surface_finish",_tr("Finish"),finishes.names,0,0.0,8)
+      gui.tooltip(_tr("Apply to all parts sharing this material. Restore returns to the first finish."))
+      gui.layout_row([0.0,0.0],4.0*gui.scale())
+      if gui.button("inspect_material_copy",_tr("Copy"),0.0,22.0*gui.scale()) {
+         _material_clipboard = material_clipboard.capture({
+               "base_color": base0, "emissive_factor": emissive0,
+               "emissive_strength": emissive_strength0, "metallic": metal0,
+               "roughness": rough0, "alpha_mode": alpha_mode0,
+               "alpha_cutoff": alpha_cutoff0, "occlusion_strength": occ0,
+               "normal_scale": normal0, "double_sided": double0,
+               "has_transmission": has_glass, "transmission": transmission,
+               "has_ior": has_ior, "ior": ior
+            })
+      }
+      gui.tooltip(_tr("Copy editable PBR, opacity, surface detail and optical properties."))
+      def bool can_paste = material_clipboard.ready(_material_clipboard)
+      gui.begin_disabled(!can_paste)
+      mut bool paste_now = false
+      if gui.button("inspect_material_paste",_tr("Paste"),0.0,22.0*gui.scale()) { paste_now = true }
+      gui.end_disabled()
+      gui.tooltip(_tr(can_paste ? "Paste the copied material properties here." : "Copy a material first."))
+      if paste_now {
+         def patch = material_clipboard.paste(_material_clipboard, mat_idx)
+         if patch.len > 0 {
+            st["selected_material"] = mat_idx
+            st["material_changed"] = true
+            st["material_tweak"] = patch
+            return st
+         }
+      }
    }
    if finish > 0 {
       def preset = finishes.patch(scene, mat_idx, finish, base0, metal0, rough0)
@@ -878,32 +966,26 @@ fn _material_section(any state,bool focus_material=false) dict {
    def advanced=!compact || _group_header("inspect_material_advanced","Advanced surface",false,true)
    if advanced && _group_header("inspect_material_emission","Emission",false,compact) {
       emissive1 = colorpicker.edit4("inspect_material_emissive", "Emissive color", emissive0, [0, 0, 0, 1])
-      emissive_strength1 = gui.slider_float("inspect_material_emissive_strength", "Emissive strength", emissive_strength0, 0.0, 8.0)
+      emissive_strength1 = gui.slider_float("inspect_material_emissive_strength", _tr("Emissive strength"), emissive_strength0, 0.0, 8.0)
    }
-   def optics = is_dict(raw) ? raw.get("extensions", {}) : {}
-   def has_glass = is_dict(optics) && optics.contains("KHR_materials_transmission")
-   def any glass = has_glass ? optics.get("KHR_materials_transmission", 0) : 0
-   def any dielectric = is_dict(optics) ? optics.get("KHR_materials_ior", 0) : 0
-   def f64 transmission = is_dict(glass) ? float(glass.get("transmissionFactor", 0.0)) : 0.0
-   def f64 ior = is_dict(dielectric) ? float(dielectric.get("ior", 1.5)) : 1.5
    mut f64 next_transmission = transmission
    mut f64 next_ior = ior
    mut str alpha_mode1 = alpha_mode0
    mut f64 alpha_cutoff1 = alpha_cutoff0
    mut bool double1 = double0
    if advanced && _group_header("inspect_material_optics",compact ? "Opacity & optics" : "Opacity and optics",false,compact) {
-      def alpha_idx = gui.combo_box("inspect_material_alpha_mode", "Alpha mode", ALPHA_MODE_ITEMS, _alpha_mode_index(alpha_mode0), 0.0, 3)
+      def alpha_idx = gui.combo_box("inspect_material_alpha_mode", _tr("Alpha mode"), ALPHA_MODE_ITEMS, _alpha_mode_index(alpha_mode0), 0.0, 3)
       alpha_mode1 = to_str(ALPHA_MODE_ITEMS.get(alpha_idx, "OPAQUE"))
-      alpha_cutoff1 = gui.slider_float("inspect_material_alpha_cutoff", "Alpha cutoff", alpha_cutoff0, 0.0, 1.0)
-      double1 = gui.checkbox("inspect_material_double_sided", "Double sided", double0)
-      if has_glass { next_transmission = gui.slider_float("surface_transmission", "Transmission", transmission, 0.0, 1.0) }
-      next_ior = gui.slider_float("surface_ior", "Index of refraction", ior, 1.0, 2.5)
+      alpha_cutoff1 = gui.slider_float("inspect_material_alpha_cutoff", _tr("Alpha cutoff"), alpha_cutoff0, 0.0, 1.0)
+      double1 = gui.checkbox("inspect_material_double_sided", _tr("Double sided"), double0)
+      if has_glass { next_transmission = gui.slider_float("surface_transmission", _tr("Transmission"), transmission, 0.0, 1.0) }
+      next_ior = gui.slider_float("surface_ior", _tr("Index of refraction"), ior, 1.0, 2.5)
    }
    mut f64 occ1 = occ0
    mut f64 normal1 = normal0
    if advanced && _group_header("inspect_material_detail","Surface detail",false,compact) {
-      occ1 = gui.slider_float("inspect_material_occlusion_strength", "Occlusion strength", occ0, 0.0, 1.0)
-      normal1 = gui.slider_float("inspect_material_normal_scale", "Normal scale", normal0, 0.0, 2.0)
+      occ1 = gui.slider_float("inspect_material_occlusion_strength", _tr("Occlusion strength"), occ0, 0.0, 1.0)
+      normal1 = gui.slider_float("inspect_material_normal_scale", _tr("Normal scale"), normal0, 0.0, 2.0)
    }
    if colorpicker.changed(base0, base1) ||
    colorpicker.changed(emissive0, emissive1) ||
@@ -937,14 +1019,15 @@ fn _material_section(any state,bool focus_material=false) dict {
    }
    def map_count=metadata.get("textures",[]).len
    if _group_header("inspect_material_textures",compact ? (map_count>0 ? "Textures · "+to_str(map_count) : "Textures") : "Texture details",false,compact) {
+      if int(st.get("studio_page",-1))!=9 { _texture_preview(rec) }
       _scene_prop(compact,compact ? "Index" : "Material index",mat_idx)
       _scene_prop(compact,"Base hex",colorpicker.rgba_hex(base1))
       if compact {
          if metadata.len>0 {
             def maps=metadata.get("textures",[])
-            if maps.len==0 { gui.text_colored("No authored core texture maps.","text_dim") }
+            if maps.len==0 { gui.text_colored(_tr("No authored core texture maps."),"text_dim") }
             for row in maps { _context_row(row[0],row[1]) }
-         } else { gui.text_colored("No authored material record.","text_dim") }
+         } else { gui.text_colored(_tr("No authored material record."),"text_dim") }
          if _group_header("inspect_material_renderer_slots","Renderer slots",false,true) {
             _material_texture_summary(raw,rec,true)
          }
@@ -1021,8 +1104,8 @@ fn _visibility_recovery(dict st,dict scope) {
    if !bool(st.get("has_scene",false)) { return }
    def scene=st.get("scene",{})
    if !bool(st.get("show_scene",false)) {
-      if gui.button("inspect_restore_scene","Show scene",gui.remaining_w(),22.0*gui.scale()) { st["show_scene"]=true }
-      gui.tooltip("The entire scene is hidden by the viewport Show scene setting. Show the loaded scene again.")
+      if gui.button("inspect_restore_scene",_tr("Show scene"),gui.remaining_w(),22.0*gui.scale()) { st["show_scene"]=true }
+      gui.tooltip(_tr("The entire scene is hidden by the viewport Show scene setting. Show the loaded scene again."))
    }
    def count=visibility.hidden_count(scene)
    ;; The root eye already restores all hidden parts. An exact hidden
@@ -1030,18 +1113,53 @@ fn _visibility_recovery(dict st,dict scope) {
    def duplicates=scope.get("kind","")=="scene" ||
    (scope.get("kind","")=="part" && scope.get("state","")=="hidden" && count==1)
    if count>0 && !duplicates {
-      if gui.button("inspect_show_all_parts","Show all ("+to_str(count)+" hidden)",gui.remaining_w(),22.0*gui.scale()) &&
+      if gui.button("inspect_show_all_parts",_tr("Show all")+" ("+to_str(count)+" "+_tr("hidden")+")",gui.remaining_w(),22.0*gui.scale()) &&
       visibility.show_all(scene) { st["visibility_changed"]=true }
-      gui.tooltip("Restore all mesh parts hidden in this scene. Authored-hidden parts stay hidden.")
+      gui.tooltip(_tr("Restore all mesh parts hidden in this scene. Authored-hidden parts stay hidden."))
    }
    st["visibility_locked"]=visibility.hidden_count(scene)>0
+}
+
+fn _geometry_panel(dict st) {
+   def int idx=int(st.get("placement_index",-1))
+   if idx<0 || !gui.collapsing_header("object_geometry",_tr("Geometry"),false) { return }
+   def part=st["scene"]["parts"][idx]
+   def mesh=part.get("mesh",{})
+   def int n=int(mesh.get("count",0)),ic=int(mesh.get("index_count",0))
+   def bool wide=mesh.get("index_type_u32",false)
+   def int count=ic>0 ? ic : n
+   def bool tris=!part.get("is_lines",false) && !part.get("is_points",false)
+   _context_row("Vertices",to_str(n))
+   _context_row(tris ? "Triangles" : "Elements",to_str(tris ? int(count/3) : count))
+   _context_row("Indices",ic==0 ? "None" : (wide ? "32 bit" : "16 bit"))
+   if tris {
+      def ptr packed=mesh.get("meshlet_data",0)
+      mut int clusters=meshlets.meshlet_count(packed)
+      if clusters==0 && ic==0 { clusters=int((count+254)/255) }
+      if clusters==0 && ic>0 {
+         if int(mesh.get("inspect_indices",-1))!=ic || int(mesh.get("inspect_index_ptr",0))!=int(mesh.get("idx_ptr",0)) {
+            def ptr temp=meshlets.build(mesh.get("ptr",0),n,64,mesh.get("idx_ptr",0),ic,wide)
+            mesh["inspect_clusters"]=meshlets.meshlet_count(temp)
+            mesh["inspect_indices"]=ic mesh["inspect_index_ptr"]=int(mesh.get("idx_ptr",0))
+            meshlets.release(temp)
+         }
+         clusters=int(mesh.get("inspect_clusters",0))
+      }
+      _context_row("Meshlets",clusters>0 ? to_str(clusters) : "Unavailable")
+   }
+   _context_row("Buffer size",gui._fmt_fixed(float(n*64+ic*(wide ? 4 : 2))/1024.0,1)+" KiB")
+   _context_row("Material",to_str(part.get("mat_idx",part.get("material_idx",-1))))
+   gui.layout_row([0.0,0.0,0.0],3.0*gui.scale())
+   for name in ["Lit","Wireframe","Meshlets"] {
+      if gui.button("geo_"+name,name) { st["geometry_view"]=str.lower(name) }
+   }
 }
 
 fn _scene_tab(any state,any context=nil,bool focus_material=false) dict {
    mut st = state
    def compact=bool(st.get("compact_studio",false))
    if !bool(st.get("has_scene",false)) {
-      if !compact { gui.text_colored("No scene loaded.", "text_dim") }
+      if !compact { gui.text_colored(_tr("No scene loaded."), "text_dim") }
       return st
    }
    def scene = st.get("scene", dict(0))
@@ -1058,7 +1176,7 @@ fn _scene_tab(any state,any context=nil,bool focus_material=false) dict {
             for row in geometry { _context_row(row[0],row[1]) }
             if authored.len>0 && _group_header("inspect_authored_transform","Authored local transform",false,true) {
                for row in authored { _context_row(row[0],row[1]) }
-               gui.text_colored("Source node values (read-only).","text_dim")
+               gui.text_colored(_tr("Source node values (read-only)."),"text_dim")
             }
          }
       }
@@ -1074,10 +1192,9 @@ fn _scene_tab(any state,any context=nil,bool focus_material=false) dict {
       }
       if part_idx>=0 { _prop("Selected part",part_idx) }
    }
-   ;; The numeric transform edits the loaded scene root. Do not imply that
-   ;; these values are local to the selected hierarchy node/material.
    st = _object_transform_tab(st)
-   st = _material_section(st,focus_material)
+   if compact { _geometry_panel(st) }
+   if int(st.get("studio_page",-1))!=0 { st = _material_section(st,focus_material) }
    if !compact { st = _playback_tab(st,true) }
    def summary_open=_group_header("inspect_scene_summary",compact ? "Asset details" : "Scene details",false,compact)
    if summary_open {
@@ -1113,9 +1230,9 @@ fn _scene_tab(any state,any context=nil,bool focus_material=false) dict {
       def across=width>=172.0*gui.scale()
       def cell=across ? (width-gap)*0.5 : width
       if !compact {
-         if gui.button("inspect_autofit", "Autofit", cell) { return _action(st, "autofit") }
+         if gui.button("inspect_autofit", _tr("Autofit"), cell) { return _action(st, "autofit") }
          if across { gui.same_line(gap) }
-         if gui.button("inspect_unload", "Unload", cell) { return _action(st, "unload") }
+         if gui.button("inspect_unload", _tr("Unload"), cell) { return _action(st, "unload") }
       }
    }
    st
@@ -1127,10 +1244,12 @@ fn _object_transform_tab(any state) dict {
    mut bool force=false
    mut bool straight=false
    mut bool unit=false
-   def expanded=_group_header("inspect_object_transform",compact ? "Root transform" : "Scene transform",true,compact)
+   def int idx=int(st.get("placement_index",-1))
+   def heading=idx>=0 ? "Part "+to_str(idx)+" · Transform" : (compact ? "Root transform" : "Scene transform")
+   def expanded=_group_header("inspect_object_transform",heading,true,compact)
    if !expanded { return st }
    if !bool(st.get("has_scene", false)) {
-      gui.text_colored("No selected scene object.", gui.theme_color("text_dim"))
+      gui.text_colored(_tr("No selected scene object."), gui.theme_color("text_dim"))
       return st
    }
    def tx0, ty0, tz0 = _num(st.get("edit_tx", 0.0)), _num(st.get("edit_ty", 0.0)), _num(st.get("edit_tz", 0.0))
@@ -1143,8 +1262,8 @@ fn _object_transform_tab(any state) dict {
    def size_step = snap ? grid.increment(2, int(st.get("scale_grid", 2))) : fine * 0.01
    def any drag = snap ? (fine < 1.0 ? fine_snap_drag : snap_drag) : axis_drag
    if compact && int(st.get("selected_node",-1))>=0 {
-      gui.text("Scene root only")
-      gui.tooltip("Individual imported node transforms are read-only. Select the model root in the Hierarchy (or press Q over the viewport) for its transform gizmo.")
+      gui.text(_tr("Scene root only"))
+      gui.tooltip(_tr("Individual imported node transforms are read-only. Select the model root in the Hierarchy (or press Q over the viewport) for its transform gizmo."))
    }
    ;; Share the label gutter and responsive breakpoint across all transform rows.
    def scale=gui.scale()
@@ -1171,31 +1290,46 @@ fn _object_transform_tab(any state) dict {
    def pos1=_transform_row("inspect_obj_t","Position",[tx0,ty0,tz0],unit_step,0.0,0.0,drag,field_mode,label_w)
    def rot1=_transform_row("inspect_obj_r",rotation,[rx0,ry0,rz0],degree_step,0.0,0.0,drag,field_mode,label_w)
    def scl1=_transform_row("inspect_obj_s","Scale",[sx0,sy0,sz0],size_step,0.02,50.0,drag,field_mode,label_w)
+   if compact && st.contains("placement_index") {
+      def path=st.get("placement_path","")
+      def status=st.get("scene",{}).get("placement_status","")
+      def dirty=st.get("placement_dirty",false)
+      def int count=int(st.get("placement_count",1))
+      def str label=count>1 ? to_str(count)+" parts" : "Placement"
+      gui.text_colored(status!="" ? status : (dirty ? label+" · unsaved" : label),dirty ? "accent" : "text_dim")
+      gui.layout_row([0.0,0.0,0.0],3.0*scale)
+      if gui.button("placement_reset",_tr("Reset")) { st["placement_action"]="reset" }
+      gui.tooltip(_tr("Clear the transform for this session"))
+      if gui.button("placement_restore",_tr("Revert")) { st["placement_action"]="restore" }
+      gui.tooltip(_tr("Restore the last saved placement"))
+      if gui.button("placement_save",_tr("Save")) { st["placement_action"]="save" }
+      gui.tooltip(_tr("Keep this placement after reload and rebuild")+" · "+path)
+   }
    if !compact {
       def gap=4.0*gui.scale()
       def cols=gui.remaining_w()>=288.0*gui.scale() ? 3 : gui.remaining_w()>=190.0*gui.scale() ? 2 : 1
       def col=(gui.remaining_w()+gap)/float(cols)-gap
-      if gui.button("inspect_obj_reset","Reset",col) { st["action"]="reset_transform" }
+      if gui.button("inspect_obj_reset",_tr("Reset"),col) { st["action"]="reset_transform" }
       if 1%cols!=0 { gui.same_line(gap) }
-      if gui.button("inspect_obj_fit","Frame",col) { st["action"]="lookat" }
+      if gui.button("inspect_obj_fit",_tr("Frame"),col) { st["action"]="lookat" }
       if 2%cols!=0 { gui.same_line(gap) }
-      force=gui.button("inspect_obj_snap","Snap",col)
-      gui.tooltip("Round position, rotation and scale to the current increments")
+      force=gui.button("inspect_obj_snap",_tr("Snap"),col)
+      gui.tooltip(_tr("Round position, rotation and scale to the current increments"))
       if 3%cols!=0 { gui.same_line(gap) }
-      if gui.button("inspect_ground","Floor",col) { st["action"]="ground" }
-      gui.tooltip("Move the lowest point of the selection to Y = 0")
+      if gui.button("inspect_ground",_tr("Floor"),col) { st["action"]="ground" }
+      gui.tooltip(_tr("Move the lowest point of the selection to Y = 0"))
       if 4%cols!=0 { gui.same_line(gap) }
-      straight=gui.button("inspect_obj_straight","Zero rot",col)
+      straight=gui.button("inspect_obj_straight",_tr("Zero rot"),col)
       if 5%cols!=0 { gui.same_line(gap) }
-      unit=gui.button("inspect_obj_unit","1× scale",col)
-      gui.tooltip("Set scale on each axis to 1")
+      unit=gui.button("inspect_obj_unit",_tr("1× scale"),col)
+      gui.tooltip(_tr("Set scale on each axis to 1"))
    } elif _group_header("inspect_transform_utilities","Transform utilities",false,true) {
       ;; The viewport owns mode, axis, snap policy, reset, floor and framing.
       ;; These three operations change the actual numeric transform.
-      force=gui.button("inspect_obj_snap","Round to increments",gui.remaining_w())
+      force=gui.button("inspect_obj_snap",_tr("Round to increments"),gui.remaining_w())
       gui.layout_row([0.0,0.0],3.0*gui.scale())
-      straight=gui.button("inspect_obj_straight","Zero rotation")
-      unit=gui.button("inspect_obj_unit","Unit scale")
+      straight=gui.button("inspect_obj_straight",_tr("Zero rotation"))
+      unit=gui.button("inspect_obj_unit",_tr("Unit scale"))
    }
    st["edit_tx"] = grid.component(st, 0, tx0, float(pos1.get(0, tx0)), force)
    st["edit_rx"] = straight ? 0.0 : grid.component(st, 1, _deg_to_rad(rx0), _deg_to_rad(rot1.get(0, rx0)), force)
@@ -1224,7 +1358,7 @@ fn _camera_tab(any state) dict {
       ;; parameters here as read-only context and retain orthographic size.
       _context_row("Projection",bool(st.get("is_ortho",false)) ? "Orthographic" : "Perspective")
       if bool(st.get("is_ortho",false)) {
-         st["ortho_zoom"]=gui.slider_float("inspect_ortho_zoom","Ortho zoom",float(st.get("ortho_zoom",40.0)),5.0,220.0)
+         st["ortho_zoom"]=gui.slider_float("inspect_ortho_zoom",_tr("Ortho zoom"),float(st.get("ortho_zoom",40.0)),5.0,220.0)
       } else { _context_row("Field of view",f"{float(st.get('fov',60.0)):.1f}°") }
       ;; These optional values describe the effective projection, supplied
       ;; by the runtime. Never substitute authored clip planes or aspect.
@@ -1235,12 +1369,12 @@ fn _camera_tab(any state) dict {
    if _group_header("inspect_camera_transform",compact ? "Camera pose" : "Camera",false,compact) {
       def px0, py0, pz0 = float(st.get("cam_x", 0.0)), float(st.get("cam_y", 0.0)), float(st.get("cam_z", 0.0))
       def yaw0, pitch0, fov0 = float(st.get("yaw", 0.0)), float(st.get("pitch", 0.0)), float(st.get("fov", 60.0))
-      st["cam_x"] = gui.slider_float("inspect_cam_x", "Position X", px0, -1000.0, 1000.0)
-      st["cam_y"] = gui.slider_float("inspect_cam_y", "Position Y", py0, -1000.0, 1000.0)
-      st["cam_z"] = gui.slider_float("inspect_cam_z", "Position Z", pz0, -1000.0, 1000.0)
-      st["yaw"] = gui.slider_float("inspect_cam_yaw", "Yaw", yaw0, -360.0, 360.0)
-      st["pitch"] = gui.slider_float("inspect_cam_pitch", "Pitch", pitch0, -89.9, 89.9)
-      if !compact { st["fov"] = gui.slider_float("inspect_cam_fov", "Field of view", fov0, 15.0, 120.0) }
+      st["cam_x"] = gui.slider_float("inspect_cam_x", _tr("Position X"), px0, -1000.0, 1000.0)
+      st["cam_y"] = gui.slider_float("inspect_cam_y", _tr("Position Y"), py0, -1000.0, 1000.0)
+      st["cam_z"] = gui.slider_float("inspect_cam_z", _tr("Position Z"), pz0, -1000.0, 1000.0)
+      st["yaw"] = gui.slider_float("inspect_cam_yaw", _tr("Yaw"), yaw0, -360.0, 360.0)
+      st["pitch"] = gui.slider_float("inspect_cam_pitch", _tr("Pitch"), pitch0, -89.9, 89.9)
+      if !compact { st["fov"] = gui.slider_float("inspect_cam_fov", _tr("Field of view"), fov0, 15.0, 120.0) }
       if px0 != st.get("cam_x", px0) || py0 != st.get("cam_y", py0) || pz0 != st.get("cam_z", pz0) || yaw0 != st.get("yaw", yaw0) || pitch0 != st.get("pitch", pitch0) || fov0 != st.get("fov", fov0) { st["camera_changed"] = true }
    }
    if _group_header("inspect_camera_motion","Navigation",false,compact) {
@@ -1252,20 +1386,20 @@ fn _camera_tab(any state) dict {
          _context_row("Orbit / pan","Alt+LMB/MMB / MMB")
          _context_row("Zoom","Scroll")
       }
-      st["orbit_gain"] = gui.slider_float("inspect_orbit", "Orbit speed", float(st.get("orbit_gain",0.24)), 0.03, 0.8)
-      st["pan_gain"] = gui.slider_float("inspect_pan", "Pan speed", float(st.get("pan_gain",1.0)), 0.1, 3.0)
-      if gui.button("inspect_nav_reset", "Reset orbit and pan",gui.remaining_w()) { st["orbit_gain"] = 0.24 st["pan_gain"] = 1.0 }
+      st["orbit_gain"] = gui.slider_float("inspect_orbit", _tr("Orbit speed"), float(st.get("orbit_gain",0.24)), 0.03, 0.8)
+      st["pan_gain"] = gui.slider_float("inspect_pan", _tr("Pan speed"), float(st.get("pan_gain",1.0)), 0.1, 3.0)
+      if gui.button("inspect_nav_reset", _tr("Reset orbit and pan"),gui.remaining_w()) { st["orbit_gain"] = 0.24 st["pan_gain"] = 1.0 }
       def speed0, sens0, rmb0 = float(st.get("speed", 0.0)), float(st.get("sens", 0.0)), float(st.get("rmb_sens", 0.0))
       def drag0, damp0 = float(st.get("drag", 0.0)), float(st.get("damp", 0.0))
-      st["speed"] = gui.slider_float("inspect_cam_speed", "Move speed", speed0, 20.0, 5000.0)
-      st["sens"] = gui.slider_float("inspect_cam_sens", "Look sensitivity", sens0, 0.01, 0.60)
-      st["rmb_sens"] = gui.slider_float("inspect_cam_rmb_sens", "RMB look scale", rmb0, 0.05, 1.00)
-      st["drag"] = gui.slider_float("inspect_cam_drag", "Velocity drag", drag0, 0.0, 40.0)
-      st["damp"] = gui.slider_float("inspect_cam_damp", "Input damping", damp0, 1.0, 40.0)
+      st["speed"] = gui.slider_float("inspect_cam_speed", _tr("Move speed"), speed0, 20.0, 5000.0)
+      st["sens"] = gui.slider_float("inspect_cam_sens", _tr("Look sensitivity"), sens0, 0.01, 0.60)
+      st["rmb_sens"] = gui.slider_float("inspect_cam_rmb_sens", _tr("RMB look scale"), rmb0, 0.05, 1.00)
+      st["drag"] = gui.slider_float("inspect_cam_drag", _tr("Velocity drag"), drag0, 0.0, 40.0)
+      st["damp"] = gui.slider_float("inspect_cam_damp", _tr("Input damping"), damp0, 1.0, 40.0)
       if !compact {
-         def next_ortho = gui.checkbox("inspect_projection_ortho", "Orthographic", bool(st.get("is_ortho", false)))
+         def next_ortho = gui.checkbox("inspect_projection_ortho", _tr("Orthographic"), bool(st.get("is_ortho", false)))
          if next_ortho != bool(st.get("is_ortho", false)) { st["is_ortho"] = next_ortho st["projection_changed"] = true }
-         if next_ortho { st["ortho_zoom"] = gui.slider_float("inspect_ortho_zoom", "Ortho zoom", float(st.get("ortho_zoom", 40.0)), 5.0, 220.0) }
+         if next_ortho { st["ortho_zoom"] = gui.slider_float("inspect_ortho_zoom", _tr("Ortho zoom"), float(st.get("ortho_zoom", 40.0)), 5.0, 220.0) }
       }
       if speed0 != st.get("speed", speed0) || sens0 != st.get("sens", sens0) || rmb0 != st.get("rmb_sens", rmb0) || drag0 != st.get("drag", drag0) || damp0 != st.get("damp", damp0) { st["camera_changed"] = true }
       def gap=4.0*gui.scale()
@@ -1273,10 +1407,10 @@ fn _camera_tab(any state) dict {
       def across=width>=210.0*gui.scale()
       def cell=across ? (width-gap)*0.5 : width
       if !compact {
-         if gui.button("inspect_cam_fit", "Fit scene", cell) { return _action(st, "autofit") }
+         if gui.button("inspect_cam_fit", _tr("Fit scene"), cell) { return _action(st, "autofit") }
          if across { gui.same_line(gap) }
       }
-      if gui.button("inspect_cam_stop", "Stop motion", compact ? width : cell) { st["camera_changed"] = true }
+      if gui.button("inspect_cam_stop", _tr("Stop motion"), compact ? width : cell) { st["camera_changed"] = true }
    }
    st
 }
@@ -1291,11 +1425,11 @@ fn _playback_tab(any state,bool default_open=true) dict {
    def label=compact && !default_open ? (bool(st.get("anim_enabled",false)) ? "Animation · playing" : "Animation · paused") : "Animation"
    if !_group_header("inspect_view_playback",label,default_open,compact) { return st }
    if bool(st.get("visibility_locked",false)) {
-      gui.text_colored("Show all parts to use animation.","text_dim")
+      gui.text_colored(_tr("Show all parts to use animation."),"text_dim")
       return st
    }
    if scene.get("physics", {}).get("ragdoll", false) {
-      gui.text_colored("Reset physics to edit the pose.", "text_dim")
+      gui.text_colored(_tr("Reset physics to edit the pose."), "text_dim")
       return st
    }
    def ids = clips.get("ids", [])
@@ -1304,14 +1438,14 @@ fn _playback_tab(any state,bool default_open=true) dict {
       mut int showing = 0
       while showing < ids.len && int(ids.get(showing)) != index { showing += 1 }
       if showing == ids.len { showing = 0 }
-      def selection = gui.combo_box("inspect_clip", "Clip", names, showing, 0.0, 6)
+      def selection = gui.combo_box("inspect_clip", _tr("Clip"), names, showing, 0.0, 6)
       if selection != showing { st["clip_request"] = ids.get(selection) }
    }
    def t = float(st.get("anim_time", 0.0))
    def duration = float(st.get("anim_duration", 0.0))
    def playing = bool(st.get("anim_enabled", false))
    if duration > 0.0 {
-      def at = gui.slider_float("clip_time", "Time / " + f"{duration:.2f}" + " s", t, 0.0, duration)
+      def at = gui.slider_float("clip_time", _tr("Time")+" / " + f"{duration:.2f}" + " s", t, 0.0, duration)
       if _changed_f64(t, at) { st["seek"] = at }
    }
    def scale=gui.scale()
@@ -1323,26 +1457,26 @@ fn _playback_tab(any state,bool default_open=true) dict {
       st["anim_enabled"] = !playing
    }
    if 1%cols!=0 { gui.same_line(gap) }
-   if gui.small_button("clip_previous", "-1 f", cell) { st["seek"] = timeline.step(t, -1, duration) }
-   gui.tooltip("Previous frame")
+   if gui.small_button("clip_previous", _tr("-1 f"), cell) { st["seek"] = timeline.step(t, -1, duration) }
+   gui.tooltip(_tr("Previous frame"))
    if 2%cols!=0 { gui.same_line(gap) }
-   if gui.small_button("clip_next", "+1 f", cell) { st["seek"] = timeline.step(t, 1, duration) }
-   gui.tooltip("Next frame")
+   if gui.small_button("clip_next", _tr("+1 f"), cell) { st["seek"] = timeline.step(t, 1, duration) }
+   gui.tooltip(_tr("Next frame"))
    if 3%cols!=0 { gui.same_line(gap) }
-   if gui.small_button("clip_home", "Start", cell) { st["seek"] = 0.0 }
-   st["anim_speed"] = gui.slider_float("inspect_view_anim_speed", "Speed", float(st.get("anim_speed", 1.0)), 0.0, 4.0)
+   if gui.small_button("clip_home", _tr("Start"), cell) { st["seek"] = 0.0 }
+   st["anim_speed"] = gui.slider_float("inspect_view_anim_speed", _tr("Speed"), float(st.get("anim_speed", 1.0)), 0.0, 4.0)
    st
 }
 
 fn _pose_tab(dict st) dict {
    if bool(st.get("visibility_locked",false)) {
-      gui.text_colored("Show all parts to edit the pose.","text_dim")
+      gui.text_colored(_tr("Show all parts to edit the pose."),"text_dim")
       return st
    }
    def scene = st.get("scene", {})
    def compact=bool(st.get("compact_studio",false))
    if !scene.contains("gltf_data") {
-      if compact { gui.text_colored("Load a skinned model to edit its pose.","text_dim") }
+      if compact { gui.text_colored(_tr("Load a skinned model to edit its pose."),"text_dim") }
       return st
    }
    if scene.get("physics", {}).get("ragdoll", false) {
@@ -1353,35 +1487,35 @@ fn _pose_tab(dict st) dict {
          def x,y,z=ik.look_axis(w,0),ik.look_axis(w,1),ik.look_axis(w,2)
          def weight=ik.look_axis(w,3)
          def xyz=_numeric3("head_aim","Head look target",x,y,z,0.01,0.0,0.0,0.0,axis_drag,compact)
-         def blend=gui.slider_float("head_blend","Look weight",weight,0.0,1.0)
+         def blend=gui.slider_float("head_blend",_tr("Look weight"),weight,0.0,1.0)
          if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-         def center=gui.button("head_center","Face forward",compact ? 0.0 : 126.0*gui.scale())
+         def center=gui.button("head_center",_tr("Face forward"),compact ? 0.0 : 126.0*gui.scale())
          if !compact { gui.same_line() }
-         def disable=gui.button("head_off","Off",compact ? 0.0 : 62.0*gui.scale())
+         def disable=gui.button("head_off",_tr("Off"),compact ? 0.0 : 62.0*gui.scale())
          if center || disable || x!=xyz[0] || y!=xyz[1] || z!=xyz[2] || abs(blend-weight)>0.0005 {
             def a=ik.body(w,5)
             def ok=center ? simulation.look(sim,read_f(w,a),read_f(w,a+1),read_f(w,a+2)+1.0,1.0) :
             simulation.look(sim,float(xyz[0]),float(xyz[1]),float(xyz[2]),disable ? 0.0 : blend)
             if ok { st["action"]="physics_pose" }
-            else { gui.text_colored("Cannot update the current recording.","warn") }
+            else { gui.text_colored(_tr("Cannot update the current recording."),"warn") }
          }
          _prop("Yaw",f"{ik.look_axis(w,4)*57.29578:.1f}°")
          _prop("Pitch",f"{ik.look_axis(w,5)*57.29578:.1f}°")
       }
       if !compact { _motor_panel(scene,sim,compact) }
-      gui.text_colored("Reset physics to edit joints.", "text_dim")
+      gui.text_colored(_tr("Reset physics to edit joints."), "text_dim")
       return st
    }
    mut p = scene.get("pose_layer", {})
    if !p.contains("ids") {
       p = pose.open_skin(scene)
-      if !p.contains("ids") { gui.text_colored("No skin in this scene.", "text_dim") return st }
+      if !p.contains("ids") { gui.text_colored(_tr("No skin in this scene."), "text_dim") return st }
       st["pose_changed"] = true
    }
    def skins = p.get("skins")
    if !compact && skins.len > 1 {
       def before = bones.index_of(skins, int(p.get("skin")))
-      def next = gui.combo_box("pose_skin","Armature",p.get("names"),before)
+      def next = gui.combo_box("pose_skin",_tr("Armature"),p.get("names"),before)
       if before != next {
          p = pose.open_skin(scene,int(skins[next]))
          st["pose_changed"] = true
@@ -1389,9 +1523,9 @@ fn _pose_tab(dict st) dict {
    }
    def ids = p.get("ids")
    def index = bones.index_of(ids,int(p.get("selected")))
-   def choice = gui.combo_box("pose_joint","Joint",p.get("labels"),index,0.0,9)
+   def choice = gui.combo_box("pose_joint",_tr("Joint"),p.get("labels"),index,0.0,9)
    if choice != index { pose.select_joint(p,int(ids[choice])) }
-   if !compact { p["visible"] = gui.checkbox("pose_draw","Show bones",p.get("visible",true)) }
+   if !compact { p["visible"] = gui.checkbox("pose_draw",_tr("Show bones"),p.get("visible",true)) }
    def xyz = pose.angles(p)
    def snapped = bool(st.get("gizmo_snap", false))
    def angle = int(st.get("angle_grid",2))
@@ -1414,22 +1548,22 @@ fn _pose_tab(dict st) dict {
    if compact {
       gui.layout_row([0.0,0.0],4.0*gui.scale())
       gui.begin_disabled(p.get("undo",[]).len==0)
-      if gui.button("pose_undo","Undo") && pose.history(p,false) { st["pose_changed"]=true }
+      if gui.button("pose_undo",_tr("Undo")) && pose.history(p,false) { st["pose_changed"]=true }
       gui.end_disabled()
       gui.begin_disabled(p.get("redo",[]).len==0)
-      if gui.button("pose_redo","Redo") && pose.history(p,true) { st["pose_changed"]=true }
+      if gui.button("pose_redo",_tr("Redo")) && pose.history(p,true) { st["pose_changed"]=true }
       gui.end_disabled()
       def armature=bones.index_of(skins,int(p.get("skin")))
       _context_row("Armature",p.get("names",[]).get(armature,""))
       if _group_header("inspect_pose_options","Rig options",false,true) {
          if skins.len>1 {
-            def next=gui.combo_box("pose_skin","Armature",p.get("names"),armature)
+            def next=gui.combo_box("pose_skin",_tr("Armature"),p.get("names"),armature)
             if next!=armature {
                p=pose.open_skin(scene,int(skins[next]))
                st["pose_changed"]=true
             }
          }
-         p["visible"]=gui.checkbox("pose_draw","Show bones",p.get("visible",true))
+         p["visible"]=gui.checkbox("pose_draw",_tr("Show bones"),p.get("visible",true))
          mut axis=int(p.get("axis",2))
          def width=(gui.remaining_w()-8.0*gui.scale())/3.0
          if _axis_button("pose_x","X",axis==0,width) { axis=0 }
@@ -1441,10 +1575,10 @@ fn _pose_tab(dict st) dict {
       }
       if _group_header("inspect_pose_reset","Reset & shortcuts",false,true) {
          gui.layout_row([0.0,0.0],4.0*gui.scale())
-         if gui.button("pose_zero","Clear joint") && pose.set_angles(p,[0.0,0.0,0.0]) { st["pose_changed"]=true }
-         if gui.button("pose_clear","Clear pose") { pose.reset(p) st["pose_changed"]=true }
-         gui.text_colored("Drag a joint ring to rotate.","text_dim")
-         gui.text_colored("R rotate · X Y Z lock · Alt R reset","text_dim")
+         if gui.button("pose_zero",_tr("Clear joint")) && pose.set_angles(p,[0.0,0.0,0.0]) { st["pose_changed"]=true }
+         if gui.button("pose_clear",_tr("Clear pose")) { pose.reset(p) st["pose_changed"]=true }
+         gui.text_colored(_tr("Drag a joint ring to rotate."),"text_dim")
+         gui.text_colored(_tr("R rotate · X Y Z lock · Alt R reset"),"text_dim")
       }
       return st
    }
@@ -1461,15 +1595,15 @@ fn _pose_tab(dict st) dict {
    p["axis"] = axis
    if inline_snap { gui.same_line(gap) }
    st["gizmo_snap"] = _gizmo_button("pose_snap","tool_snap","Snap",snapped,88.0*scale) ? !snapped : snapped
-   if snapped { st["angle_grid"] = gui.combo_box("pose_step","Angle",grid.angle_labels,angle) }
-   if gui.button("pose_zero","Clear joint",112.0) && pose.set_angles(p,[0.0,0.0,0.0]) { st["pose_changed"] = true }
+   if snapped { st["angle_grid"] = gui.combo_box("pose_step",_tr("Angle"),grid.angle_labels,angle) }
+   if gui.button("pose_zero",_tr("Clear joint"),112.0) && pose.set_angles(p,[0.0,0.0,0.0]) { st["pose_changed"] = true }
    gui.same_line()
-   if gui.button("pose_clear","Clear pose",112.0) { pose.reset(p) st["pose_changed"] = true }
-   if gui.button("pose_undo","Undo",82.0) && pose.history(p,false) { st["pose_changed"] = true }
+   if gui.button("pose_clear",_tr("Clear pose"),112.0) { pose.reset(p) st["pose_changed"] = true }
+   if gui.button("pose_undo",_tr("Undo"),82.0) && pose.history(p,false) { st["pose_changed"] = true }
    gui.same_line()
-   if gui.button("pose_redo","Redo",82.0) && pose.history(p,true) { st["pose_changed"] = true }
-   gui.text_colored("Pick a joint and drag its ring.", "text_dim")
-   gui.text_colored("R rotate · X Y Z lock · Alt R reset", "text_dim")
+   if gui.button("pose_redo",_tr("Redo"),82.0) && pose.history(p,true) { st["pose_changed"] = true }
+   gui.text_colored(_tr("Pick a joint and drag its ring."), "text_dim")
+   gui.text_colored(_tr("R rotate · X Y Z lock · Alt R reset"), "text_dim")
    _playback_tab(st)
 }
 
@@ -1479,8 +1613,8 @@ fn _transform_tab(any state) dict {
    if _group_header("inspect_view_transform","Transform gizmo",!studio && bool(st.get("has_scene",false)),studio) {
       mut mode = int(st.get("gizmo_mode", 0))
       if mode < 0 || mode > 2 { mode = 0 }
-      gui.text_colored("G / R / S · direct transform","text_dim")
-      gui.text_colored("W / E / T · gizmo tool","text_dim")
+      gui.text_colored(_tr("G / R / S · direct transform"),"text_dim")
+      gui.text_colored(_tr("W / E / T · gizmo tool"),"text_dim")
       def before = mode
       def f64 scale=gui.scale()
       def f64 gap=4.0*scale
@@ -1509,35 +1643,35 @@ fn _transform_tab(any state) dict {
       def fine=bool(st.get("gizmo_precise",false))
       def ruler=bool(st.get("gizmo_ruler",true))
       st["gizmo_snap"]=_gizmo_button("inspect_snap","tool_snap","Snap",snap,tool_w,compact) ? !snap : snap
-      gui.tooltip("Hold Ctrl during a drag to snap temporarily")
+      gui.tooltip(_tr("Hold Ctrl during a drag to snap temporarily"))
       gui.same_line(gap)
       st["gizmo_precise"]=_gizmo_button("inspect_precise","tool_precise","Fine",fine,tool_w,compact) ? !fine : fine
-      gui.tooltip("Hold Shift for quarter-speed motion")
+      gui.tooltip(_tr("Hold Shift for quarter-speed motion"))
       gui.same_line(gap)
       st["gizmo_ruler"]=_gizmo_button("inspect_ruler","tool_ruler",studio ? "Grid" : "Ruler",ruler,tool_w,compact) ? !ruler : ruler
-      if studio { gui.tooltip("Show the transform grid") }
-      if gui.collapsing_header("snap_steps", "Snap increments", snap) {
+      if studio { gui.tooltip(_tr("Show the transform grid")) }
+      if gui.collapsing_header("snap_steps", _tr("Snap increments"), snap) {
          def bool across=width>=240.0*scale
          def f64 w=across ? (width-2.0*gap)/3.0 : width
-         st["move_grid"] = gui.combo_box("move_grid", "Move", grid.move_labels, int(st.get("move_grid", 2)), w, 7)
+         st["move_grid"] = gui.combo_box("move_grid", _tr("Move"), grid.move_labels, int(st.get("move_grid", 2)), w, 7)
          if across { gui.same_line(gap) }
-         st["angle_grid"] = gui.combo_box("angle_grid", "Rotate", grid.angle_labels, int(st.get("angle_grid", 2)), w, 6)
+         st["angle_grid"] = gui.combo_box("angle_grid", _tr("Rotate"), grid.angle_labels, int(st.get("angle_grid", 2)), w, 6)
          if across { gui.same_line(gap) }
-         st["scale_grid"] = gui.combo_box("scale_grid", "Scale", grid.scale_labels, int(st.get("scale_grid", 2)), w, 6)
+         st["scale_grid"] = gui.combo_box("scale_grid", _tr("Scale"), grid.scale_labels, int(st.get("scale_grid", 2)), w, 6)
       }
       st["gizmo_axis"] = axis
       if axis != axis0 { st["gizmo_axis_changed"] = true }
       if !studio {
          def sel0 = bool(st.get("scene_selected", false))
-         st["scene_selected"] = gui.checkbox("inspect_scene_selected", "Scene selected", sel0)
+         st["scene_selected"] = gui.checkbox("inspect_scene_selected", _tr("Scene selected"), sel0)
          if sel0 != bool(st.get("scene_selected", sel0)) { st["selection_changed"] = true }
          def rect0 = bool(st.get("selection_rect", true))
-         st["selection_rect"] = gui.checkbox("inspect_selection_bounds", "Bounding box", rect0)
+         st["selection_rect"] = gui.checkbox("inspect_selection_bounds", _tr("Bounding box"), rect0)
          if rect0 != bool(st.get("selection_rect", rect0)) { st["selection_changed"] = true }
       } elif !bool(st.get("has_scene",false)) {
          ;; The preference is still configurable before a scene is loaded.
          def rect0=bool(st.get("selection_rect",true))
-         st["selection_rect"]=gui.checkbox("inspect_selection_bounds","Bounding box",rect0)
+         st["selection_rect"]=gui.checkbox("inspect_selection_bounds",_tr("Bounding box"),rect0)
          if rect0!=bool(st.get("selection_rect",rect0)) { st["selection_changed"]=true }
       }
    }
@@ -1548,14 +1682,14 @@ fn _viewport_tab(any state) dict {
    mut st = state
    def compact=bool(st.get("compact_studio",false))
    if _group_header("inspect_viewport_flags","Viewport",true,compact) {
-      if !compact { st["stats"] = gui.checkbox("inspect_stats", "Frame profiler (F3)", bool(st.get("stats", false))) }
+      if !compact { st["stats"] = gui.checkbox("inspect_stats", _tr("Frame profiler (F3)"), bool(st.get("stats", false))) }
       def wire0 = bool(st.get("wire", false))
-      st["wire"] = gui.checkbox("inspect_wire", "Wireframe", wire0)
+      st["wire"] = gui.checkbox("inspect_wire", _tr("Wireframe"), wire0)
       if wire0 != bool(st.get("wire", wire0)) { st["wire_changed"] = true }
-      st["show_scene"] = gui.checkbox("inspect_show_scene", "Show scene", bool(st.get("show_scene", false)))
+      st["show_scene"] = gui.checkbox("inspect_show_scene", _tr("Show scene"), bool(st.get("show_scene", false)))
       def cursor0 = bool(st.get("cursor_lock", false))
-      st["cursor_lock"] = gui.checkbox("inspect_cursor_lock", "Cursor lock", cursor0)
-      gui.tooltip("Lock the cursor for free look")
+      st["cursor_lock"] = gui.checkbox("inspect_cursor_lock", _tr("Cursor lock"), cursor0)
+      gui.tooltip(_tr("Lock the cursor for free look"))
       if cursor0 != bool(st.get("cursor_lock", cursor0)) { st["cursor_changed"] = true }
       if !bool(st.get("appearance_panel",false)) {
          def bg0 = colorpicker.rgba(st.get("bg", [0, 0, 0, 1]), [0, 0, 0, 1])
@@ -1585,25 +1719,25 @@ fn _env_tab(any state) dict {
    if compact || _group_header("inspect_env_mode","Environment",false,false) {
       def env0 = int(st.get("env_mode", 0))
       def items=st.get("env_items",[])
-      if items.len>0 { st["env_mode"] = gui.combo_box("inspect_env_mode_combo", "Mode", items, env0, 0.0, 5) }
+      if items.len>0 { st["env_mode"] = gui.combo_box("inspect_env_mode_combo", _tr("Mode"), items, env0, 0.0, 5) }
       if int(st.get("env_mode", env0)) == 3 && (env0 != 3 || (!compact && int(st.get("skybox_tex", -1)) < 0)) { st["action"] = "ensure_skybox" }
       def sky0 = bool(st.get("skybox_enabled", false))
       def compact_pair=compact && !_studio_gl(st) && _studio_lighting_supported(st) && gui.remaining_w()>=196.0*gui.scale()
       if compact_pair { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-      st["skybox_enabled"] = gui.checkbox("inspect_skybox_draw", compact_pair ? "Skybox" : "Skybox background", sky0)
-      if compact_pair { gui.tooltip("Draw the skybox as the viewport background.") }
+      st["skybox_enabled"] = gui.checkbox("inspect_skybox_draw", _tr(compact_pair ? "Skybox" : "Skybox background"), sky0)
+      if compact_pair { gui.tooltip(_tr("Draw the skybox as the viewport background.")) }
       if bool(st.get("skybox_enabled", sky0)) && (!sky0 || (!compact && int(st.get("skybox_tex", -1)) < 0)) { st["action"] = "ensure_skybox" }
       if compact && !_studio_gl(st) && _studio_lighting_supported(st) {
-         def overcast=gui.checkbox("studio_overcast",compact_pair ? "Overcast" : "Overcast environment",lighting.overcast)
-         if compact_pair { gui.tooltip("Use constant irradiance for the environment probes.") }
+         def overcast=gui.checkbox("studio_overcast",_tr(compact_pair ? "Overcast" : "Overcast environment"),lighting.overcast)
+         if compact_pair { gui.tooltip(_tr("Use constant irradiance for the environment probes.")) }
          if lighting.set_overcast(overcast) { st["lighting_changed"]=true }
       }
       if !_studio_gl(st) && _studio_lighting_supported(st) && _group_header("inspect_clouds","Volumetric sky · Auto",false,compact) {
-         def cover=gui.slider_float("sky_cover","Cloud cover",weather.coverage(),0.0,1.0)
-         def speed=gui.slider_float("sky_wind","Wind speed",weather.speed(),0.0,4.0)
-         def evolve=gui.checkbox("sky_evolve","Evolving weather",weather.evolving())
+         def cover=gui.slider_float("sky_cover",_tr("Cloud cover"),weather.coverage(),0.0,1.0)
+         def speed=gui.slider_float("sky_wind",_tr("Wind speed"),weather.speed(),0.0,4.0)
+         def evolve=gui.checkbox("sky_evolve",_tr("Evolving weather"),weather.evolving())
          if weather.configure(cover,speed,evolve) { st["lighting_changed"]=true }
-         if gui.button("sky_reset","Reset weather",gui.remaining_w()) {
+         if gui.button("sky_reset",_tr("Reset weather"),gui.remaining_w()) {
             if weather.configure(0.36,1.0,true) { st["lighting_changed"]=true }
          }
       }
@@ -1612,9 +1746,9 @@ fn _env_tab(any state) dict {
          def width=gui.remaining_w()
          def across=width>=210.0*gui.scale()
          def cell=across ? (width-gap)*0.5 : width
-         if gui.button("inspect_env_load", "Load / build", cell) { st["action"] = "load_skybox" }
+         if gui.button("inspect_env_load", _tr("Load / build"), cell) { st["action"] = "load_skybox" }
          if across { gui.same_line(gap) }
-         if gui.button("inspect_env_off", "Lighting off", cell) { st["env_mode"] = 4 st["action"] = "lighting_off" }
+         if gui.button("inspect_env_off", _tr("Lighting off"), cell) { st["env_mode"] = 4 st["action"] = "lighting_off" }
          if _group_header("inspect_env_policy","Environment details",false,compact) {
             _prop("Sky tex", int(st.get("skybox_tex", -1)))
             _prop("Sky spec", int(st.get("skybox_spec_tex", -1)))
@@ -1638,11 +1772,11 @@ fn _studio_sun_controls(dict st) {
    if !_studio_lighting_supported(st) { return }
    def compact=bool(st.get("compact_studio",false))
    if !compact || _group_header("inspect_studio_sun",lighting.override_sun ? "Sun override · on" : "Sun override",false,true) {
-      def custom = gui.checkbox("studio_sun", "Override sun", lighting.override_sun)
-      def az = gui.slider_float("studio_azimuth", "Azimuth", lighting.azimuth, -180.0, 180.0)
-      def el = gui.slider_float("studio_elevation", "Elevation", lighting.elevation, 0.0, 90.0)
-      def energy = gui.slider_float("studio_energy", "Sun intensity", lighting.intensity, 0.0, 25.0)
-      def color = gui.color_edit4("studio_color", "Sun color", [lighting.red,lighting.green,lighting.blue,1.0])
+      def custom = gui.checkbox("studio_sun", _tr("Override sun"), lighting.override_sun)
+      def az = gui.slider_float("studio_azimuth", _tr("Azimuth"), lighting.azimuth, -180.0, 180.0)
+      def el = gui.slider_float("studio_elevation", _tr("Elevation"), lighting.elevation, 0.0, 90.0)
+      def energy = gui.slider_float("studio_energy", _tr("Sun intensity"), lighting.intensity, 0.0, 25.0)
+      def color = gui.color_edit4("studio_color", _tr("Sun color"), [lighting.red,lighting.green,lighting.blue,1.0])
       if lighting.set_sun(custom,az,el,energy,float(color[0]),float(color[1]),float(color[2])) { st["lighting_changed"]=true }
    }
 }
@@ -1651,41 +1785,42 @@ fn _studio_controls(dict st) {
    if !_studio_lighting_supported(st) { return }
    def compact=bool(st.get("compact_studio",false))
    if _group_header("inspect_studio",compact ? "Shading & exposure" : "Lighting and shading",false,compact) {
-      def view = compact ? lighting.display : gui.combo_box("studio_view", "Shading", lighting.VIEWS, lighting.display, 0.0, 5)
+      def preset=options.preset_index()
+      def quality=gui.combo_box("studio_preset",_tr("Quality preset"),options.PRESETS,preset,0.0,5)
+      if quality!=preset && quality<4 && options.change("preset",float(quality)) { st["lighting_changed"]=true }
+      def view = compact ? lighting.display : gui.combo_box("studio_view", _tr("Shading"), lighting.VIEWS, lighting.display, 0.0, 5)
       if compact && gui.remaining_w()>=224.0*gui.scale() { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-      if _studio_gl(st) {
-         def ev=gui.slider_float("studio_ev","Exposure EV",lighting.exposure,-8.0,8.0)
-         def cast=gui.checkbox("studio_shadows","Sun shadows",lighting.shadows)
-         if lighting.set_surface(view,lighting.tone,ev,cast,lighting.contact,lighting.bloom) { st["lighting_changed"]=true }
-         if !compact { _studio_sun_controls(st) }
-         return
-      }
-      def curve = gui.combo_box("studio_curve", "Tone map", lighting.TONES, lighting.tone, 0.0, 3)
-      def ev = gui.slider_float("studio_ev", "Exposure EV", lighting.exposure, -8.0, 8.0)
+      def curve = gui.combo_box("studio_curve", _tr("Tone map"), lighting.TONES, lighting.tone, 0.0, 3)
+      def ev = gui.slider_float("studio_ev", _tr("Exposure EV"), lighting.exposure, -8.0, 8.0)
       mut bool shadow=bool(lighting.shadows)
       mut f64 ao=lighting.contact
       mut f64 glow=lighting.bloom
       if !compact || _group_header("inspect_studio_transport","Light transport",false,true) {
          if !compact {
-            def sky = gui.checkbox("studio_overcast", "Overcast environment", lighting.overcast)
+            def sky = gui.checkbox("studio_overcast", _tr("Overcast environment"), lighting.overcast)
             if lighting.set_overcast(sky) { st["lighting_changed"] = true }
          }
-         def reflect = gui.checkbox("studio_ssr", "Hi-Z screen-space reflections", lighting.reflections)
+         def reflect = gui.checkbox("studio_ssr", _tr("Screen-space reflections"), lighting.reflections)
          if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
-         shadow = gui.checkbox("studio_shadows", "Sun shadows", lighting.shadows)
+         shadow = gui.checkbox("studio_shadows", _tr("Sun shadows"), lighting.shadows)
          if shadow {
-            def sm=gui.combo_box("studio_shadow_method","Shadow method",lighting.SHADOW_METHODS,lighting.shadow_mode,0.0,3)
-            if lighting.set_shadow_mode(sm) { st["lighting_changed"]=true }
-            def diameter=gui.slider_float("studio_sun_diameter","Sun diameter (°)",lighting.sun_diameter,0.0,12.0)
+            if !_studio_gl(st) {
+               def sm=gui.combo_box("studio_shadow_method",_tr("Shadow method"),lighting.SHADOW_METHODS,lighting.shadow_mode,0.0,3)
+               if lighting.set_shadow_mode(sm) { st["lighting_changed"]=true }
+            }
+            def rays=gui.combo_box("studio_contact_rays",_tr("Ray-traced contacts"),lighting.RAY_LEVELS,lighting.contact_rays,0.0,3)
+            _=gui.tooltip(_tr("Trace visible depth toward the sun to recover small contact shadows."))
+            if lighting.set_contact_rays(rays) { st["lighting_changed"]=true }
+            def diameter=gui.slider_float("studio_sun_diameter",_tr("Sun diameter (°)"),lighting.sun_diameter,0.0,12.0)
             if lighting.set_sun_diameter(diameter) { st["lighting_changed"]=true }
          }
-         def ao_method=gui.combo_box("studio_ao_method","Ambient occlusion",lighting.AO_METHODS,lighting.ao_mode,0.0,3)
+         def ao_method=gui.combo_box("studio_ao_method",_tr("Ambient occlusion"),lighting.AO_METHODS,lighting.ao_mode,0.0,3)
          if lighting.set_ao_mode(ao_method) { st["lighting_changed"]=true }
-         ao = gui.slider_float("studio_ao", "AO strength", lighting.contact, 0.0, 3.0)
-         def bounce = gui.slider_float("studio_gi", "Indirect light", lighting.indirect, 0.0, 2.0)
-         def radius = gui.slider_float("studio_radius", "Screen light radius", lighting.radius, 0.02, 1.0)
+         ao = gui.slider_float("studio_ao", _tr("AO strength"), lighting.contact, 0.0, 3.0)
+         def bounce = gui.slider_float("studio_gi", _tr("Indirect light"), lighting.indirect, 0.0, 2.0)
+         def radius = gui.slider_float("studio_radius", _tr("Screen light radius"), lighting.radius, 0.02, 1.0)
          if lighting.set_indirect(bounce,radius) { st["lighting_changed"] = true }
-         glow = gui.slider_float("studio_bloom", "Emissive bloom", lighting.bloom, 0.0, 2.0)
+         glow = gui.slider_float("studio_bloom", _tr("Emissive bloom"), lighting.bloom, 0.0, 2.0)
       }
       if lighting.set_surface(view,curve,ev,shadow,ao,glow) { st["lighting_changed"]=true }
       if !compact { _studio_sun_controls(st) }
@@ -1709,18 +1844,18 @@ fn _settings_tab(any state) dict {
       if !bool(st.get("appearance_panel",false)) {
          def scale0 = float(st.get("gui_scale", 1.0))
          def gap0 = float(st.get("layout_gap", 0.0))
-         st["gui_scale"] = gui.slider_float("inspect_ui_scale", "UI scale (shared)", scale0, 0.5, 3.00)
+         st["gui_scale"] = gui.slider_float("inspect_ui_scale", _tr("UI scale (shared)"), scale0, 0.5, 3.00)
          ;; Apply scale through the existing runtime result handler; changing
          ;; the layout scale midway through this panel causes unstable rows.
          if _changed_f64(scale0,float(st.get("gui_scale",scale0)),0.001) {
             st["scale_changed"] = true
             st["layout_changed"] = true
          }
-         st["layout_gap"] = float(gui.slider_int("inspect_layout_gap", "Layout gap", int(gap0), 0, 32))
+         st["layout_gap"] = float(gui.slider_int("inspect_layout_gap", _tr("Layout gap"), int(gap0), 0, 32))
          if _changed_f64(gap0,float(st.get("layout_gap",gap0)),0.001) { st["layout_changed"] = true }
       }
-      st["workspace_grid"] = gui.slider_float("inspect_grid_cell", "Grid cell", float(st.get("workspace_grid", 24.0)), 8.0, 96.0)
-      st["workspace_major"] = gui.slider_int("inspect_grid_major", "Major grid step", int(st.get("workspace_major", 4)), 2, 10)
+      st["workspace_grid"] = gui.slider_float("inspect_grid_cell", _tr("Grid cell"), float(st.get("workspace_grid", 24.0)), 8.0, 96.0)
+      st["workspace_major"] = gui.slider_int("inspect_grid_major", _tr("Major grid step"), int(st.get("workspace_major", 4)), 2, 10)
       _prop("DPI scale", f"{float(st.get('dpi_scale', 1.0)):.2f}")
       _prop("Fonts", "maplemono.ttf")
       _prop("Font filtering", "linear / smooth")
@@ -1756,7 +1891,7 @@ fn _global_tab(any state) dict {
       mut flags=before
       def presets=["All helpers","Clean","Debug","Wireframe","Custom"]
       def p0=int(clamp(float(st.get("viewport_preset",0)),0.0,float(presets.len-1)))
-      def p1=gui.combo_box("inspect_global_view_preset","View helpers",presets,p0,0.0,5)
+      def p1=gui.combo_box("inspect_global_view_preset",_tr("View helpers"),presets,p0,0.0,5)
       mut wire0=bool(st.get("wire",false))
       if p1!=p0 {
          st["viewport_preset"]=p1
@@ -1766,14 +1901,14 @@ fn _global_tab(any state) dict {
          elif p1==3 { flags=[true,true,true,true,false,false] wire0=true }
       }
       gui.layout_row([0.0,0.0],4.0*z)
-      st["viewport_helpers"]=gui.checkbox("inspect_global_helpers","Helpers",flags[0])
-      st["viewport_grid"]=gui.checkbox("inspect_global_grid","Grid",flags[1])
+      st["viewport_helpers"]=gui.checkbox("inspect_global_helpers",_tr("Helpers"),flags[0])
+      st["viewport_grid"]=gui.checkbox("inspect_global_grid",_tr("Grid"),flags[1])
       gui.layout_row([0.0,0.0],4.0*z)
-      st["viewport_axes"]=gui.checkbox("inspect_global_axes","World axes",flags[2])
-      st["viewport_transform"]=gui.checkbox("inspect_global_transform","Gizmo",flags[3])
+      st["viewport_axes"]=gui.checkbox("inspect_global_axes",_tr("World axes"),flags[2])
+      st["viewport_transform"]=gui.checkbox("inspect_global_transform",_tr("Gizmo"),flags[3])
       gui.layout_row([0.0,0.0],4.0*z)
-      st["viewport_bounds"]=gui.checkbox("inspect_global_bounds","Bounds",flags[4])
-      st["viewport_orientation"]=gui.checkbox("inspect_global_orientation","Orientation",flags[5])
+      st["viewport_bounds"]=gui.checkbox("inspect_global_bounds",_tr("Bounds"),flags[4])
+      st["viewport_orientation"]=gui.checkbox("inspect_global_orientation",_tr("Orientation"),flags[5])
       def after=[bool(st.get("viewport_helpers",flags[0])),bool(st.get("viewport_grid",flags[1])),bool(st.get("viewport_axes",flags[2])),
          bool(st.get("viewport_transform",flags[3])),bool(st.get("viewport_bounds",flags[4])),bool(st.get("viewport_orientation",flags[5]))]
       if p1!=p0 || before!=after {
@@ -1788,38 +1923,38 @@ fn _global_tab(any state) dict {
          def grid0=float(st.get("workspace_grid",24.0))
          mut cell_i=0
          for i in range(cell_values.len) { if abs(float(cell_values[i])-grid0)<abs(float(cell_values[cell_i])-grid0) { cell_i=i } }
-         def cell_n=gui.combo_box("inspect_global_grid_cell_combo","Grid cell",cell_items,cell_i,0.0,7)
+         def cell_n=gui.combo_box("inspect_global_grid_cell_combo",_tr("Grid cell"),cell_items,cell_i,0.0,7)
          st["workspace_grid"]=float(cell_values[cell_n])
          def major0=int(st.get("workspace_major",4))
          mut major_i=0
          for i in range(major_values.len) { if abs(float(major_values[i])-float(major0))<abs(float(major_values[major_i])-float(major0)) { major_i=i } }
-         def major_n=gui.combo_box("inspect_global_grid_major_combo","Major step",major_items,major_i,0.0,6)
+         def major_n=gui.combo_box("inspect_global_grid_major_combo",_tr("Major step"),major_items,major_i,0.0,6)
          st["workspace_major"]=int(major_values[major_n])
       } else {
-         st["workspace_grid"] = gui.slider_float("inspect_global_grid_cell", "Grid cell", float(st.get("workspace_grid", 24.0)), 8.0, 96.0)
-         st["workspace_major"] = gui.slider_int("inspect_global_grid_major", "Major grid step", int(st.get("workspace_major", 4)), 2, 10)
+         st["workspace_grid"] = gui.slider_float("inspect_global_grid_cell", _tr("Grid cell"), float(st.get("workspace_grid", 24.0)), 8.0, 96.0)
+         st["workspace_major"] = gui.slider_int("inspect_global_grid_major", _tr("Major grid step"), int(st.get("workspace_major", 4)), 2, 10)
       }
-      st["wire"]=gui.checkbox("inspect_global_wire","Wireframe",wire0)
+      st["wire"]=gui.checkbox("inspect_global_wire",_tr("Wireframe"),wire0)
       if wire0!=bool(st.get("wire",wire0)) { st["wire_changed"]=true st["viewport_preset"]=4 }
    }
    if _group_header("inspect_global_profiler",compact ? "Profiler & diagnostics" : "Performance & diagnostics",true,compact) {
-      st["stats"]=gui.checkbox("inspect_global_stats","Frame profiler (F3)",bool(st.get("stats",false)))
+      st["stats"]=gui.checkbox("inspect_global_stats",_tr("Frame profiler (F3)"),bool(st.get("stats",false)))
       mut hud_items=st.get("hud_mode_items",[])
       if !is_list(hud_items) || hud_items.len==0 { hud_items=["Overview","Frame graph","CPU breakdown","Renderer","Scene","All"] }
       if hud_items.len>0 {
          def hud_mode=int(clamp(float(st.get("hud_mode",0)),0.0,float(hud_items.len-1)))
-         def next=gui.combo_box("inspect_global_hud_mode","HUD mode",hud_items,hud_mode,0.0,6)
+         def next=gui.combo_box("inspect_global_hud_mode",_tr("HUD mode"),hud_items,hud_mode,0.0,6)
          if next!=hud_mode { st["hud_mode_request"]=next }
       }
       def z=gui.scale()
       def flags=[bool(st.get("lab_ui_profile",false)),bool(st.get("lab_gui_trace",false)),
          bool(st.get("lab_group_trace",false)),bool(st.get("lab_input_trace",false))]
       gui.layout_row([0.0,0.0],4.0*z)
-      st["lab_ui_profile"]=gui.checkbox("inspect_lab_profile","UI profile",flags[0])
-      st["lab_gui_trace"]=gui.checkbox("inspect_lab_gui_trace","GUI trace",flags[1])
+      st["lab_ui_profile"]=gui.checkbox("inspect_lab_profile",_tr("UI profile"),flags[0])
+      st["lab_gui_trace"]=gui.checkbox("inspect_lab_gui_trace",_tr("GUI trace"),flags[1])
       gui.layout_row([0.0,0.0],4.0*z)
-      st["lab_group_trace"]=gui.checkbox("inspect_lab_group_trace","Group trace",flags[2])
-      st["lab_input_trace"]=gui.checkbox("inspect_lab_input_trace","Input trace",flags[3])
+      st["lab_group_trace"]=gui.checkbox("inspect_lab_group_trace",_tr("Group trace"),flags[2])
+      st["lab_input_trace"]=gui.checkbox("inspect_lab_input_trace",_tr("Input trace"),flags[3])
       def after=[bool(st.get("lab_ui_profile",flags[0])),bool(st.get("lab_gui_trace",flags[1])),
          bool(st.get("lab_group_trace",flags[2])),bool(st.get("lab_input_trace",flags[3]))]
       if flags!=after { st["lab_flags_changed"]=true }
@@ -1828,14 +1963,14 @@ fn _global_tab(any state) dict {
    if _group_header("inspect_global_lab","Developer laboratory",true,compact) {
       def quick=["Quick command…","stats","viewport axes","shading wireframe","Clear command"]
       def q0=int(clamp(float(st.get("lab_preset",0)),0.0,float(quick.len-1)))
-      def q1=gui.combo_box("inspect_lab_preset","Quick command",quick,q0,0.0,5)
+      def q1=gui.combo_box("inspect_lab_preset",_tr("Quick command"),quick,q0,0.0,5)
       if q1!=q0 {
          st["lab_preset"]=q1
          st["lab_command"]=q1==1 ? "stats" : q1==2 ? "viewport axes" : q1==3 ? "shading wireframe" : ""
       }
       st["lab_command"]=gui.input_text("inspect_lab_command","Command",to_str(st.get("lab_command","")),"stats, viewport axes, shading wireframe",0.0)
       def enter=gui.focused_id()==gui._wid("inspect_lab_command") && gui.key_pressed(key.KEY_ENTER)
-      if gui.button("inspect_lab_exec","Run",compact ? gui.remaining_w() : 72.0) || enter {
+      if gui.button("inspect_lab_exec",_tr("Run"),compact ? gui.remaining_w() : 72.0) || enter {
          if str.strip(to_str(st.get("lab_command",""))).len>0 { st["action"]="lab_exec" }
       }
       def status=to_str(st.get("lab_status",""))
@@ -1849,15 +1984,15 @@ fn _renderer_startup(dict st) dict {
    def compact=bool(st.get("compact_studio",false))
    def caption=compact && st.contains("msaa") ? "Startup · "+to_str(int(st.get("msaa")))+"× MSAA" : "Renderer startup"
    if _group_header("inspect_settings_renderer",caption,false,compact) {
-      gui.text_colored("Applied on renderer restart.", "text_dim")
+      gui.text_colored(_tr("Applied on renderer restart."), "text_dim")
       def msaa_idx0 = ui_app.app_msaa_index(int(st.get("msaa", 1)))
       def items=st.get("msaa_items",[])
       if items.len>0 {
-         def msaa_idx1 = gui.combo_box("inspect_settings_msaa", "MSAA", items, msaa_idx0, 0.0, 4)
+         def msaa_idx1 = gui.combo_box("inspect_settings_msaa", _tr("MSAA"), items, msaa_idx0, 0.0, 4)
          st["msaa"] = ui_app.app_msaa_samples(msaa_idx1)
       }
-      st["vsync"] = gui.checkbox("inspect_settings_vsync", "VSync", bool(st.get("vsync", false)))
-      st["filter_linear"] = gui.checkbox("inspect_settings_filter", "Linear texture filter", bool(st.get("filter_linear", false)))
+      st["vsync"] = gui.checkbox("inspect_settings_vsync", _tr("VSync"), bool(st.get("vsync", false)))
+      st["filter_linear"] = gui.checkbox("inspect_settings_filter", _tr("Linear texture filter"), bool(st.get("filter_linear", false)))
       if !compact { _prop("Backend", st.get("backend", "")) }
       if _group_header("inspect_settings_texture","Texture and cache",false,compact) {
          _prop("NYTRIX_FAST", ui_profile.env_trim_cached("NYTRIX_FAST"))
@@ -1882,25 +2017,23 @@ fn _renderer_tab(any state) dict {
       if detail.enabled() { _context_row("Distance geometry","Enabled") }
    }
    if _group_header("inspect_antialiasing",compact ? "Post-process AA" : "Antialiasing",!compact || taa.requested() || fxaa.requested(),compact) {
-      if taa.supported() {
-         def before = taa.requested()
-         def after = gui.checkbox("inspect_taa", "TAA (scene only)", before)
-         if before != after && taa.set_enabled(after) { st["taa_changed"] = true }
-         if taa.failed() { gui.text_colored("TAA pipeline unavailable; using FXAA.", "warn") }
-         elif taa.requested() && !taa.history_ready() { gui.text_colored("TAA history unavailable; using FXAA.", "text_dim") }
-         elif taa.requested() { gui.text_colored("Temporal history active.", "text_dim") }
-      } else {
-         gui.text_colored("TAA requires Vulkan 1x and D32 depth.", "text_dim")
-      }
-      if fxaa.supported() {
-         def before = fxaa.requested()
-         def after = gui.checkbox("inspect_fxaa", "FXAA (scene only)", before)
-         if before != after && fxaa.set_enabled(after) { st["fxaa_changed"] = true }
-         if fxaa.failed() { gui.text_colored("FXAA pipeline unavailable", "warn") }
-      } else {
-         gui.text_colored("FXAA requires Vulkan with MSAA 1x.", "text_dim")
-         if !compact { gui.text_colored("Set MSAA 1x and restart the renderer.", "text_dim") }
-      }
+      if options.aa_available() {
+         def modes=options.render_choices("aa")
+         def before=int(options.value("aa"))
+         def mode=gui.combo_box("inspect_aa",_tr("Method"),modes,before,0.0,3)
+         if before!=mode && options.change("aa",float(mode)) { st["taa_changed"]=true st["fxaa_changed"]=true }
+         if mode==2 && taa.supported() {
+            def response=gui.combo_box("inspect_taa_response",_tr("Response"),options.render_choices("taa_motion"),taa.balance(),0.0,3)
+            def sharp=gui.slider_float("inspect_taa_sharp",_tr("Sharpness"),taa.sharpen(),0.0,1.0)
+            if taa.set_resolve(response,sharp) { st["taa_changed"]=true }
+            if taa.failed() { gui.text_colored(_tr("TAA unavailable · FXAA fallback"),"warn") }
+            elif !taa.history_ready() { gui.text_colored(_tr("Preparing temporal history"),"text_dim") }
+         } elif mode==1 && fxaa.supported() {
+            def profile=gui.combo_box("inspect_fxaa_edges",_tr("Edges"),options.render_choices("fxaa_edges"),fxaa.quality(),0.0,3)
+            if fxaa.set_quality(profile) { st["fxaa_changed"]=true }
+            if fxaa.failed() { gui.text_colored(_tr("FXAA pipeline unavailable"),"warn") }
+         }
+      } else { gui.text_colored(options.describe("aa"),"text_dim") }
    }
    if compact { st=_renderer_startup(st) }
    if compact { return st }
@@ -1910,7 +2043,7 @@ fn _renderer_tab(any state) dict {
 fn _renderer_details(dict st) dict {
    def compact=bool(st.get("compact_studio",false))
    def rs=st.get("renderer",dict(0))
-   if bool(st.get("has_scene",false)) && gui.collapsing_header("inspect_batches","Scene batches",false) {
+   if bool(st.get("has_scene",false)) && gui.collapsing_header("inspect_batches",_tr("Scene batches"),false) {
       def scene=st.get("scene",{})
       _prop("Source",st.get("selected_path",""))
       _prop("Optical start",int(scene.get("gpu_optical_start",0)))
@@ -1955,14 +2088,14 @@ fn _diag_tab(any state) dict {
       _prop("Terminal", bool(st.get("term_open", false)) ? "open" : "closed")
       _prop("Last dump", _txt(st.get("last_dump", ""), ""))
       if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-      if gui.button("inspect_diag_probe","Probe",compact ? 0.0 : 94.0) {
+      if gui.button("inspect_diag_probe",_tr("Probe"),compact ? 0.0 : 94.0) {
          st["action"]="probe"
          if !compact { return st }
       }
       if !compact { gui.same_line() }
-      if gui.button("inspect_diag_retile","Retile",compact ? 0.0 : 94.0) { return _action(st,"retile") }
+      if gui.button("inspect_diag_retile",_tr("Retile"),compact ? 0.0 : 94.0) { return _action(st,"retile") }
    }
-   if gui.collapsing_header("inspect_diag_backends", "Backends", false) {
+   if gui.collapsing_header("inspect_diag_backends", _tr("Backends"), false) {
       _prop("Window backend", st.get("window_backend", ""))
       _prop("Render backend", st.get("backend", ""))
    }
@@ -1972,17 +2105,17 @@ fn _diag_tab(any state) dict {
 fn _render_diag_tab(any state) dict {
    if bool(state.get("compact_studio",false)) {
       mut st=_renderer_tab(state)
-      if _group_header("inspect_render_tools","CPU render & geometry",preview.busy() || preview.is_live() || detail.enabled(),true) {
+      if _group_header("inspect_render_tools","Ray tracing & geometry",preview.busy() || preview.is_live() || detail.enabled(),true) {
          ;; A delegated preview header defaults open in the legacy page.
          ;; Seed its Studio state closed before calling that shared panel.
          def full=gui._wid("bucket_tools")+"#header"
          def states=gui._widget_state
          if !states.contains(full) { gui._state_set_bool(full,false) }
          if bool(st.get("visibility_locked",false)) {
-            gui.text_colored("Show all parts to use CPU preview and distance geometry.","text_dim")
+            gui.text_colored(_tr("Show all parts to use CPU preview and distance geometry."),"text_dim")
          } else {
-            detail.panel()
             preview.panel()
+            detail.panel()
          }
       }
       if _group_header("inspect_render_diagnostics","Performance & diagnostics",false,true) {
@@ -1992,7 +2125,7 @@ fn _render_diag_tab(any state) dict {
       return st
    }
    if bool(state.get("visibility_locked",false)) {
-      gui.text_colored("Show all parts to use CPU preview and distance geometry.","text_dim")
+      gui.text_colored(_tr("Show all parts to use CPU preview and distance geometry."),"text_dim")
    } else {
       detail.panel()
       preview.panel()
@@ -2009,38 +2142,38 @@ fn _body_controls(dict st, dict scene) dict {
    if copies.len > 0 {
       mut labels = ["Outliner selection"]
       for row in copies { labels = labels.append("Copy " + to_str(row.get("id"))) }
-      def target = gui.combo_box("body_instance", "Target", labels, int(scene.get("instance", 0)))
+      def target = gui.combo_box("body_instance", _tr("Target"), labels, int(scene.get("instance", 0)))
       scene["instance"] = target
       if target > 0 { idx = int(copies.get(target-1).get("id")) }
    }
-   if idx < 0 { gui.text("Select a mesh in Hierarchy.") return st }
+   if idx < 0 { gui.text(_tr("Select a mesh in Hierarchy.")) return st }
    def source = idx < nodes.len ? idx : int(copies.get(idx-nodes.len, {}).get("source", -1))
    def node = nodes.get(source, {})
-   if !node.contains("mesh") || node.contains("skin") { gui.text("Choose a rigid mesh node.") return st }
+   if !node.contains("mesh") || node.contains("skin") { gui.text(_tr("Choose a rigid mesh node.")) return st }
    gui.text(to_str(node.get("name", "Mesh")) + "  #" + to_str(idx))
    if !scene.contains("node_drafts") { scene["node_drafts"] = {} }
    def drafts = scene.get("node_drafts")
    def current = scene.get("physics_edits", {}).get(idx, {})
    if !is_dict(drafts.get(idx,0)) { drafts[idx] = dict_clone(current) }
    def spec = drafts.get(idx)
-   def mode = gui.combo_box("body_mode", "Motion", ["Static", "Dynamic", "Kinematic"], int(spec.get("mode", instances.base_mode(node))))
+   def mode = gui.combo_box("body_mode", _tr("Motion"), ["Static", "Dynamic", "Kinematic"], int(spec.get("mode", instances.base_mode(node))))
    spec["mode"] = mode
    if mode != 0 && (!compact || _group_header("inspect_body_collider","Collider & surface",false,true)) {
       def shapes = ["auto", "hull", "sdf"]
       def shape = to_str(spec.get("shape", "auto"))
-      def next = gui.combo_box("body_shape", "Collider", ["Auto", "Convex hull", "Concave SDF"], shape == "hull" ? 1 : shape == "sdf" ? 2 : 0)
+      def next = gui.combo_box("body_shape", _tr("Collider"), ["Auto", "Convex hull", "Concave SDF"], shape == "hull" ? 1 : shape == "sdf" ? 2 : 0)
       spec["shape"] = shapes.get(next)
-      if mode == 1 { spec["mass"] = gui.slider_float("body_mass", "Mass", float(spec.get("mass", 1.0)), 0.05, 40.0) }
-      spec["friction"] = gui.slider_float("body_mu", "Friction", float(spec.get("friction", 0.65)), 0.0, 1.5)
-      spec["bounce"] = gui.slider_float("body_e", "Restitution", float(spec.get("bounce", 0.0)), 0.0, 1.0)
-      spec["sensor"] = gui.checkbox("body_sensor", "Sensor", bool(spec.get("sensor", false)))
-   } elif mode==0 { gui.text("Static triangle BVH") }
+      if mode == 1 { spec["mass"] = gui.slider_float("body_mass", _tr("Mass"), float(spec.get("mass", 1.0)), 0.05, 40.0) }
+      spec["friction"] = gui.slider_float("body_mu", _tr("Friction"), float(spec.get("friction", 0.65)), 0.0, 1.5)
+      spec["bounce"] = gui.slider_float("body_e", _tr("Restitution"), float(spec.get("bounce", 0.0)), 0.0, 1.0)
+      spec["sensor"] = gui.checkbox("body_sensor", _tr("Sensor"), bool(spec.get("sensor", false)))
+   } elif mode==0 { gui.text(_tr("Static triangle BVH")) }
    if _group_header("instance_transform","Node offset",false,compact) {
-      spec["local"] = gui.combo_box("node_space", "Space", ["World", "Local"], spec.get("local", false) ? 1 : 0) == 1
+      spec["local"] = gui.combo_box("node_space", _tr("Space"), ["World", "Local"], spec.get("local", false) ? 1 : 0) == 1
       for axis in ["x","y","z"] {
          spec[axis] = gui.slider_float("node_"+axis, axis, float(spec.get(axis, 0.0)), -5.0, 5.0)
       }
-      spec["scale"] = gui.slider_float("node_scale", "Scale", float(spec.get("scale", 1.0)), 0.1, 4.0)
+      spec["scale"] = gui.slider_float("node_scale", _tr("Scale"), float(spec.get("scale", 1.0)), 0.1, 4.0)
       for angle in ["pitch", "yaw", "roll"] {
          spec[angle] = gui.slider_float("node_"+angle, angle, float(spec.get(angle, 0.0)), -180.0, 180.0)
       }
@@ -2048,12 +2181,12 @@ fn _body_controls(dict st, dict scene) dict {
    mut cmd = ""
    def across=compact && gui.remaining_w()>=216.0*gui.scale()
    if compact { gui.layout_row(across ? [0.0,0.0,0.0] : [0.0,0.0],4.0*gui.scale()) }
-   if gui.button("node_apply","Apply",compact ? 0.0 : 74.0) { cmd = "apply" }
+   if gui.button("node_apply",_tr("Apply"),compact ? 0.0 : 74.0) { cmd = "apply" }
    if !compact { gui.same_line() }
-   if gui.button("node_spawn","Duplicate",compact ? 0.0 : 92.0) { cmd = "spawn" }
+   if gui.button("node_spawn",_tr("Duplicate"),compact ? 0.0 : 92.0) { cmd = "spawn" }
    if !compact { gui.same_line() }
    def hidden = bool(current.get("hidden", false))
-   if gui.button("node_hide",hidden ? "Show" : "Hide",compact ? (across ? 0.0 : gui.remaining_w()) : 64.0) { cmd = hidden ? "show" : "hide" }
+   if gui.button("node_hide",_tr(hidden ? "Show" : "Hide"),compact ? (across ? 0.0 : gui.remaining_w()) : 64.0) { cmd = hidden ? "show" : "hide" }
    if cmd.len == 0 { return st }
    st["edit_node"] = idx
    st["body_config"] = spec
@@ -2070,34 +2203,34 @@ fn _motor_panel(dict scene,dict sim,bool compact=false) {
    if reactive { _prop("Response",reaction.states[reaction.mode(w)]) }
    if reactive && (!compact || _group_header("inspect_reaction_controls","Reaction controls",false,true)) {
       def old=int(read_f(w,58))
-      def next=gui.combo_box("reaction_mode","Override",reactions,old,0.0,9)
+      def next=gui.combo_box("reaction_mode",_tr("Override"),reactions,old,0.0,9)
       if next!=old { _ = simulation.command(scene,"override",next-1) }
       def grip=read_f(w,59)>0.0
-      if gui.button("sim_grab",grip ? "Release hand" : "Pin left hand",compact ? gui.remaining_w() : 134.0) { _ = simulation.command(scene,grip ? "release" : "grab") }
+      if gui.button("sim_grab",_tr(grip ? "Release hand" : "Pin left hand"),compact ? gui.remaining_w() : 134.0) { _ = simulation.command(scene,grip ? "release" : "grab") }
    }
    if sim.get("recording",false) {
-      gui.text_colored("Set targets before starting a recording.","text_dim")
+      gui.text_colored(_tr("Set targets before starting a recording."),"text_dim")
       return
    }
    if !_group_header("ik_settings","Full-body IK",false,compact) { return }
    def before=read_f(w,54)
-   def gain=gui.slider_float("ik_gain","Motor gain",before,0.0,1.0)
-   def grounding=gui.slider_float("ik_ground","Ground feet",float(sim.get("grounding",1.0)),0.0,1.0)
+   def gain=gui.slider_float("ik_gain",_tr("Motor gain"),before,0.0,1.0)
+   def grounding=gui.slider_float("ik_ground",_tr("Ground feet"),float(sim.get("grounding",1.0)),0.0,1.0)
    if gain!=before || (gain>0.0 && grounding!=read_f(w,55)) {
       sim["grounding"]=grounding
       sim["drive"]=false sim["react"]=false
       _ = ik.enable(w,gain,grounding)
    }
-   if gain<=0.0 { gui.text_colored("Raise motor gain to drive targets.","text_dim") return }
-   def slot=gui.combo_box("ik_target","Effector",ik.labels,int(sim.get("effector",1)),0.0,6)
+   if gain<=0.0 { gui.text_colored(_tr("Raise motor gain to drive targets."),"text_dim") return }
+   def slot=gui.combo_box("ik_target",_tr("Effector"),ik.labels,int(sim.get("effector",1)),0.0,6)
    sim["effector"]=slot
    def a=ik.body(w,slot)
-   if !a { gui.text_colored("No matching bone in this skin.","warn") return }
+   if !a { gui.text_colored(_tr("No matching bone in this skin."),"warn") return }
    def j=30+slot*4
    def x,y,z=read_f(w,j),read_f(w,j+1),read_f(w,j+2)
    def pos=_numeric3("effector_"+to_str(slot),"World target",x,y,z,0.005,0.0,0.0,100.0,axis_drag,compact)
-   def weight=gui.slider_float("ik_weight","Weight",read_f(w,j+3),0.0,1.0)
-   if gui.button("ik_current","Use current pose",compact ? gui.remaining_w() : 154.0) {
+   def weight=gui.slider_float("ik_weight",_tr("Weight"),read_f(w,j+3),0.0,1.0)
+   if gui.button("ik_current",_tr("Use current pose"),compact ? gui.remaining_w() : 154.0) {
       _ = ik.target(w,slot,read_f(w,a),read_f(w,a+1),read_f(w,a+2),weight)
    } elif weight!=read_f(w,j+3) || x!=pos[0] || y!=pos[1] || z!=pos[2] {
       _ = ik.target(w,slot,pos[0],pos[1],pos[2],weight)
@@ -2113,43 +2246,43 @@ fn _practice_controls(dict sim) {
       _context_row("Water depth (m)",float(int(float(body.get("water_depth",0.0))*10.0))/10.0)
       _context_row("Targets hit",sim.get("drill",{}).get("score",0))
    }
-   def rise=gui.checkbox("practice_rise","Automatic get-up",tuning.auto_rise)
-   def health=gui.checkbox("practice_health","Always show health",tuning.always_health)
-   def rest=gui.slider_float("practice_rest","Rest before rising (s)",tuning.rest_time,0.25,3.0)
-   def delay=gui.slider_float("practice_target","Target reset (s)",tuning.reset_delay,1.0,15.0)
-   def swim=gui.slider_float("practice_swim","Swim speed multiplier",tuning.swim_speed,0.5,2.0)
-   def wall=gui.slider_float("practice_wall","Wall run (s)",tuning.wall_time,0.5,3.0)
-   def zoom=gui.slider_float("practice_zoom","Relay magnification",tuning.scope_zoom,1.0,4.0)
-   def ridge=gui.slider_float("practice_ridge","Ridge magnification",tuning.ridge_zoom,2.0,8.0)
-   def hook=gui.slider_float("practice_hook","Grapple range (m)",tuning.hook_range,5.0,150.0)
-   def gain=gui.slider_float("practice_gain","Museum volume",tuning.mix_gain,0.0,1.0)
-   def density=gui.slider_float("practice_density","Lab emissions",tuning.fx_scale,0.0,1.5)
+   def rise=gui.checkbox("practice_rise",_tr("Automatic get-up"),tuning.auto_rise)
+   def health=gui.checkbox("practice_health",_tr("Always show health"),tuning.always_health)
+   def rest=gui.slider_float("practice_rest",_tr("Rest before rising (s)"),tuning.rest_time,0.25,3.0)
+   def delay=gui.slider_float("practice_target",_tr("Target reset (s)"),tuning.reset_delay,1.0,15.0)
+   def swim=gui.slider_float("practice_swim",_tr("Swim speed multiplier"),tuning.swim_speed,0.5,2.0)
+   def wall=gui.slider_float("practice_wall",_tr("Wall run (s)"),tuning.wall_time,0.5,3.0)
+   def zoom=gui.slider_float("practice_zoom",_tr("Relay magnification"),tuning.scope_zoom,1.0,4.0)
+   def ridge=gui.slider_float("practice_ridge",_tr("Ridge magnification"),tuning.ridge_zoom,2.0,8.0)
+   def hook=gui.slider_float("practice_hook",_tr("Grapple range (m)"),tuning.hook_range,5.0,150.0)
+   def gain=gui.slider_float("practice_gain",_tr("Museum volume"),tuning.mix_gain,0.0,1.0)
+   def density=gui.slider_float("practice_density",_tr("Lab emissions"),tuning.fx_scale,0.0,1.5)
    tuning.configure(rise,health,rest,delay,swim,wall,zoom,ridge,hook,gain,density)
-   tuning.fps_configure(gui.checkbox("practice_fps","Frame-rate counter",tuning.show_fps))
-   tuning.compass_configure(gui.checkbox("practice_compass","Compass",tuning.show_compass))
-   tuning.sentries_configure(gui.checkbox("practice_sentries","Sentries fire at you",tuning.sentries))
-   gui.text_colored("Gamepad","text_dim")
-   def look=gui.slider_float("pad_look","Look speed (deg/s)",tuning.pad_look,80.0,400.0)
-   def curve=gui.slider_float("pad_curve","Look curve",tuning.pad_curve,1.0,3.0)
-   def boost=gui.slider_float("pad_boost","Turn boost at full tilt",tuning.pad_boost,0.0,1.0)
-   def ads=gui.slider_float("pad_ads","Speed down the sights",tuning.pad_ads,0.25,1.0)
-   def invert=gui.checkbox("pad_invert","Invert vertical look",tuning.pad_invert)
+   tuning.fps_configure(gui.checkbox("practice_fps",_tr("Frame-rate counter"),tuning.show_fps))
+   tuning.compass_configure(gui.checkbox("practice_compass",_tr("Compass"),tuning.show_compass))
+   tuning.sentries_configure(gui.checkbox("practice_sentries",_tr("Sentries fire at you"),tuning.sentries))
+   gui.text_colored(_tr("Gamepad"),"text_dim")
+   def look=gui.slider_float("pad_look",_tr("Look speed (deg/s)"),tuning.pad_look,80.0,400.0)
+   def curve=gui.slider_float("pad_curve",_tr("Look curve"),tuning.pad_curve,1.0,3.0)
+   def boost=gui.slider_float("pad_boost",_tr("Turn boost at full tilt"),tuning.pad_boost,0.0,1.0)
+   def ads=gui.slider_float("pad_ads",_tr("Speed down the sights"),tuning.pad_ads,0.25,1.0)
+   def invert=gui.checkbox("pad_invert",_tr("Invert vertical look"),tuning.pad_invert)
    tuning.pad_configure(look,curve,boost,ads,invert)
-   def rumble=gui.slider_float("pad_rumble","Rumble strength",tuning.pad_rumble,0.0,2.0)
-   tuning.rumble_configure(rumble,gui.checkbox("pad_triggers","Adaptive triggers (DualSense)",tuning.pad_triggers))
-   if gui.button("practice_defaults","Reset practice settings",gui.remaining_w()) { tuning.reset() }
+   def rumble=gui.slider_float("pad_rumble",_tr("Rumble strength"),tuning.pad_rumble,0.0,2.0)
+   tuning.rumble_configure(rumble,gui.checkbox("pad_triggers",_tr("Adaptive triggers (DualSense)"),tuning.pad_triggers))
+   if gui.button("practice_defaults",_tr("Reset practice settings"),gui.remaining_w()) { tuning.reset() }
 }
 
 fn _physics_tab(dict st) dict {
    if bool(st.get("visibility_locked",false)) {
-      gui.text_colored("Show all parts to use physics.","text_dim")
+      gui.text_colored(_tr("Show all parts to use physics."),"text_dim")
       return st
    }
    def scene = st.get("scene", {})
    def sim = scene.get("physics", {})
    def compact=bool(st.get("compact_studio",false))
    if !scene.contains("gltf_data") {
-      gui.text("Load a glTF scene to simulate.")
+      gui.text(_tr("Load a glTF scene to simulate."))
       return st
    }
    if scene.get("practice",false) { _practice_controls(sim) }
@@ -2160,15 +2293,15 @@ fn _physics_tab(dict st) dict {
       _context_row("Tick",sim.get("frame",0))
    }
    if compact { gui.layout_row([0.0,0.0,0.0],3.0*gui.scale()) }
-   if gui.button("sim_run",sim.get("playing",false) ? "Pause" : "Play",compact ? 0.0 : 74.0) { cmd = "toggle" }
+   if gui.button("sim_run",_tr(sim.get("playing",false) ? "Pause" : "Play"),compact ? 0.0 : 74.0) { cmd = "toggle" }
    if !compact { gui.same_line() }
-   if gui.button("sim_one","Step",compact ? 0.0 : 64.0) { cmd = "step" }
+   if gui.button("sim_one",_tr("Step"),compact ? 0.0 : 64.0) { cmd = "step" }
    if !compact { gui.same_line() }
    if sim.get("edit_world",0) {
-      if gui.button("sim_stop","Stop",compact ? 0.0 : 72.0) { cmd="stop" }
-   } elif gui.button("sim_clear","Reset",compact ? 0.0 : 72.0) { cmd="reset" }
+      if gui.button("sim_stop",_tr("Stop"),compact ? 0.0 : 72.0) { cmd="stop" }
+   } elif gui.button("sim_clear",_tr("Reset"),compact ? 0.0 : 72.0) { cmd="reset" }
    if sim.get("world",0) {
-      def rate=gui.combo_box("sim_speed","Playback speed",["1×","1/2×","1/4×","1/8×","1/16×"],int(sim.get("speed_index",0)))
+      def rate=gui.combo_box("sim_speed",_tr("Playback speed"),["1×","1/2×","1/4×","1/8×","1/16×"],int(sim.get("speed_index",0)))
       sim["speed_index"]=rate
       sim["rate"]=1.0/float(1<<rate)
    }
@@ -2178,35 +2311,36 @@ fn _physics_tab(dict st) dict {
       _scene_prop(compact,"Physics ms",f"{float(sim.get('ms',0.0)):.2f}")
       _scene_prop(compact,"Active / asleep",to_str(sim.get("active",0))+" / "+to_str(sim.get("sleeping",0)))
       _scene_prop(compact,"Contacts",to_str(sim.get("contacts",0)))
+      for line in suite.diagnostics(sim) { gui.text(line) }
    }
    if !compact || _group_header("inspect_physics_recording",sim.get("recording",false) ? "Recording · active" : sim.get("tape",0) ? "Recording · saved" : "Recording",false,true) {
       def tape=bool(sim.get("tape",0))
       if compact && tape { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
-      if gui.button("sim_record",sim.get("recording",false) ? "Restart tape" : "Record",compact ? (tape ? 0.0 : gui.remaining_w()) : 110.0) { cmd = "record" }
+      if gui.button("sim_record",_tr(sim.get("recording",false) ? "Restart tape" : "Record"),compact ? (tape ? 0.0 : gui.remaining_w()) : 110.0) { cmd = "record" }
       if tape {
          if !compact { gui.same_line() }
-         if gui.button("sim_replay","Replay",compact ? 0.0 : 92.0) { cmd = "replay" }
+         if gui.button("sim_replay",_tr("Replay"),compact ? 0.0 : 92.0) { cmd = "replay" }
       }
    }
    if int(scene.get("skin_count", 0)) > 0 {
       if !compact || _group_header("inspect_physics_rig",sim.get("ragdoll",false) ? "Ragdoll · active" : "Ragdoll",false,true) {
-         if gui.button("sim_rig","Drop rig",compact ? gui.remaining_w() : 110.0) { cmd = "ragdoll" }
+         if gui.button("sim_rig",_tr("Drop rig"),compact ? gui.remaining_w() : 110.0) { cmd = "ragdoll" }
          if sim.get("ragdoll", false) {
             if !compact { gui.same_line() }
             def on = bool(sim.get("drive", false))
-            if gui.checkbox("sim_drive", "Pose drive", on) != on { cmd = "drive" }
+            if gui.checkbox("sim_drive", _tr("Pose drive"), on) != on { cmd = "drive" }
             if sim.get("has_torso", false) {
                def active = bool(sim.get("react", false))
-               if gui.checkbox("sim_react", "Reactive pose", active) != active { cmd = "react" }
+               if gui.checkbox("sim_react", _tr("Reactive pose"), active) != active { cmd = "react" }
                if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
                else { gui.same_line() }
-               if gui.button("sim_nudge","Nudge",compact ? 0.0 : 72.0) { cmd = "nudge" }
-               if gui.button("sim_push","Push",compact ? 0.0 : 64.0) { cmd="push" }
+               if gui.button("sim_nudge",_tr("Nudge"),compact ? 0.0 : 72.0) { cmd = "nudge" }
+               if gui.button("sim_push",_tr("Push"),compact ? 0.0 : 64.0) { cmd="push" }
                if compact { gui.layout_row([0.0,0.0],4.0*gui.scale()) }
                else { gui.same_line() }
-               if gui.button("sim_impact","Impact",compact ? 0.0 : 72.0) { cmd="impact" }
+               if gui.button("sim_impact",_tr("Impact"),compact ? 0.0 : 72.0) { cmd="impact" }
                if !compact { gui.same_line() }
-               if gui.button("sim_drop","Drop",compact ? 0.0 : 64.0) { cmd="drop" }
+               if gui.button("sim_drop",_tr("Drop"),compact ? 0.0 : 64.0) { cmd="drop" }
                _motor_panel(scene,sim,compact)
                if active { _prop("Brace", f"{float(sim.get('brace', 0.0)) * 100.0:.0f}%") }
             }
@@ -2217,23 +2351,23 @@ fn _physics_tab(dict st) dict {
    def view = int(sim.get("debug", 0))
    if !compact || _group_header("inspect_physics_display",walk || view!=0 ? "Display & navigation · active" : "Display & navigation",false,true) {
       def int side=int(sim.get("shoulder",0))
-      if gui.checkbox("sim_walk","Walk camera",walk)!=walk { cmd=walk ? "fly" : "walk" }
+      if gui.checkbox("sim_walk",_tr("Walk camera"),walk)!=walk { cmd=walk ? "fly" : "walk" }
       if walk {
          def int mode=side==0 ? 0 : (side>0 ? 1 : 2)
-         def int camera=gui.combo_box("sim_shoulder","View",["First person","Right shoulder","Left shoulder"],mode)
+         def int camera=gui.combo_box("sim_shoulder",_tr("View"),["First person","Right shoulder","Left shoulder"],mode)
          if camera!=mode { cmd=["walk","follow","left"][camera] }
-         gui.text_colored("WASD move · Shift run","text_dim")
-         gui.text_colored("Space jump / mantle","text_dim")
-         gui.text_colored("Ctrl crouch · C prone · Z roll","text_dim")
-         gui.text_colored("RMB aim · Q / E lean","text_dim")
+         gui.text_colored(_tr("WASD move · Shift run"),"text_dim")
+         gui.text_colored(_tr("Space jump / mantle"),"text_dim")
+         gui.text_colored(_tr("Ctrl crouch · C prone · Z roll"),"text_dim")
+         gui.text_colored(_tr("RMB aim · Q / E lean"),"text_dim")
          def player=sim.get("player",{})
          if player.contains("ground") {
             _prop("Contact",float(player["mantle"])>0.0 ? "Mantle" : player["low"] ? "Prone" : float(player.get("roll",0.0))>0.0 ? "Roll" : player.get("duck",false) ? "Crouched" : player["ground"] ? "Grounded" : (float(player["vy"])>0.0 ? "Jump" : "Falling"))
             _prop("Steps",to_str(player["steps"]))
-            if gui.button("sim_kick","Preview recoil",gui.remaining_w()) { cmd="kick" }
+            if gui.button("sim_kick",_tr("Preview recoil"),gui.remaining_w()) { cmd="kick" }
          }
       }
-      def next = gui.combo_box("sim_debug", "Display", ["Off", "Colliders", "BVH / SDF"], view)
+      def next = gui.combo_box("sim_debug", _tr("Display"), ["Off", "Colliders", "BVH / SDF"], view)
       if next != view { cmd = next == 0 ? "hide" : next == 1 ? "colliders" : "bvh" }
    }
    if cmd.len > 0 {
@@ -2255,19 +2389,19 @@ fn _shots_tab(any state) dict {
    def scenes = book.get("scenes", [])
    if scenes.len > 1 {
       def scene = int(book.get("scene", 0))
-      def next_scene = gui.combo_box("inspect_scene_index", "glTF scene", scenes, scene, 0.0, 7)
+      def next_scene = gui.combo_box("inspect_scene_index", _tr("glTF scene"), scenes, scene, 0.0, 7)
       if next_scene != scene {
          st["scene_idx"] = next_scene
          return _action(st, "subscene")
       }
    }
-   if bool(st.get("has_scene", false)) && gui.button("inspect_save_camera", "Save camera copy", compact ? gui.remaining_w() : 162.0) {
+   if bool(st.get("has_scene", false)) && gui.button("inspect_save_camera", _tr("Save camera copy"), compact ? gui.remaining_w() : 162.0) {
       return _action(st, "save_camera")
    }
    def names = book.get("names", [])
    if names.len == 0 {
-      gui.text("No saved cameras in this scene.")
-      if !compact && gui.button("inspect_shots_fit", "Frame scene", 134.0) { return _action(st, "autofit") }
+      gui.text(_tr("No saved cameras in this scene."))
+      if !compact && gui.button("inspect_shots_fit", _tr("Frame scene"), 134.0) { return _action(st, "autofit") }
       return st
    }
    mut idx = int(st.get("shot", -1))
@@ -2289,20 +2423,20 @@ fn _shots_tab(any state) dict {
    mut chosen = -1
    def across=compact && idx>=0 && gui.remaining_w()>=216.0*gui.scale()
    if compact { gui.layout_row(across ? [0.0,0.0,0.0] : [0.0,0.0],4.0*gui.scale()) }
-   if gui.button("shot_prev", "Previous", compact ? 0.0 : 86.0) { chosen = shots.resolve(book, idx, "prev") }
+   if gui.button("shot_prev", _tr("Previous"), compact ? 0.0 : 86.0) { chosen = shots.resolve(book, idx, "prev") }
    if !compact { gui.same_line() }
-   if gui.button("shot_next", "Next", compact ? 0.0 : 62.0) { chosen = shots.resolve(book, idx, "next") }
+   if gui.button("shot_next", _tr("Next"), compact ? 0.0 : 62.0) { chosen = shots.resolve(book, idx, "next") }
    if idx >= 0 {
       if !compact { gui.same_line() }
-      if gui.button("shot_reset", "Recall",compact ? (across ? 0.0 : gui.remaining_w()) : 72.0) { chosen = idx }
+      if gui.button("shot_reset", _tr("Recall"),compact ? (across ? 0.0 : gui.remaining_w()) : 72.0) { chosen = idx }
    }
    mut target=-1
    if compact {
-      if _group_header("inspect_saved_views","Browse "+to_str(names.len)+" saved views",false,true) {
+      if _group_header("inspect_saved_views",_tr("Browse")+" "+to_str(names.len)+" "+_tr("saved views"),false,true) {
          target=wayfinding.draw(book,idx)
       }
    } else {
-      gui.text_colored(to_str(names.len)+" saved views","text_dim")
+      gui.text_colored(to_str(names.len)+" "+_tr("saved views"),"text_dim")
       target=wayfinding.draw(book,idx)
    }
    if target >= 0 || chosen >= 0 {
@@ -2314,7 +2448,7 @@ fn _shots_tab(any state) dict {
 
 fn _mesh_tab(dict st) dict {
    if bool(st.get("visibility_locked",false)) {
-      gui.text_colored("Show all parts to edit vertices.","text_dim")
+      gui.text_colored(_tr("Show all parts to edit vertices."),"text_dim")
       return st
    }
    mesh_tool.panel(st)
@@ -2362,7 +2496,7 @@ fn _studio_identity(dict st,dict context) {
       gui.tooltip(caption+" — "+to_str(scope.get("detail","Visibility is not editable.")))
       _visibility_recovery(st,scope)
    } else {
-      gui.text_colored("Select or load a scene.","text_dim")
+      gui.text_colored(_tr("Select or load a scene."),"text_dim")
    }
    gui.separator()
 }
@@ -2372,11 +2506,11 @@ fn _studio_authored_camera(dict st,dict context) dict {
    if camera.len>0 && _group_header("inspect_selected_camera","Authored camera",false,true) {
       for row in camera.get("rows",[]) { _context_row(row[0],row[1]) }
       def shot=int(context.get("camera_shot",-1))
-      if shot>=0 && gui.button("inspect_use_camera","Use selected camera",gui.remaining_w()) {
+      if shot>=0 && gui.button("inspect_use_camera",_tr("Use selected camera"),gui.remaining_w()) {
          st["shot"]=shot
          return _action(st,"shot")
       }
-      if shot<0 { gui.text_colored("Not available in the active scene's saved views.","text_dim") }
+      if shot<0 { gui.text_colored(_tr("Not available in the active scene's saved views."),"text_dim") }
    }
    st
 }
@@ -2419,6 +2553,50 @@ fn _studio_finish_reveal(bool material) {
    }
    _reveal_group=""
    _reveal_y=-1.0
+}
+
+fn _object_stack(dict st,bool focus_material) dict {
+   ;; What belongs to the selected object, as plain groups. Sky, camera,
+   ;; rendering and the rest have their own dock windows (ui/sections.ny).
+   def nav=gui._wid("inspector_navigation")
+   mut int current=int(st.get("tab",0))
+   if current!=5 && current!=6 { current=0 }
+   def bool jump=bool(st.get("focus_property",false)) || current!=int(gui._state_get_num(nav,"tab",-1.0))
+   st["focus_property"]=false
+   st["tab"]=current
+   _reveal_group=focus_material ? "inspect_scene_material" : (jump && current>0 ? (current==5 ? "inspect_pose" : "inspect_mesh_editor") : "")
+   _reveal_y=-1.0
+   if jump || focus_material {
+      gui.close_all_popups()
+      if current!=5 { gui._state_set_bool(gui._wid("inspect_pose")+"#header",false) }
+      if current!=6 { gui._state_set_bool(gui._wid("inspect_mesh_editor")+"#header",false) }
+   }
+   def context=scene_context(st)
+   _studio_defaults=_studio_default_groups(st,context)
+   _studio_defaults["inspect_object_transform"]=true
+   _studio_identity(st,context)
+   st=_studio_authored_camera(st,context)
+   st=_scene_tab(st,context,focus_material)
+   def scene=st.get("scene",{}),doc=_scene_gltf_root(scene)
+   def loaded=bool(st.get("has_scene",false))
+   if (loaded && (int(scene.get("skin_count",0))>0 || _list_field(doc,"skins").len>0 || scene.contains("pose_layer"))) || current==5 {
+      if _group_header("inspect_pose","Pose",false,true) {
+         st["tab"]=5
+         gui._state_set_bool(gui._wid("inspect_mesh_editor")+"#header",false)
+         st=_pose_tab(st)
+      } elif int(st.get("tab",0))==5 { st["tab"]=0 }
+   }
+   if (loaded && _list_field(doc,"meshes").len>0) || current==6 {
+      if _group_header("inspect_mesh_editor","Mesh and vertices",false,true) {
+         st["tab"]=6
+         gui._state_set_bool(gui._wid("inspect_pose")+"#header",false)
+         st=_mesh_tab(st)
+      } elif int(st.get("tab",0))==6 { st["tab"]=0 }
+   }
+   _studio_finish_reveal(focus_material)
+   _studio_defaults={}
+   gui._state_set_num(nav,"tab",float(st.get("tab",0)))
+   st
 }
 
 fn _studio_stack(dict st,bool focus_material) dict {
@@ -2536,6 +2714,99 @@ fn _studio_stack(dict st,bool focus_material) dict {
    st
 }
 
+fn _clock_label(f64 hour) str {
+   def int minutes=int(60.0*hour+0.5)%1440
+   def int h=minutes/60,m=minutes%60
+   (h<10 ? "0" : "")+to_str(h)+":"+(m<10 ? "0" : "")+to_str(m)
+}
+
+fn _time_page(dict st) dict {
+   def f64 hour=daylight.clock_hour,span=daylight.clock_minutes
+   def f64 z=gui.scale()
+   _context_row("Daylight",_clock_label(hour))
+   def bool manual=lighting.override_sun
+   if manual {
+      gui.text_colored(_tr("Sun override is active."),"text_dim")
+      if gui.button("clock_use_sky",_tr("Use sky lighting"),gui.remaining_w()) {
+         _=lighting.set_sun(false,lighting.azimuth,lighting.elevation,lighting.intensity,lighting.red,lighting.green,lighting.blue)
+         st["lighting_changed"]=true
+      }
+   } elif !daylight.live() { gui.text_colored(_tr("For outdoor scenes"),"text_dim") }
+   mut f64 at=gui.slider_float("clock_hour",_tr("Hour"),hour,0.0,23.983333)
+   mut f64 length=gui.slider_float("clock_length",_tr("Day · min"),span,0.0,max(120.0,span))
+   gui.tooltip(_tr("Real minutes per full day. Zero holds the sun still."))
+   def bool slim=gui.remaining_w()<228.0*z
+   def list marks=["Dawn","Noon","Dusk","Night"]
+   def list hours=[6.0,12.0,19.5,23.0]
+   for i in range(4) {
+      if slim && i%2==0 { gui.layout_row([0.0,0.0],3.0*z) }
+      if !slim && i==0 { gui.layout_row([0.0,0.0,0.0,0.0],3.0*z) }
+      if gui.small_button("clock_mark_"+to_str(i),marks[i],0.0) { at=hours[i] }
+      gui.tooltip(_clock_label(hours[i]))
+   }
+   gui.layout_row([0.0,0.0],3.0*z)
+   if gui.small_button("clock_hold",span>0.0 ? "Hold" : "Run",0.0) {
+      if span>0.0 { gui._state_set_num(gui._wid("clock_hold"),"speed",span) length=0.0 }
+      else { length=float(gui._state_get_num(gui._wid("clock_hold"),"speed",24.0)) }
+   }
+   if gui.small_button("clock_restore",_tr("Reset"),0.0) { at= -1.0 length= -1.0 }
+   gui.tooltip(_tr("Return to the scene clock"))
+   if _changed_f64(hour,at) || _changed_f64(span,length) {
+      daylight.configure(at,length)
+      st["lighting_changed"]=true
+   }
+   gui.separator()
+   if int(st.get("anim_count",0))>0 || st.get("scene",{}).get("timeline",{}).get("names",[]).len>0 {
+      st=_playback_tab(st,true)
+   } else { gui.text_colored(_tr("No animation clips"),"text_dim") }
+   st
+}
+
+;; One page of a dock window. It reuses the widget ids, selection and
+;; editing sessions of the disclosure stack.
+fn _studio_page(dict st,int page,bool focus_material) dict {
+   def bool jump=bool(st.get("focus_property",false))
+   st["focus_property"]=false
+   def context=scene_context(st)
+   _studio_defaults=_studio_default_groups(st,context)
+   _studio_defaults["inspect_view_playback"]=true
+   _reveal_group="" _reveal_y= -1.0
+   if jump {
+      if page==0 { gui._state_set_bool(gui._wid("inspect_object_transform")+"#header",true) }
+      if page==8 { gui._state_set_bool(gui._wid("inspect_view_playback")+"#header",true) }
+      if page==2 && (preview.is_live() || preview.busy()) {
+         gui._state_set_bool(gui._wid("inspect_render_tools")+"#header",true)
+         gui._state_set_bool(gui._wid("bucket_tools")+"#header",true)
+      }
+   }
+   match page {
+      0 -> { _studio_identity(st,context) st=_studio_authored_camera(st,context) st=_scene_tab(st,context,false) }
+      1 -> {
+         environs.draw(st)
+         if _group_header("inspect_env_source","Sky image and reflections",!_studio_lighting_supported(st),true) { st=_env_tab(st) }
+         st=_settings_tab(st)
+      }
+      11 -> { looks.draw(st) }
+      12 -> { debugviews.draw(st) }
+      2 -> { st=_render_diag_tab(st) }
+      3 -> { st=_camera_tab(st) st=_shots_tab(st) }
+      4 -> { st=_physics_tab(st) }
+      5 -> { st=_pose_tab(st) }
+      6 -> { st=_mesh_tab(st) }
+      7 -> { st=_global_tab(st) }
+      8 -> { st=_time_page(st) }
+      9 -> {
+         _studio_identity(st,context)
+         def scene=st.get("scene",{})
+         if _scene_materials(scene).len==0 && _scene_mat_records(scene).len==0 { gui.text_colored(_tr("No editable materials"),"text_dim") }
+         else { st=_material_section(st,jump || focus_material) }
+      }
+      10 -> { st=_renderer_details(st) st=_diag_tab(st) }
+   }
+   _studio_defaults={}
+   st
+}
+
 fn draw_body(any state) dict {
    "Draws the inspector body and returns updated state plus an optional action."
    mut st = is_dict(state) ? state : dict(0)
@@ -2546,12 +2817,18 @@ fn draw_body(any state) dict {
       st["tab"]=0
       gui.close_all_popups()
    }
-   def tabs=st.get("tab_items",TAB_ITEMS)
+   def items=st.get("tab_items",TAB_ITEMS)
+   def tabs=ui_profile.env_trim_cached("NY_UI_LANG")=="it" && items==TAB_ITEMS ? it.tabs : items
    def current=int(st.get("tab",0))
    def compact=bool(st.get("compact_studio",false))
-   if compact { return _studio_stack(st,focus_material) }
+   if compact {
+      def int page=int(st.get("studio_page",-1))
+      if page>=0 { return _studio_page(st,page,focus_material) }
+      if bool(st.get("own_windows",false)) { return _object_stack(st,focus_material) }
+      return _studio_stack(st,focus_material)
+   }
    if compact_tabs(gui.remaining_w(),gui.scale(),tabs.len) {
-      st["tab"]=gui.combo_box("inspector_section","Section",tabs,current,0.0,tabs.len)
+      st["tab"]=gui.combo_box("inspector_section",_tr("Section"),tabs,current,0.0,tabs.len)
    } else { st["tab"]=gui.tab_strip("inspector_tabs",tabs,current,0.0,30.0*gui.scale()) }
    match int(st.get("tab", 0)) {
       0 -> { return _scene_tab(st,nil,focus_material) }

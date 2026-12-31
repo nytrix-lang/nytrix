@@ -38,10 +38,12 @@ fn command_line() list {
       mut int used=0
       while used<cap {
          def int n=int(read(fd,buf+used,cap-used))
-         if n<=0 { break }
+         if n<0 { close(fd) return [] }
+         if n==0 { break }
          used+=n
       }
       close(fd)
+      if used==cap || (used>0 && load8(buf,used-1)!=0) { return [] }
       mut int start=0
       for i in range(used) {
          if load8(buf,i)==0 {
@@ -83,7 +85,7 @@ fn with_backend(str name) bool {
       for i in range(next.len) {
          def str a=to_str(next[i])
          def ptr p=zalloc(a.len+1)
-         if !p { return false }
+         if !p { for prev in keep { free(prev) } free(table) return false }
          memcpy(p,a,a.len)
          keep=keep.append(p)
          store64_h(table,p,i*8)

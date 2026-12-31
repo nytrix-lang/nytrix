@@ -10018,7 +10018,12 @@ static bool gs_emit_vec_slice(gs_ctx_t *c, const int *roots, size_t nroots,
   for (size_t bi = 0; bi < c->chain_len && ok; ++bi) {
     size_t b = c->chain_blocks[bi];
     for (size_t i = c->cfg.block_start[b]; i < c->cfg.block_end[b] && ok; ++i) {
-      const nyr_inst_t *in = &f->data[i];
+      /*
+       * Every emit below appends to f and can move its storage, so read the
+       * instruction from a copy.
+       */
+      const nyr_inst_t source = f->data[i];
+      const nyr_inst_t *in = &source;
       if (in->dst < 0 || in->dst >= orig_values || !need_vec[in->dst])
         continue;
       if (in->op == NYIR_COPY) {

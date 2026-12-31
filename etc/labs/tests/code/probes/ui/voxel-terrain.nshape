@@ -1,0 +1,177 @@
+shape voxel_terrain {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "VOXEL-TERRAIN-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+use core.os.render.viewer.graphics.voxel.terrain as terrain
+use core.os.render.viewer.engine.world.range.training as training
+use core.os.render.viewer.engine.world.player.mining as mining
+
+assert(terrain.surface()==1 && terrain.STYLES.len==2,"natural land by default, one style beside the blocks")
+assert(terrain.surface(0)==0 && terrain.surface()==0,"blocks on request")
+;; The land is continuous, varied and level at the origin.
+assert(terrain.height(0.0,0.0)==0.0,"level ground at the gate")
+mut f64 low=1e9
+mut f64 high= -1e9
+mut int wet=0
+for j in range(120) { for i in range(120) {
+      def f64 h=terrain.height(float(i-60)*40.0,float(j-60)*40.0)
+      if h<low { low=h }
+      if h>high { high=h }
+      if h<terrain.SEA { wet+=1 }
+   } }
+assert(high-low>150.0 && wet>200 && wet<7000,"mountains, land and water")
+assert(terrain.height(123456.5,-98765.25)==terrain.height(123456.5,-98765.25),"pure function")
+assert(terrain.sea_level(0.0,0.0)< -900.0,"dry arrival")
+
+def ptr root=tri.create(4)
+_=tri.add(root,0.0,-900.0,0.0,1.0,-900.0,0.0,0.0,-900.0,1.0)
+_=tri.build(root)
+def ptr q=trace.query()
+def f64 terrain_cell=0.5
+
+fn ground(ptr q,ptr root,f64 x,f64 z) f64 {
+   "Collision height under the sky, or -1000."
+   if !trace.ray(q,root,x,400.0,z,0.0,-1000.0,0.0) { return -1000.0 }
+   400.0-1000.0*trace.fraction(q)
+}
+
+;; Cross several streaming windows between frames and dive into a cold
+;; destination from outside the usual 60 m collision preload distance.
+for hz in [10,30,240] {
+   def f64 stride=950.0/float(hz)
+   for i in range(6) {
+      def f64 x=float(hz*500)+float(i)*stride+0.21,z= -x+0.38
+      terrain.eye(x,1500.0,z)
+      terrain.step(root,x,z)
+   }
+   def f64 x=float(hz*500)+stride*6.0+0.21,z= -x+0.38
+   terrain.eye(x,terrain.height(x,z)+85.0,z)
+   terrain.step(root,x,z,-950.0)
+   assert(ground(q,root,x,z)> -900.0,"collision ready before high speed descent")
+}
+terrain.eye(0.0,0.0,0.0)
+
+;; Walk, then jump far away: solid ground is always there on the same call,
+;; no lower than the land outside caves, and the chain never grows.
+def list stops=[[60.0,60.0],[64.0,75.5],[96.0,90.0],[2000.0,-3000.0],[-150000.0,90000.0],[40.0,40.0]]
+for p in stops {
+   def f64 x=float(p[0]),z=float(p[1])
+   terrain.step(root,x,z)
+   assert(ground(q,root,x+0.21,z+0.17)> -900.0,"ground under the player")
+   mut ptr at=tri.attachment(root)
+   mut int links=0
+   while at && links<64 { links+=1 at=tri.attachment(at) }
+   assert(links>0 && links<=9,"nine collision chunks")
+}
+;; Rendering quads and collision agree with the height function on open land.
+mut int close=0
+mut int samples=0
+for i in range(40) {
+   def f64 x=30.0+float(i)*0.5+0.25,z=40.25
+   def f64 h=terrain.height(x,z)
+   if h<terrain.SEA { continue }
+   samples+=1
+   if abs(ground(q,root,x,z)-h)<0.3 { close+=1 }
+}
+assert(samples>0 && close*10>=samples*6,"blocks follow the land")
+
+def list a=terrain.stats()
+terrain.settle(40.0,40.0)
+def list b=terrain.stats()
+assert(b[0]==b[1] && b[0]>a[0] && b[2]>200000,"every window fills")
+terrain.settle(40.0,40.0)
+assert(terrain.stats()==b,"a settled world is stable")
+;; Dig and build on both sides of zero and on a chunk border: the hole and the
+;; block reach the collision, and they survive leaving the world.
+fn look(ptr q,ptr root,f64 x,f64 z) dict { return terrain.aim([x,ground(q,root,x,z)+3.0,z],[0.0,-1.0,0.0]) }
+def dict far={"x":0.0,"y":900.0,"z":0.0}
+def list digs=[[40.3,40.3],[-40.3,-44.2],[-48.1,-47.9]]
+for p in digs {
+   def f64 x=float(p[0]),z=float(p[1])
+   terrain.settle(x,z) terrain.step(root,x,z)
+   def f64 was=ground(q,root,x,z)
+   assert(bool(look(q,root,x,z)["can_break"]) && terrain.edit(false,0,far),"break")
+   assert(!terrain.edit(false,0,far),"one break per block")
+   terrain.settle(x,z) terrain.step(root,x,z)
+   def f64 now=ground(q,root,x,z)
+   assert(abs(now-was+terrain_cell)<0.01,"one block lower "+to_str([x,z,was,now]))
+   _=look(q,root,x,z)
+   assert(terrain.edit(true,1,far),"place")
+   terrain.settle(x,z) terrain.step(root,x,z)
+   def hit=look(q,root,x,z)
+   def sample={"mine_aim":hit,"brush":"Sphere"}
+   assert(mining.mine_material(sample,false,true)==1 && sample["brush"]=="Block","pick the placed stone")
+   assert(abs(ground(q,root,x,z)-was)<0.01,"pick does not edit")
+   assert(!terrain.edit(true,1,{"x":x,"y":was,"z":z}),"not inside the player")
+   assert(terrain.edit(true,1,far),"stack")
+   terrain.settle(x,z) terrain.step(root,x,z)
+   assert(abs(ground(q,root,x,z)-was-terrain_cell)<0.01,"one block higher")
+}
+def f64 built=ground(q,root,-48.1,-47.9)
+assert(terrain.stats()[0]==b[0],"edits never open a gap")
+terrain.release()
+assert(!terrain.live(),"closed")
+terrain.step(root,-48.1,-47.9)
+assert(ground(q,root,-48.1,-47.9)==built,"edits outlive a visit")
+;; Straight down stops at bedrock, still on solid ground.
+mut int deep=0
+while deep<80 {
+   def f64 y=ground(q,root,-48.1,-47.9)
+   if !bool(terrain.aim([-48.1,y+2.0,-47.9],[0.0,-1.0,0.0])["can_break"]) { break }
+   assert(terrain.edit(false,0,far),"dig")
+   terrain.settle(-48.1,-47.9) terrain.step(root,-48.1,-47.9)
+   deep+=1
+}
+def f64 pit=ground(q,root,-48.1,-47.9)
+;; Leaves over the spot cost digs too, so the depth is what counts.
+def f64 under=terrain.height(-48.1,-47.9)-pit
+assert(deep<80 && under>25.0 && under<29.0,"bedrock "+to_str([deep,under]))
+assert(!terrain.lost(-48.1,pit,-47.9),"a deep hole is not lost ground "+to_str([deep,pit,terrain.height(-48.1,-47.9)]))
+terrain.forget()
+terrain.release()
+assert(tri.attachment(root)==0,"collision chain returned")
+assert(terrain.stats()==[0,0,0],"everything freed")
+;; The same land with a smooth skin: closer to the height function than any
+;; block, and it opens where someone digs.
+assert(terrain.surface(2)==1,"a world saved as realistic opens as natural")
+terrain.settle(40.0,40.0) terrain.step(root,40.0,40.0)
+mut int near=0
+samples=0
+for i in range(40) {
+   def f64 x=30.0+float(i)*0.5+0.25,z=40.25,h=terrain.height(x,z)
+   if h<terrain.SEA { continue }
+   samples+=1
+   if abs(ground(q,root,x,z)-h)<0.3 { near+=1 }
+}
+assert(near*10>=samples*8,"smooth ground follows the land "+to_str([near,samples]))
+mut int dug=0,open=0
+for i in range(12) {
+   def f64 x=30.3+float(i)*2.0,z=41.3
+   terrain.step(root,x,z)
+   def f64 was=ground(q,root,x,z)
+   if abs(was-terrain.height(x,z))>0.3 { continue }
+   if !bool(look(q,root,x,z)["can_break"]) || !terrain.edit(false,0,far) { continue }
+   dug+=1
+   terrain.settle(x,z) terrain.step(root,x,z)
+   if ground(q,root,x,z)<was-0.2 { open+=1 }
+}
+assert(dug>2 && open==dug,"digging opens the smooth skin "+to_str([dug,open]))
+;; Switching back and forth keeps every window full.
+assert(terrain.surface(0)==0,"back to blocks")
+terrain.settle(40.0,40.0) terrain.step(root,40.0,40.0)
+assert(terrain.stats()[0]==terrain.stats()[1],"no gap after a switch")
+terrain.forget()
+terrain.release()
+tri.destroy(root)
+print("VOXEL-TERRAIN-OK")
+NY
+}

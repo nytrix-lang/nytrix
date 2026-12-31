@@ -10,8 +10,8 @@ shape widget_neural {
 use core
 use core.math (abs)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.neural as neural
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.neural as neural
 use core.os.render.window.consts as key
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.000001 }

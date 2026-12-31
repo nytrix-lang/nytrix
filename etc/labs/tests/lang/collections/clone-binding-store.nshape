@@ -1,0 +1,49 @@
+shape clone_binding_store {
+  family "collections/clone"
+  generator "embedded"
+  features ["ny", "collections", "clone"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "CLONE-BINDING-STORE-OK"
+  source ny <<'NY'
+use core
+fn turned(list p) list {
+   def q=p.clone()
+   q[0]=0.25
+   q[1]=7
+   q[2]="x"
+   return q
+}
+fn turned_at(list p,int i) list {
+   mut q=p.clone()
+   q[i]=q[i]+1
+   return q
+}
+fn loose(any p) any {
+   def q=p.clone()
+   q[0]=9
+   return q
+}
+fn keyed(dict d) dict {
+   def e=d.clone()
+   e["a"]=5
+   return e
+}
+fn loose_key(any d) any {
+   def e=d.clone()
+   e["a"]=6
+   return e
+}
+def list src=[1.0,2.0,3.0,4.0]
+assert(turned(src)==[0.25,7,"x",4.0],"store into a cloned list")
+assert(src==[1.0,2.0,3.0,4.0],"the source is untouched")
+def list whole=[1,2,3]
+assert(turned_at(whole,2)==[1,2,4],"store at a variable index")
+assert(loose(whole)==[9,2,3] && whole==[1,2,3],"store into the clone of a dynamic value")
+def dict d={"a":1,"b":2}
+assert(keyed(d).get("a")==5 && d.get("a")==1 && keyed(d).get("b")==2,"store into a cloned dictionary")
+assert(loose_key(d).get("a")==6 && d.get("a")==1,"store into the clone of a dynamic dictionary")
+print("CLONE-BINDING-STORE-OK")
+NY
+}

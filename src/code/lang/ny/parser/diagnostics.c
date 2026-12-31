@@ -20,7 +20,7 @@ const char *ny_keyword_typo_suggestion(const char *name) {
   static const char *const keywords[] = {
       "fn",    "def",      "mut",   "if",      "else",     "elif",     "while",
       "for",   "return",   "use",   "import",  "export",   "module",   "case",
-      "break", "continue", "asm",   "struct",  "layout",   "enum",     "match",
+      "break", "continue", "asm",   "struct",  "enum",     "match",
       "type",  "defer",    "in",    "as",      "and",      "or",       "not",
       "try",   "catch",    "throw", "finally", "lambda",   "comptime", "nil",
       "true",  "false",    "self",  "impl",    "operator", NULL};

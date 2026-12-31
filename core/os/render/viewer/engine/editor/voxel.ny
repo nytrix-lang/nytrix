@@ -1,7 +1,7 @@
 ;; Destructible static asset mode. The authored glTF BVH supplies the
 ;; occupancy and albedo, never a substitute demo mesh. The original model
 ;; remains intact and reset restores its normal rendering.
-module core.os.render.viewer.engine.editor.voxel(active,release,build_tree,command,advance,camera_focus,prepare,draw,status,world_handle,scene_handle,receivers,bind_receivers,shadow_bounds,draw_shadow)
+module core.os.render.viewer.engine.editor.voxel(active,enabled,release,build_tree,command,advance,camera_focus,prepare,draw,status,world_handle,scene_handle,receivers,bind_receivers,shadow_bounds,draw_shadow)
 use core
 use core.str as str
 use core.common as common
@@ -11,15 +11,16 @@ use core.math.physics.voxel as vox
 use core.math.physics.solver as solver
 use core.math.physics.bvh as tri
 use core.math.physics.bvh (read_f,write_f,low,high)
-use core.os.render.viewer.voxel.surface as volume
-use core.os.render.viewer.voxel.scene as chunks
-use core.os.render.viewer.voxel.rays as ray
-use core.os.render.viewer.voxel.receiver as receiver
+use core.os.render.viewer.graphics.voxel.surface as volume
+use core.os.render.viewer.graphics.voxel.scene as chunks
+use core.os.render.viewer.graphics.voxel.rays as ray
+use core.os.render.viewer.graphics.voxel.receiver as receiver
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.model as model_loader
 use core.tbuf (i64buf_load)
 
 mut ptr world=0
@@ -58,6 +59,14 @@ def int ATLAS_H=12
 def list receiver_matrix=mat.mat4_identity()
 
 fn active() bool { field!=0 }
+
+fn enabled(str feature) bool {
+   if !active() { return false }
+   if feature=="gravity" { return read_f(world,8)!=0.0 }
+   if feature=="gi" { return indirect }
+   if feature=="follow" { return follow }
+   feature=="play" && playing
+}
 
 fn receivers() bool { receiver_geometry!=0 }
 
@@ -523,7 +532,7 @@ fn command(any asset,list parts) str {
       mut ptr receiver=0
       mut ptr tree=0
       if attach {
-         def data=gltf.load_gltf_file(to_str(parts[2]))
+         def data=model_loader.load_model_file(to_str(parts[2]))
          if !is_dict(data) || data.contains("error") { return "Cannot read voxel source glTF." }
          def source_data=data.get("gltf",{})
          if source_data.get("animations",[]).len>0 || source_data.get("skins",[]).len>0 {

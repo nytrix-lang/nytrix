@@ -3,8 +3,8 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.draw(draw_meadow,draw_meadow_records,draw_meadow_trees,draw_meadow_culled,draw_meadow_voxels,meadow_voxel_trees,draw_static_instanced,draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_rects_sdf_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, draw_lcd_glyph, begin_lcd_batch, end_lcd_batch, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
+;; - core.os.render.viewer.graphics.geometry.matrix
+module core.os.render.backend.vk.draw(draw_mesh_run,draw_block_grass,draw_painted_trees,draw_meadow,draw_meadow_records,draw_meadow_trees,draw_meadow_culled,draw_meadow_voxels,meadow_voxel_trees,draw_static_instanced,draw_prepared, set_blend_mode, draw_rect_fast, draw_rect_outline_fast, draw_rects_fast_ptr, draw_rects_sdf_ptr, draw_line_fast, draw_lines_2d_fast_ptr, draw_rect, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, _vk_draw_shader_rect, draw_line, draw_glyph, draw_lcd_glyph, begin_lcd_batch, end_lcd_batch, _draw_triangle_2d, draw_triangle_3d, draw_quad_3d, draw_rect_lines_2d, draw_chamfer_rect_2d, draw_rounded_rect_2d, draw_rounded_rect_sdf, draw_glass_panel, draw_rounded_rect_sdf_clipped, draw_rounded_rect_outline_sdf, draw_rounded_rect_outline_sdf_clipped, draw_rounded_rect_shadow_sdf, draw_fan_2d, draw_ellipse_lines_2d, draw_arc_2d, draw_sector_2d, draw_star_2d, draw_vertices, draw_vertices_raw, draw_lines_raw, draw_vertices_indexed_raw, draw_line_3d, draw_grid_3d, draw_axes_3d, draw_cube_3d, draw_line_strip_2d, draw_points_raw, draw_static_buffer, draw_static_buffer_raw, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_circle_sdf, draw_ring_sdf, _ensure_default_triangle_pipeline, _draw_raw_stream_current_material, mesh_build_axes_3d)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.mem
@@ -12,13 +12,14 @@ use core.math
 use core.math.simd as simmd
 use core.os.render.window.consts (WINDOW_TRANSPARENT)
 use core.os.render.backend.vk.state as vk_state
+use core.os.render.backend.vk.buffers (create_static_index_buffer, _destroy_bound_buffer)
 use core.os.render.backend.vk.compute.blades as blades
 use core.os.render.backend.vk.vulkan (
    cmd_bind_descriptor_sets, cmd_push_constants, cmd_bind_vertex_buffers, cmd_bind_index_buffer,
    cmd_set_line_width, cmd_bind_pipeline, cmd_draw, cmd_draw_indexed,
 )
 
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.backend.vk.utils
 use core.os.render.backend.vk.pipeline (_ensure_meadow_pipeline, meadow_pass_pipeline, blend_op_pipeline, _ensure_lcd_pipelines, _ensure_circle_pipeline,
    _ensure_ring_pipeline,
@@ -29,9 +30,9 @@ use core.os.render.backend.vk.pipeline (_ensure_meadow_pipeline, meadow_pass_pip
    _get_nocull_pipeline,
    _get_unlit_nocull_pipeline,
    push_constants)
-use core.os.render.backend.vk.renderer (invalidate_pc, gibs_draw_owner, _check_flush, _flush, _sync_pc, set_ui_material, set_unlit, set_target_pipeline, capture_scene_color_resume_pass, scene_color_capture_texture_id)
+use core.os.render.backend.vk.renderer (run_ready, run_done, invalidate_pc, gibs_draw_owner, _check_flush, _flush, _sync_pc, set_ui_material, set_unlit, set_target_pipeline, capture_scene_color_resume_pass, scene_color_capture_texture_id)
 use core.os.render.backend.vk.texture (bind_texture, bind_default_texture, bindless_sync_texture_slot, texture_format)
-use core.os.render.viewer.texture (texture_format_is_srgb)
+use core.os.render.viewer.graphics.texture (texture_format_is_srgb)
 
 mut _ui_rect_trace_hits = 0
 def _UI_STAGE_QUADS = 256
@@ -1604,6 +1605,15 @@ fn draw_sector_2d(f64 cx,
    if !vk_state.frame_open() { return 0 }
    steps = int(steps)
    if steps < 1 || outer_radius <= inner_radius || span_rad == 0.0 { return 0 }
+   ;; High-resolution wedges share the ring pipeline. Encode their
+   ;; bisector and negative half angle in the two unused normal lanes.
+   if steps>=12 && span_rad>0.0 && span_rad<=3.141592654 && (_ring_pipeline || _ensure_ring_pipeline()) && _prepare_sdf_draw(_ring_pipeline) {
+      __vkr_push_rect_sdf(_local_vertex_map+_vertex_offset,
+         cx-outer_radius,cy-outer_radius,outer_radius*2.0,outer_radius*2.0,
+         _pack_color(r,g,b,a),inner_radius/outer_radius,start_rad+span_rad*0.5,-span_rad*0.5)
+      _vertex_offset+=_VKR_VERT_STRIDE*6
+      return 1
+   }
    if !_begin_ui_default_triangle_stream() { return 0 }
    def c = _pack_color(r, g, b, a)
    def max_batch = max(1, int(_vertex_capacity / (_VKR_VERT_STRIDE * 6)))
@@ -2116,16 +2126,252 @@ fn draw_prepared(dict sbuf, ptr commands, int count) bool {
    true
 }
 
+fn draw_block_grass(?handle pipe,int near,int mid) bool {
+   "Two bands of grass from vertex numbers alone, inside block_view; the instance number tells the band."
+   if !vk_state.frame_open() || !pipe { return false }
+   def cb=_begin_static_draw(false,1.0,pipe,false)
+   if !cb { return false }
+   cmd_draw(cb,near,1,0,0)
+   cmd_draw(cb,mid,1,0,1)
+   vk_state.record_draw_call(false,true)
+   vk_state.record_draw_call(false,true)
+   true
+}
+
+fn draw_painted_trees(?handle pipe,ptr items,int count) bool {
+   "The painted trees of `count` chunks, inside block_view. An item is 32 bytes: x and z of the chunk (f32), alpha word, vertices of a tree, trees, first instance."
+   if !vk_state.frame_open() || !_current_frame_cb || !pipe || !items || count<=0 || _is_wireframe { return false }
+   def ptr model=_current_model,pc=_pc_buffer
+   if !model || !pc { return false }
+   def f64 ax=load32_f32(model,0),ay=load32_f32(model,4),az=load32_f32(model,8)
+   def f64 cx=load32_f32(model,32),cy=load32_f32(model,36),cz=load32_f32(model,40)
+   def f64 tx=load32_f32(model,48),ty=load32_f32(model,52),tz=load32_f32(model,56)
+   mut bool ready=false
+   for i in range(count) {
+      def ptr at=items+32*i
+      def int alpha=load32(at,8),verts=load32(at,12),trees=load32(at,16)
+      def f64 x=load32_f32(at,0),z=load32_f32(at,4)
+      store32_f32(model,ax*x+cx*z+tx,48) store32_f32(model,ay*x+cy*z+ty,52) store32_f32(model,az*x+cz*z+tz,56)
+      if i==0 {
+         _current_alpha_u32=alpha _model_dirty=true _pc_dirty=true
+         if !_begin_static_draw(false,1.0,pipe,false) { break }
+         ready=true
+      } else {
+         memcpy(pc+112,model+48,12) store32(pc,alpha,184)
+         cmd_push_constants(_current_frame_cb,_pipeline_layout,0x00000001|0x00000010,112,76,pc+112)
+      }
+      cmd_draw(_current_frame_cb,verts,trees,0,load32(at,20))
+      vk_state.record_triangles(verts*trees)
+      _=vk_state.record_draw_call(false,true)
+   }
+   store32_f32(model,tx,48) store32_f32(model,ty,52) store32_f32(model,tz,56)
+   run_done()
+   ready
+}
+
+mut ?handle _terrain_idx_buf=0
+mut ?handle _terrain_idx_mem=0
+mut ?handle _terrain_idx_dev=0
+mut ?ptr _terrain_quads=0
+def int _TERRAIN_IDX_COUNT=1050624
+
+;; Static exact-hole index buffer layouts (shared across levels via vertexOffset),
+;; ordered into 4 quadrants (SW, SE, NW, NE) per slice for zero-VRAM frustum culling:
+;;   slice 0      : L0    (G=96,  no hole): 1 slice  * 55296  =   55296 indices
+;;   slices 1..9  : L1..2 (G=96,  rs=24)  : 9 slices * 41472  =  373248 indices
+;;   slices 10..18: L3    (G=192, rs=24)  : 9 slices * 207360 = 1866240 indices
+;;   slices 19..27: L4..6 (G=192, rs=48)  : 9 slices * 165888 = 1492992 indices
+def int _TERRAIN_ALL_INDICES=3787776
+
+fn _write_terrain_slice_quads(ptr raw,int w0,int g,int hx0,int hx1,int hz0,int hz1,int slice_idx) int {
+   def int v=g+1
+   def int half=g/2
+   mut int w=w0
+   mut int qy=0
+   while qy<2 {
+      def int z0=qy*half
+      def int z1=z0+half
+      mut int qx_b=0
+      while qx_b<2 {
+         def int x0=qx_b*half
+         def int x1=x0+half
+         def int first_idx=w/4
+         mut int qz=z0
+         while qz<z1 {
+            def bool z_in=qz>=hz0 && qz<hz1
+            def int row=qz*v
+            mut int qx=x0
+            while qx<x1 {
+               if z_in && qx>=hx0 && qx<hx1 { qx=hx1 if qx>x1 { qx=x1 } continue }
+               def int i00=row+qx
+               def int i10=i00+1
+               def int i01=i00+v
+               def int i11=i01+1
+               store32(raw,i00,w)
+               store32(raw,i10,w+4)
+               store32(raw,i01,w+8)
+               store32(raw,i10,w+12)
+               store32(raw,i11,w+16)
+               store32(raw,i01,w+20)
+               w+=24
+               qx+=1
+            }
+            qz+=1
+         }
+         def int cnt=(w/4)-first_idx
+         def int meta_off=(slice_idx*4+qy*2+qx_b)*8
+         store32(_terrain_quads,first_idx,meta_off)
+         store32(_terrain_quads,cnt,meta_off+4)
+         qx_b+=1
+      }
+      qy+=1
+   }
+   w
+}
+
+fn _ensure_terrain_index_buf() ?handle {
+   if _terrain_idx_dev!=_device {
+      if _terrain_idx_buf && _terrain_idx_dev { _destroy_bound_buffer(_terrain_idx_buf,_terrain_idx_mem) }
+      _terrain_idx_buf=0 _terrain_idx_mem=0 _terrain_idx_dev=_device
+   }
+   if _terrain_idx_buf && _terrain_quads { return _terrain_idx_buf }
+   if !_terrain_quads { _terrain_quads=malloc(28*4*8) }
+   if !_terrain_quads { return 0 }
+   def ptr raw=malloc(_TERRAIN_ALL_INDICES*4)
+   if !raw { return 0 }
+   mut int sidx=0
+   mut int w=_write_terrain_slice_quads(raw,0,96,96,0,96,0,sidx)
+   sidx+=1
+   mut int dz=-1
+   while dz<=1 {
+      mut int dx=-1
+      while dx<=1 {
+         w=_write_terrain_slice_quads(raw,w,96,48+dx-24,48+dx+24,48+dz-24,48+dz+24,sidx)
+         sidx+=1
+         dx+=1
+      }
+      dz+=1
+   }
+   dz=-1
+   while dz<=1 {
+      mut int dx=-1
+      while dx<=1 {
+         w=_write_terrain_slice_quads(raw,w,192,96+dx-24,96+dx+24,96+dz-24,96+dz+24,sidx)
+         sidx+=1
+         dx+=1
+      }
+      dz+=1
+   }
+   dz=-1
+   while dz<=1 {
+      mut int dx=-1
+      while dx<=1 {
+         w=_write_terrain_slice_quads(raw,w,192,96+dx-48,96+dx+48,96+dz-48,96+dz+48,sidx)
+         sidx+=1
+         dx+=1
+      }
+      dz+=1
+   }
+   def desc=create_static_index_buffer(raw,_TERRAIN_ALL_INDICES,true)
+   free(raw)
+   if !is_dict(desc) { return 0 }
+   def ptr cpu=desc.get("cpu_idx_ptr",0)
+   if cpu { free(cpu) }
+   _terrain_idx_buf=desc.get("ibuf",0)
+   _terrain_idx_mem=desc.get("imemory",0)
+   _terrain_idx_buf
+}
+
+fn _terrain_hole_idx(f64 ex,f64 ez,f64 s) int {
+   def f64 cx=floor(ex/(2.0*s)+0.5)*2.0*s
+   def f64 cz=floor(ez/(2.0*s)+0.5)*2.0*s
+   def f64 cix=floor(ex/s+0.5)*s
+   def f64 ciz=floor(ez/s+0.5)*s
+   mut int dx=int(floor((cix-cx)/s+0.5))
+   mut int dz=int(floor((ciz-cz)/s+0.5))
+   if dx<-1 { dx=-1 } elif dx>1 { dx=1 }
+   if dz<-1 { dz=-1 } elif dz>1 { dz=1 }
+   (dz+1)*3+(dx+1)
+}
+
+fn _abs_f64(f64 v) f64 { v<0.0 ? -v : v }
+
+fn _terrain_quad_visible(ptr vp,f64 mx,f64 mz,f64 half_xz,f64 ceil_y) bool {
+   ;; Exact conservative homogeneous frustum test matching meadow.glsl terrain()
+   def f64 ey=0.5*ceil_y+17.0
+   def f64 my=0.5*ceil_y-1.0
+   def f64 ex=half_xz+2.0
+   def f64 m00=float(load32_f32(vp,0)),m01=float(load32_f32(vp,4)),m03=float(load32_f32(vp,12))
+   def f64 m10=float(load32_f32(vp,16)),m11=float(load32_f32(vp,20)),m13=float(load32_f32(vp,28))
+   def f64 m20=float(load32_f32(vp,32)),m21=float(load32_f32(vp,36)),m23=float(load32_f32(vp,44))
+   def f64 m30=float(load32_f32(vp,48)),m31=float(load32_f32(vp,52)),m33=float(load32_f32(vp,60))
+   def f64 cx=m00*mx+m10*my+m20*mz+m30
+   def f64 cy=m01*mx+m11*my+m21*mz+m31
+   def f64 cw=m03*mx+m13*my+m23*mz+m33
+   def f64 rx=_abs_f64(m00)*ex+_abs_f64(m10)*ey+_abs_f64(m20)*ex
+   def f64 ry=_abs_f64(m01)*ex+_abs_f64(m11)*ey+_abs_f64(m21)*ex
+   def f64 rw=_abs_f64(m03)*ex+_abs_f64(m13)*ey+_abs_f64(m23)*ex
+   if cw+rw<=0.0 { return false }
+   if _abs_f64(cx)-rx>cw+rw { return false }
+   if _abs_f64(cy)-ry>cw+rw { return false }
+   true
+}
+
+fn _draw_terrain_level(?handle cb,ptr vp,f64 ex,f64 ez,int level,int g,int voff,int slice_idx) {
+   def f64 s=float(1<<level)
+   def f64 cx=floor(ex/(2.0*s)+0.5)*2.0*s
+   def f64 cz=floor(ez/(2.0*s)+0.5)*2.0*s
+   def f64 qspan=float(g/2)*s
+   def f64 hspan=qspan*0.5
+   mut int qy=0
+   while qy<2 {
+      def f64 mz=cz+(qy==0 ? -hspan : hspan)
+      mut int qx=0
+      while qx<2 {
+         def f64 mx=cx+(qx==0 ? -hspan : hspan)
+         def int meta_off=(slice_idx*4+qy*2+qx)*8
+         def int cnt=load32(_terrain_quads,meta_off+4)
+         if cnt>0 {
+            def bool far_ring=sqrt(mx*mx+mz*mz)+hspan*2.0>=950.0
+            if !vp || _terrain_quad_visible(vp,mx,mz,hspan+s,far_ring ? 322.0 : 96.0) {
+               cmd_draw_indexed(cb,cnt,1,load32(_terrain_quads,meta_off),voff,0)
+            }
+         }
+         qx+=1
+      }
+      qy+=1
+   }
+}
+
 fn draw_meadow(int vertices) bool {
    "Draw grassland from vertex numbers alone. The model matrix holds its frame constants."
    if !vk_state.frame_open() || vertices<3 || !_ensure_meadow_pipeline() { return false }
    ;; field[1].y is the mode, packed as the sixth float of the model matrix.
-   def ?handle pipe=meadow_pass_pipeline(_current_model ? int(load32_f32(_current_model,20)) : 3)
+   def int mode=_current_model ? int(load32_f32(_current_model,20)) : 3
+   def ?handle pipe=meadow_pass_pipeline(mode)
    def cb=_begin_static_draw(false,1.0,pipe,false)
    if !cb { return false }
    ;; Sun key and probe GI address for the meadow shader (bytes 224..255).
    if !blades.push_meadow(cb,_pipeline_layout,vk_state._scene_light_ubo_slab) { return false }
    invalidate_pc()
+   if mode==13 && vertices==_TERRAIN_IDX_COUNT && _current_model {
+      def ?handle ibuf=_ensure_terrain_index_buf()
+      if ibuf {
+         def f64 ex=float(load32_f32(_current_model,0))
+         def f64 ez=float(load32_f32(_current_model,8))
+         def ptr vp=vk_state._current_mvp
+         cmd_bind_index_buffer(cb,ibuf,0,1)
+         _draw_terrain_level(cb,vp,ex,ez,0,96,0,0)
+         _draw_terrain_level(cb,vp,ex,ez,1,96,9409,1+_terrain_hole_idx(ex,ez,2.0))
+         _draw_terrain_level(cb,vp,ex,ez,2,96,18818,1+_terrain_hole_idx(ex,ez,4.0))
+         _draw_terrain_level(cb,vp,ex,ez,3,192,28227,10+_terrain_hole_idx(ex,ez,8.0))
+         _draw_terrain_level(cb,vp,ex,ez,4,192,65476,19+_terrain_hole_idx(ex,ez,16.0))
+         _draw_terrain_level(cb,vp,ex,ez,5,192,102725,19+_terrain_hole_idx(ex,ez,32.0))
+         _draw_terrain_level(cb,vp,ex,ez,6,192,139974,19+_terrain_hole_idx(ex,ez,64.0))
+         vk_state.record_draw_call(false,true)
+         return true
+      }
+   }
    cmd_draw(cb,vertices,1,0,0)
    vk_state.record_draw_call(false,true)
    true
@@ -2263,6 +2509,47 @@ fn draw_static_buffer_indexed_raw(int buf,
    vk_state.record_static_vertices(index_count)
    vk_state.record_draw_call(false, true)
    true
+}
+
+fn draw_mesh_run(ptr items,int count,?handle solid,?handle fading) bool {
+   "Draws `count` static indexed meshes that share the current material. An item is 32 bytes: draw slab, alpha word, then x, y and z
+   (f32) under the current model matrix. Only position, alpha and buffers change between two of them."
+   if !vk_state.frame_open() || !_current_frame_cb || !items || count<=0 || _is_wireframe || !run_ready() { return false }
+   def ptr model=_current_model,pc=_pc_buffer
+   if !model || !pc { return false }
+   def f64 ax=load32_f32(model,0),ay=load32_f32(model,4),az=load32_f32(model,8)
+   def f64 bx=load32_f32(model,16),by=load32_f32(model,20),bz=load32_f32(model,24)
+   def f64 cx=load32_f32(model,32),cy=load32_f32(model,36),cz=load32_f32(model,40)
+   def f64 tx=load32_f32(model,48),ty=load32_f32(model,52),tz=load32_f32(model,56)
+   mut int last= -1
+   for i in range(count) {
+      def ptr at=items+32*i,slab=load64(at,0)
+      def int alpha=load32(at,8),indices=load32(slab,36),kind=((alpha>>24)&127)<127 ? 1 : 0
+      def f64 x=load32_f32(at,12),y=load32_f32(at,16),z=load32_f32(at,20)
+      store32_f32(model,ax*x+bx*y+cx*z+tx,48)
+      store32_f32(model,ay*x+by*y+cy*z+ty,52)
+      store32_f32(model,az*x+bz*y+cz*z+tz,56)
+      if last<0 {
+         _current_alpha_u32=alpha _model_dirty=true _pc_dirty=true
+         if !_begin_static_draw(false,1.0,kind==1 ? fading : solid,false) { break }
+      } else {
+         if kind!=last { _=_vkr_bind_pipeline_if_needed(_current_frame_cb,kind==1 ? fading : solid) }
+         memcpy(pc+112,model+48,12)
+         store32(pc,alpha,184)
+         cmd_push_constants(_current_frame_cb,_pipeline_layout,0x00000001|0x00000010,112,76,pc+112)
+      }
+      last=kind
+      def int vbuf=load64_h(slab,0),ibuf=load64_h(slab,16)
+      def int first_vertex=_bind_static_vertex_buffer(_current_frame_cb,vbuf,load64_h(slab,8))
+      def int first_index=_bind_static_index_buffer(_current_frame_cb,ibuf,load64_h(slab,24),load32(slab,44)!=0 ? 1 : 0)
+      stream.indexed(_current_frame_cb,indices,first_index,first_vertex)
+      vk_state.record_triangles(indices)
+      vk_state.record_static_vertices(indices)
+      _=vk_state.record_draw_call(false,true)
+   }
+   store32_f32(model,tx,48) store32_f32(model,ty,52) store32_f32(model,tz,56)
+   run_done()
+   last>=0
 }
 
 fn draw_circle_sdf(f64 x, f64 y, f64 radius, f64 r, f64 g, f64 b, f64 a) bool {

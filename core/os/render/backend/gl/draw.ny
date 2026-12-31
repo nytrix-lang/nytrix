@@ -3,18 +3,18 @@
 ;; References:
 ;; - core.os.render.backend.gl.state
 ;; - core.os.render.backend.gl.texture
-;; - core.os.render.viewer.geometry.matrix
+;; - core.os.render.viewer.graphics.geometry.matrix
 ;;
 ;; OpenGL 2D and 3D primitive drawing.
 module core.os.render.backend.gl.draw(draw_rounded_outline_2d, _store_line_quad, _store_rect, alpha8, ax, base_b, base_g, base_r, batch, bx, c, co, cx0, done, draw_glyph_bitmap_scaled, draw_line, draw_line_3d, draw_line_fast, draw_lines_2d_fast_ptr, draw_lines_raw, draw_points_raw, draw_quad_3d, draw_rect, draw_rect_fast, draw_rect_outline_fast, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, draw_rects_fast_ptr, draw_triangle_3d, draw_vertices, draw_vertices_indexed_raw, drew, dx, dxs, hs, hw, i, ibase, idx_ty, ix, j, last_x, len, max_batch, nl, nx, p, p2, px, px_off, pxw, rad, rec, rr, s, samples, si, steps, sum_a, sum_b, sum_g, sum_r, sx, sx0, sx1, sy, sy0, sy1, t, verts, x, x0, x1, xx, y, yy)
 use core
 use core.math
-use core.os.render.viewer.shared as render_shared
-use core.os.render.viewer.shared (VERTEX_STRIDE)
+use core.os.render.viewer.base.shared as render_shared
+use core.os.render.viewer.base.shared (VERTEX_STRIDE)
 use core.os.render.backend.gl.constants as gl_constants
 use core.os.render.backend.gl.state as gl_state
 use core.os.render.backend.gl.texture as gl_tex
-use core.os.render.viewer.geometry.matrix
+use core.os.render.viewer.graphics.geometry.matrix
 
 def _STRIDE = VERTEX_STRIDE
 
@@ -36,7 +36,7 @@ fn draw_vertices(any p, int count, int tex_id=-1, bool use_material=false) bool 
       _ny_glDrawArrays(GL_TRIANGLES,0,count)
       gl_state._check_gl_error("draw_vertices_client")
    } elif _upload_dynamic_vertices(p, count) {
-      _setup_arrays_vbo(0, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
+      _setup_arrays_vbo(_dynamic_vbo_last_off, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit)
       _ny_glDrawArrays(GL_TRIANGLES, 0, count)
       gl_state._check_gl_error("draw_vertices")
       ;; Skip defensive unbind: _bind_buffer in state.ny caches the binding,
@@ -110,7 +110,7 @@ fn draw_vertices_indexed_raw(
    elif !_upload_dynamic_vertices(p, count) { return false }
    if idx_buf { _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, idx_buf) } else { _bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0) }
    if client { _setup_arrays(p,true,false) }
-   else { _setup_arrays_vbo(0, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit) }
+   else { _setup_arrays_vbo(_dynamic_vbo_last_off, !use_material || _material_uses_vertex_color(), use_material && !_current_unlit) }
    def idx_ty = index_type == 1 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT
    if idx_buf { _ny_glDrawElementsOffset(_draw_mode(is_lines, is_points), idx_count, idx_ty, int(idx_offset)) }
    else { _ny_glDrawElements(_draw_mode(is_lines, is_points), idx_count, idx_ty, idx_offset) }

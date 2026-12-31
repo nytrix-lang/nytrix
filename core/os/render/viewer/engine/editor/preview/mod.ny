@@ -1,6 +1,6 @@
 ;; The trace owns a CPU snapshot. Live jobs sample the same posed parts as the rasterizer.
 module core.os.render.viewer.engine.editor.preview(request,release,advance,panel,busy,authored,invalidate_geometry,
-   set_live,is_live,draw_live,wants_update,has_live_parts,posed,snapshot_ready,save_snapshot)
+   set_live,set_gpu,using_gpu,is_live,draw_live,wants_update,has_live_parts,posed,snapshot_ready,save_snapshot)
 use core
 use core.str as str
 use core.math (min,max)
@@ -10,14 +10,31 @@ use core.math.physics.bvh as tri
 use core.math.physics.collider as collider
 use core.os.fs as fs
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.trace.buckets as bucket
-use core.os.render.viewer.lighting.sampling as lights
-use core.os.render.viewer.trace.output as output
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.trace.buckets as bucket
+use core.os.render.viewer.graphics.trace.gpu as gpu
+use core.os.render.viewer.graphics.lighting.sampling as lights
+use core.os.render.viewer.graphics.trace.output as output
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 mut ptr job=0
+mut ptr device_job=0
+mut bool prefer_gpu=false
+mut dict device_features={}
+
+fn using_gpu() bool { device_job!=0 }
+
+fn _drop_device() {
+   if device_job { gpu.release(device_job) device_job=0 }
+}
+
+fn set_gpu(bool enabled) {
+   if prefer_gpu==enabled { return }
+   prefer_gpu=enabled
+   if live { live_changed=true texture_current=false }
+}
+
 mut ptr tree=0
 mut int texture= -1
 mut int width=320
@@ -36,6 +53,18 @@ mut bool paused=false
 mut bool discard=false
 mut bool follow=false
 mut bool live=false
+mut int live_width=160
+mut int live_samples=16
+mut int live_bounces=2
+mut int sun_size=1
+mut int key_index=0
+def list _key_labels=["Daylight","Warm side","Cool rim","Overhead","No sun"]
+def list _keys=[[],[-0.84,0.31,0.44,1.35,0.73,0.39],[0.46,0.48,-0.75,0.58,0.82,1.4],
+   [0.0,1.0,0.0,1.0,1.0,1.0],[0.0,0.0,0.0,0.0,0.0,0.0]]
+def list _sun_labels=["Point","Sun (0.53 deg)","Soft (2 deg)","Studio (6 deg)"]
+def list _diameters=[0.0,0.53,2.0,6.0]
+mut bool live_denoise=false
+mut bool live_changed=false
 mut bool geometry_invalid=false
 mut list last_view=[]
 mut bool moving_job=false
@@ -59,9 +88,11 @@ fn _drop_texture() {
 }
 
 fn _reset_trace() {
+   _drop_device()
    _drop_texture()
    if job { bucket.release(job) job=0 }
    if tree { tri.destroy(tree) tree=0 }
+   live_changed=false
    pending=false paused=false discard=false geometry_invalid=false status="" last_view=[]
    pose_revision=-1 snapshot_time=0 moving_job=false camera_moving_job=false view_invalid=false
    _trace_wait_printed=false
@@ -344,20 +375,29 @@ fn _trace_height(int w,f64 aspect) int {
 fn _start_job(dict scene,list source_to_clip,f64 aspect,bool moving,bool camera_moving) bool {
    ;; A camera or resolution change only invalidates the accumulator. The
    ;; owned triangle tree is independent of the camera and can be reused.
-   def next_width=live ? (moving ? 96 : 160) : 160<<resolution
+   def next_width=live ? (moving ? 96 : live_width) : 160<<resolution
+   live_changed=false
    def next_height=_trace_height(next_width,aspect)
    if width!=next_width || height!=next_height { _drop_texture() }
    texture_current=false
+   _drop_device()
    if job { bucket.release(job) job=0 }
    width=next_width
    height=next_height
    size=live ? 8 : 8<<size_index
    def inverse=mat.mat4_inverse(source_to_clip)
    def emitters=_emission(scene)
-   job=live ? bucket.create(tree,inverse,width,height,size,1,moving ? 1 : 16,0,2,!moving,emitters,!moving,false,!profile.env_truthy_cached("NY_UI_DISABLE_RAY_SORT"),!moving && profile.env_truthy_cached("NY_UI_SDF_PROXY")) :
-   bucket.create(tree,inverse,width,height,size,order,samples,pass_id,bounces,denoise,emitters,false,screen_cache)
+   def f64 sun=moving && live ? 0.0 : float(_diameters[sun_size])
+   def bool attempt=prefer_gpu && gfx.vk_available()
+   job=live ? bucket.create(tree,inverse,width,height,size,1,moving ? 1 : live_samples,0,live_bounces,live_denoise && !moving,emitters,!moving && !attempt,false,!profile.env_truthy_cached("NY_UI_DISABLE_RAY_SORT"),!moving && profile.env_truthy_cached("NY_UI_SDF_PROXY"),sun,_keys[key_index]) :
+   bucket.create(tree,inverse,width,height,size,order,samples,pass_id,bounces,denoise,emitters,false,screen_cache,true,false,sun,_keys[key_index])
    if !job { _reset_trace() status="Choose a smaller output." return false }
    status=""
+   if attempt && !bucket.emissive_count(job) && !bucket.radiance_enabled(job) {
+      device_job=gpu.create(tree,width,height)
+      if device_job && device_features.len==0 { device_features=own(gpu.features()) }
+   }
+   if prefer_gpu && !device_job { status="CPU fallback for this device, scene or pass." }
    if !live && screen_cache && denoise && bounces==1 && (pass_id==5 || pass_id==7) && !bucket.radiance_enabled(job) {
       status="Radiance cache unavailable at this extent; using the ordinary filter."
    }
@@ -415,7 +455,7 @@ fn advance(any scene,list source_to_clip,f64 aspect,bool moving=false,bool camer
    ;; there is no held input. On the next stable frame resume accumulation.
    def navigating=live && (camera_moving || camera_changed)
    def trace_moving=moving || navigating
-   def reconfigure=(follow || live) && (height!=_trace_height(width,aspect) || (live && trace_moving!=moving_job))
+   def reconfigure=(follow || live) && (height!=_trace_height(width,aspect) || (live && (live_changed || trace_moving!=moving_job)))
    def needs_pose=live && (geometry_invalid || revision!=pose_revision)
    if needs_pose && moving && !bucket.finished(job) && profile.env_truthy_cached("NY_UI_STUDIO_TRACE") {
       if !_trace_wait_printed {
@@ -443,6 +483,12 @@ fn advance(any scene,list source_to_clip,f64 aspect,bool moving=false,bool camer
          job=0
       } else {
          _=bucket.retarget(job,next,mat.mat4_inverse(source_to_clip),true,_emission(scene))
+         if device_job && !gpu.upload(device_job,next) {
+            _drop_device()
+            device_job=gpu.create(next,width,height)
+         }
+         if device_job && bucket.emissive_count(job)>0 { _drop_device() }
+         if prefer_gpu && !device_job { status="Tracing this pose on CPU." }
       }
       tri.destroy(tree)
       tree=next
@@ -469,8 +515,16 @@ fn advance(any scene,list source_to_clip,f64 aspect,bool moving=false,bool camer
    camera_moving_job=navigating
    if !bucket.finished(job) {
       def start=ticks()
-      while bucket.next(job) {
-         if ticks()-start>=3000000 { break }
+      if device_job && !bucket.filtering(job) {
+         if !gpu.advance(device_job,job) {
+            _drop_device()
+            status="GPU unavailable. Continuing on CPU."
+         }
+      }
+      if !device_job || bucket.filtering(job) {
+         while bucket.next(job) {
+            if ticks()-start>=3000000 { break }
+         }
       }
       changed=true
       if live && bucket.finished(job) && profile.env_truthy_cached("NY_UI_STUDIO_TRACE") {
@@ -500,7 +554,7 @@ fn draw_live(f64 x,f64 y,f64 w,f64 h) bool {
 
 fn snapshot_ready() bool {
    "A completed, exportable snapshot of the current trace target."
-   job && !pending && !discard && !geometry_invalid && !view_invalid && !camera_moving_job && bucket.finished(job)
+   job && !live_changed && !pending && !discard && !geometry_invalid && !view_invalid && !camera_moving_job && bucket.finished(job)
 }
 
 fn save_snapshot(str path,bool hdr) bool {
@@ -522,7 +576,7 @@ fn _image() {
    def w=gui.remaining_w()
    def h=w*float(height)/float(width)
    def rect=gui.image("bucket_image",texture,w,h)
-   if bucket.finished(job) || bucket.filtering(job) { return }
+   if device_job || bucket.finished(job) || bucket.filtering(job) { return }
    def id=bucket.next_tile(job)
    def cols=int((width+size-1)/size)
    def scale=w/float(width)
@@ -539,11 +593,37 @@ fn _image() {
 }
 
 fn panel() {
-   if !gui.collapsing_header("bucket_tools","Bucket render",true) { return }
-   gui.text_colored("CPU trace of geometry and base colors.","text_dim")
-   if gui.checkbox("bucket_live","Live GI in viewport",live)!=live { set_live(!live) }
+   if !gui.collapsing_header("bucket_tools","Ray tracing",true) { return }
+   if !job || live {
+      set_gpu(gui.checkbox("bucket_gpu","Use Vulkan compute",prefer_gpu))
+      _=gui.tooltip("Trace one sample per pixel per update. Emissive sampling and screen radiance use the CPU.")
+   }
+   if device_job {
+      gui.text_colored("Vulkan · progressive BVH tracing","accent")
+      if device_features.get("ray_query",false) && device_features.get("acceleration_structure",false) {
+         _=gui.tooltip("This GPU also supports hardware ray queries. The preview traverses the Studio BVH in compute.")
+      }
+   } elif job { gui.text_colored("CPU · tiled tracing","text_dim") }
+   if gui.checkbox("bucket_live","Path trace viewport",live)!=live { set_live(!live) }
+   if live || !job {
+      def int key=gui.combo_box("trace_key","Key light",_key_labels,key_index,gui.remaining_w(),5)
+      if key!=key_index { key_index=key live_changed=true texture_current=false }
+      def int source=gui.combo_box("trace_source","Sun diameter",_sun_labels,sun_size,gui.remaining_w(),4)
+      if source!=sun_size { sun_size=source live_changed=true texture_current=false }
+      _=gui.tooltip("Larger sources soften distant shadows. Accumulate more samples to reduce grain.")
+   }
    if live {
-      if job { gui.text_colored(camera_moving_job ? "Tracing moving view" : (moving_job ? "Tracing moving geometry" : (bucket.finished(job) ? "Live GI converged" : "Tracing two diffuse bounces")), "text_dim") }
+      ;; Changes invalidate samples, never the triangle tree. While navigating
+      ;; the 96 px single-sample job keeps camera feedback inexpensive.
+      def pixels=gui.slider_int("live_width","Still width (px)",live_width,96,480)
+      def spp=gui.slider_int("live_samples","Samples per pixel",live_samples,1,64)
+      def depth=gui.slider_int("live_bounces","Diffuse bounces",live_bounces,0,8)
+      def filter=gui.checkbox("live_filter","Denoise",live_denoise)
+      if pixels!=live_width || spp!=live_samples || depth!=live_bounces || filter!=live_denoise {
+         live_width=pixels live_samples=spp live_bounces=depth live_denoise=filter
+         live_changed=true texture_current=false
+      }
+      if job { gui.text_colored(camera_moving_job ? "Tracing moving view" : (moving_job ? "Tracing moving geometry" : (bucket.finished(job) ? "Live GI converged" : "Accumulating samples")), "text_dim") }
       if !job && !pending && gui.button("bucket_retry","Retry preview",132.0) { request() }
       if snapshot_ready() {
          destination=gui.input_text("bucket_dest","Snapshot name",destination,"Path without extension",0.0)
@@ -558,6 +638,7 @@ fn panel() {
       _image()
       def cached=bucket.radiance_enabled(job)
       if bucket.filtering(job) { gui.text_colored(cached ? "Building adaptive radiance cache" : "Filtering the accumulated image","text_dim") }
+      elif device_job { gui.text_colored(bucket.passes[pass_id]+"    "+to_str(int(bucket.completed(job)/bucket.tiles(job)))+" / "+to_str(samples)+" samples","text_dim") }
       else { gui.text_colored(bucket.passes[pass_id]+"    "+to_str(bucket.completed(job))+" / "+to_str(bucket.tiles(job)*samples)+" tiles","text_dim") }
       if cached {
          gui.text_colored(to_str(bucket.radiance_probes(job))+" probes / "+to_str(bucket.radiance_rays(job))+" rays","text_dim")

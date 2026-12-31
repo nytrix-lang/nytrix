@@ -6,10 +6,10 @@ use core.common as common
 use core.math (abs)
 use core.math.parse.img.png as png
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.gizmo as gizmo
-use core.os.render.viewer.toolkit.viewgizmo as vg
-use core.os.render.viewer.geometry.matrix as m
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gizmo as gizmo
+use core.os.render.viewer.interface.toolkit.viewgizmo as vg
+use core.os.render.viewer.graphics.geometry.matrix as m
 use core.os.render.window.consts as key
 
 def int W=1000,H=500

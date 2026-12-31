@@ -385,11 +385,78 @@ static bool ny_x86_obj_reloc_symbol(char *out, size_t out_len,
   return ny_obj_reloc_symbol(out, out_len, prefix, symbol);
 }
 
+static _Thread_local struct {
+  char (*symbols)[256];
+  size_t indexed;
+  uint32_t *slots;
+  size_t mask;
+  size_t first_hash;
+  size_t last_hash;
+} nyr_x86_sym_cache;
+
 int nyr_x86_obj_symbol_index(char symbols[][256], size_t count,
                              const char *name) {
-  for (size_t i = 0; i < count; ++i) {
-    if (strcmp(symbols[i], name) == 0)
-      return (int)i;
+  if (!symbols || !count || !name) {
+    nyr_x86_sym_cache.indexed = 0;
+    nyr_x86_sym_cache.symbols = NULL;
+    return -1;
+  }
+  if (count < 16) {
+    for (size_t i = 0; i < count; ++i) {
+      if (strcmp(symbols[i], name) == 0)
+        return (int)i;
+    }
+    return -1;
+  }
+  size_t indexed = nyr_x86_sym_cache.indexed;
+  size_t h0 = (size_t)ny_fnv1a32_str(2166136261u, symbols[0]);
+  bool rebuild =
+      nyr_x86_sym_cache.symbols != symbols || count < indexed ||
+      (indexed &&
+       (h0 != nyr_x86_sym_cache.first_hash ||
+        (size_t)ny_fnv1a32_str(2166136261u, symbols[indexed - 1]) !=
+            nyr_x86_sym_cache.last_hash));
+  size_t need = count * 2 + 16;
+  if (rebuild || !nyr_x86_sym_cache.slots ||
+      need > nyr_x86_sym_cache.mask + 1) {
+    size_t cap = 64;
+    while (cap < need * 2)
+      cap <<= 1;
+    uint32_t *slots = calloc(cap, sizeof(*slots));
+    if (!slots) {
+      for (size_t i = 0; i < count; ++i)
+        if (strcmp(symbols[i], name) == 0)
+          return (int)i;
+      return -1;
+    }
+    free(nyr_x86_sym_cache.slots);
+    nyr_x86_sym_cache.slots = slots;
+    nyr_x86_sym_cache.mask = cap - 1;
+    nyr_x86_sym_cache.symbols = symbols;
+    nyr_x86_sym_cache.indexed = 0;
+  }
+  for (; nyr_x86_sym_cache.indexed < count; ++nyr_x86_sym_cache.indexed) {
+    size_t idx = nyr_x86_sym_cache.indexed;
+    size_t at = (size_t)ny_fnv1a32_str(2166136261u, symbols[idx]) &
+                nyr_x86_sym_cache.mask;
+    while (nyr_x86_sym_cache.slots[at]) {
+      if (strcmp(symbols[nyr_x86_sym_cache.slots[at] - 1], symbols[idx]) == 0)
+        break;
+      at = (at + 1) & nyr_x86_sym_cache.mask;
+    }
+    if (!nyr_x86_sym_cache.slots[at])
+      nyr_x86_sym_cache.slots[at] = (uint32_t)idx + 1;
+  }
+  nyr_x86_sym_cache.first_hash = h0;
+  nyr_x86_sym_cache.last_hash =
+      (size_t)ny_fnv1a32_str(2166136261u, symbols[count - 1]);
+  size_t at =
+      (size_t)ny_fnv1a32_str(2166136261u, name) & nyr_x86_sym_cache.mask;
+  while (nyr_x86_sym_cache.slots[at]) {
+    size_t idx = nyr_x86_sym_cache.slots[at] - 1;
+    if (strcmp(symbols[idx], name) == 0)
+      return (int)idx;
+    at = (at + 1) & nyr_x86_sym_cache.mask;
   }
   return -1;
 }

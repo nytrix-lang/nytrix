@@ -1,0 +1,72 @@
+shape inspector_input {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "INSPECTOR-INPUT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.ui.inspector as inspector
+use core.os.render as gfx
+use core.os.render.viewer.engine.runtime as engine
+use core.os.render.viewer.engine.world.player.pad as pad
+use core.os.render.viewer.interface.toolkit.gui as gui
+
+if env("NY_UI_LANG")=="it" {
+   assert(inspector._tr("Material")=="Materiale" && inspector._tr("World · Lake")=="Mondo · Lake","localized labels")
+   assert(inspector._tr("Move")=="Sposta" && inspector._tr("Grid")=="Griglia","tool captions")
+} else { assert(inspector._tr("Material")=="Material","English default") }
+assert(inspector._tr("my_asset.obj")=="my_asset.obj","asset names preserved")
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(900,600,"Input"),"mock")
+gui.set_headless_input(true)
+fn sample(int down) {
+   mut list buttons=[]
+   for i in range(15) { buttons=buttons.append(i==down) }
+   engine._inspector_pad([buttons,[0.0,0.0,0.0,0.0,0.0,0.0]])
+}
+fn draw() bool {
+   gui.begin_frame(0,0,900.0,600.0)
+   mut clicked=false
+   if gui.begin_window("inspector","Inspector",0.0,0.0,800.0,520.0,{"titlebar":false}) {
+      clicked=gui.button("move","Move")
+      _=gui.button("rotate","Rotate")
+      gui.tooltip("Rotate the selected object")
+   }
+   gui.end_window()
+   gui.end_frame()
+   clicked
+}
+fn press(int key) bool {
+   gui.prepare_input(0,900.0,600.0)
+   sample(-1)
+   sample(key)
+   draw()
+}
+for scale in [0.5,0.85,1.0,1.5,2.0,3.0] {
+   gui.set_scale(scale)
+   gui.prepare_input(0,900.0,600.0)
+   _=gui.focus_window("inspector")
+   _=draw()
+   _=gui.request_focus("inspector::move")
+   _=press(pad.DOWN)
+   assert(gui.focused_id()=="inspector::rotate","D-pad next "+gui.focused_id())
+   _=press(pad.UP)
+   assert(gui.focused_id()=="inspector::move","D-pad previous")
+   assert(press(pad.A),"confirm")
+   _=press(pad.B)
+   assert(gui.focused_id()=="","cancel")
+   for bg in [[0.02,0.03,0.05,0.2],[0.46,0.46,0.46,0.5],[0.96,0.97,1.0,1.0]] {
+      assert(gui.set_theme_color("popup",bg),"set surface")
+      _=gui.theme_revision()
+      def luminance=gui._palette_luminance(bg)
+      def ink=int(gui._tip_ink)&0xffffff
+      def ratio=ink==0 ? (luminance+0.05)/0.05 : 1.05/(luminance+0.05)
+      assert((ink==0 || ink==0xffffff) && ratio>=4.5 && (int(gui._tip_bg)&0xff000000)==0xff000000,"tooltip contrast")
+   }
+}
+gfx.close_window()
+print("INSPECTOR-INPUT-OK")
+NY
+}

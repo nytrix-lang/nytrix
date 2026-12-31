@@ -5,11 +5,12 @@
 ;; For collect, opt in with NYTRIX_HEAP_COLLECT=1: the renderer normally owns
 ;; frame collection, and a deliberately no-draw loop must call mode 0 itself.
 use core
+use core.os.render.viewer.base.shared.frameheap as frameheap
 use core.common as cmn
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
-use core.os.render.viewer.engine.world.physics as physics
+use core.os.render.viewer.play.museum.session as session
+use core.os.render.viewer.engine.world.parts.physics as physics
 use core.math.physics.world as world
 use core.math.physics.solver as solver
 
@@ -30,6 +31,7 @@ fn report(str tag,int frame) {
 }
 
 report("loaded",0)
+
 if mode=="solver" {
    def state=world.build(data,parts,true,{})
    def ptr w=state["world"]
@@ -65,7 +67,7 @@ if mode=="solver" {
    if mode=="no_pose" { scene["physics"]["binding"]={} }
    report("player-built",0)
    def int stable=int(__heap_collect(20))
-   mut int rss_after_1000=0
+   mut int rss_before_tail=0
    mut dict sim={"yaw":0.0,"pitch":0.0}
    if mode=="collect" {
       _=__heap_collect(0)
@@ -75,8 +77,8 @@ if mode=="solver" {
    for i in range(frames) {
       _=physics.advance(scene,1.0/60.0)
       physics.constrain(scene,sim,0.0,1.6,0.0,1.0/60.0)
-      if mode=="collect" { _=__heap_collect(0) }
-      if i+1==1000 { rss_after_1000=int(__heap_collect(20)) }
+      if mode=="collect" { frameheap.finish() }
+      if i+1==frames-500 { rss_before_tail=int(__heap_collect(20)) }
       if (i+1)%500==0 { report(mode,i+1) }
    }
    print("MEM-TIME",mode,"frames",frames,"milliseconds",float(ticks()-started)*0.000001)
@@ -90,7 +92,7 @@ if mode=="solver" {
       assert(int(__heap_collect(23))>134217728 && pending<100663296,
          "pose temporary heap is reclaimed")
       print("MEM-RECLAIMED","tracked_bytes",int(__heap_collect(23)),
-         "pending_bytes",pending,"rss_growth_last_500_kib",int(__heap_collect(20))-rss_after_1000)
+         "pending_bytes",pending,"rss_growth_last_500_kib",int(__heap_collect(20))-rss_before_tail)
    }
    def dict state=scene["physics"]
    if mode!="no_pose" {
@@ -108,6 +110,7 @@ if mode=="solver" {
    print("MEM-CHECKSUM",solver.checksum(state["world"]))
    world.release(scene["physics"])
 }
+
 report("released",frames)
 print("MEM-DELTA",int(__heap_collect(20))-rss0)
 0

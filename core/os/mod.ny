@@ -709,7 +709,9 @@ fn file_read(str path) Result<str, int> {
    def int fd = _open_raw_with_retry(p, 0, 0)
    if fd < 0 { return err(__tag(fd)) }
    def int sz_hint = _fd_file_size_hint(fd)
-   mut int cap = (sz_hint > 0) ? (sz_hint + 1) : 65536
+   ;; Room for the terminator and for the read that finds the end: one byte
+   ;; less made every file of known size allocate and copy a second buffer.
+   mut int cap = (sz_hint > 0) ? (sz_hint + 2) : 65536
    ;; The returned value must own a Nytrix length sidecar. A raw malloc buffer
    ;; cannot become a string by __init_str_raw, which only retags managed data.
    mut any base = bytes_new_raw(cap)
@@ -730,6 +732,7 @@ fn file_read(str path) Result<str, int> {
          }
          mut ptr nbuf = nbase
          if tlen > 0 { __copy_mem(nbuf, buf, tlen) }
+         free(buf)
          base = nbase
          buf = nbuf
          cap = next_cap

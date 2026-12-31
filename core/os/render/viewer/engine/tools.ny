@@ -2,15 +2,15 @@
 ;; Toolbar helpers for transform modes, snapping, playback, and viewport tools.
 ;; References:
 ;; - core.os.render.viewer.engine.state
-;; - core.os.render.viewer.toolkit.gizmo
+;; - core.os.render.viewer.interface.toolkit.gizmo
 module core.os.render.viewer.engine.tools(draw_gallery, draw_graph, draw_probe, draw_profiler, draw_workspace, profiler_hot_label, profiler_snapshot)
 use core
 use core.math (clamp)
-use core.os.render.viewer.host.app as ui_app
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.host.app as ui_app
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.window as ui_window
-use core.os.render.viewer.toolkit.dock as ui_editor
+use core.os.render.viewer.interface.toolkit.dock as ui_editor
 use core.os.render.viewer.engine.editor.chrome as demo_editor
 use core.os.render.viewer.engine.ui.panels as viewer_panels
 

@@ -12,8 +12,8 @@ shape museum-character {
 use core
 use core.math.parse.3d.gltf as gltf
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
-use core.os.render.viewer.engine.world.plan as plan
+use core.os.render.viewer.play.museum.session as session
+use core.os.render.viewer.engine.world.exhibits.plan as plan
 def path = museum.lab
 mut data = session.load(path)
 data["scene_index"] = museum.embedded_scene
@@ -26,7 +26,7 @@ def q=t.query()
 use core.math (abs)
 assert(parts.len>0,"the lab must contain collision geometry")
 use core.math.physics.character as mover
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.ground.island as island
 def lab_tree=c.from_parts(parts)
 assert(lab_tree!=0,"lab collision tree")
 tri.destroy(lab_tree)
@@ -80,7 +80,7 @@ while i<90 {
 }
 assert(y<0.25 && y>0.22,"descending ramp")
 use core.math.physics.controller as controller
-use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.play.player.rig.gait as gait
 use core.math (cos,sin)
 for distance in [0.16,0.32,0.48,0.519] {
    def angles=gait.aim_angles(0.281,0.238,distance)
@@ -248,6 +248,8 @@ assert(abs(float(rider["x"])-0.1)<0.001 && rider["steps"]==0,"carried motion doe
 controller.advance(rider,q,tunnel,{"accelerations":[[12.0,0.0,0.0],[-4.0,0.0,0.0]]},0.05)
 assert(rider["vx"]>0.0 && rider["vx"]<0.4,"stack accelerations before fixed steps")
 tri.destroy(tunnel)
+use core.os.render.viewer.play.museum.listener as water_listener
+use core.os.render.viewer.graphics.environment.liquid as water_volume
 ;; A neutral swimmer converges to the waterline without holding Space.
 def swimmer=controller.spawn(0.0,-1.10,2.0,0.0)
 swimmer["placed"]=true
@@ -261,6 +263,18 @@ for frame in range(55) { controller.advance(swimmer,q,pool,{"water_level":0.0,"k
 assert(swimmer["water_depth"]>2.0 && swimmer["breath"]<1.0,"dive")
 for frame in range(90) { controller.advance(swimmer,q,pool,{"water_level":0.0,"key_space":true},0.016) }
 assert(swimmer["water_depth"]<1.5 && swimmer["breath"]==1.0,"surface")
+def stream=water_volume.volume("box",[-3.0,-6.0,-3.0,3.0,0.0,3.0],5,0.2)
+stream["current"]=[1.0,0.0,-0.5]
+def before_x=float(swimmer["x"])
+for frame in range(45) {
+   def here=[swimmer["x"],swimmer["y"],swimmer["z"]]
+   def flow=water_listener.flow(here,true,false,0.0,[stream])
+   swimmer["current_x"]=flow[0] swimmer["current_z"]=flow[2]
+   controller.advance(swimmer,q,pool,{"water_level":0.0},0.016)
+}
+assert(float(swimmer["x"])>before_x+0.30 && float(swimmer["z"])<1.85,"volume current carries swimmer")
+assert(water_listener.flow([4.0,-2.0,0.0],true,false,0.0,[stream])==[0.0,0.0,0.0],"outside the stream remains still")
+
 tri.destroy(pool)
 ;; A half-metre box and a wall to the right of a separate lane.
 def course=tri.create(8)
@@ -273,14 +287,14 @@ tri.add(course,-1.0,0.5,-3.0,1.0,0.5,0.0,1.0,0.5,-3.0)
 tri.add(course,2.0,0.0,-5.0,2.0,0.0,5.0,2.0,8.0,5.0)
 tri.add(course,2.0,0.0,-5.0,2.0,8.0,5.0,2.0,8.0,-5.0)
 tri.build(course)
-use core.os.render.viewer.engine.world.sandbox as bay
-use core.os.render.viewer.engine.world.window as aperture
+use core.os.render.viewer.engine.world.exhibits.sandbox as bay
+use core.os.render.viewer.engine.world.parts.window as aperture
 ;; A point on the exit plane stays fixed. Farther objects shift as the eye moves.
 def fixed=aperture.project([0.3,0.2,2.0],[-0.2,0.4,0.0])
 def parallax=aperture.project([0.3,0.2,2.0],[-0.2,0.4,2.0])
 assert(abs(float(fixed[0])+0.2)<0.00001 && abs(float(fixed[1])-0.4)<0.00001,"exit plane is fixed")
 assert(abs(float(parallax[0])-0.05)<0.00001 && abs(float(parallax[1])-0.3)<0.00001 && parallax[2]<fixed[2],"off-axis gate depth and parallax")
-use core.os.render.viewer.engine.world.loose as props
+use core.os.render.viewer.engine.world.weapons.loose as props
 def blue=bay.place(q,course,[0.0,1.55,2.0],[1.0,0.0,0.0])
 def amber=bay.place(q,course,[0.0,1.55,-2.0],[1.0,0.0,0.0])
 assert(blue.len==3 && amber.len==3,"upright gate pair")
@@ -363,20 +377,21 @@ for hz in [30,60,120] {
    assert(joined && ascending["z"]<0.0 && ascending["mantle"]==0.0,"continuous ascent finishes above obstacle")
 }
 tri.destroy(high_step)
-use core.os.sound.game.footfalls as footfalls
-def clip=footfalls.synthesize(1)
+use core.os.sound.game.synth as synth
+def clip=synth.footstep("concrete",1)
+assert(clip[1]["channels"]==2 && clip[1]["rate"]==48000 && clip[1]["len"]==57600,"300 ms stereo footstep")
 def ptr pcm=clip[1]["ptr"]
 mut int peak=0
-for frame in range(4800) {
+for frame in range(28800) {
    def int raw=load16(pcm,frame*2)
    def int level=raw>32767 ? 65536-raw : raw
    if level>peak { peak=level }
 }
-assert(peak>4000 && peak<24000 && load16(pcm,0)==0 && load16(pcm,9598)==0,"soft synthesized heel has headroom and silent endpoints")
-free(pcm)
+assert(peak>4000 && peak<24000 && load16(pcm,0)==0 && load16(pcm,2)==0 && load16(pcm,57596)==0 && load16(pcm,57598)==0,"soft synthesized heel has headroom and silent endpoints")
+synth.release(clip)
 
 ;; Exercise the same world, composed skin and override map used by the viewer.
-use core.os.render.viewer.engine.world.physics as physics
+use core.os.render.viewer.engine.world.parts.physics as physics
 use core.math.physics.world as world
 def scene={"gltf_data":data,"parts":parts}
 assert(physics.command(scene,"follow")=="Follow robot","find the one player rig in the composed scene")
@@ -394,7 +409,11 @@ assert(physics.command(scene,"kick")=="Recoil preview","controller feedback")
 def z0=float(state["player"]["z"])
 assert(physics.command(scene,"walk")=="Walk camera","return to first person")
 physics.constrain(scene,sim,sim["cam_x"],sim["cam_y"],sim["cam_z"],1.0/60.0)
-assert(abs(float(sim["cam_z"])-z0)<0.10 && state["player_pose"].len==0,"camera offset never becomes player displacement")
+assert(abs(float(state["player"]["z"])-z0)<0.10 && state["player_pose"].len==0,"camera offset never becomes player displacement")
+assert(float(state["cam_third"])>0.0 && float(state["cam_third"])<1.0,"shoulder camera eases in")
+sim["key_w"]=false
+for tick in range(40) { physics.constrain(scene,sim,sim["cam_x"],sim["cam_y"],sim["cam_z"],1.0/60.0) }
+assert(state["cam_third"]==0.0 && abs(float(sim["cam_z"])-float(state["player"]["z"]))<0.20,"camera finishes at player")
 assert(physics.command(scene,"fly")=="Fly camera" && !state["walk"] && state["player"].len==0,"leave walk cleanly")
 scene["play_view"]=true
 sim["key_w"]=false
@@ -415,7 +434,8 @@ physics.constrain(scene,sim,200.0,4.0,200.0,0.0)
 assert(abs(float(state["player"]["x"])-200.0)<0.001 && !state["player"]["ground"],"free camera can enter open air")
 state["player"]=controller.spawn(plan.STAIR_X,1.08,plan.STAIR_Z-2.0,0.0)
 physics.constrain(scene,sim,0.0,0.0,0.0,0.016)
-use core.os.render.viewer.engine.world.training as drill
+use core.os.render.viewer.engine.world.range.training as drill
+use core.os.render.viewer.engine.world.range.targets as lanes
 def barrier=tri.create(2)
 tri.add(barrier,-2.0,0.0,-0.5,2.0,0.0,-0.5,2.0,3.0,-0.5)
 tri.add(barrier,-2.0,0.0,-0.5,2.0,3.0,-0.5,-2.0,3.0,-0.5)
@@ -444,7 +464,9 @@ blocked["yaw"]=0.0
 drill.update(practice,blocked,[0.0,1.6,0.0],q,post,{},0.016)
 assert(float(blocked["grip"][0][2])> -0.24,"offset receiver clears a narrow door frame")
 ;; The lens clears the post. The fitted Pulse muzzle does not.
+use core.os.render.viewer.engine.world.weapons.attachments as mounts
 def shot_state=practice["drill"]
+assert(mounts.fit(shot_state,0,"Muzzle","None"),"measure the bare barrel without the grapple")
 shot_state["held"]=0
 shot_state["queued_shot"]=true
 blocked["grip"]=[[0.16,1.42,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
@@ -510,10 +532,14 @@ assert(float(trainee["pickup"])>0.9 && !belt[0]["owned"],"hand reaches before ow
 for tick in range(36) { drill.update(state,trainee,[71.8,1.7,19.0],q,pad,{},0.016) }
 assert(belt[0]["owned"],"pick up after the fingers close")
 trainee["x"]=71.8 trainee["z"]=19.0
+;; Isolate the firing drill from saved utility attachments and the scene's
+;; deferred-shot render loop. This fixture drives the update directly.
+state["drill"]["fit"]={}
+state["defer_shot"]=false
 def steel=state["drill"]["targets"][0]
-assert(drill.board_hit(steel,[65.0,1.45,19.0],[-1.0,0.0,0.0],8.0)<3.0,"ray reaches metal")
-assert(drill.board_hit(steel,[65.0,1.45,19.31],[-1.0,0.0,0.0],8.0)==8.0,"no phantom arms")
-assert(drill.board_hit(steel,[65.0,1.45,19.0],[-1.0,0.0,0.0],1.0)==1.0,"near cover wins")
+assert(lanes.board_hit(steel,[65.0,1.45,19.0],[-1.0,0.0,0.0],8.0)<3.0,"ray reaches metal")
+assert(lanes.board_hit(steel,[65.0,1.45,19.31],[-1.0,0.0,0.0],8.0)==8.0,"no phantom arms")
+assert(lanes.board_hit(steel,[65.0,1.45,19.0],[-1.0,0.0,0.0],1.0)==1.0,"near cover wins")
 state["trigger"]=true
 drill.update(state,trainee,[71.8,1.7,19.0],q,live_tree,{},0.016)
 def session_state=state["drill"]
@@ -527,9 +553,6 @@ for index in [2,0] {
 }
 assert(belt[0]["rounds"]==11 && belt[2]["rounds"]==5 && trainee["pickup"]==0.0,"independent magazines and no phantom pickup")
 assert(session_state["targets"][0]["points"][1][0]<62.0,"impact moves constrained target")
-;; Stock guns: a player save may have fitted a utility muzzle (a Launcher
-;; on Ridge turns its trigger into rockets).
-session_state["fit"]={}
 state["slot"]=3 state["action"]="select"
 for tick in range(24) { drill.update(state,trainee,[71.8,1.7,19.0],q,pad,{},0.016) }
 state["trigger"]=true
@@ -543,7 +566,7 @@ physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
 use core.math.physics.storage as st
 use core.math.physics.muscles as muscles
 use core.math.physics.joints as constraints
-use core.os.render.viewer.player.layers as layers
+use core.os.render.viewer.play.player.layers as layers
 def motor_world=st.create(4,live_tree)
 def parent_id=st.add_body(motor_world,st.DYNAMIC,st.SPHERE,0.0,2.0,0.0,0.05,0.05,0.05,2.0,0.5)
 def child_id=st.add_body(motor_world,st.DYNAMIC,st.SPHERE,1.0,2.0,0.0,0.05,0.05,0.05,1.0,0.5)
@@ -582,10 +605,12 @@ def end_y=tri.read_f(falling,st.body(1)+1)
 state["action"]="fall"
 physics.constrain(scene,sim,0.0,0.0,0.0,0.016)
 assert(!state["fall"]["arena"] && state["player_pose"].len>0,"recover and resume animation")
+assert(state["player_pose"].get(neck)["S"][0]==1.0,"get-up starts with a visible helmet")
 def rising=gltf.gltf_rebuild_animated_mats(data,state["player_pose"]).get(hips)
 assert(abs(float(rising[13])-end_y)<0.02,"recovery starts from the fallen pelvis")
 for tick in range(62) { physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0) }
 assert(!state["player"]["recovery"],"physical pose is released after get-up")
+assert(state["player_pose"].get(neck)["S"][0]<0.01,"head clears the first-person lens after recovery")
 scene["practice"]=true
 def dropper=state["player"]
 dropper["placed"]=true
@@ -597,6 +622,16 @@ physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0)
 assert(float(dropper["impact_speed"])>17.0 && state["fall"]["arena"],"hard practice impact hands off to physical pose")
 for tick in range(300) { physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0) }
 assert(!state["fall"]["arena"] && !state["player"]["recovery"],"supported body settles and stands without input")
+state["action"]="fall"
+physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0)
+sim["key_space"]=true
+mut bool started=false
+for frame in range(220) {
+   if state["fall"]["arena"] && frame>70 { state["action"]="rise" }
+   physics.constrain(scene,sim,0.0,0.0,0.0,1.0/60.0)
+   if state["player"].get("recovery",0) { started=true }
+}
+assert(started && !state["fall"]["arena"] && !state["player"].get("recovery",0) && state["player"]["ground"],"rise with held jump")
 world.release(state)
 tri.destroy(pad)
 print("PHYSICS-OK")

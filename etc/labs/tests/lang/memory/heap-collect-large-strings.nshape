@@ -1,0 +1,42 @@
+shape heap_collect_large_strings {
+  family "runtime/memory"
+  generator "embedded"
+  features ["ny", "runtime", "memory", "collector"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "HEAP-COLLECT-LARGE-STRINGS-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read,file_write,file_remove)
+use core.os.path as path
+;; Blocks this large start on a page. The runtime's own mapped-range and
+;; classification tables then hold addresses inside them, and once kept every
+;; one alive. file_read also allocated a second, doubled buffer per call.
+def int SIZE=5000000
+def str file=path.join(path.temp_dir(),"ny-large-strings-"+to_str(__getpid())+".bin")
+fn fill() {
+   def block=bytes(SIZE)
+   store8(block,65,SIZE-1)
+   match file_write(file,block) { ok(n) -> { assert(int(n)==SIZE,"write") } err(e) -> { panic("write") } }
+}
+fn once() {
+   match file_read(file) {
+      ok(text) -> { assert(text.len==SIZE && load8(text,SIZE-1)==65,"content") }
+      err(e) -> { panic("read") }
+   }
+}
+fn rss() int { int(__heap_collect(20)) }
+fill()
+if __heap_collect(4)==1 {
+   for k in range(4) { once() _=__heap_collect(2) }
+   def int before=rss()
+   for k in range(12) { once() _=__heap_collect(2) }
+   def int grown=rss()-before
+   print("grown kb",grown)
+   assert(grown<16000,"large strings are collected")
+}
+_=file_remove(file)
+print("HEAP-COLLECT-LARGE-STRINGS-OK")
+NY
+}

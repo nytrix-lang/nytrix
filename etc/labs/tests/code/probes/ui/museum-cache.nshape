@@ -19,10 +19,10 @@ use core.os.subprocess (run_capture)
 use core.str as str
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as source
-use core.os.render.viewer.museum.session as session
-use core.os.render.viewer.museum.design as design
+use core.os.render.viewer.play.museum.session as session
+use core.os.render.viewer.play.museum.design as design
 use core.os.render.viewer.engine.assets.museum as route
-use core.os.render.viewer.engine.world.blocks as blocks
+use core.os.render.viewer.engine.world.parts.blocks as blocks
 
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 fn setting(str name,str value) { assert(setenv(cstr(name),cstr(value),1)==0,"set test option") }
@@ -36,24 +36,10 @@ fn verify_layout(any blob) {
    assert(file!="","register generated cache bytes")
    def dict data=gltf.load_gltf_file(file)
    assert(!data.contains("error"),"cached GLB is readable")
-   def list places=blocks.anchors(data)
-   assert(places.len==2,"cached layout contains both interactive exhibits")
-   def dict recipe=design.create({"lab":true})
-   for place in places {
-      mut int matches=0
-      for item in recipe["objects"] {
-         def dict tag=item.get("extras",{}).get("miniature",{})
-         if tag.get("recipe","")!=place["kind"] { continue }
-         matches+=1
-         for axis in range(3) {
-            assert(abs(float(place["origin"][axis])-float(item["translation"][axis]))<0.00001,
-               "cached miniature belongs to the selected authored hall layout")
-            assert(abs(float(place["cell"])-float(item["scale"][axis]))<0.000001,
-               "cached miniature retains its authored voxel scale")
-         }
-      }
-      assert(matches==1,"one current authored marker for each cached miniature")
-   }
+   assert(blocks.anchors(data).len==0,"no retired table markers in the cache")
+   mut int matches=0
+   for camera in data["gltf"]["nodes"] { if camera.get("name","")=="Lab / Spaces" { matches+=1 } }
+   assert(matches==0,"no retired Spaces camera in cache")
    gltf.gltf_free_data(data)
    assert(source.forget_memory(file),"release transient source")
 }
@@ -70,38 +56,38 @@ fn exercise() {
       if fs.is_dir(dir) { for name in fs.list_dir(dir) { _=file_remove(path.join(dir,name)) } _=fs.remove_dir(dir) }
       _=fs.remove_dir(root)
    }
-   setting("NY_MUSEUM_COMPACT","1")
-   def str compact=session.cache_key(route.lab,false)
-   assert(session.cache_key(route.lab,true)==compact,"meadow setting does not invalidate the lab")
+   setting("NY_MUSEUM_MERGE","1")
+   def str merged=session.cache_key(route.lab,false)
+   assert(session.cache_key(route.lab,true)==merged,"meadow setting does not invalidate the lab")
    assert(session.cache_key(route.park,true)!=session.cache_key(route.park,false),"live and static island meshes have separate cache slots")
-   setting("NY_MUSEUM_COMPACT","0")
-   def str wide=session.cache_key(route.lab,false)
-   assert(compact.len==64 && wide.len==64 && compact!=wide,"compact and wide generated geometry cannot share a cache key")
-   setting("NY_MUSEUM_COMPACT","true")
-   assert(session.cache_key(route.lab,false)==compact,"equivalent effective options share a key")
+   setting("NY_MUSEUM_MERGE","0")
+   def str split=session.cache_key(route.lab,false)
+   assert(merged.len==64 && split.len==64 && merged!=split,"merged and separate generated geometry cannot share a cache key")
+   setting("NY_MUSEUM_MERGE","true")
+   assert(session.cache_key(route.lab,false)==merged,"equivalent effective options share a key")
 
    def dict first=session.generate(route.lab)
-   assert(!first.contains("error"),"compact scene generated")
+   assert(!first.contains("error"),"merged scene generated")
    def any first_blob=first["blob"]
    verify_layout(first_blob)
-   def str compact_file=path.join(dir,"lab-"+str.str_slice(compact,0,16)+".glb")
-   assert(file_exists(compact_file) && equal_blob(unwrap(file_read(compact_file)),first_blob),"actual compact cache payload")
-   assert(equal_blob(session.generate(route.lab)["blob"],first_blob),"compact cache hit is exact")
+   def str merged_file=path.join(dir,"lab-"+str.str_slice(merged,0,16)+".glb")
+   assert(file_exists(merged_file) && equal_blob(unwrap(file_read(merged_file)),first_blob),"actual merged cache payload")
+   assert(equal_blob(session.generate(route.lab)["blob"],first_blob),"merged cache hit is exact")
 
-   setting("NY_MUSEUM_COMPACT","0")
+   setting("NY_MUSEUM_MERGE","0")
    def dict second=session.generate(route.lab)
-   assert(!second.contains("error"),"wide scene generated after compact")
+   assert(!second.contains("error"),"split scene generated after merged")
    def any second_blob=second["blob"]
    verify_layout(second_blob)
-   assert(!equal_blob(second_blob,first_blob),"wide layout has its own geometry")
-   def str wide_file=path.join(dir,"lab-"+str.str_slice(wide,0,16)+".glb")
-   assert(file_exists(wide_file) && equal_blob(unwrap(file_read(wide_file)),second_blob),"actual wide cache payload")
-   assert(equal_blob(session.generate(route.lab)["blob"],second_blob),"wide cache hit is exact")
+   assert(!equal_blob(second_blob,first_blob),"separate pieces have their own geometry")
+   def str split_file=path.join(dir,"lab-"+str.str_slice(split,0,16)+".glb")
+   assert(file_exists(split_file) && equal_blob(unwrap(file_read(split_file)),second_blob),"actual split cache payload")
+   assert(equal_blob(session.generate(route.lab)["blob"],second_blob),"split cache hit is exact")
 
-   setting("NY_MUSEUM_COMPACT","1")
-   assert(session.cache_key(route.lab,false)==compact,"returning to compact restores its identity")
+   setting("NY_MUSEUM_MERGE","1")
+   assert(session.cache_key(route.lab,false)==merged,"returning to merged restores its identity")
    def dict third=session.generate(route.lab)
-   assert(!third.contains("error") && equal_blob(third["blob"],first_blob),"compact to wide to compact is deterministic with caching enabled")
+   assert(!third.contains("error") && equal_blob(third["blob"],first_blob),"merged to split to merged is deterministic with caching enabled")
    verify_layout(third["blob"])
 }
 exercise()

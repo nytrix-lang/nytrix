@@ -103,7 +103,7 @@ def directly_emitted_quote_expression = parse_ast_snapshot(
 assert(missing_generated_origin(directly_emitted_quote_expression,
                                 "direct_quote_expression") == "",
        "directly emitted quote expressions retain both origins")
-def generated_layout = parse_ast_snapshot("comptime template layout_decl(Default) { layout GeneratedLayout { int value=${Default} } }\ncomptime emit layout_decl(7)")
+def generated_layout = parse_ast_snapshot("comptime template layout_decl(Default) { @repr(c) struct GeneratedLayout { int value=${Default} } }\ncomptime emit layout_decl(7)")
 def generated_struct = parse_ast_snapshot("comptime template struct_decl() { struct GeneratedStruct { int value } }\ncomptime emit struct_decl()")
 def generated_enum = parse_ast_snapshot("comptime template enum_decl() { enum GeneratedEnum<T> { Item(T value), Empty } }\ncomptime emit enum_decl()")
 def generated_indexed_enum = parse_ast_snapshot(
@@ -186,10 +186,10 @@ assert(missing_generated_origin(generated_type_declarations,
                                 "type_declarations") == "",
        "generated refinement, trait, struct and implementation syntax retains both origins")
 def generated_layout_guard = parse_ast_snapshot(
-   "layout GuardOriginLayout { int value }\n" +
+   "@repr(c) struct GuardOriginLayout { int value }\n" +
    "comptime template guarded() {\n" +
    "  fn generated_guard(any source) any {\n" +
-   "    layout guard GuardOriginLayout value = source else { return nil }\n" +
+   "    struct guard GuardOriginLayout value = source else { return nil }\n" +
    "    return value\n" +
    "  }\n" +
    "}\ncomptime emit guarded()")
@@ -263,7 +263,7 @@ def generated_include = parse_ast_snapshot(
 assert(missing_generated_origin(generated_include, "generated_include") == "",
        "generated include directives retain source and emission origins")
 def generated_reflection_nodes = parse_ast_snapshot(
-   "layout OriginReflectionLayout { i32 value }\n" +
+   "@repr(c) struct OriginReflectionLayout { i32 value }\n" +
    "comptime template reflected_member() {\n" +
    "  fn generated_member(ptr value) any {\n" +
    "    comptime fields(OriginReflectionLayout) as field {\n" +

@@ -1,10 +1,11 @@
 ;; Optional Vulkan temporal antialiasing. A jittered scene is resolved
 ;; against reprojected, depth-validated scene history before editor UI.
-module core.os.render.backend.vk.effects.temporal(requested, set_enabled, supported, enabled, failed, invalidate, begin, begin_rev, apply, history_ready, release)
+module core.os.render.backend.vk.effects.temporal(balance,sharpen,set_resolve,requested, set_enabled, supported, enabled, failed, invalidate, begin, begin_live, begin_rev, apply, history_ready, release)
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.common as common
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.state as vks
 use core.os.render.backend.vk.renderer as renderer
 use core.os.render.backend.vk.texture as tex
@@ -12,6 +13,20 @@ use core.os.render.backend.vk.buffers as buffers
 use core.os.render.backend.vk.vulkan as vk
 
 mut int _override = -1
+mut int _balance=1
+mut int _sharp=0
+
+fn balance() int { _balance }
+
+fn sharpen() f64 { float(_sharp)*0.01 }
+
+fn set_resolve(int response,f64 strength) bool {
+   def int n=int(strength*100.0+0.5)
+   if n<0 || n>100 || response<0 || response>2 || (n==_sharp && response==_balance) { return false }
+   _balance=response _sharp=n
+   invalidate()
+   true
+}
 
 fn requested() bool { _override >= 0 ? _override == 1 : profile.env_truthy_cached("NY_UI_TAA") }
 
@@ -43,19 +58,26 @@ float depthAt(ivec2 p, ivec2 extent) {
     // matrices and sky/disocclusion thresholds remain in canonical clip Z.
     return (pc.staticView & 2u)!=0u ? 1.0-z : z;
 }
-bool depthMatches(vec4 clip, ivec2 extent, vec2 halfTexel) {
-    if (!(clip.z >= 0.0 && clip.z < 0.999999)) return false;
-    vec4 prev = pc.depthReprojection * clip;
-    if (!(prev.w > 0.000001)) return false;
-    vec3 p = prev.xyz / prev.w;
-    vec2 oldUv = vec2(p.x*0.5+0.5,0.5-p.y*0.5);
-    if (p.z < 0.0 || p.z >= 0.999999 || any(lessThan(oldUv,halfTexel)) ||
-        any(greaterThan(oldUv,vec2(1.0)-halfTexel))) return false;
-    ivec2 oldPixel = clamp(ivec2(oldUv*vec2(extent)),ivec2(0),extent-1);
-    float oldZ = texelFetch(texSamplers[nonuniformEXT(pc.slots.w)],oldPixel,0).r;
-    if((pc.staticView & 2u)!=0u){oldZ=1.0-oldZ;}
-    float epsilon = max(0.00002,0.0015*(1.0-p.z));
-    return oldZ < 0.999999 && abs(oldZ-p.z)<=epsilon;
+float oldDepth(ivec2 p, ivec2 extent) {
+    float z=texelFetch(texSamplers[nonuniformEXT(pc.slots.w)],clamp(p,ivec2(0),extent-1),0).r;
+    return (pc.staticView & 2u)!=0u ? 1.0-z : z;
+}
+vec3 toYcc(vec3 c) { return vec3(dot(c,vec3(.25,.5,.25)),dot(c,vec3(.5,0.,-.5)),dot(c,vec3(-.25,.5,-.25))); }
+vec3 fromYcc(vec3 c) { return vec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z); }
+// Sharp history lookup: Catmull-Rom in five bilinear taps. Plain bilinear
+// reads blur the picture a little more on every moving frame.
+vec3 oldColor(vec2 uv, vec2 size) {
+    vec2 p=uv*size,c=floor(p-.5)+.5,f=p-c;
+    vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f);
+    vec2 w12=w1+w2,t0=(c-1.)/size,t3=(c+2.)/size,t12=(c+w2/w12)/size;
+    uint h=pc.slots.z;
+    vec4 r=vec4(0);
+    r+=vec4(textureLod(texSamplers[nonuniformEXT(h)],vec2(t12.x,t0.y),0.).rgb,1.)*(w12.x*w0.y);
+    r+=vec4(textureLod(texSamplers[nonuniformEXT(h)],vec2(t0.x,t12.y),0.).rgb,1.)*(w0.x*w12.y);
+    r+=vec4(textureLod(texSamplers[nonuniformEXT(h)],t12,0.).rgb,1.)*(w12.x*w12.y);
+    r+=vec4(textureLod(texSamplers[nonuniformEXT(h)],vec2(t3.x,t12.y),0.).rgb,1.)*(w3.x*w12.y);
+    r+=vec4(textureLod(texSamplers[nonuniformEXT(h)],vec2(t12.x,t3.y),0.).rgb,1.)*(w12.x*w3.y);
+    return max(r.rgb/r.a,vec3(0));
 }
 void main() {
     ivec2 extent = textureSize(texSamplers[nonuniformEXT(pc.slots.x)],0);
@@ -63,49 +85,82 @@ void main() {
     vec2 uv = gl_FragCoord.xy / vec2(extent);
     vec3 current = scene(pixel,extent);
     outColor = vec4(current,1.0);
-    float z = depthAt(pixel,extent);
-    if (!(z>=0.0 && z<=1.0)) return;
-    vec4 clip = vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,z,1.0);
-    vec2 halfTexel = 0.5 / vec2(extent);
-    // On moving frames, clear depth / a mismatching depth means history
-    // cannot be reprojected. On a certified unchanged camera and scene,
-    // a local depth discontinuity can instead be subpixel coverage from
-    // the jitter itself. Accumulate that edge, including silhouettes
-    // against clear sky, without opening the moving disocclusion path.
-    bool staticView = (pc.staticView & 1u)!=0u;
-    if (!depthMatches(clip,extent,halfTexel)) {
-        if (!staticView) return;
-        bool coverageEdge = false;
-        float edgeEpsilon = max(0.00002,0.0015*(1.0-z));
-        for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
-            float neighborZ = depthAt(pixel+ivec2(x,y),extent);
-            coverageEdge = coverageEdge || abs(neighborZ-z)>edgeEpsilon;
-        }
-        if (!coverageEdge) return;
-    }
-    // Raw depth lives on jittered grids. Resolved color lives on the
-    // stable, unjittered pixel grid. In a frozen camera this lookup is
-    // exactly the same pixel, preventing cumulative bilinear softening.
-    vec2 oldColorUv = uv;
-    if (!staticView) {
-        vec4 oldColorClip = pc.colorReprojection * clip;
-        if (!(oldColorClip.w > 0.000001)) return;
-        vec2 oldColorNdc = oldColorClip.xy/oldColorClip.w;
-        oldColorUv = vec2(oldColorNdc.x*0.5+0.5,0.5-oldColorNdc.y*0.5);
-        if (any(lessThan(oldColorUv,halfTexel)) || any(greaterThan(oldColorUv,vec2(1.0)-halfTexel))) return;
-    }
-    vec3 lo = current, hi = current;
+    // The nearest surface around the pixel decides where it came from, so a
+    // silhouette moves as one with its object and keeps its smooth edge.
+    float z = 1.0, far = 0.0;
+    vec3 mean = vec3(0), square = vec3(0), soft = vec3(0);
+    ivec2 at = ivec2(0);
     for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
-        vec3 c = scene(pixel+ivec2(x,y),extent);
-        lo = min(lo,c); hi = max(hi,c);
+        float q = depthAt(pixel+ivec2(x,y),extent);
+        if (q<z) { z=q; at=ivec2(x,y); }
+        far = max(far,q);
+        vec3 c = toYcc(scene(pixel+ivec2(x,y),extent));
+        mean += c; square += c*c;
+        soft += c*float((2-abs(x))*(2-abs(y)));
     }
-    // Color neighborhood clamp removes stale lighting and limits history
-    // bleeding even when foreground and background have similar depths.
-    vec3 history = textureLod(texSamplers[nonuniformEXT(pc.slots.z)],oldColorUv,0.0).rgb;
-    history = clamp(history,lo,hi);
-    float motion = length((oldColorUv-uv)*vec2(extent));
-    float historyWeight = mix(0.90,0.68,clamp(motion/32.0,0.0,1.0));
-    outColor = vec4(mix(current,history,historyWeight),1.0);
+    mean /= 9.0;
+    vec3 spread = sqrt(max(square/9.0-mean*mean,vec3(0)));
+    // With no past to lean on, one jittered sample leaves a dotted rim on
+    // whatever moves. The tent over the neighbors stands in for it.
+    vec3 alone = fromYcc(soft/16.0);
+    float edge = smoothstep(0.02,0.10,spread.x);
+    outColor = vec4(mix(current,alone,edge),1.0);
+    if (!(z>=0.0 && z<=1.0)) return;
+    bool sky = z>=0.999999;
+    vec2 near = (gl_FragCoord.xy+vec2(at))/vec2(extent);
+    vec4 clip = vec4(near.x*2.0-1.0,1.0-near.y*2.0,sky?0.999999:z,1.0);
+    vec4 prev = pc.depthReprojection*clip, old = pc.colorReprojection*clip;
+    if (!(prev.w>0.000001) || !(old.w>0.000001)) return;
+    vec3 p = prev.xyz/prev.w;
+    vec2 seen = vec2(p.x*0.5+0.5,0.5-p.y*0.5);
+    // Any texel around the old place may hold the surface: the two depth
+    // pictures sit on different subpixel grids.
+    float gap = 1e9;
+    ivec2 oldPixel = ivec2(floor(seen*vec2(extent)));
+    for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
+        float q = oldDepth(oldPixel+ivec2(x,y),extent);
+        gap = min(gap, sky ? (q>=0.999999?0.0:1e9) : (q>=0.999999?1e9:abs(q-p.z)));
+    }
+    bool lost = gap>max(0.00002,0.02*(1.0-p.z));
+    if (lost && edge<=0.0) return;
+    bool still = (pc.staticView & 1u)!=0u;
+    vec2 move = still ? vec2(0) : vec2(old.x/old.w*0.5+0.5,0.5-old.y/old.w*0.5)-near;
+    vec2 from = uv+move;
+    if (any(lessThan(from,vec2(0))) || any(greaterThan(from,vec2(1)))) return;
+    float speed = length(move*vec2(extent));
+    vec3 history = still || speed<0.01 ? texelFetch(texSamplers[nonuniformEXT(pc.slots.z)],pixel,0).rgb
+                                       : oldColor(from,vec2(extent));
+    // Pull the old color to what stands around the pixel now. Objects carry
+    // no motion of their own here; this is what keeps them free of trails.
+    float rest = lost ? 0.0 : 1.0-clamp(speed/1.5,0.0,1.0);
+    vec3 h = toYcc(history)-mean, room = spread*(lost ? 0.6 : mix(1.35,1.0,clamp(speed/8.0,0.0,1.0)))+1.0/510.0;
+    // A wire or a glint thinner than a pixel falls between the samples in
+    // some frames and lights a whole one in others. With the view at rest the
+    // past may differ by a little more than the neighbors do right now, which
+    // holds it still; the margin is too small to leave a trail.
+    room += rest*vec3(0.022,0.012,0.012);
+    vec3 over = abs(h)/room;
+    float most = max(over.x,max(over.y,over.z));
+    if (most>1.0) h /= most;
+    history = fromYcc(mean+h);
+    float response=float((pc.staticView >> 2u) & 3u)-1.0;
+    float keep = mix(0.92+0.035*response,0.80+0.12*response,clamp(speed/24.0,0.0,1.0));
+    keep = mix(keep,max(keep,0.945),rest);
+    // A single bright sample weighs less than a steady one: no sparkle.
+    float now=(1.0-keep)/(1.0+1.6*toYcc(current).x), past=keep/(1.0+1.6*toYcc(history).x);
+    vec3 resolved=lost ? mix(outColor.rgb,history,0.5*edge) : (current*now+history*past)/(now+past);
+    // The history keeps eight bits, where a slow blend stalls a few levels
+    // short and an old picture shines through for good. Always close at
+    // least one level.
+    if (!lost) {
+        vec3 off=resolved-current, whole=history-current;
+        resolved=current+sign(off)*min(abs(off),max(abs(whole)-1.0/255.0,vec3(0.0)));
+    }
+    // Reuse the tent filter. Limit detail recovery to local contrast and
+    // skip disocclusions to keep jitter and edge halos out of history.
+    float strength=float(pc.staticView >> 8u)*0.004;
+    float detail=clamp(toYcc(current-alone).x,-spread.x*0.45,spread.x*0.45);
+    outColor=vec4(clamp(resolved+vec3(lost ? 0.0 : detail*strength),0.0,1.0),1.0);
 }
 """
 mut ?handle _device = 0
@@ -125,7 +180,11 @@ mut bool _attempted = false
 mut bool _valid = false
 mut bool _prepared = false
 mut int _sample = 0
-mut any _key = ""
+
+;; Text and revision keys keep their own slots: one untyped slot held both,
+;; the comparison never matched, and every frame started its history over.
+mut str _key = ""
+mut int _rev = 0
 mut list _previous_vp = []
 mut list _previous_base = []
 mut list _current_vp = []
@@ -133,6 +192,7 @@ mut list _current_base = []
 mut list _reprojection = []
 mut list _color_reprojection = []
 mut bool _static_view = false
+mut int _rest_frames=0
 
 fn history_ready() bool { _valid }
 
@@ -250,6 +310,21 @@ fn _halton(int index,int base) f64 {
    result
 }
 
+;; mat4_mul keeps 32-bit floats. Through an inverse with a few millimetres of
+;; near plane that loses more depth than anything past ten metres has, and
+;; its history was thrown away. Reprojection multiplies in full precision.
+fn _join(list a,list b) list {
+   def out=mat.mat4_identity()
+   for c in range(4) {
+      def int k=2+4*c
+      def f64 x=float(b[k]),y=float(b[k+1]),z=float(b[k+2]),w=float(b[k+3])
+      for r in range(4) {
+         out[k+r]=float(a[2+r])*x+float(a[6+r])*y+float(a[10+r])*z+float(a[14+r])*w
+      }
+   }
+   out
+}
+
 fn _camera_cut(list reproj) bool {
    ;; A large projection discontinuity invalidates all history. Smaller
    ;; moves are deliberately *not* resets; the shader reprojects them.
@@ -271,39 +346,51 @@ fn _same_camera(list a,list b) bool {
    true
 }
 
-fn _begin_impl(list vp,any key,bool allow_history) list {
+fn _begin_impl(list vp,str key,int rev,bool allow_history) list {
    if _prepared { invalidate() }
    if !enabled() || !allow_history || !vks.frame_open() || !_ensure() {
       invalidate()
       return vp
    }
-   _color_reprojection=_valid ? mat.mat4_mul(_previous_base,mat.mat4_inverse(vp)) : mat.mat4_identity()
-   if _valid && (_key!=key || _camera_cut(_color_reprojection)) { invalidate() }
+   _color_reprojection=_valid ? _join(_previous_base,mat.mat4_inverse(vp)) : mat.mat4_identity()
+   if _valid && (_key!=key || _rev!=rev || _camera_cut(_color_reprojection)) { invalidate() }
    _static_view=_valid && _same_camera(_previous_base,vp)
    ;; First frame after invalidation is an unjittered seed. Subsequent
-   ;; frames walk an eight-sample Halton sequence around the pixel center.
+   ;; frames walk a sixteen-sample Halton sequence around the pixel center.
    def jitter=mat.mat4_identity()
+   ;; Let a stationary camera settle after one complete sample cycle.
+   ;; Dynamic objects still use motion rejection in begin_live.
+   _rest_frames=_static_view ? min(24,_rest_frames+1) : 0
    if _valid {
-      def i=1+(_sample%8)
-      jitter[14]=2.0*(_halton(i,2)-0.5)/float(_w)
-      jitter[15]=2.0*(_halton(i,3)-0.5)/float(_h)
+      def f64 spread=min(1.0,float(24-_rest_frames)/8.0)
+      def i=1+(_sample%16)
+      jitter[14]=spread*2.0*(_halton(i,2)-0.5)/float(_w)
+      jitter[15]=spread*2.0*(_halton(i,3)-0.5)/float(_h)
    }
    _current_base=mat.mat4_mul(mat.mat4_identity(),vp)
    _current_vp=mat.mat4_mul(jitter,vp)
-   _reprojection=_valid ? mat.mat4_mul(_previous_vp,mat.mat4_inverse(_current_vp)) : mat.mat4_identity()
+   _reprojection=_valid ? _join(_previous_vp,mat.mat4_inverse(_current_vp)) : mat.mat4_identity()
    _key=key
+   _rev=rev
    _prepared=true
    _current_vp
 }
 
 fn begin(list vp,str key="",bool allow_history=true) list {
    "Prepare history and return a subpixel jittered VP; returns the original VP on fallback."
-   _begin_impl(vp,key,allow_history)
+   _begin_impl(vp,key,0,allow_history)
+}
+
+fn begin_live(list vp,int key) list {
+   "The form for a scene that moves by itself: the camera may rest, things still move."
+   def out=_begin_impl(vp,"",key,true)
+   _static_view=false
+   out
 }
 
 fn begin_rev(list vp,int key,bool allow_history=true) list {
    "Allocation-free revision form of begin for callers that cache invalidation state."
-   _begin_impl(vp,key,allow_history)
+   _begin_impl(vp,"",key,allow_history)
 }
 
 fn apply() bool {
@@ -329,7 +416,7 @@ fn apply() bool {
       store32(_pc,depth,132)
       store32(_pc,_history_color,136)
       store32(_pc,int(_depth_slots[1-_next_depth]),140)
-      store32(_pc,(_static_view ? 1 : 0) | (profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z") ? 2 : 0),144)
+      store32(_pc,(_static_view ? 1 : 0) | (common.reverse_depth() ? 2 : 0) | (_balance<<2) | (_sharp<<8),144)
       if !gfx.draw_shader_rect(0.0,0.0,float(_w),float(_h),_pipe,_pc,148,64) {
          renderer.clear_scene_color_capture()
          invalidate()

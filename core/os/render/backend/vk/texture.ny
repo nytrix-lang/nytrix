@@ -3,27 +3,27 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
+;; - core.os.render.viewer.graphics.geometry.matrix
 module core.os.render.backend.vk.texture(create_texture, update_texture_rect, bind_texture, bind_default_texture, texture_size, texture_format, texture_descriptor, material_descriptor, destroy_texture, read_framebuffer, blit_buffer, _record_image_readback_to_buffer, _ensure_readback_slab, _release_readback_slab, create_texture_ex, _create_default_texture, _texture_meta, set_texture_debug_meta, set_texture_protected, create_cubemap, draw_skybox, bindless_sync_texture_slot, last_created_texture_id, texture_count, tex_job_make, tex_job_queue_make, tex_job_queue_push, tex_job_queue_pop, tex_job_result_make, tex_job_cache_key, tex_job_worker_plan, tex_job_upload_plan, resize, rgba_mip_level_count, rgba_mip_total_bytes, generate_rgba_mips, RECT_PACK_HEURISTIC_BL, RECT_PACK_HEURISTIC_BF, rect_pack_init, rect_pack, srgb_to_linear_chan, linear_to_srgb_chan, linear_to_srgb_u8, image_sample_linear_rgb_uv, env_dir_to_uv, generate_spec_env_slab, generate_env_image, generate_neutral_env_image, generate_compare_visible_env_image, generate_compare_reflect_env_image, generate_studio_env_image, scene_prefers_studio_env, scene_prefers_neutral_env, scene_prefers_compare_reflect_env, scene_prefers_optical_spec_env, scene_prefers_black_visible_env, scene_prefers_gray_proof_bg)
 use core
-use core.os.render.viewer.environment.weather as weather
+use core.os.render.viewer.graphics.environment.weather as weather
 use core.mem
 use core.math
 use core.os.render.backend.vk.state
 use core.os.time (ticks)
 use core.os.render.backend.vk.renderer as vk_renderer
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.buffers (_find_memory_type,
    _ensure_upload_cb,
    _begin_upload_cb,
    _submit_upload_cb)
-use core.os.render.viewer.geometry.matrix (mat4_identity)
+use core.os.render.viewer.graphics.geometry.matrix (mat4_identity)
 use core.os.render.backend.vk.draw (_draw_raw_stream_current_material, draw_rect_tex)
 use core.os.render.backend.vk.pipeline (bind_pipeline, _ensure_skybox_pipeline)
 use core.os.render.backend.vk.renderer (_sync_pc, _flush, set_unlit, set_ortho, set_mvp)
 use core.os.render.backend.vk.utils (__vkr_push_vertex, _vkr_bgra_to_rgba_if_needed)
-use core.os.render.viewer.texture as render_texture
+use core.os.render.viewer.graphics.texture as render_texture
 use core.str as str
 use core.common as common
 
@@ -1622,9 +1622,6 @@ fn create_cubemap(int face_size, list face_pixels_list) int {
    return tex_id
 }
 
-mut int _sky_epoch=0
-mut f64 _sky_phase=0.0
-
 fn draw_skybox(int tex_id) bool {
    "Draw a sampled environment or use -2 for texture-free atmospheric scattering."
    def bool volume=tex_id== -2
@@ -1713,16 +1710,10 @@ fn draw_skybox(int tex_id) bool {
    if !cpu_ptr || count <= 0 { return false }
    if volume {
       ;; The sky stream owns its UV channel. Keep time relative for f32 precision.
-      def int now=ticks()
-      ;; Integrate speed so dragging the wind control never jumps in time.
-      if _sky_epoch>0 && now>_sky_epoch && now-_sky_epoch<1000000000 {
-         _sky_phase+=float(now-_sky_epoch)*0.000000001*weather.speed()
-      }
-      _sky_epoch=now
-      _sky_phase=weather.sky_time(_sky_phase)
-      def f64 cover=weather.coverage()+(weather.evolving() ? weather.coverage()*(1.0-weather.coverage())*0.48*sin(_sky_phase*0.041) : 0.0)
+      def f64 phase=weather.advance(ticks())
+      def f64 cover=weather.cloud_cover()
       for j in range(count) {
-         store32_f32(cpu_ptr,_sky_phase,j*_VKR_VERT_STRIDE+_VKR_OFF_U)
+         store32_f32(cpu_ptr,phase,j*_VKR_VERT_STRIDE+_VKR_OFF_U)
          store32_f32(cpu_ptr,cover,j*_VKR_VERT_STRIDE+_VKR_OFF_V)
       }
    }

@@ -1300,126 +1300,132 @@ size_t nyr_block_count(const nyr_func_t *f) {
   return count;
 }
 
+static inline uint64_t nyr_fp_mix(uint64_t h) {
+  h ^= h >> 30;
+  h *= UINT64_C(0xbf58476d1ce4e5b9);
+  h ^= h >> 27;
+  h *= UINT64_C(0x94d049bb133111eb);
+  return h ^ (h >> 31);
+}
+
+static inline uint64_t nyr_fp_step(uint64_t h, uint64_t v) {
+  return (h ^ v) * UINT64_C(0x9e3779b97f4a7c15);
+}
+
 uint64_t nyr_debug_fingerprint(const nyr_func_t *f) {
-  uint64_t hash = UINT64_C(1469598103934665603);
+  uint64_t h0 = UINT64_C(1469598103934665603);
+  uint64_t h1 = UINT64_C(0x9e3779b97f4a7c15);
   if (!f)
-    return hash;
-#define NIR_HASH(v)                                                            \
-  do {                                                                         \
-    hash ^= (uint64_t)(v);                                                     \
-    hash *= UINT64_C(1099511628211);                                           \
-  } while (0)
-  NIR_HASH(f->len);
-  NIR_HASH(f->next_value);
-  NIR_HASH(f->param_count);
+    return h0;
+  h0 = nyr_fp_step(h0, (uint64_t)f->len);
+  h1 = nyr_fp_step(h1, (uint64_t)f->next_value);
+  h0 = nyr_fp_step(h0, (uint64_t)f->param_count);
   for (size_t i = 0; i < f->param_count; ++i)
-    NIR_HASH(f->param_types ? f->param_types[i] : NYIR_PARAM_I64);
+    h0 = nyr_fp_step(h0, (uint64_t)(f->param_types ? f->param_types[i] : NYIR_PARAM_I64));
   for (size_t i = 0; i < f->param_count; ++i)
-    NIR_HASH(f->param_abi ? f->param_abi[i] : 0);
-  NIR_HASH(f->return_aggregate_size);
-  NIR_HASH(f->i386_regparm);
-  NIR_HASH(f->i386_wide_params);
-  NIR_HASH(f->return_aggregate_classes[0]);
-  NIR_HASH(f->return_aggregate_classes[1]);
-  NIR_HASH(f->source_param_count);
+    h1 = nyr_fp_step(h1, (uint64_t)(f->param_abi ? f->param_abi[i] : 0));
+  h0 = nyr_fp_step(h0, (uint64_t)f->return_aggregate_size ^
+                           ((uint64_t)f->i386_regparm << 32) ^
+                           ((uint64_t)f->i386_wide_params << 40));
+  h1 = nyr_fp_step(h1, (uint64_t)f->return_aggregate_classes[0] ^
+                           ((uint64_t)f->return_aggregate_classes[1] << 32));
+  h0 = nyr_fp_step(h0, (uint64_t)f->source_param_count);
   for (size_t i = 0; i < f->source_param_count; ++i)
-    NIR_HASH(f->source_param_widths ? f->source_param_widths[i] : 0);
+    h1 = nyr_fp_step(h1, (uint64_t)(f->source_param_widths ? f->source_param_widths[i] : 0));
   const char *last_dbg_file = NULL;
   uint64_t last_dbg_file_hash = 0;
   const char *last_sym = NULL;
   uint64_t last_sym_hash = 0;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
-    NIR_HASH(in->op);
-    NIR_HASH(in->cmp);
-    NIR_HASH(in->dst);
-    NIR_HASH(in->a);
-    NIR_HASH(in->b);
-    NIR_HASH(in->c);
-    NIR_HASH(in->d);
-    NIR_HASH(in->e);
-    NIR_HASH(in->f);
-    NIR_HASH(in->imm);
-    NIR_HASH(in->flags);
-    NIR_HASH(in->effects);
-    NIR_HASH(in->scalar_class);
-    NIR_HASH(in->i386_wide_args);
-    NIR_HASH(in->semantic_ownership);
-    NIR_HASH(in->semantic_mutable);
-    NIR_HASH(in->alias_class);
     /*
-     * Range facts are consumed by legality checks in SCCP/VRP, bounds
-     * elimination, strength reduction, and loop transforms. A pass that only
-     * changes a fact must therefore count as a semantic IR change.
+     * Two independent multiply-xor lanes avoid ~36 serial FNV-1a multiplies
+     * per instruction while covering every semantic and diagnostic field.
      */
-    NIR_HASH(in->range.has_min);
-    NIR_HASH(in->range.has_max);
-    NIR_HASH(in->range.min);
-    NIR_HASH(in->range.max);
-    /*
-     * Source locations are part of the diagnostic IR state. A pass that
-     * moves or drops a location can change which source line an optimizer or
-     * backend failure points at, even when executable instructions match.
-     */
-    NIR_HASH(in->debug.file != NULL);
-    if (in->debug.file) {
-      if (in->debug.file != last_dbg_file) {
+    uint64_t p0 = ((uint64_t)(uint32_t)in->op) |
+                  ((uint64_t)(uint32_t)in->cmp << 16) |
+                  ((uint64_t)(uint32_t)in->scalar_class << 24) |
+                  ((uint64_t)(uint32_t)in->dst << 32);
+    uint64_t p1 = ((uint64_t)(uint32_t)in->a) |
+                  ((uint64_t)(uint32_t)in->b << 32);
+    uint64_t p2 = ((uint64_t)(uint32_t)in->c) |
+                  ((uint64_t)(uint32_t)in->d << 32);
+    uint64_t p3 = ((uint64_t)(uint32_t)in->e) |
+                  ((uint64_t)(uint32_t)in->f << 32);
+    uint64_t p4 = ((uint64_t)in->flags) ^ ((uint64_t)in->effects << 17) ^
+                  ((uint64_t)in->i386_wide_args << 33) ^
+                  ((uint64_t)in->semantic_ownership << 41) ^
+                  ((uint64_t)in->semantic_mutable << 45) ^
+                  ((uint64_t)in->alias_class << 49);
+    uint64_t p5 = ((uint64_t)in->ret_aggregate_size) ^
+                  ((uint64_t)in->ret_aggregate_classes[0] << 24) ^
+                  ((uint64_t)in->ret_aggregate_classes[1] << 40);
+    h0 = (h0 ^ p0 ^ (p2 * UINT64_C(0x517cc1b727220a95)) ^ (uint64_t)in->imm) *
+         UINT64_C(0x9e3779b97f4a7c15);
+    h1 = (h1 ^ p1 ^ (p3 * UINT64_C(0x94d049bb133111eb)) ^ p4 ^ p5) *
+         UINT64_C(0xbf58476d1ce4e5b9);
+    if (in->range.has_min || in->range.has_max) {
+      h0 = nyr_fp_step(h0, ((uint64_t)in->range.has_min) |
+                               ((uint64_t)in->range.has_max << 1) |
+                               ((uint64_t)in->range.min << 2));
+      h1 = nyr_fp_step(h1, (uint64_t)in->range.max ^ ((uint64_t)in->range.has_max << 63));
+    }
+    if (in->debug.file || in->debug.line || in->debug.column) {
+      if (in->debug.file && in->debug.file != last_dbg_file) {
         uint64_t fh = UINT64_C(1469598103934665603);
         for (const unsigned char *p = (const unsigned char *)in->debug.file; *p;
              ++p) {
-          fh ^= (uint64_t)(*p);
-          fh *= UINT64_C(1099511628211);
+          fh = (fh ^ (uint64_t)(*p)) * UINT64_C(1099511628211);
         }
         last_dbg_file = in->debug.file;
         last_dbg_file_hash = fh;
       }
-      NIR_HASH(last_dbg_file_hash);
+      uint64_t dpos = ((uint64_t)(uint32_t)in->debug.line << 32) |
+                      (uint64_t)(uint32_t)in->debug.column;
+      h0 = nyr_fp_step(h0, (in->debug.file ? last_dbg_file_hash : 0u) ^ dpos);
     }
-    NIR_HASH(0xfeu);
-    NIR_HASH(in->debug.line);
-    NIR_HASH(in->debug.column);
-    NIR_HASH(in->ret_aggregate_size);
-    NIR_HASH(in->ret_aggregate_classes[0]);
-    NIR_HASH(in->ret_aggregate_classes[1]);
     if (in->op == NYIR_CALL) {
-      for (size_t k = 0; k < sizeof(in->arg_scalar_classes) /
-                                 sizeof(in->arg_scalar_classes[0]);
-           ++k)
-        NIR_HASH(in->arg_scalar_classes[k]);
-      for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k)
-        NIR_HASH(in->arg_ownership[k]);
-      for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k)
-        NIR_HASH(in->arg_contracts[k]);
+      const size_t sc_bytes = sizeof(in->arg_scalar_classes);
+      for (size_t k = 0; k + 8 <= sc_bytes; k += 8) {
+        uint64_t w;
+        memcpy(&w, (const uint8_t *)in->arg_scalar_classes + k, 8);
+        h1 = nyr_fp_step(h1, w);
+      }
+      for (size_t k = (sc_bytes & ~(size_t)7); k < sc_bytes; ++k)
+        h1 = nyr_fp_step(h1, (uint64_t)in->arg_scalar_classes[k]);
+      for (size_t k = 0; k < NYIR_CALL_MAX_ARGS / 32; ++k) {
+        h0 = nyr_fp_step(h0, (uint64_t)in->arg_ownership[k]);
+        h1 = nyr_fp_step(h1, (uint64_t)in->arg_contracts[k]);
+      }
+      if (in->arg_sizes && in->imm >= 0 && in->imm <= NYIR_CALL_MAX_ARGS) {
+        for (size_t k = 0; k < (size_t)in->imm; ++k)
+          h0 = nyr_fp_step(h0, (uint64_t)in->arg_sizes[k]);
+      }
     }
     if (in->symbol) {
       if (in->symbol != last_sym) {
         uint64_t sh = UINT64_C(1469598103934665603);
         for (const unsigned char *p = (const unsigned char *)in->symbol; *p;
              ++p) {
-          sh ^= (uint64_t)(*p);
-          sh *= UINT64_C(1099511628211);
+          sh = (sh ^ (uint64_t)(*p)) * UINT64_C(1099511628211);
         }
         last_sym = in->symbol;
         last_sym_hash = sh;
       }
-      NIR_HASH(last_sym_hash);
+      h0 = nyr_fp_step(h0, last_sym_hash ^ 0xffu);
     }
-    NIR_HASH(0xffu);
-    NIR_HASH(in->extra_args_len);
-    NIR_HASH(in->phi_incoming_len);
-    for (size_t k = 0; k < in->extra_args_len; ++k)
-      NIR_HASH(in->extra_args[k]);
-    for (size_t k = 0; k < in->phi_incoming_len; ++k) {
-      NIR_HASH(in->phi_incoming[k].predecessor_label);
-      NIR_HASH(in->phi_incoming[k].value);
+    if (in->extra_args_len || in->phi_incoming_len) {
+      h1 = nyr_fp_step(h1, ((uint64_t)in->extra_args_len << 32) |
+                               (uint64_t)in->phi_incoming_len);
+      for (size_t k = 0; k < in->extra_args_len; ++k)
+        h0 = nyr_fp_step(h0, (uint64_t)in->extra_args[k]);
+      for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+        h1 = nyr_fp_step(h1, (uint64_t)in->phi_incoming[k].predecessor_label ^
+                                 ((uint64_t)(uint32_t)in->phi_incoming[k].value << 32));
+      }
     }
-    if (in->arg_sizes && in->op == NYIR_CALL && in->imm >= 0 &&
-        in->imm <= NYIR_CALL_MAX_ARGS)
-      for (size_t k = 0; k < (size_t)in->imm; ++k)
-        NIR_HASH(in->arg_sizes[k]);
   }
-#undef NIR_HASH
-  return hash;
+  return nyr_fp_mix(h0 ^ (h1 * UINT64_C(0x517cc1b727220a95)));
 }
 
 static int nyr_debug_value_id(const int *value_map, size_t value_count,

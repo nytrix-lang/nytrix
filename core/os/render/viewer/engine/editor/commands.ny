@@ -1,11 +1,14 @@
 ;; Command descriptions are shared by the dock, keyboard and scripted editor.
-module core.os.render.viewer.engine.editor.commands(sprites,rows,hotkey,draw,draw_compact_menu,preferred_body_width,compact_body_width,remember,restore,copy_transform)
+module core.os.render.viewer.engine.editor.commands(sprites,rows,catalog,hotkey,draw,draw_compact_menu,preferred_body_width,compact_body_width,remember,restore,copy_transform,edit_group)
 use core
+use core.os.render.viewer.engine.ui.sections as sections
+use core.os.render.viewer.engine.editor.placements as placement
 use core.str as str
 use core.os.render.window.input as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
 use core.os.render.viewer.engine.cli as cli
+use core.os.render.viewer.engine.ui.options as options
 use core.os.render.viewer.engine.editor.voxel as voxel_edit
 use core.os.render.viewer.engine.editor.viewport as viewport_tools
 use core.os.render.viewer.engine.editor.inspect.passes as passes
@@ -20,7 +23,7 @@ def list sprites=[
    "asset_material", "asset_unload", "tree", "undo", "redo", "folder", "close"
 ]
 
-def list sections=["Edit","Render","Scene","View","Physics","Debug"]
+def list sections=["Edit","Render","Scene","View","Physics","Debug","Voxels"]
 
 ;; The legacy command catalog is also the keyboard shortcut index. Preserve
 ;; its order (action_N accessibility IDs), but derive the shared entries
@@ -92,24 +95,42 @@ fn _command_rows() list {
       _catalog_entry(5,viewport_tools.stats_row({}),key.KEY_F3,false,"Frame Profiler"),
       [5,"Output log","drawer console","",0,false],
       [5,"Profiler details","stats details","",0,false],
-      [4,"Voxelize static asset","voxel build","",0,false],
-      [4,"Voxel play","voxel play","",0,false],
-      [4,"Voxel pause","voxel pause","",0,false],
-      [4,"Voxel step","voxel step","",0,false],
-      [4,"Voxel GI on","voxel gi on","",0,false],
-      [4,"Voxel GI off","voxel gi off","",0,false],
-      [4,"Voxel camera streaming","voxel follow on","",0,false],
-      [4,"Voxel reset","voxel reset","",0,false],
-      [4,"Voxel command help","voxel help","",0,false],
+      [6,"Voxelize static asset","voxel build","",0,false],
+      [6,"Voxel play","voxel play","",0,false],
+      [6,"Advance 10 ticks","voxel step 10","",0,false],
+      [6,"Single tick","voxel step","",0,false],
+      [6,"Indirect light","voxel gi","",0,false],
+      [6,"Gravity","voxel gravity","",0,false],
+      [6,"Stream around camera","voxel follow","",0,false],
+      [6,"Restore original mesh","voxel reset","",0,false],
+      [6,"Voxel command help","voxel help","",0,false],
       [2,"Museum · Servo Lab","museum servo","",0,false],
       [2,"Museum · List tests","museum tests","",0,false],
       ;; Appended so the action_N ids above keep their numbers.
-      [2,"Museum · Edit pieces","museum pieces","",0,false]
+      [2,"Museum · Edit pieces","museum pieces","",0,false],
+      [6,"Chunk and simulation status","voxel status","",0,false],
+      _shading_entry(catalog,"meshlets"),
+      [1,"Code View","codeview","",0,false],
+      [1,"Environment and weather","properties 1","Alt+2",0,false],
+      [1,"Effects and looks","properties 11","",0,false],
+      [1,"Surprise mix","effects mix","",0,false],
+      [1,"Clear all effects","effects off","",0,false],
+      [5,"Debug views","properties 12","F4",0,false],
+      [5,"Back to the picture","debug off","F4 F4",0,false]
    ]
 }
 
 mut list rows=[]
 mut bool _rows_loaded=false
+mut list _studio_commands=[]
+
+fn catalog() list {
+   if _studio_commands.len>0 { return _studio_commands }
+   mut list all=_rows()+[[0,"Audio / DAW","studio_audio",""],[0,"Material inspector","properties 9",""]]
+   for r in sections.rows() { all=all.append([0,r[1],"window "+r[0],r[6]]) }
+   _studio_commands=own(all)
+   _studio_commands
+}
 
 fn _rows() list {
    if !_rows_loaded {
@@ -183,9 +204,12 @@ fn _compact_cameras(list names,int index,bool enabled) str {
 fn _owned_elsewhere(str cmd,int section,bool viewport,bool tools,bool unified) bool {
    ;; Ownership depends on whether a group is reachable, not whether it has
    ;; a dedicated physical toolbar cell. Unified View has the same fallback.
+   ;; The Window menu lists every panel, so no other menu repeats them.
+   (unified && (cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || cmd=="game" || cmd=="files" || cmd=="debug off" || str.startswith(cmd,"properties ") || str.startswith(cmd,"effects "))) ||
    (viewport && section==1 && (cmd=="focus" || cmd=="autofit" || str.startswith(cmd,"shading "))) ||
-   (unified && section==3 && (cmd=="map" || str.startswith(cmd,"camera ") || str.startswith(cmd,"physics "))) ||
-   (tools && (cmd=="undo" || cmd=="redo" || cmd=="snap" || cmd=="ground" || cmd=="select" ||
+   (unified && section==3 && (cmd=="map" || (cmd!="camera save" && str.startswith(cmd,"camera ")) || str.startswith(cmd,"physics "))) ||
+   (tools && !unified && (cmd=="undo" || cmd=="redo")) ||
+   (tools && (cmd=="snap" || cmd=="ground" || cmd=="select" ||
          str.startswith(cmd,"gizmo ") || cmd=="stats"))
 }
 
@@ -194,11 +218,17 @@ fn _terrain_menu(dict scene) str {
    def str title=active ? "Terrain · #"+to_str(scene.get("procedural_seed",0)) : "Generate terrain"
    if !gui.begin_menu("terrain",title,true) { return "" }
    mut str chosen=""
-   def str style=to_str(scene.get("terrain_style",""))
+   def str recipe=to_str(scene.get("terrain_style",""))
+   def bool eroded=str.startswith(recipe,"eroded-")
+   def str style=eroded ? recipe[7:recipe.len] : recipe
    if gui.menu_item("valley","River valley","",style=="valley",true) { chosen="terrain valley" }
    if gui.menu_item("alpine","Alpine ridges","",style=="alpine",true) { chosen="terrain alpine" }
    if gui.menu_item("mesa","Sandstone mesas","",style=="mesa",true) { chosen="terrain mesa" }
+   if gui.menu_item("fjord","Glacial fjords","",style=="fjord",true) { chosen="terrain fjord" }
+   if gui.menu_item("caldera","Crater lake","",style=="caldera",true) { chosen="terrain caldera" }
+   if gui.menu_item("badlands","Red badlands","",style=="badlands",true) { chosen="terrain badlands" }
    gui.menu_separator()
+   if gui.menu_item("erode","Hydraulic erosion","",eroded,active) { chosen="terrain erode" }
    if gui.menu_item("prev_seed","Previous seed","",false,active) { chosen="terrain prev" }
    if gui.menu_item("next_seed","Next seed","",false,active) { chosen="terrain next" }
    if gui.menu_item("copy_recipe","Copy load command","",false,active) { chosen="terrain copy" }
@@ -215,12 +245,38 @@ fn _terrain_menu(dict scene) str {
    chosen
 }
 
-fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool compact=false,bool viewport=false,bool tool_owner=false,bool camera_selector=false,bool unified=false,dict view_state={}) str {
+fn _render_settings() str {
+   ;; Use the live values and capabilities from the play menu. A choice
+   ;; returns a command, keeping viewport refresh in the runtime.
+   mut str chosen=""
+   for id in ["shadows","shadow_detail","shadow_soft","contact_rays","ao","gi","reflections","aa","dof","tone"] {
+      if id=="shadows" || id=="ao" || id=="aa" { gui.menu_separator() }
+      def int current=int(options.value(id))
+      if options.kind(id)=="toggle" {
+         if gui.menu_item("render_"+id,options.label(id),"",current==1) { chosen="quality "+id+(current==1 ? " 0" : " 1") }
+      } elif gui.begin_menu("render_"+id,options.label(id)+" · "+options.shown(id),options.render_available(id,0)) {
+         def labels=options.render_choices(id)
+         for i in range(labels.len) {
+            if gui.menu_item("set_"+id+to_str(i),labels[i],"",current==i,options.render_available(id,i)) {
+               chosen="quality "+id+" "+to_str(i)
+            }
+         }
+         gui.end_menu()
+      }
+      gui.tooltip(options.describe(id))
+   }
+   chosen
+}
+
+fn _museum_row(str cmd) bool { str.startswith(cmd,"museum ") || cmd=="load "+cli.museum_path }
+
+fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool compact=false,bool viewport=false,bool tool_owner=false,bool camera_selector=false,bool unified=false,dict view_state={},bool museum=false) str {
    mut chosen=""
    mut i=0
    for row in _rows() {
       if int(row.get(0))==section {
          def cmd=to_str(row.get(2))
+         if unified && section==2 && _museum_row(cmd)!=museum { i+=1 continue }
          if compact && _owned_elsewhere(cmd,section,viewport,tool_owner,unified) {
             i+=1
             continue
@@ -234,10 +290,10 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
             gui.menu_separator()
          }
          mut bool enabled=cmd=="drawer console" || cmd=="stats" || cmd=="stats details" || cmd=="assets" || cmd=="files" ||
-         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum pieces" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || (state.contains("gltf_data") &&
+         cmd=="load "+cli.museum_path || cmd=="museum tests" || cmd=="museum pieces" || cmd=="museum motion" || cmd=="museum servo" || cmd=="outliner" || cmd=="appearance" || cmd=="workspace_layout" || str.startswith(cmd,"properties ") || str.startswith(cmd,"effects ") || cmd=="debug off" || (state.contains("gltf_data") &&
             ((cmd!="map" && cmd!="camera next" && cmd!="camera prev") || names.len>0) &&
-            (cmd!="undo" || state.get("undo",[]).len>0) &&
-            (cmd!="redo" || state.get("redo",[]).len>0) &&
+            (cmd!="undo" || bool(view_state.get("undo",state.get("undo",[]).len>0))) &&
+            (cmd!="redo" || bool(view_state.get("redo",state.get("redo",[]).len>0))) &&
             (cmd!="physics ragdoll" || int(state.get("skin_count",0))>0) &&
             (cmd!="physics drive" || state.get("physics",{}).get("ragdoll",false)) &&
             ((cmd!="physics react" && cmd!="physics nudge") || state.get("physics",{}).get("has_torso",false)) &&
@@ -247,14 +303,24 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
             def asset=state.get("gltf_data",{}).get("gltf",{})
             enabled=state.contains("gltf_data") && asset.get("animations",[]).len==0 && asset.get("skins",[]).len==0 &&
             !state.get("physics",{}).get("world",0)
-         } elif cmd=="voxel play" || cmd=="voxel pause" || cmd=="voxel step" || cmd=="voxel gi on" ||
-         cmd=="voxel gi off" || cmd=="voxel follow on" || cmd=="voxel reset" { enabled=voxel_edit.active() }
+         } elif section==6 { enabled=voxel_edit.active() }
          def save_mesh=cmd=="camera save" && mesh
          def label=save_mesh ? "Save mesh copy" :
+         (mesh && (cmd=="undo" || cmd=="redo")) ? (cmd=="undo" ? "Undo mesh edit" : "Redo mesh edit") :
          (compact && cmd=="camera prev" ? "Previous camera" :
             (compact && cmd=="camera next" ? "Next camera" : row.get(1)))
          def checked=(cmd=="snap" && snap) || (cmd=="physics toggle" && state.get("physics",{}).get("playing",false))
          def item=viewport_tools.menu_row("action_"+to_str(i),label,save_mesh ? "save_mesh" : cmd,"",row.get(3),enabled,checked)
+         if section==6 {
+            if cmd=="voxel play" || cmd=="voxel gi" || cmd=="voxel reset" { gui.menu_separator() }
+            if cmd=="voxel play" && voxel_edit.enabled("play") {
+               item["label"]="Voxel pause" item["action"]="voxel pause"
+            } elif cmd=="voxel gi" || cmd=="voxel gravity" || cmd=="voxel follow" {
+               def on=voxel_edit.enabled(str.str_slice(cmd,6,cmd.len))
+               item["checked"]=on
+               item["action"]=cmd+(on ? " off" : " on")
+            }
+         }
          if viewport_tools.draw_row(item) { chosen=item["action"] }
          if section==3 && cmd=="physics walk" {
             if gui.menu_item("camera_follow_player","Follow player","",false,enabled) { chosen="physics follow" }
@@ -262,6 +328,11 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
          if compact && section==3 && cmd=="physics fly" { gui.menu_separator() }
       }
       i+=1
+   }
+   if museum { return chosen }
+   if section==1 && !unified {
+      def setting=_render_settings()
+      if setting!="" { chosen=setting }
    }
    if section==3 && !compact {
       def action=_camera_rows(names,index,0,min(names.len,9))
@@ -278,31 +349,55 @@ fn _section(dict state,list names,int index,int section,bool mesh,bool snap,bool
    chosen
 }
 
-fn _compact_submenu(dict state,list names,int index,int section,bool mesh,bool snap,str label,bool viewport=false,bool tool_owner=false,dict view_state={}) str {
+fn _compact_submenu(dict state,list names,int index,int section,bool mesh,bool snap,str label,bool viewport=false,bool tool_owner=false,dict view_state={},bool unified=false) str {
    mut chosen=""
-   def sub_id=section==1 ? 2 : section==2 ? 3 : section==4 ? 5 : section==5 ? 6 : section
+   def sub_id=section==1 ? 2 : section==2 ? 3 : section==4 ? 5 : section==5 ? 6 : section==6 ? 7 : section
    if gui.begin_menu("compact_sub_"+to_str(sub_id),label) {
-      chosen=_section(state,names,index,section,mesh,snap,true,viewport,tool_owner,false,false,view_state)
+      chosen=_section(state,names,index,section,mesh,snap,true,viewport,tool_owner,false,unified,view_state)
+      if unified && section==2 && gui.begin_menu("museum_rooms","Museum") {
+         def room=_section(state,names,index,section,mesh,snap,true,viewport,tool_owner,false,true,view_state,true)
+         if room!="" { chosen=room }
+         gui.end_menu()
+      }
       gui.end_menu()
    }
    chosen
 }
 
-fn _property_menu(bool viewport=false,bool toolbar_controls=false,bool unified=false,dict view_state={}) str {
+fn _property_menu(bool viewport=false,bool toolbar_controls=false) str {
    mut chosen=""
    def tab_count=viewport_tools.property_count()
    if gui.begin_menu("property_pages","Inspector",true,nil,"inspector") {
-      if unified {
-         viewport_tools.draw_inspector_rows(view_state)
-         gui.menu_separator()
-      }
-      for i in range(unified ? 3 : 0,tab_count) {
-         if !unified && ((viewport && (i==1 || i==2)) || (toolbar_controls && i==0)) { continue }
+      for i in range(tab_count) {
+         if (viewport && (i==1 || i==2)) || (toolbar_controls && i==0) { continue }
          def row=viewport_tools.property_row(i)
          if viewport_tools.draw_row(row) {
             chosen=to_str(row["action"])
          }
       }
+      gui.end_menu()
+   }
+   chosen
+}
+
+fn _window_menu() str {
+   ;; Every dock window with a tick when it is open. The one in front closes
+   ;; on a click; any other comes to the front.
+   mut chosen=""
+   if gui.begin_menu("studio_windows","Window") {
+      if gui.menu_item("window_hierarchy","Hierarchy","",false,true,nil,icons.icon_sprite("tree")) { chosen="outliner" }
+      if gui.menu_item("window_assets","Assets","Ctrl+K",false,true,nil,icons.icon_sprite("folder")) { chosen="files" }
+      if gui.menu_item("window_output","Output","",false,true,nil,icons.icon_sprite("console")) { chosen="drawer console" }
+      if gui.menu_item("window_inspector","Inspector","Alt+1",false,true,nil,icons.icon_sprite("inspector")) { chosen="properties 0" }
+      gui.menu_separator()
+      for r in sections.rows() {
+         def str id=to_str(r[0])
+         if gui.menu_item("window_"+id,to_str(r[1]),to_str(r[6]),sections.shown(id),true,nil,icons.icon_sprite(to_str(r[3]))) {
+            chosen="window "+id+(sections.front(id) ? " off" : "")
+         }
+      }
+      gui.menu_separator()
+      if gui.menu_item("window_reset","Reset the arrangement") { chosen="window reset" }
       gui.end_menu()
    }
    chosen
@@ -427,11 +522,11 @@ fn _unified_cameras(dict state,list names,int index,dict viewport) str {
 }
 
 fn _compact_wide_body() f64 {
-   gui.menu_label_width("Edit")+gui.menu_label_width("View")+gui.menu_label_width("Tools")
+   gui.menu_label_width("Edit")+gui.menu_label_width("View")+gui.menu_label_width("Tools")+gui.menu_label_width("Window")
 }
 
 fn preferred_body_width() f64 {
-   "Physical cell width for the three global menus."
+   "Physical cell width for the global menus."
    _compact_wide_body()+2.0
 }
 
@@ -441,7 +536,7 @@ fn compact_body_width() f64 {
 }
 
 fn draw_compact_menu(dict state,list names,int index,f64 width,bool mesh=false,bool snap=false,dict viewport={},bool toolbar_controls=false,bool camera_selector=false,bool pass_selector=false,bool unified=false) str {
-   "Three global menus. Omit duplicates only when the corresponding toolbar controls are reachable."
+   "The global menus. Omit duplicates only when the corresponding toolbar controls are reachable."
    if !gui.begin_menu_bar() { return "" }
    mut chosen=""
    def has_viewport=unified || viewport.len>0 || toolbar_controls || pass_selector
@@ -457,9 +552,13 @@ fn draw_compact_menu(dict state,list names,int index,f64 width,bool mesh=false,b
    }
    if opened {
       if gui.begin_menu("compact_edit","Edit") {
-         def action=_section(state,names,index,0,mesh,snap,true,has_viewport,tool_owner)
+         def action=_section(state,names,index,0,mesh,snap,true,has_viewport,tool_owner,false,unified,viewport)
          if action.len>0 { chosen=action }
-         def scene_action=_compact_submenu(state,names,index,2,mesh,snap,"Scene tools",has_viewport,tool_owner,viewport)
+         if unified {
+            if gui.menu_item("edit_pose","Edit pose","Alt+6",false,bool(viewport.get("has_scene",false)) && int(state.get("skin_count",0))>0) { chosen="properties 5" }
+            gui.menu_separator()
+         }
+         def scene_action=_compact_submenu(state,names,index,2,mesh,snap,unified ? "Scene" : "Scene tools",has_viewport,tool_owner,viewport,unified)
          if scene_action.len>0 { chosen=scene_action }
          gui.end_menu()
       }
@@ -491,18 +590,31 @@ fn draw_compact_menu(dict state,list names,int index,f64 width,bool mesh=false,b
             def shading_action=_shading_menu(viewport,unified)
             if shading_action.len>0 { chosen=shading_action }
          }
-         def properties=_property_menu(has_viewport,toolbar_controls,unified,viewport)
-         if properties.len>0 { chosen=properties }
+         if !unified {
+            def properties=_property_menu(has_viewport,toolbar_controls)
+            if properties.len>0 { chosen=properties }
+         }
          gui.end_menu()
       }
       if gui.begin_menu("compact_engine","Tools") {
-         for section in [1,4,5] {
-            def action=_compact_submenu(state,names,index,section,mesh,snap,sections[section],has_viewport,tool_owner)
+         if unified {
+            ;; Quality settings live in the Render window; what is left is
+            ;; short enough to stand here directly.
+            def action=_section(state,names,index,1,mesh,snap,true,has_viewport,tool_owner,false,true)
+            if action.len>0 { chosen=action }
+            gui.menu_separator()
+         }
+         for section in unified ? [4,6,5] : [1,4,6,5] {
+            def action=_compact_submenu(state,names,index,section,mesh,snap,sections[section],has_viewport,tool_owner,{},unified)
             if action.len>0 { chosen=action }
          }
          if gui.menu_item("command_help","Command reference") { chosen="help" }
          else { gui.tooltip("Editor controls and commands: LMB selects, hold RMB + WASD/QE to navigate, F frames. G/R/S transforms; W/E/T chooses gizmo mode.") }
          gui.end_menu()
+      }
+      if unified {
+         def windows=_window_menu()
+         if windows.len>0 { chosen=windows }
       }
       if short { gui.end_menu() }
    }
@@ -591,9 +703,13 @@ fn draw(dict state,list names,int index,f64 width,bool mesh=false,int mode=0,boo
    chosen
 }
 
-fn _push(dict scene,str key_name) {
+fn _snapshot(dict scene) list {
    mut entry=[]
    for name in keys { entry=entry.append(scene.get(name,entry.len<6 ? 0.0 : 1.0)) }
+   entry.append(scene.get("placements",{}))
+}
+
+fn _push(dict scene,str key_name,list entry) {
    def history=scene.get(key_name,[])
    mut next=[]
    mut i=history.len>=64 ? 1 : 0
@@ -604,22 +720,40 @@ fn _push(dict scene,str key_name) {
 fn copy_transform(dict scene,dict target) {
    "Keep editor placement and transform history across a procedural rebuild."
    for k in keys { if scene.contains(k) { target[k]=scene[k] } }
-   for k in ["undo","redo"] { if scene.contains(k) { target[k]=scene[k] } }
+   for k in ["undo","redo","placements","layout_saved"] { if scene.contains(k) { target[k]=scene[k] } }
+   if target.contains("placements") { placement.rebuild(target) }
 }
 
 fn remember(dict scene) {
-   _push(scene,"undo")
+   _push(scene,"undo",_snapshot(scene))
    scene["redo"]=[]
+}
+
+;; Stage the undo entry until every selected part passes validation.
+;; A rejected edit must preserve the redo branch and the oldest undo entry.
+fn edit_group(dict scene,int primary,list members,dict values,bool begin=true,any origin=0,str reset="") bool {
+   def before=begin ? _snapshot(scene) : []
+   def ok_edit=reset=="" ? placement.apply_group(scene,primary,values,members,origin) :
+   placement.reset_group(scene,primary,members,reset=="restore")
+   if ok_edit && begin {
+      _push(scene,"undo",before)
+      scene["redo"]=[]
+   }
+   ok_edit
 }
 
 fn restore(dict scene,bool redo) bool {
    def name=redo ? "redo" : "undo"
    def history=scene.get(name,[])
    if history.len==0 { return false }
-   _push(scene,redo ? "undo" : "redo")
+   _push(scene,redo ? "undo" : "redo",_snapshot(scene))
    def entry=history.get(history.len-1)
    mut i=0
    while i<keys.len { scene[keys.get(i)]=entry.get(i) i+=1 }
+   if scene.contains("placements") || entry.get(keys.len,{}).len>0 {
+      scene["placements"]=entry.get(keys.len,{})
+      placement.rebuild(scene)
+   }
    mut next=[]
    i=0
    while i<history.len-1 { next=next.append(history.get(i)) i+=1 }

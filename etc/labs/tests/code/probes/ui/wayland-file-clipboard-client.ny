@@ -88,6 +88,9 @@ fn exercise() {
          } elif typ==event.EVENT_MOUSE_BUTTON_RELEASED {
             releases+=1
             ack(dir+"/release",to_str(releases))
+         } elif typ==event.EVENT_MOUSE_POS_CHANGED {
+            def at=ev.event_data(e)
+            ack(dir+"/pointer",to_str(int(at.get("x",-1)))+" "+to_str(int(at.get("y",-1))))
          } elif typ==event.EVENT_KEY_PRESSED {
             keys+=1
             ack(dir+"/key",to_str(keys))

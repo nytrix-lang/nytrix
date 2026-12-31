@@ -6,8 +6,8 @@ use core.os.subprocess (run_capture)
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.device as device
 use core.os.sound.daw.monitor as monitor
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.plugin.editor as native
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.plugin.editor as native
 use core.os.sound.daw.plugin.vst3 as vst
 use core.os.sound.daw.plugin.stateio as state_io
 

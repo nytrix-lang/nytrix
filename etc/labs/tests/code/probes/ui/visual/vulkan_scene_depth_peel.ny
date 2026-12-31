@@ -4,9 +4,9 @@
 ;; Run with NY_GLTF_AUTO_FIT=0 NYTRIX_VK_DEPTH_PEEL=1 and reverse Z=0/1.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.effects.postfx as postfx
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.effects.postfx as postfx
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.backend.vk as vk
 
 def int W=160,H=128

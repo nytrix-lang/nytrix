@@ -5,10 +5,10 @@ use core.common as common
 use core.math (abs,max)
 use core.os (ticks,msleep)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.files.preview.panel as panel
-use core.os.render.viewer.host.runtime as runtime
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.apps.files.preview.panel as panel
+use core.os.render.viewer.base.host.runtime as runtime
 use core.os.render.window.consts as key
 
 def int w=common.env_int_clamped("NY_PICTURE_TEST_WIDTH",1000,178,1920)

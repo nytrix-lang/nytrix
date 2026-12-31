@@ -27,8 +27,8 @@ use core.os.subprocess (run_capture)
 use core.os.render.window as window
 use core.os.render.window.consts as keyc
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.assets.viewer as assets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.graphics.assets.viewer as assets
 
 mut any win = 0
 mut int clicks = 0

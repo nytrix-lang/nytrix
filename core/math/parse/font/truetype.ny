@@ -22,8 +22,21 @@ use core
 use core.str as str
 use core.mem
 use core.math.checked (checked_mul)
-use core.os (file_exists, file_read)
+use core.os (file_exists, file_read, mutex_new, mutex_lock, mutex_unlock)
 use core.os.ui.font.freetype as ft
+
+;; The outline, the raster grid and the table lookups live in shared buffers.
+;; A scene thread cutting sign letters while the interface rasterized its
+;; font wrote over them: a letter of that size came out blank or mangled for
+;; the rest of the session. One glyph is worked on at a time.
+mut any _gate = 0
+
+fn _enter() {
+   if !_gate { _gate = mutex_new() }
+   _ = mutex_lock(_gate)
+}
+
+fn _leave() { _ = mutex_unlock(_gate) }
 
 fn scale_for_pixel_height(dict info, any pixels) float {
    "Returns the font-space scale required to reach `pixels` of height."
@@ -1344,6 +1357,13 @@ fn _nt_dir_complete(any data) bool {
 
 fn load(any data, int index=0) any {
    "Loads a font face from in-memory font bytes."
+   _enter()
+   def out = _load_face(data, index)
+   _leave()
+   out
+}
+
+fn _load_face(any data, int index) any {
    def mode = _c_lib_mode()
    if mode > 0 {
       ft.set_hinting(mode == 2)
@@ -1397,6 +1417,13 @@ fn get_vmetrics(dict info) list {
 
 fn get_glyph_index(any info, int cp) int {
    "Returns the glyph index for codepoint `cp`."
+   _enter()
+   def out = _glyph_index(info, cp)
+   _leave()
+   out
+}
+
+fn _glyph_index(any info, int cp) int {
    if _is_native(info) { return _nt_char_index(info, cp) }
    ft.get_glyph_index(info, cp)
 }
@@ -1405,6 +1432,13 @@ fn get_hmetrics(dict info, int gi, int px_hint=0) list {
    "Returns `[advance, left_bearing]` in pixels for glyph `gi` at `px_hint`.
    The advance is grid-fitted(rounded phantom points), as FreeType reports
    it for hinted loads, so monospace cells keep integral widths."
+   _enter()
+   def out = _hmetrics(info, gi, px_hint)
+   _leave()
+   out
+}
+
+fn _hmetrics(dict info, int gi, int px_hint) list {
    if !_is_native(info) { return ft.get_hmetrics(info, gi, px_hint) }
    mut px = int(px_hint)
    if px <= 0 { px = int(info.get("_px", 0)) }
@@ -1432,6 +1466,13 @@ fn get_glyph_contours(dict info, int px, int gi, int steps=6) list {
    "Returns glyph `gi` at `px` pixels per em as closed contours, each a flat
    `[x0, y0, x1, y1, ...]` list in pixels(y up), quadratic arcs flattened
    into `steps` segments. Native faces only ; [] otherwise."
+   _enter()
+   def out = _contours(info, px, gi, steps)
+   _leave()
+   out
+}
+
+fn _contours(dict info, int px, int gi, int steps) list {
    if !_is_native(info) || px <= 0 { return [] }
    _nt_set_size(info, px)
    if !_nt_outline(info, gi) { return [] }
@@ -1523,6 +1564,13 @@ fn get_glyph_contours(dict info, int px, int gi, int steps=6) list {
 
 fn get_glyph_box(dict info, int gi) any {
    "Returns the glyph's pixel box `[left, bottom, right, top]` at the current size."
+   _enter()
+   def out = _glyph_box(info, gi)
+   _leave()
+   out
+}
+
+fn _glyph_box(dict info, int gi) any {
    if !_is_native(info) { return ft.get_glyph_box(info, gi) }
    def px = int(info.get("_px", 0))
    if px <= 0 { return 0 }
@@ -1589,12 +1637,26 @@ fn get_kern(any info, int g1, int g2, int px=0) float {
 
 fn get_glyph_bitmap(dict info, any scale_x, any scale_y, int gi) any {
    "Rasterizes a grayscale glyph into RGBA bitmap metadata."
+   _enter()
+   def out = _bitmap(info, scale_x, scale_y, gi)
+   _leave()
+   out
+}
+
+fn _bitmap(dict info, any scale_x, any scale_y, int gi) any {
    if _is_native(info) { return _nt_glyph_bitmap(info, scale_y, gi) }
    ft.get_glyph_bitmap(info, scale_x, scale_y, gi)
 }
 
 fn get_glyph_bitmap_lcd(dict info, any scale_x, any scale_y, int gi) any {
    "Rasterizes an RGB LCD glyph and returns one RGB coverage triplet per output pixel."
+   _enter()
+   def out = _bitmap_lcd(info, scale_x, scale_y, gi)
+   _leave()
+   out
+}
+
+fn _bitmap_lcd(dict info, any scale_x, any scale_y, int gi) any {
    if _is_native(info) { return _nt_glyph_bitmap_lcd(info, scale_y, gi) }
    ft.get_glyph_bitmap_lcd(info, scale_x, scale_y, gi)
 }

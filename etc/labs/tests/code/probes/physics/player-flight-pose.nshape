@@ -11,23 +11,25 @@ shape player-flight-pose {
   source ny <<'NY'
 use core
 use core.math (abs,sqrt)
-use core.os.path as path
+use core.os.render.viewer.play.player.rig.player as player
 use core.math.parse.3d.gltf as gltf
-use core.os.render.viewer.player.rig.gait as gait
-use core.os.render.viewer.player.locomotion as bones
-use core.os.render.viewer.geometry.vector as vec
-use core.os.render.viewer.geometry.quaternion (qmul,qrotate,qaxis)
+use core.os.render.viewer.play.props as props
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.locomotion as bones
+use core.os.render.viewer.graphics.geometry.vector as vec
+use core.os.render.viewer.graphics.geometry.quaternion (qmul,qrotate,qaxis)
 use core.math.physics.controller as controller
 use core.math.physics.glider as glider
 use core.math.physics.bvh as tri
 use core.math.physics.storage as arena
 use core.math.physics.trace as trace
 use core.math.physics.world as worlds
-use core.os.render.viewer.engine.world.physics as physics
-use core.os.render.viewer.engine.world.training as training
-use core.os.render.viewer.engine.world.island as island
-use core.os.render.viewer.engine.world.loose as loose
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.engine.world.parts.physics as physics
+use core.os.render.viewer.engine.world.range.training as training
+use core.os.render.viewer.engine.world.weapons.hold as hold
+use core.os.render.viewer.engine.world.ground.island as island
+use core.os.render.viewer.engine.world.weapons.loose as loose
+use core.os.render.viewer.play.museum.session as session
 use core.os.render.viewer.engine.assets.museum as route
 
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
@@ -112,6 +114,17 @@ fn same_pose(dict binding,dict data,dict p3,dict p1) {
    }
 }
 
+fn flight_feet(dict binding,dict data,dict pose,list forward) {
+   def list nodes=data["gltf"]["nodes"],ids=binding["ids"]
+   def int arm=int(binding["arm"])
+   for k in [0,1] {
+      def int ankle=int(ids[k==0 ? 16 : 20])
+      def chain=bones.bone_chain(pose,nodes,ids,arm,[1,k==0 ? 14 : 18,(k==0 ? 14 : 18)+1,ankle])
+      def toe=vec.vunit(qrotate(chain[1][chain[1].len-1],nodes[int(ids[ankle+1])]["translation"]))
+      assert(vec.vdot(toe,forward)>0.94,"flight toes point with the glider in both legs")
+   }
+}
+
 fn practice_launch() {
    ;; The lab owns the practice course and its remapped player rig.
    island.set_halls(true)
@@ -127,6 +140,7 @@ fn practice_launch() {
    def dict scene={"physics":state,"gltf_data":data,"play_view":true,"practice":true}
    mut int flying_frames=0
    mut bool full=false
+   mut bool air_jumped=false
    mut list previous=[]
    for frame in range(285) {
       def dict sim={"yaw":180.0,"pitch":0.0,"key_w":frame>=200,"key_shift":frame>=200,
@@ -134,8 +148,15 @@ fn practice_launch() {
       physics.constrain(scene,sim,0.0,0.0,0.0,0.02)
       def list camera=[float(sim["cam_x"]),float(sim["cam_y"]),float(sim["cam_z"])]
       for value in camera { assert(abs(float(value))<10000.0,"practice publishes finite camera coordinates") }
+      if frame>=242 && frame<255 {
+         assert(!b.get("gliding",false),"double jump in practice must not enter flight")
+         if frame==242 { assert(int(b.get("air_jumps",0))==1 && float(b["vy"])>3.5,"second jump tap performs air double-jump") air_jumped=true }
+      }
       if b.get("gliding",false) {
-         if flying_frames==0 { assert(distance(previous,camera)<0.3,"airborne launch keeps the camera continuous") }
+         if flying_frames==0 {
+            assert(frame==255,"triple jump tap initiates flight in practice")
+            assert(distance(previous,camera)<0.3,"airborne launch keeps the camera continuous")
+         }
          flying_frames+=1
          assert(b.get("first_person",false),"merged-world launch exercises the flight camera")
          if float(b["fly_w"])==1.0 {
@@ -147,12 +168,106 @@ fn practice_launch() {
       }
       previous=camera
    }
-   assert(flying_frames>20 && full,"real airborne double jump reaches sustained full flight")
+   assert(air_jumped && flying_frames>20 && full,"real airborne triple jump reaches sustained full flight")
    worlds.release(state)
    gltf.gltf_free_data(data)
 }
 
-def data=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+fn triple_jump_launch() {
+   def ptr q=trace.query()
+   def ptr pad=tri.create(4)
+   ;; Raised ledge ending at z=0 so coyote-jump walks off into open air,
+   ;; plus a wide lower floor below.
+   tri.add(pad,-40.0,0.0,0.0,-40.0,0.0,40.0,40.0,0.0,40.0)
+   tri.add(pad,-40.0,0.0,0.0,40.0,0.0,40.0,40.0,0.0,0.0)
+   tri.add(pad,-40.0,-8.0,-40.0,-40.0,-8.0,40.0,40.0,-8.0,40.0)
+   tri.add(pad,-40.0,-8.0,-40.0,40.0,-8.0,40.0,40.0,-8.0,-40.0)
+   tri.build(pad)
+   for hz in [30,60,120] {
+      def f64 dt=1.0/float(hz)
+      def int t1=hz/10
+      def int t2=t1+hz/5
+      def int t3=t2+hz/5
+      ;; 1. Double jump alone (with wings) must NOT enter flight and resets on landing.
+      def dict dj=controller.spawn(0.0,0.181,10.0,0.0)
+      dj["wings"]=true
+      mut bool saw_air_jump=false,landed_after=false
+      for i in range(hz*2) {
+         def bool space=i==t1 || i==t2
+         controller.advance(dj,q,pad,{"yaw":0.0,"key_space":space},dt)
+         assert(!dj.get("gliding",false),"double jump never initiates flight at "+to_str(hz)+"Hz")
+         if i==t1 { assert(!dj["ground"] && int(dj.get("air_jumps",0))==0,"first jump is ground takeoff at "+to_str(hz)+"Hz") }
+         if i==t2 {
+            assert(!dj["ground"] && int(dj.get("air_jumps",0))==1 && float(dj["vy"])>3.0,"second tap performs air double-jump at "+to_str(hz)+"Hz")
+            saw_air_jump=true
+         }
+         if i>t2 && dj["ground"] { landed_after=true assert(int(dj.get("air_jumps",0))==0,"landing resets air_jumps at "+to_str(hz)+"Hz") }
+      }
+      assert(saw_air_jump && landed_after,"double jump completes and resets cleanly at "+to_str(hz)+"Hz")
+      ;; 2. Triple jump (with wings) DOES enter flight on the 3rd tap and reaches full glide.
+      def dict tj=controller.spawn(0.0,0.181,10.0,0.0)
+      tj["wings"]=true
+      mut bool reached_full=false
+      for i in range(t3+hz) {
+         def bool space=i==t1 || i==t2 || i>=t3
+         controller.advance(tj,q,pad,{"yaw":0.0,"key_space":space},dt)
+         if i<t3 { assert(!tj.get("gliding",false),"gliding stays false before 3rd tap at "+to_str(hz)+"Hz") }
+         if i==t2 { assert(int(tj.get("air_jumps",0))==1 && float(tj["vy"])>3.0,"2nd tap air-jumps before flight at "+to_str(hz)+"Hz") }
+         if i==t3 { assert(tj.get("gliding",false) && int(tj.get("air_jumps",0))==0,"3rd tap launches flight at "+to_str(hz)+"Hz") }
+         if tj.get("gliding",false) && float(tj.get("fly_w",0.0))>=0.999 { reached_full=true }
+      }
+      assert(tj.get("gliding",false) && reached_full,"triple jump sustains full flight at "+to_str(hz)+"Hz")
+      ;; 3. Folding wings mid-air resets air_jumps so re-opening still requires air jump + flight tap.
+      controller.advance(tj,q,pad,{"yaw":0.0,"key_ctrl":true},dt)
+      assert(!tj.get("gliding",false) && int(tj.get("air_jumps",0))==0,"folding wings resets air_jumps at "+to_str(hz)+"Hz")
+      controller.advance(tj,q,pad,{"yaw":0.0,"key_space":false},dt)
+      controller.advance(tj,q,pad,{"yaw":0.0,"key_space":true},dt)
+      assert(!tj.get("gliding",false) && int(tj.get("air_jumps",0))==1,"first tap after fold is air double-jump at "+to_str(hz)+"Hz")
+      controller.advance(tj,q,pad,{"yaw":0.0,"key_space":false},dt)
+      controller.advance(tj,q,pad,{"yaw":0.0,"key_space":true},dt)
+      assert(tj.get("gliding",false),"second air tap after fold re-opens wings at "+to_str(hz)+"Hz")
+      ;; 4. Holding Space from ground cannot auto-trigger 2nd jump or flight.
+      def dict held=controller.spawn(0.0,0.181,10.0,0.0)
+      held["wings"]=true
+      for i in range(hz) {
+         controller.advance(held,q,pad,{"yaw":0.0,"key_space":i>=t1},dt)
+         assert(!held.get("gliding",false) && int(held.get("air_jumps",0))==0,"held Space never triggers air jump or flight at "+to_str(hz)+"Hz")
+      }
+      ;; 5. Coyote jump counts as 1st jump; 2nd is air double-jump; 3rd enters flight.
+      def dict coy=controller.spawn(0.0,0.181,0.55,0.0)
+      coy["wings"]=true
+      mut int off_frame= -1
+      for i in range(hz*2) {
+         mut bool space=false
+         if off_frame>=0 {
+            def int since=i-off_frame
+            space=since==1 || since==1+hz/5 || since==1+2*(hz/5)
+         }
+         controller.advance(coy,q,pad,{"yaw":0.0,"key_w":true,"key_shift":true,"key_space":space},dt)
+         if off_frame<0 && !coy["ground"] && float(coy["grace"])>0.0 { off_frame=i }
+         if off_frame>=0 {
+            def int since=i-off_frame
+            if since==1 { assert(!coy.get("gliding",false) && int(coy.get("air_jumps",0))==0 && float(coy["vy"])>3.0,"coyote jump is 1st jump at "+to_str(hz)+"Hz") }
+            if since==1+hz/5 { assert(!coy.get("gliding",false) && int(coy.get("air_jumps",0))==1 && float(coy["vy"])>3.0,"post-coyote 2nd tap is air double-jump at "+to_str(hz)+"Hz") }
+            if since==1+2*(hz/5) { assert(coy.get("gliding",false),"post-coyote 3rd tap initiates flight at "+to_str(hz)+"Hz") break }
+         }
+      }
+      assert(off_frame>=0 && coy.get("gliding",false),"coyote triple jump initiates flight at "+to_str(hz)+"Hz")
+      ;; 6. Without wings, 2nd tap still double-jumps and 3rd tap does not glide.
+      def dict bare=controller.spawn(0.0,0.181,10.0,0.0)
+      bare["wings"]=false
+      for i in range(t3+hz/5) {
+         def bool space=i==t1 || i==t2 || i==t3
+         controller.advance(bare,q,pad,{"yaw":0.0,"key_space":space},dt)
+         assert(!bare.get("gliding",false),"wings required to initiate flight at "+to_str(hz)+"Hz")
+         if i==t2 { assert(int(bare.get("air_jumps",0))==1 && float(bare["vy"])>3.0,"air double-jump works without wings at "+to_str(hz)+"Hz") }
+      }
+   }
+   tri.destroy(pad)
+   free(q)
+}
+
+def data=player.load()
 assert(!data.contains("error"),"real Player glTF loads")
 def tree=tri.create(2)
 tri.add(tree,-40.0,-8.0,-40.0,-40.0,-8.0,40.0,40.0,-8.0,40.0)
@@ -177,12 +292,13 @@ for setting in [[0.0,0.0,0.0],[35.0,0.0,35.0],[30.0,-45.0,0.0],[80.0,30.0,165.0]
    same_pose(binding,data,outside["player_pose"],pose)
 }
 
-def weapon=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Mk18.glb"))
+def weapon=props.load("Mk18")
 assert(!weapon.contains("error"),"real rifle grip profile loads")
 for setting in [[0.0,0.0,0.0],[35.0,-40.0,35.0]] {
    def third=armed_sample(data,weapon,tree,false,setting[0],setting[1],setting[2])
    def first=armed_sample(data,weapon,tree,true,setting[0],setting[1],setting[2])
    def dict binding=third[0],b3=third[1],b1=first[1]
+   flight_feet(binding,data,third[2],qrotate(b3["glide_q"],[0.0,0.0,-1.0]))
    same_pose(binding,data,third[2],first[2])
    assert(distance(third[3],first[3])<0.000001,"both cameras use the flight chest weapon origin")
    for k in range(4) { assert(distance(b3["grip"][k],b1["grip"][k])<0.000001,"fitted receiver and wrists share one flight frame") }
@@ -229,7 +345,7 @@ for active in [true,false] {
 def unit=[[0.0,0.0,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]]
 for opposite in [[[0.0,0.0,0.0],[-1.0,0.0,0.0],[0.0,-1.0,0.0],[0.0,0.0,-1.0]],
    [[0.0,0.0,0.0],[-1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]] {
-   def axes=training._blend_frame(unit,opposite,0.5)
+   def axes=hold.blend_frame(unit,opposite,0.5)
    for k in [1,2,3] { assert(abs(vec.vdot(axes[k],axes[k])-1.0)<0.000001,"antipodal receiver blend stays normalized") }
    assert(distance(vec.vcross(axes[1],axes[3]),axes[2])<0.000001,"antipodal frame keeps its handedness")
 }
@@ -278,12 +394,13 @@ cb["lean"]=0.6 cb["bank"]= -0.3
 for swimming in [false,true] {
    cb["ground"]=!swimming cb["swimming"]=swimming cb["swim"]=swimming ? 1.0 : 0.0
    physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
-   assert(abs(float(state["glide_roll"])-(-0.087*0.6+0.12*(-0.3)))<0.000001,"ground and swim lean keep the existing view roll")
+   assert(abs(float(state["glide_roll"])-(0.087*0.6+0.12*(-0.3)))<0.000001,"ground and swim lean roll the view with the head")
 }
 arena.destroy(world)
 tri.destroy(tree)
 gltf.gltf_free_data(data)
 practice_launch()
+triple_jump_launch()
 print("PLAYER-FLIGHT-POSE-OK")
 NY
 }

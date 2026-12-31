@@ -15,13 +15,21 @@
 ;; References:
 ;; - core.math.nav.mesh
 ;; - van den Berg et al., "Reciprocal Velocity Obstacles" (2008)
-;; - etc/docs/learn/navigation.md
-module core.math.nav.steer(arrive, path_next, crowd_new, crowd_free, crowd_add, crowd_size, crowd_target, crowd_stop, crowd_place, crowd_x, crowd_z, crowd_vx, crowd_vz, crowd_radius, crowd_arrived, crowd_step, crowd_min_gap)
+;; - etc/docs/learn/rendering.md
+module core.math.nav.steer(pursuit, arrive, path_next, crowd_new, crowd_free, crowd_add, crowd_size, crowd_target, crowd_stop, crowd_place, crowd_x, crowd_z, crowd_vx, crowd_vz, crowd_radius, crowd_arrived, crowd_step, crowd_min_gap)
 use core
 use core.math (sqrt, abs, cos, sin, floor)
 use core.math.nav.mesh (mesh_raycast, mesh_locate)
 
 def f64 _PI2 = 6.283185307179586
+
+fn pursuit(f64 lateral,f64 ahead,f64 wheelbase,f64 lock) f64 {
+   "Pure pursuit steering, right positive, in fractions of the steering lock."
+   def f64 d=lateral*lateral+ahead*ahead
+   if d<0.000001 || lock<=0.0 { return 0.0 }
+   def f64 turn=2.0*wheelbase*lateral/(d*lock)
+   turn< -1.0 ? -1.0 : (turn>1.0 ? 1.0 : turn)
+}
 
 fn arrive(f64 x, f64 z, f64 tx, f64 tz, f64 speed, f64 slow=1.0) list {
    "Velocity [vx, vz] toward (tx, tz) at `speed`, easing off linearly within `slow` of it."
@@ -35,7 +43,7 @@ fn arrive(f64 x, f64 z, f64 tx, f64 tz, f64 speed, f64 slow=1.0) list {
 
 fn path_next(list path, int index, f64 x, f64 z, f64 reach=0.3) int {
    "Waypoint index to steer to on a [x,y,z, ...] path: advance past waypoints within `reach`
-   of (x, z). Returns the point number (not the list offset); the last point once arrived."
+   of(x, z). Returns the point number(not the list offset) ; the last point once arrived."
    def int n = path.len/3
    mut int i = index < 0 ? 0 : index
    while i < n-1 {
@@ -48,18 +56,23 @@ fn path_next(list path, int index, f64 x, f64 z, f64 reach=0.3) int {
 
 ;; Agent record (f64): x, z, vx, vz, radius, speed, tx, tz, has target, prefx, prefz, newvx, newvz.
 def int A = 13
+
 ;; Header: [count, capacity, agents ptr, grid ptr, grid size, next ptr].
 fn crowd_new(int capacity=64) ptr {
    "A crowd with room for `capacity` agents. Free with crowd_free."
    if capacity < 1 { capacity = 1 }
+   if capacity>1000000 { return 0 }
    def ptr c = malloc(48)
+   if !c { return 0 }
    store64_i(c, 0, 0)
    store64_i(c, capacity, 8)
    store64(c, malloc(8*A*capacity), 16)
    def int gs = 4096
    store64(c, malloc(8*gs), 24)
    store64_i(c, gs, 32)
-   store64(c, malloc(8*capacity), 40)
+   ;; Intrusive cell links and one reusable, capacity-bounded neighbour list.
+   store64(c, malloc(16*capacity), 40)
+   if !load64(c,16) || !load64(c,24) || !load64(c,40) { crowd_free(c) return 0 }
    c
 }
 
@@ -153,7 +166,7 @@ fn _ttc(f64 px, f64 pz, f64 vx, f64 vz, f64 r) f64 {
 fn crowd_step(ptr c, f64 dt, ptr mesh=0, f64 horizon=2.0) {
    "Advance every agent by dt seconds: preferred velocity toward its target, sampled reciprocal
    avoidance against neighbours within `horizon` seconds of travel, a separation push for
-   overlaps, then movement (sliding along mesh walls when a mesh is given)."
+   overlaps, then movement(sliding along mesh walls when a mesh is given)."
    def int n = load64_i(c, 0)
    if n == 0 || dt <= 0.0 { return }
    def ptr grid = load64(c, 24), next = load64(c, 40)
@@ -183,13 +196,17 @@ fn crowd_step(ptr c, f64 dt, ptr mesh=0, f64 horizon=2.0) {
       def f64 vx = _a(c, i, 2), vz = _a(c, i, 3)
       mut f64 px = 0.0, pz = 0.0
       if _a(c, i, 8) > 0.5 {
-         def list v = arrive(x, z, _a(c, i, 6), _a(c, i, 7), speed, 1.0)
-         px = v[0]
-         pz = v[1]
+         def f64 tx=_a(c,i,6)-x,tz=_a(c,i,7)-z
+         def f64 distance=sqrt(tx*tx+tz*tz)
+         if distance>=1e-9 {
+            def f64 pace=distance<1.0 ? speed*distance : speed
+            px=tx/distance*pace pz=tz/distance*pace
+         }
       }
-      ;; Gather neighbours from the 3x3 cells around.
+      ;; Gather neighbours from the 5x5 cells around.
       def int gx = int(floor(x/cell)), gz = int(floor(z/cell))
-      mut list nb = []
+      def ptr nb=next+8*load64_i(c,8)
+      mut int count=0
       mut f64 sepx = 0.0, sepz = 0.0
       mut int oz = -2
       while oz <= 2 {
@@ -203,9 +220,13 @@ fn crowd_step(ptr c, f64 dt, ptr mesh=0, f64 horizon=2.0) {
                   if d2 < reach*reach {
                      ;; Hash collisions can list an agent twice; skip repeats.
                      mut bool dup = false
-                     for k in nb { def int kk = k  if kk == j { dup = true } }
+                     mut int k=0
+                     while k<count {
+                        if load64_i(nb,8*k)==j { dup=true break }
+                        k+=1
+                     }
                      if !dup {
-                        nb = nb.append(j)
+                        store64_i(nb,j,8*count) count+=1
                         def f64 rr = r+_a(c, j, 4)
                         if d2 < rr*rr {
                            def f64 d = sqrt(d2)
@@ -226,7 +247,7 @@ fn crowd_step(ptr c, f64 dt, ptr mesh=0, f64 horizon=2.0) {
          oz += 1
       }
       mut f64 bx = px, by = pz
-      if nb.len > 0 {
+      if count > 0 {
          mut f64 best = 1e300
          mut int k = -1
          ;; Candidates: preferred velocity, standing still, and a fan of 16 headings x 3 speeds.
@@ -241,8 +262,10 @@ fn crowd_step(ptr c, f64 dt, ptr mesh=0, f64 horizon=2.0) {
                cz = sin(a)*s
             }
             mut f64 tmin = 1e300
-            for jj in nb {
-               def int j = jj
+            mut int index=0
+            while index<count {
+               def int j=load64_i(nb,index*8)
+               index+=1
                ;; Reciprocal: each side takes half the avoidance.
                def f64 rvx = 2.0*cx-vx-_a(c, j, 2), rvz = 2.0*cz-vz-_a(c, j, 3)
                def f64 t = _ttc(_a(c, j, 0)-x, _a(c, j, 1)-z, rvx, rvz, r+_a(c, j, 4))

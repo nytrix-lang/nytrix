@@ -15,6 +15,7 @@ for z in range(SIDE) {
       assert(tri.add(floor,xx+0.6,0.0,zz,xx,0.0,zz+0.6,xx+0.6,0.0,zz+0.6),"floor triangle 2")
    }
 }
+
 assert(tri.build(floor),"floor BVH")
 def ptr w=st.create(24,floor)
 def f64 s=sin(0.17),c=cos(0.17)
@@ -26,6 +27,7 @@ for z in range(4) {
       tri.write_f(w,a+23,s*0.6) tri.write_f(w,a+25,s*0.8) tri.write_f(w,a+26,c)
    }
 }
+
 mut int active=0,contacts=0
 def int allocs=int(__runtime_alloc_count())
 def started=ticks()
@@ -34,6 +36,7 @@ for frame in range(180) {
    active+=st.active_count(w)
    contacts+=st.contact_count(w)
 }
+
 def f64 ms=float(ticks()-started)*0.000001
 def int allocations=int(__runtime_alloc_count())-allocs
 print("convex-mesh settle",ms,"ms",allocations,"allocs",active,"active",contacts,"contacts",solver.checksum(w),"checksum")

@@ -1,0 +1,107 @@
+{
+  "setup": "Radeon RX 9060 XT    /    1600 × 900    /    Vulkan offscreen",
+  "date": "2026-12-29",
+  "method": "Single local runs, native -O2, capture disabled. Fixed spawn points. First 30 frames excluded. Timings in milliseconds. These runs do not measure video playback, CPU ray tracing or browser performance.",
+  "max": 16,
+  "scenes": [
+    {
+      "name": "Lab",
+      "p50": 11.407,
+      "p95": 15.741,
+      "frames": 197,
+      "fps": 85.08,
+      "args": [
+        "--engine",
+        "-vk",
+        "--headless",
+        "--museum",
+        "--physics",
+        "walk",
+        "--physics",
+        "play"
+      ],
+      "env": {
+        "NY_PLAY": "1",
+        "NY_UI_STATS": "0",
+        "NY_MUSEUM_SCENE": "lab",
+        "NY_UI_TIMEOUT": "4",
+        "NY_SPAWN": "0,0.3,29,0,-12"
+      }
+    },
+    {
+      "name": "Effects",
+      "p50": 11.684,
+      "p95": 16.981,
+      "frames": 179,
+      "fps": 82.18,
+      "args": [
+        "--engine",
+        "-vk",
+        "--headless",
+        "--museum",
+        "--physics",
+        "walk",
+        "--physics",
+        "play"
+      ],
+      "env": {
+        "NY_PLAY": "1",
+        "NY_UI_STATS": "0",
+        "NY_MUSEUM_SCENE": "lab",
+        "NY_UI_TIMEOUT": "4",
+        "NY_SPAWN": "-37,0.3,25.9,270,-3"
+      }
+    },
+    {
+      "name": "Trench",
+      "p50": 7.322,
+      "p95": 10.406,
+      "frames": 349,
+      "fps": 127.55,
+      "args": [
+        "--engine",
+        "-vk",
+        "--headless",
+        "--museum-park",
+        "--physics",
+        "walk",
+        "--physics",
+        "play"
+      ],
+      "env": {
+        "NY_PLAY": "1",
+        "NY_UI_STATS": "0",
+        "NY_MUSEUM_SCENE": "park",
+        "NY_UI_TIMEOUT": "4",
+        "NY_SPAWN": "-81,-7.65,-85,0,4",
+        "NY_PLAYER_KELP": "1"
+      }
+    },
+    {
+      "name": "Meadow",
+      "p50": 15.362,
+      "p95": 17.948,
+      "frames": 161,
+      "fps": 64.77,
+      "args": [
+        "--engine",
+        "-vk",
+        "--headless",
+        "--museum-park",
+        "--physics",
+        "walk",
+        "--physics",
+        "play"
+      ],
+      "env": {
+        "NY_PLAY": "1",
+        "NY_UI_STATS": "0",
+        "NY_MUSEUM_SCENE": "park",
+        "NY_UI_TIMEOUT": "4",
+        "NY_SPAWN": "0,1.3,36,0,-6",
+        "NY_DAY_HOUR": "17.6",
+        "NY_CLOUD_COVER": "35"
+      }
+    }
+  ]
+}

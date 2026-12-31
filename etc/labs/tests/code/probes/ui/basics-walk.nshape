@@ -1,0 +1,49 @@
+shape basics_walk {
+  family "runtime-ui"
+  generator "embedded"
+  features [physics render]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "BASICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.soft as xp
+use core.os.render.viewer.play.museum.dynamics as lab
+use core.os.render.viewer.play.museum.guide as guide
+use core.os.render.viewer.engine.world.exhibits.plan as plan
+assert(plan.station("spaces").len==0 && plan.station("morph").len==0,"retired stops")
+assert(plan.rooms().len==3 && plan.zone("spaces").len==0 && plan.markers().len==4,"only active rooms and markers")
+for i in range(3) {
+   def s=plan.live_studies()[i]
+   def at=plan.station(s[0])
+   assert(plan.zone_at(at[0],at[2])=="basics" && float(at[2])< -33.0,"bench off the gallery approach")
+   lab.advance(at[0],at[1],at[2],0.016)
+   assert(lab.active()==i && lab.visible(i),"shortcut activates matching simulation")
+   lab.advance(float(at[0])-0.84,0.20,plan.LIVE_Z-2.25,0.016)
+   assert(lab.debug(i),"floor pad maps to the correct bench")
+}
+def p=lab.data(2)
+def f64 x0=xp.position(p,0,0),x1=xp.position(p,lab.KNOTS-1,0)
+lab.trigger(2)
+mut f64 swing=0.0
+for tick in range(180) {
+   lab.show(2)
+   lab.advance(plan.live_x(2),0.20,plan.LIVE_Z-2.0,1.0/60.0)
+   assert(xp.position(p,0,0)==x0,"the comb cannot move the roots")
+   swing=max(swing,abs(xp.position(p,lab.KNOTS-1,0)-x1))
+   for j in range(lab.LOCKS*lab.KNOTS) {
+      for k in range(3) { assert(abs(xp.position(p,j,k))<4.0,"finite bounded hair") }
+   }
+}
+print("comb",swing)
+assert(swing>0.01,"free tip moves")
+lab.release()
+for id in ["forms","jets","particlefx"] {
+   assert(guide.find_stops(3,"").contains(id) && !guide.find_stops(2,"").contains(id),"only in Effects hall")
+}
+for term in ["Helix","Pulse","Comet"] { assert(guide.find_stops(3,term).contains("forms"),"nozzle searchable") }
+print("BASICS-OK")
+NY
+}

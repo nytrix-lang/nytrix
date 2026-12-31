@@ -9,8 +9,8 @@ shape runtime_virtual_texture {
   source ny <<'NY'
 use core
 use core.os (file_write,file_remove,temp_dir,pid,ticks)
-use core.os.render.viewer.texture.virtual as vt
-use core.os.render.viewer.texture.virtual.runtime as rvt
+use core.os.render.viewer.graphics.texture.virtual as vt
+use core.os.render.viewer.graphics.texture.virtual.runtime as rvt
 
 fn exercise() {
    def file = temp_dir()+"/ny-rvt-"+to_str(pid())+"-"+to_str(ticks())

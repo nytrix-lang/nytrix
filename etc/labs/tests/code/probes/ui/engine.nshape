@@ -7,10 +7,10 @@ shape engine_adaptive {
   expect_message "ADAPTIVE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.trace.adaptive as budget
-use core.os.render.viewer.trace.buckets as bucket
-use core.os.render.viewer.lighting.sampling as lights
-use core.os.render.viewer.trace.output as output
+use core.os.render.viewer.graphics.trace.adaptive as budget
+use core.os.render.viewer.graphics.trace.buckets as bucket
+use core.os.render.viewer.graphics.lighting.sampling as lights
+use core.os.render.viewer.graphics.trace.output as output
 use core.math.physics.bvh as tri
 use core.math.hash as digest
 
@@ -105,7 +105,7 @@ shape engine_animated_lights {
 use core
 use core.math (abs)
 use core.math.parse.3d.gltf as gltf
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 
 ;; The parent moves 0 -> 4 on X; its 33 light children have distinct
 ;; translations. This exceeds the default empty-list storage capacity.
@@ -258,14 +258,14 @@ use core.os (temp_dir,file_write,file_remove,msleep)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.editor.preview.assets as asset_preview
 use core.os.render.viewer.engine.editor.files as file_panel
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.scene.identity as scenes
-use core.os.render.viewer.host.layers as layer_bus
+use core.os.render.viewer.graphics.scene.identity as scenes
+use core.os.render.viewer.base.host.layers as layer_bus
 use core.os.render.window.consts
 
 profile.set_bools(["NYTRIX_UI_REPLAY","NY_UI_HEADLESS","NYTRIX_VK_ALLOW_HEADLESS","NY_UI_BENCH",
@@ -486,9 +486,9 @@ shape engine_buckets {
   expect_message "BUCKETS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.trace.buckets as bucket
-use core.os.render.viewer.trace.denoise as filter
-use core.os.render.viewer.trace.output as output
+use core.os.render.viewer.graphics.trace.buckets as bucket
+use core.os.render.viewer.graphics.trace.denoise as filter
+use core.os.render.viewer.graphics.trace.output as output
 use core.math.parse.img.exr as exr
 use core.math.parse.img.png as png
 use core.math.physics.bvh as tri
@@ -601,15 +601,15 @@ use core
 use core.math (abs,sqrt)
 use core.math.float (is_nan,is_inf)
 use core.os.render as gfx
-use core.os.render.viewer.scene.camera as camera
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.graphics.scene.camera as camera
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.runtime (_shots,_shot,_shot_near,_view_direction,_orbit_radius,_rmb_context_origin,_rmb_hold_ns,_viewport_context_request,_scene_load_finalizing,_viewport_fly)
 use core.os.render.viewer.engine.state
 use core.os.render.viewer.engine.shots as shots
 use core.os.render.viewer.engine.editor.navigation as nav
 use core.os.render.viewer.engine.ui.hierarchy as hierarchy
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.scene.identity as scenes
 use core.os.render.window.consts
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,700,"Camera input"),"mock")
@@ -715,10 +715,10 @@ shape engine_camera_response {
   source ny <<'NY'
 use core
 use core.math (abs,sqrt,exp,cos,sin,PI)
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.os.render.viewer.engine.editor.navigation as nav
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.toolkit.gizmo as world
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.interface.toolkit.gizmo as world
 
 fn near(f64 a,f64 b,f64 tolerance=0.00001) bool { abs(a-b)<tolerance }
 fn mag(f64 x,f64 y,f64 z) f64 { sqrt(x*x+y*y+z*z) }
@@ -1212,9 +1212,8 @@ for entry in [[5,"undo"],[6,"redo"],[7,"focus"],[8,"autofit"],[10,"shading lit"]
 for opt in ["--museum","--museum-lab"] {
    assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="museum:lab","native lab")
 }
-for opt in ["--museum-park","--museum-terrain"] {
-   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="museum:park","explicit terrain")
-}
+assert(cli.startup_plan(["engine","--museum-park"]).get("direct_scene")=="museum:park","the bare island")
+assert(cli.startup_plan(["engine","--museum-terrain"]).get("direct_scene")=="museum:quarry","the endless terrain")
 def path="museum:motion"
 def index=0
 assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==path,"motion lab shortcut")
@@ -1239,7 +1238,7 @@ shape engine_depth_overdraw {
 ;; Stable conservative front-to-back ordering never crosses an overlapping
 ;; sphere interval, opaque/material barrier or a coplanar depth tie.
 use core
-use core.os.render.viewer.visibility.overdraw as order
+use core.os.render.viewer.graphics.visibility.overdraw as order
 
 mut near=order.interval(2.0,0.2)
 mut middle=order.interval(6.0,0.3)
@@ -1274,10 +1273,10 @@ shape engine_directional_guiding {
 use core
 use core.math (sqrt,cos,sin)
 use core.math.physics.bvh as tri
-use core.os.render.viewer.trace.denoise as filter
-use core.os.render.viewer.lighting.guiding as guiding
-use core.os.render.viewer.lighting.sampling as lights
-use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.graphics.trace.denoise as filter
+use core.os.render.viewer.graphics.lighting.guiding as guiding
+use core.os.render.viewer.graphics.lighting.sampling as lights
+use core.os.render.viewer.graphics.trace.buckets as bucket
 
 def f64 pi=3.141592653589793
 fn random(int seed) f64 {
@@ -1369,11 +1368,11 @@ use core.os (file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.toolkit.theme as theme
+use core.os.render.viewer.interface.toolkit.theme as theme
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.chrome as chrome
-use core.os.render.viewer.editor.ui.colorpicker as colors
+use core.os.render.viewer.apps.editor.ui.colorpicker as colors
 use core.os.render.window.consts as keys
 
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
@@ -1600,9 +1599,9 @@ use core.os (temp_dir,file_write,file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.browser.picker as picker
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.browser.picker as picker
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.viewer.engine.editor.files as file_panel
 use core.os.render.window.consts
 use core.os.render.window.platform.api (MOUSE_BUTTON_4,MOUSE_BUTTON_5)
@@ -1765,7 +1764,7 @@ use core.os.path as path
 use core.os.fs as fs
 use core.os (file_write,file_remove,file_read)
 use core.str as str
-use core.os.render.viewer.files.browser.finder as f
+use core.os.render.viewer.apps.files.browser.finder as f
 def root=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
 assert(root.len>1 && fs.is_dir(root),"temporary folder")
 defer {
@@ -1775,7 +1774,7 @@ defer {
    }
    _ = fs.remove_dir(root)
 }
-for name in ["Teapot.GLB","desk.txt",".foo","Pot.gltf"] { _ = file_write(path.join(root,name),name) }
+for name in ["Template.GLB","desk.txt",".foo","Pot.gltf"] { _ = file_write(path.join(root,name),name) }
 def s=f.create(root)
 assert(f.change(s,"folder","Samples") && !f.change(s,"folder","../unsafe"),"folder paths")
 def a=f.visible(s,"",false,false,false)
@@ -1816,10 +1815,10 @@ shape engine_foliage {
   expect_message "FOLIAGE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.foliage as leaves
+use core.os.render.viewer.graphics.geometry.foliage as leaves
 use core.os.render as gfx
-use core.os.render.viewer.engine.world.foliage as proc
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.engine.world.ground.foliage as proc
+use core.os.render.viewer.graphics.scene as scene
 
 def a=leaves.create(24681357)
 def b=leaves.create(24681357)
@@ -1937,8 +1936,8 @@ use core.os (file_remove)
 use core.os.path as path
 use core.os.fs as fs
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.ui.performance as meter
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.workspace as workspace
@@ -1987,6 +1986,8 @@ assert(rows[1][2][0]==["Frame work","4.00 ms"],"CPU work kept separate from inte
 assert(rows[2][2][0]==["GPU execution","Not measured"],"host begin/end never misrepresented as GPU time")
 def measured=meter.detail_groups(cadence,{"gpu_ms":1.25},{},1.5,2.0,0.5,1.0,20,5,3,0.2,0.3,4.0)
 assert(measured[2][2][0]==["GPU execution","1.25 ms"],"display the completed Vulkan frame interval")
+def staged=meter.detail_groups(cadence,{"gpu_ms":1.25,"gpu_stages":[[3,0.4],[4,0.6]]},{},1.5,2.0,0.5,1.0,20,5,3,0.2,0.3,4.0)
+assert(staged[2][2].len==14 && staged[2][2][12]==["GPU span → marker 3","0.40 ms"] && staged[2][2][13]==["GPU span → marker 4","0.60 ms"],"display completed GPU intervals between marked render stages")
 assert(rows[2][2][2]==["Draws","300"] && rows[2][2][8]==["Triangles","123456"],"renderer counters retained")
 assert(rows[3][2][0]==["GPU parts","20"] && rows[3][2][4]==["Contacts","7"],"scene and physics telemetry retained")
 
@@ -2140,10 +2141,10 @@ shape engine_framework {
   expect_message "FRAMEWORK-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.host.layers as bus
-use core.os.render.viewer.shared.pool as pool
-use core.os.render.viewer.geometry.clusters as geo
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.base.host.layers as bus
+use core.os.render.viewer.base.shared.pool as pool
+use core.os.render.viewer.graphics.geometry.clusters as geo
+use core.os.render.viewer.graphics.scene.identity as scenes
 mut int events=0
 fn mounted() bool { events=events*10+1 true }
 fn teardown() { events=events*10+4 }
@@ -2210,8 +2211,8 @@ shape engine_hiz {
   expect_stdout "MESHLET-CUT-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.clusters as geo
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.geometry.clusters as geo
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 def vp=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 def p=geo.create(2)
 assert(geo.put(p,0,0.0,0.0,0.7,0.1,0.0,0.0,0.0,1.0,0.0,1.0),"leaf")
@@ -2294,7 +2295,7 @@ shape engine_impostor {
   expect_message "IMPOSTOR-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.impostor as bake
+use core.os.render.viewer.graphics.geometry.impostor as bake
 use core.math.physics.bvh as tri
 
 for i in range(bake.view_count) {
@@ -2371,11 +2372,12 @@ shape engine_inspector_context {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.ui.inspector as panel
+use core.os.render.viewer.graphics.environment.daylight as daylight
 use core.os.render.viewer.engine.editor.inspect.visibility as visibility
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.geometry.pose as pose
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.geometry.pose as pose
 use core.math.parse.3d.gltf.load as ld
 use core.math.parse.3d.gltf.vertices as vertices
 use core.os.render.window.consts
@@ -3243,6 +3245,7 @@ assert(advanced_view.get("camera_changed") && near(advanced_view.get("cam_x"),20
 ;; no renderer is created here.
 def light_state=compact_state()
 light_state["backend"]="vk"
+_=lighting.set_surface(lighting.display,lighting.tone,lighting.exposure,true,lighting.contact,lighting.bloom)
 _=draw(light_state,"studio-lighting",182.0,0.85)
 assert(gui.accessibility_action("studio-lighting::inspect_world#header","activate"),"open world category")
 _=draw(light_state,"studio-lighting",182.0,0.85)
@@ -3278,7 +3281,7 @@ for id in ["inspect_studio_transport#header","inspect_studio_sun#header","inspec
 _=draw(light_state,"studio-lighting",182.0,0.85)
 def light_expanded=nodes("studio-lighting")
 in_bounds(light_expanded,182.0*0.85,3000.0*0.85)
-for id in ["studio_overcast","studio_ssr","studio_shadows","studio_ao_method","studio_ao","studio_gi","studio_radius",
+for id in ["studio_preset","studio_contact_rays","studio_overcast","studio_ssr","studio_shadows","studio_ao_method","studio_ao","studio_gi","studio_radius",
            "studio_bloom","studio_sun","studio_azimuth","studio_elevation","studio_energy","studio_color#color"] {
    assert(light_expanded.contains("studio-lighting::"+id),"advanced lighting retained "+id)
 }
@@ -3679,6 +3682,22 @@ for zoom in [0.85,1.0] {
 
 gui.close_all_popups()
 gui.set_dense(false)
+;; Time and the clip are independent. Scrubbing through midnight should
+;; not start the clip, and a stopped sky must stay still on subsequent draws.
+def clock_state=compact_state(8)
+clock_state["studio_page"]=8
+clock_state["focus_property"]=true
+daylight.configure(12.0,0.0)
+_=draw(clock_state,"clock",310.0)
+assert(gui.accessibility_action("clock::clock_hour","set_value",21.5),"daylight slider")
+assert(gui.accessibility_action("clock::clip_time","set_value",1.25),"clip slider")
+def clock_result=draw(clock_state,"clock",310.0)
+assert(clock_result.get("seek",0.0)==1.25 && !clock_result["anim_enabled"],"scrub without playing")
+assert(daylight.advance(13.0,24.0)==21.5/24.0,"sky held at requested time")
+assert(gui.accessibility_action("clock::clock_mark_0","activate"),"dawn preset")
+_=draw(clock_state,"clock",310.0)
+assert(daylight.advance(13.0,24.0)==0.25,"six o'clock")
+daylight.configure(-1.0,-1.0)
 gfx.close_window()
 print("INSPECTOR-CONTEXT-OK")
 NY
@@ -3693,7 +3712,7 @@ shape engine_irradiance_cache {
   expect_message "IRRADIANCE-CACHE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.lighting.irradiance as cache
+use core.os.render.viewer.graphics.lighting.irradiance as cache
 
 def int res=8
 def int tiles=3
@@ -3834,10 +3853,10 @@ shape engine_left_hold_navigation {
 use core
 use core.math (abs,max)
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.window as window
 use core.os.render.window.consts
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.runtime (_app_win,_lmb_look_origin,_rmb_hold_ns,_RMB_LOOK_HOLD_NS,_look_button,_viewport_fly,_rmb_context_origin,_viewport_context_request,_scene_load_finalizing)
 use core.os.render.viewer.engine.state
@@ -3845,8 +3864,8 @@ use core.os.render.viewer.engine.shell as shell
 use core.os.render.viewer.engine.ui.hierarchy as hierarchy
 use core.os.render.viewer.engine.editor.inspect.passes as passes
 use core.os.render.viewer.engine.ui.gizmo as gizmo
-use core.os.render.viewer.toolkit.gizmo as world
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.interface.toolkit.gizmo as world
+use core.os.render.viewer.graphics.scene.identity as scenes
 
 ;; Feed real window events through the production event dispatcher, including
 ;; GUI event claims, layer hotkeys and end-of-batch pointer reconciliation.
@@ -4152,9 +4171,9 @@ shape engine_lifecycle {
   source ny <<'NY'
 use core
 use core.tbuf
-use core.os.render.viewer.host.layers as layers
-use core.os.render.viewer.shared.pool as pool
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.base.host.layers as layers
+use core.os.render.viewer.base.shared.pool as pool
+use core.os.render.viewer.graphics.scene.identity as scenes
 
 ;; Layers: attach order, top-first event consumption, update order, detach.
 mut log=[]
@@ -4216,7 +4235,7 @@ shape engine_light_tree {
   expect_message "LIGHT-TREE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.lighting.sampling as lights
+use core.os.render.viewer.graphics.lighting.sampling as lights
 use core.math.physics.bvh as tri
 
 ;; Non-power-of-two tree, deliberately interleaved insertion order. Every
@@ -4292,8 +4311,8 @@ shape engine-live-preview-motion {
 use core
 use core.os.render as gfx
 use core.os.render.viewer.engine.editor.preview as preview
-use core.os.render.viewer.trace.buckets as bucket
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.trace.buckets as bucket
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.math.physics.bvh as tri
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
@@ -4348,7 +4367,7 @@ while !preview.snapshot_ready() && n<10000 {
    n+=1
 }
 assert(preview.snapshot_ready(),"settled current view converges")
-assert(bucket.filter_ready(preview.job),"stationary filtering retained")
+assert(!bucket.filter_ready(preview.job),"stationary denoising is opt-in")
 def complete=preview.job
 _=preview.advance(sc,moved2,aspect)
 assert(preview.job==complete && preview.snapshot_ready(),"stable camera does not restart completed history")
@@ -4392,7 +4411,7 @@ use core
 use core.math
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.assets.loading as loading
 
 fn close(f64 a,f64 b) bool { abs(a-b)<0.001 }
@@ -4409,7 +4428,7 @@ fn inside(list r,list parent) bool {
 def viewport = [240.0,56.0,800.0,480.0]
 for s in [0.8,1.0,1.5,2.0] {
    def z = float(s)
-   def cmd = loading.status_commands(viewport,"Preparing asset","Cow.glb",z)
+   def cmd = loading.status_commands(viewport,"Preparing asset","Milky.glb",z)
    assert(cmd.len==4,"unknown progress has no progress track or fill")
    def card = cmd[0][1]
    assert(inside(card,viewport),"card fits the docked viewport")
@@ -4418,7 +4437,7 @@ for s in [0.8,1.0,1.5,2.0] {
    assert(close(float(card[1])+float(card[3]),float(viewport[1])+float(viewport[3])-12.0*z),"bottom inset follows scale")
    for c in cmd { assert(inside(c[1],card),"all drawing stays inside the card") }
    assert(cmd[2][0]=="text" && cmd[2][3]=="Preparing asset","actual stage")
-   assert(cmd[3][0]=="text" && cmd[3][3]=="Cow.glb","actual filename")
+   assert(cmd[3][0]=="text" && cmd[3][3]=="Milky.glb","actual filename")
    assert(float(cmd[2][1][1])+float(cmd[2][1][3])<=float(cmd[3][1][1])+0.001,"two text rows do not overlap")
 }
 def narrow = loading.status_commands([25.0,40.0,160.0,130.0],"Parsing","A.glb")
@@ -4426,13 +4445,13 @@ assert(narrow.len==4 && inside(narrow[0][1],[25.0,40.0,160.0,130.0]),"narrow vie
 assert(loading.status_commands([0.0,0.0,100.0,60.0],"Parsing","A.glb").len==0,"undersized viewport has no overflowing card")
 assert(loading.status_commands([],"Parsing","A.glb").len==0 && loading.status_commands(viewport,"Parsing","A.glb",0.0).len==0,"invalid viewport or scale")
 
-def zero = loading.status_commands(viewport,"Uploading to GPU","Cow.glb",1.0,0.0)
+def zero = loading.status_commands(viewport,"Uploading to GPU","Milky.glb",1.0,0.0)
 assert(zero.len==5 && zero[4][2]=="surface_hover","measured zero has track without fake fill")
-def quarter = loading.status_commands(viewport,"Uploading to GPU","Cow.glb",1.0,0.25)
+def quarter = loading.status_commands(viewport,"Uploading to GPU","Milky.glb",1.0,0.25)
 assert(quarter.len==6 && quarter[2][3]=="Uploading to GPU","real progress and current stage")
 assert(close(float(quarter[5][1][2]),float(quarter[4][1][2])*0.25),"real progress fraction")
 assert(inside(quarter[5][1],quarter[4][1]),"fill stays in track")
-def full = loading.status_commands(viewport,"Finalizing","Cow.glb",1.0,1.0)
+def full = loading.status_commands(viewport,"Finalizing","Milky.glb",1.0,1.0)
 assert(close(float(full[5][1][2]),float(full[4][1][2])),"real completion fills track")
 assert(loading.status_commands(viewport,"Parsing","A.glb",1.0,1.1).len==4,"out of range progress is unknown")
 def lines = loading.status_commands(viewport,"  Parsing\nasset\t"," path/模型.glb\r ")
@@ -4449,15 +4468,15 @@ def measure = fn(str s) f64 {
    }
    width
 }
-assert(loading.fit_text("Cow.glb",100.0,measure,true)=="Cow.glb","short filename unmodified")
+assert(loading.fit_text("Milky.glb",100.0,measure,true)=="Milky.glb","short filename unmodified")
 def stage = loading.fit_text("WWWWWW preparing a long asset",70.0,measure)
 assert(measure(stage)<=70.0 && str.endswith(stage,"..."),"stage fits actual glyph widths")
 def filename = loading.fit_text("模型-very-long-texture.glb",91.0,measure,true)
 assert(measure(filename)<=91.0 && str.utf8_valid(filename) && str.endswith(filename,".glb"),"filename fits and retains suffix without splitting Unicode")
 assert(loading.fit_text("Long filename",10.0,measure,true)=="","ellipsis omitted when it cannot fit")
 
-def startup = loading.startup_commands(800.0,450.0,"Loading Cow.glb",1.5)
-assert(startup.len==6 && startup[4][3]=="NYTRIX" && startup[5][3]=="Loading Cow.glb","legacy startup has its own title and status")
+def startup = loading.startup_commands(800.0,450.0,"Loading Milky.glb",1.5)
+assert(startup.len==6 && startup[4][3]=="Loading" && startup[5][3]=="Loading Milky.glb","legacy startup has its own title and status")
 def startup_card = startup[0][1]
 assert(close(float(startup_card[0])+float(startup_card[2])*0.5,400.0) && close(float(startup_card[1])+float(startup_card[3])*0.5,225.0),"startup card stays centered")
 for c in startup { assert(inside(c[1],startup_card),"startup draws only its own card, without fake progress or full-window cover") }
@@ -4469,9 +4488,9 @@ for s in [0.8,1.0,1.5,2.0] {
    def first=loading.startup_status_commands(viewport,"Preparing asset","path/模型.glb",z,0.0)
    def later=loading.startup_status_commands(viewport,"Preparing asset","path/模型.glb",z,0.6)
    def cycle=loading.startup_status_commands(viewport,"Preparing asset","path/模型.glb",z,1.57079632679)
-   def final=loading.startup_status_commands(viewport,"Finalizing","path/模型.glb",z,0.6)
+   def final=loading.startup_status_commands(viewport,"Uploading scene","path/模型.glb",z,0.6)
    assert(first.len==6 && first[4][3]=="Preparing asset" && first[5][3]=="path/模型.glb","real stage and file on startup")
-   assert(final[4][3]=="Finalizing" && final[5][3]==first[5][3],"finalization updates only the actual stage")
+   assert(final[4][3]=="Uploading scene" && final[1][1]!=later[1][1] && final[5][3]==first[5][3],"finalization updates only the actual stage")
    def card=first[0][1]
    assert(inside(card,viewport),"startup fits docked viewport")
    assert(close(float(card[0])+float(card[2])*0.5,float(viewport[0])+float(viewport[2])*0.5),"startup follows viewport center horizontally")
@@ -4481,10 +4500,11 @@ for s in [0.8,1.0,1.5,2.0] {
    mut total_later=0.0
    for i in range(first.len) {
       assert(inside(first[i][1],card),"startup command within card")
-      assert(first[i][1]==later[i][1] && first[i][1]==final[i][1],"motion and stage transitions preserve geometry")
-      if i>=1 && i<=3 {
-         assert(first[i][0]=="rect" && first[i][2]=="accent","indeterminate marker uses accent")
-         assert(close(float(first[i][1][2]),5.0*z) && close(float(first[i][1][3]),5.0*z),"fixed dot size never suggests progress")
+      assert(inside(later[i][1],card) && inside(final[i][1],card),"animated bounds")
+      if i==0 || i>=4 {
+         assert(first[i][1]==later[i][1] && first[i][1]==final[i][1],"stable text")
+      } else {
+         assert(first[i][0]=="rect" && close(float(first[i][1][2]),12.0*z),"assembly tile")
          assert(float(first[i][3])>=0.29 && float(first[i][3])<=0.86,"quiet brightness range")
          assert(close(float(first[i][3]),float(cycle[i][3])),"phase repeats")
          total_first+=float(first[i][3])
@@ -4553,7 +4573,7 @@ free(pixels)
 
 ;; Draw two actual software frames on a distinctive clear color. The
 ;; indicator changes but no pixel outside the card may change.
-def start_cmd=loading.startup_status_commands(mock_view,"Preparing asset","Cow.glb",1.0,0.0)
+def start_cmd=loading.startup_status_commands(mock_view,"Preparing asset","Milky.glb",1.0,0.0)
 def sr=start_cmd[0][1]
 def sx, sy, sw, sh=int(sr[0]),int(sr[1]),int(sr[2]),int(sr[3])
 def dot=start_cmd[1][1]
@@ -4564,7 +4584,7 @@ for p in [0.0,0.6] {
    assert(gfx.begin_frame_clear([0.25,0.5,0.75,1.0]),"mock startup frame")
    gfx.set_ortho_2d(0.0,640.0,360.0,0.0)
    gui.begin_frame(0,font,640.0,360.0)
-   assert(loading.draw_startup_status(mock_view,font,font,"Preparing asset","Cow.glb",1.0,float(p)),"paint animated startup")
+   assert(loading.draw_startup_status(mock_view,font,font,"Preparing asset","Milky.glb",1.0,float(p)),"paint animated startup")
    gui.end_frame()
    assert(gfx.end_frame(),"present animated startup")
    assert(!gui.hit_test(float(sx+20),float(sy+20)),"startup does not capture input")
@@ -4604,7 +4624,7 @@ shape engine_material_edit {
   expect_message "EDIT-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.math.physics.instances as instances
 use core.os.render.viewer.engine.editor.inspect.finishes as finishes
 
@@ -4657,7 +4677,7 @@ shape engine-matrix-state {
   expect_stdout "ENGINE-MATRIX-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.os.render.viewer.engine.state
 fn setup_camera() {
    camthreed = camera.init([22.0, 14.0, 26.0], -40.0, -16.0)
@@ -4694,7 +4714,7 @@ use core
 use core.os (file_remove)
 use core.os.render.viewer.engine.editor.inspect.mesh as tool
 use core.os.render.viewer.engine.editor.inspect.passes as passes
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.window.consts
 use core.os.render.viewer.engine.editor.navigation as nav
 use core.math.parse.3d.gltf.load as ld
@@ -4717,10 +4737,16 @@ assert(vertices.history(mesh,false) && vertices.position(mesh,0)[0]==-0.5,"one u
 assert(!vertices.change(mesh,0,[-0.5,-0.5,0.0]) && mesh.get("undo").len==0,"unchanged fields keep redo history")
 assert(vertices.history(mesh,true) && vertices.position(mesh,0)[0]==-2.0,"redo")
 assert(vertices.change(mesh,1,[2.0,0.0,0.0]),"other vertex")
+assert(vertices.transform(mesh,[0,1],[[-1.0,0.0,0.0],[3.0,0.0,0.0]]) && vertices.history(mesh,false),"edge undo")
+assert(vertices.position(mesh,0)[0]==-2.0 && vertices.position(mesh,1)[0]==2.0,"both points restored")
+assert(vertices.project_uv(mesh,0,1) && vertices.uv(mesh,0)==[0.0,1.0],"planar UV")
+assert(vertices.transform(mesh,[0],[[0.25,0.75]],true) && vertices.history(mesh,false),"UV undo")
+assert(vertices.uv(mesh,0)==[0.0,1.0] && vertices.history(mesh,true),"UV redo")
 assert(vertices.save_copy(mesh,src,dest),"save variant")
 assert(!vertices.save_copy(mesh,src,dest),"no overwrite")
 def copy=ld.load_gltf_file(dest)
 def saved=vertices.open_mesh(copy,0)
+assert(vertices.uv(saved,0)==[0.25,0.75],"UV export and reload")
 assert(vertices.original(saved,0)[0]==-2.0 && vertices.original(saved,1)[0]==2.0,"reload positions")
 assert(vertices.original(mesh,0)[0]==-0.5 && vertices.position(mesh,0)[0]==-2.0,"export is isolated")
 def g=copy.get("gltf")
@@ -4734,6 +4760,14 @@ draft["mvp"]=mat.mat4_identity()
 draft["height"]=400.0
 draft["width"]=400.0
 draft["screen"]=[[100.0,300.0,0.0],[300.0,300.0,0.0],[200.0,100.0,0.0]]
+draft["edges"]=[[0,1],[1,2],[2,0]]
+assert(tool.key(draft,KEY_2,0,0.0,0.0) && tool.pick(draft,200.0,299.0) && draft["group"]==[0,1],"closest edge")
+assert(tool.key(draft,KEY_3,0,0.0,0.0) && tool.pick(draft,200.0,200.0) && draft["group"]==[0,1,2],"triangle interior")
+assert(tool.push_face(draft,0.125) && vertices.position(draft,2)[2]==0.125,"move along winding normal")
+assert(vertices.history(draft,false) && vertices.position(draft,0)[2]==0.0,"undo normal offset")
+assert(tool.key(draft,KEY_G,0,200.0,200.0) && tool.motion(draft,250.0,200.0,false,false,2) && tool.finish(draft,false),"translate face")
+assert(vertices.position(draft,0)[0]==-0.25 && vertices.position(draft,2)[0]==0.25,"face moves together")
+assert(vertices.history(draft,false) && tool.key(draft,KEY_1,0,0.0,0.0),"single undo and vertex mode")
 assert(tool.pick(draft,301.0,300.0) && draft.get("selected")==1,"screen pick")
 assert(tool.key(draft,KEY_G,0,320.0,310.0) && tool.key(draft,KEY_X,0,320.0,310.0),"grab and lock")
 assert(tool.motion(draft,367.0,350.0,false,true,2) && tool.finish(draft,false),"commit")
@@ -4752,18 +4786,24 @@ assert(abs(vertices.position(draft,2)[0]-0.16416)<0.0001 && vertices.position(dr
 def orbit=nav.begin([0.0,0.0,4.0,0.0,0.0,0.0,0.0,0.0],0.0,0.0,4.0,false)
 assert(nav.update(orbit,10.0,0.0,400.0,60.0,0.5,1.0)[3]==5.0,"custom orbit gain")
 def removed=file_remove(dest)
-def glb="etc/assets/models/Suzanne.glb"
+use core.os.render.viewer.play.props as props
+use core.math.parse.3d.gltf.builder as gb
+def glb="/tmp/ny-source-"+to_str(ticks())+".glb"
+assert(gb.write_glb(props.create("Milky"),glb),"generate indexed mesh")
 def out="/tmp/ny-vertex-"+to_str(ticks())+".glb"
 def binary=ld.load_gltf_file(glb)
 def head=vertices.open_mesh(binary,0)
 assert(head.get("count",0)>1,"binary mesh")
 def v=vertices.position(head,1)
 assert(vertices.change(head,1,[3.25,v[1],v[2]]),"binary edit")
+assert(vertices.project_uv(head,0,1),"binary UV")
 assert(vertices.save_copy(head,glb,out),"binary copy")
 def variant=ld.load_gltf_file(out)
 def edited=vertices.open_mesh(variant,0)
+assert(vertices.uv(edited,1).len==2,"embedded UV reload")
 assert(vertices.original(edited,1)[0]==3.25 && vertices.index_at(edited,3)==vertices.index_at(head,3),"GLB reload")
 def discarded=file_remove(out)
+assert(is_ok(file_remove(glb)),"remove indexed source")
 print("VERTEX-OK")
 NY
 }
@@ -4778,8 +4818,8 @@ shape engine_meshlets {
   expect_stdout "MESHLET-PACK-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.meshlets as mesh
-use core.os.render.viewer.geometry.clusters as geo
+use core.os.render.viewer.graphics.geometry.meshlets as mesh
+use core.os.render.viewer.graphics.geometry.clusters as geo
 
 fn reconstruct(ptr p,ptr idx,int n,bool wide) {
    mut int emitted=0
@@ -4978,8 +5018,8 @@ shape engine_mis {
   source ny <<'NY'
 use core
 use core.math.physics.bvh as tri
-use core.os.render.viewer.lighting.sampling as lights
-use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.graphics.lighting.sampling as lights
+use core.os.render.viewer.graphics.trace.buckets as bucket
 
 def pi=3.141592653589793
 def materials=[[2.0,3.0,4.0]]
@@ -5054,7 +5094,7 @@ shape engine_multiscale {
   expect_message "MULTISCALE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.trace.denoise as filter
+use core.os.render.viewer.graphics.trace.denoise as filter
 use core.math.physics.bvh as tri
 def int w=33
 def int h=25
@@ -5133,10 +5173,10 @@ shape engine_outliner {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.host.batch as batch
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.base.host.batch as batch
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.viewer.engine.ui.hierarchy as hierarchy
 use core.os.render.viewer.engine.editor.inspect.visibility as visibility
 use core.os.render.window.consts as key
@@ -5645,13 +5685,13 @@ shape engine-overlay {
 use core
 use core.math
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as rmat
-use core.os.render.viewer.scene.identity as scenes
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.graphics.geometry.matrix as rmat
+use core.os.render.viewer.graphics.scene.identity as scenes
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.state
 use core.os.render.viewer.engine.ui.overlay as overlay
 use core.os.render.viewer.engine.ui.gizmo as engine_gizmo
-use core.os.render.viewer.toolkit.gizmo as world_gizmo
+use core.os.render.viewer.interface.toolkit.gizmo as world_gizmo
 
 fn close(f64 a,f64 b) bool { abs(a-b)<0.001 }
 
@@ -5916,7 +5956,7 @@ use core
 use core.os.render.viewer.engine.editor.inspect.passes as passes
 use core.os.render.backend.vk.renderer as vk
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 fn row(list rows,str id) dict {
@@ -5927,7 +5967,11 @@ fn row(list rows,str id) dict {
 ;; No device or open frame: real resource access fails closed.
 assert(vk.inspection_targets().len==0 && !vk.inspection_scene_supported(),"no open Vulkan frame")
 def initial=passes.catalog()
-assert(initial.len==12,"six shading choices and six known image targets")
+assert(initial.len==16,"ten shading choices and six known image targets")
+for item in [["shadow",5],["refraction",6],["culling",7]] {
+   def entry=row(initial,item[0])
+   assert(entry.get("action")=="shading "+item[0] && passes.current_label(false,item[1])==entry["label"],"diagnostic label and command")
+}
 assert(row(initial,"normals").get("action")=="shading normals","normal shading command")
 assert(row(initial,"mr").get("group")=="Shading views","shading separated from actual textures")
 assert(row(initial,"screen_hiz").get("group")=="Screen-space inputs","Hi-Z grouping")
@@ -5961,6 +6005,10 @@ def resources={
    "unknown":{"texture":11,"width":10,"height":10,"format":37}
 }
 def rows=passes.catalog_for(resources,true)
+assert(row(rows,"meshlets").get("action")=="shading meshlets","cluster inspection command")
+passes.set_meshlets(true)
+assert(passes.current_label(false,0)=="Meshlets","meshlet label")
+passes.clear_target()
 def hiz=row(rows,"screen_hiz")
 assert(hiz.get("ready") && hiz.get("available") && hiz.get("texture")==12 && hiz.get("format")=="R32F" &&
    hiz.get("width")==160 && hiz.get("height")==181,"current sampleable target metadata")
@@ -6122,11 +6170,11 @@ shape engine_pointer_ownership {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.state
 use core.os.render.window.consts
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.scene.identity as scenes
 
 ;; Every blocker wins over stale capture, and the editor never hides the
 ;; pointer for a bare-view lock preference alone.
@@ -6254,7 +6302,7 @@ use core.math (abs)
 use core.os.render.viewer.engine.editor.navigation as nav
 use core.os.render.viewer.engine.editor.inspect.bones as bones
 use core.os.render.window.consts
-use core.os.render.viewer.geometry.pose as pose
+use core.os.render.viewer.graphics.geometry.pose as pose
 use core.math.parse.3d.gltf as gltf
 def nodes = [{"name":"Hip","children":[1]}, {"name":"Arm","children":[2],"translation":[0.0,1.0,0.0]},
    {"name":"Hand","translation":[1.0,0.0,0.0]}, {"skin":1}]
@@ -6301,11 +6349,11 @@ shape engine_preview_navigation {
 use core
 use core.math (abs,sqrt,exp)
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.window as window
 use core.os.render.window.consts
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.runtime (_app_win,_orbit_radius,_lmb_look_origin,_look_button,_viewport_fly,_nav_drag,_middle_mouse_active,_middle_mouse_suppress_scroll_until_ns,_rmb_context_origin,_viewport_context_request,_scene_load_finalizing)
 use core.os.render.viewer.engine.state
@@ -6314,8 +6362,8 @@ use core.os.render.viewer.engine.editor.navigation as nav
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.editor.inspect.passes as passes
 use core.os.render.viewer.engine.ui.hierarchy as hierarchy
-use core.os.render.viewer.toolkit.gizmo as world
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.interface.toolkit.gizmo as world
+use core.os.render.viewer.graphics.scene.identity as scenes
 
 profile.set_bool("NY_UI_DOCK",true)
 profile.set_bool("NY_UI_ZOOM_EASE",false)
@@ -6972,9 +7020,9 @@ use core.os (temp_dir,file_write,file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.browser.picker as picker
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.browser.picker as picker
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.window.consts
 use core.str as str
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1200,1200,"Project browser"),"mock")
@@ -7061,7 +7109,7 @@ def nav_tests=path.join(nav_models,"test")
 def nav_images=path.join(nav_root,"images")
 assert(is_ok(fs.make_dir(nav_root)) && is_ok(fs.make_dir(nav_models)) &&
    is_ok(fs.make_dir(nav_tests)) && is_ok(fs.make_dir(nav_images)),"navigation fixture folders")
-mut list nav_files=[path.join(nav_tests,"Cow.glb")]
+mut list nav_files=[path.join(nav_tests,"Milky.glb")]
 for i in range(16) { nav_files=nav_files.append(path.join(nav_tests,"Fixture_"+to_str(i)+".glb")) }
 for file in nav_files { assert(is_ok(file_write(file,"fixture")),"navigation fixture file") }
 def model=picker.create_project(nav_tests,"files",nav_root,[nav_models,"etc/labs"])
@@ -7165,9 +7213,9 @@ def history_len=model["history"].len
 assert(gui.accessibility_action("files::file_reload","activate"),"toolbar refresh")
 _=frame(model,280.0,1.0,240.0)
 assert(model["history"].len==history_len && model["filtered"].len>10,"refresh without new history")
-assert(gui.accessibility_action("files::file_filter","set_value","Cow"),"search accessibility edit")
+assert(gui.accessibility_action("files::file_filter","set_value","Milky"),"search accessibility edit")
 _=frame(model,280.0,1.0,240.0)
-assert(model["filtered"].len>0 && model["query"]=="Cow","filter")
+assert(model["filtered"].len>0 && model["query"]=="Milky","filter")
 gui.request_focus("files::file_filter")
 assert(picker.shortcut(model,KEY_ENTER,false,false),"open matching model")
 _=frame(model,280.0,1.0,240.0)
@@ -7397,9 +7445,9 @@ shape engine_ray_wavefront {
   source ny <<'NY'
 use core
 use core.math.physics.bvh as tri
-use core.os.render.viewer.trace.queue as queue
-use core.os.render.viewer.trace.buckets as bucket
-use core.os.render.viewer.lighting.sampling as lights
+use core.os.render.viewer.graphics.trace.queue as queue
+use core.os.render.viewer.graphics.trace.buckets as bucket
+use core.os.render.viewer.graphics.lighting.sampling as lights
 
 def tree=tri.create(5)
 assert(tri.add(tree,-4.0,-4.0,0.5,4.0,-4.0,0.5,4.0,4.0,0.5,0xc0e0ff),"receiver a")
@@ -7463,7 +7511,7 @@ shape engine_rigid_animation {
 use core
 use core.math (abs)
 use core.math.parse.3d.gltf as gltf
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 
 def data = gltf.parse_gltf_str("{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,2]}],\"nodes\":[{\"children\":[1]},{\"translation\":[1,2,0]},{\"translation\":[7,0,0]}],\"materials\":[{\"pbrMetallicRoughness\":{}}],\"buffers\":[{\"byteLength\":32,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAAAAAAAAAAAAAAAAAIBAAAAAAAAAAAA=\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":8,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}]}")
 assert(!data.contains("error"), "animation fixture parsed")
@@ -7582,13 +7630,13 @@ shape engine-root-gizmo {
 use core
 use core.math
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as scene_engine
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene_engine
+use core.os.render.viewer.graphics.scene.identity as scenes
 use core.os.render.viewer.engine.state
 use core.os.render.viewer.engine.workspace as workspace
 use core.os.render.viewer.engine.ui.gizmo as gizmo
-use core.os.render.viewer.toolkit.gizmo as world
+use core.os.render.viewer.interface.toolkit.gizmo as world
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
 fn expect_vec(list a,list b,str msg) {
@@ -7798,9 +7846,9 @@ shape engine_screen_radiance {
   source ny <<'NY'
 use core
 use core.math.physics.bvh as tri
-use core.os.render.viewer.lighting.screen as cache
-use core.os.render.viewer.trace.denoise (guide_stride)
-use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.graphics.lighting.screen as cache
+use core.os.render.viewer.graphics.trace.denoise (guide_stride)
+use core.os.render.viewer.graphics.trace.buckets as bucket
 
 fn build(ptr p,ptr tree,ptr guide,int limit) {
    mut steps=0
@@ -7922,9 +7970,9 @@ shape engine_sdf_proxy {
   source ny <<'NY'
 use core
 use core.math.physics.bvh as tri
-use core.os.render.viewer.geometry.sdf as proxy
-use core.os.render.viewer.trace.rays as rays
-use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.graphics.geometry.sdf as proxy
+use core.os.render.viewer.graphics.trace.rays as rays
+use core.os.render.viewer.graphics.trace.buckets as bucket
 
 def tree=tri.create(2)
 assert(tri.add(tree,-4.0,-4.0,0.2,-2.0,-4.0,0.2,-4.0,-2.0,0.2,0xffffff),"left")
@@ -7982,7 +8030,7 @@ shape engine_shell_gap {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.viewer.engine.shell as shell
 
 assert(shell.compact_studio(640.0,480.0,1.0),"compact by width")
@@ -8025,9 +8073,9 @@ shape engine_spatial_acceleration {
   expect_message "SPATIAL-ACCELERATION-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.kdtree as kd
-use core.os.render.viewer.geometry.bsp as bsp
-use core.os.render.viewer.world.lighting as world
+use core.os.render.viewer.graphics.geometry.kdtree as kd
+use core.os.render.viewer.graphics.geometry.bsp as bsp
+use core.os.render.viewer.graphics.world.lighting as world
 use core.math.physics.bvh as tri
 
 ;; Radius oracle independently enumerates every point, including duplicate
@@ -8230,12 +8278,12 @@ use core
 use core.os (file_write,file_remove,msleep)
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.scene.identity (active_scene)
+use core.os.render.viewer.graphics.scene.identity (active_scene)
 
 ;; Exercise the actual startup dispatch and worker publication on the
 ;; software backend, without starting a GPU or the interactive frame loop.
@@ -8365,8 +8413,8 @@ shape engine_state_order {
   expect_message "STATE-ORDER-OK"
   source ny <<'SRC'
 use core
-use core.os.render.viewer.visibility.order as order
-use core.os.render.viewer.host.reuse as reuse
+use core.os.render.viewer.graphics.visibility.order as order
+use core.os.render.viewer.base.host.reuse as reuse
 
 fn box(f64 x) list { order.bounds([x,0.0,0.0],[x+1.0,1.0,1.0]) }
 def parts=[0,1,2,3,4,5,6,7,8]
@@ -8374,6 +8422,10 @@ def keys=[1,0,1,0,1,0,0,1,0]
 def boxes=[box(0.0),box(3.0),box(6.0),box(9.0),box(12.0),box(12.0),[],box(18.0),box(21.0)]
 _=order.order(parts,keys,boxes)
 assert(parts==[1,3,0,2,4,5,6,8,7],"stable groups, overlapping pair and uncertified barrier: "+to_str(parts))
+def packed=[8589934592,4294967297,0,4294967297]
+def ids=[0,1,2,3]
+_=order.order(ids,packed,[box(0.0),box(3.0),box(6.0),box(9.0)])
+assert(ids==[2,1,3,0] && packed==[0,4294967297,4294967297,8589934592],"preserve high pipeline bits and equal keys")
 assert(!order.disjoint(box(0.0),box(1.0)) && !order.disjoint([],box(3.0)),"touching and unknown bounds block swaps")
 assert(order.bounds([3.0,0.0,0.0],[2.0,1.0,1.0]).len==0,"invalid bounds fail closed")
 def st=reuse.make()
@@ -8404,7 +8456,7 @@ shape engine_studio_layout {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.shell as shell
 use core.os.render.viewer.engine.ui.panels as panels
 use core.os.render.viewer.engine.workspace as workspace
@@ -8572,9 +8624,9 @@ shape engine_surfel_depth {
   source ny <<'NY'
 use core
 use core.math.physics.bvh as tri
-use core.os.render.viewer.trace.denoise as filter
-use core.os.render.viewer.lighting.surfels as radial
-use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.graphics.trace.denoise as filter
+use core.os.render.viewer.graphics.lighting.surfels as radial
+use core.os.render.viewer.graphics.trace.buckets as bucket
 
 def tree=tri.create(2)
 assert(tri.add(tree,0.0,-2.0,-4.0,0.0,4.0,-4.0,0.0,4.0,4.0,0xffffff),"wall a")
@@ -8666,9 +8718,9 @@ shape engine_terrain {
   expect_message "TERRAIN-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.terrain as terrain
-use core.os.render.viewer.engine.world.terrain as proc
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.geometry.terrain as terrain
+use core.os.render.viewer.engine.world.ground.terrain as proc
+use core.os.render.viewer.graphics.scene as scene
 
 def ptr ix=malloc(3072)
 def ptr edges=zalloc(289*289)
@@ -8730,7 +8782,12 @@ assert(proc.command(["terrain","regenerate"],active).get("load","")=="terrain:42
 assert(proc.command(["terrain","valley"],active).get("load","")=="terrain:4294967295","switch style in place")
 assert(!proc.command(["terrain","off"],{}).get("unload",false),"never unload an unrelated scene")
 assert(terrain.height(42,19.0,12.0)!=terrain.height(1039,19.0,12.0),"seed no longer repeats every 997")
-for style in range(3) {
+for style in ["fjord","caldera","badlands"] {
+   def str uri="terrain:42:"+style
+   assert(proc.command(["terrain","42",style],{}).get("load","")==uri,"select "+style)
+   assert(proc.style_from_name(uri)==style,"recipe "+style)
+}
+for style in range(6) {
    def ptr field=terrain.build_field(42,style)
    assert(field,"field storage")
    for z in range(65) {
@@ -8744,7 +8801,20 @@ for style in range(3) {
    }
    free(field)
 }
-def group=proc.create_scene(42,false)
+def plain=terrain.build_field(42,1)
+def washed=terrain.build_field(42,1,true)
+def repeated=terrain.build_field(42,1,true)
+mut int altered=0
+for i in range(65*65) {
+   def f64 y=load32_f32(washed,64*i+4)
+   if abs(y-load32_f32(plain,64*i+4))>0.005 { altered+=1 }
+   assert(y>=0.91 && y<8.0 && y==load32_f32(repeated,64*i+4),"bounded deterministic erosion")
+}
+assert(altered>500,"runoff carves visible channels")
+free(plain) free(washed) free(repeated)
+def group=proc.create_scene(42,false,"eroded-alpine")
+assert(proc.command(["terrain","erode"],group).get("load","")=="terrain:42:alpine","toggle runoff")
+assert(proc.command(["terrain","copy"],group).get("copy","")=="load terrain:42:eroded-alpine","copy eroded seed")
 assert(group.get("parts_count",0)==48,"16 tiles with three immutable tiers")
 def parts=group.get("parts")
 ;; East edge of patch (0,0) and west edge of patch (1,0) are exactly the
@@ -8811,10 +8881,10 @@ use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
 use core.math.parse.data.json as json
-use core.os.render.viewer.toolkit.theme as theme
+use core.os.render.viewer.interface.toolkit.theme as theme
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.runtime (_app_win,_preferences,_theme_file,_theme_status,_engine_theme_poll_ns,_ui_pass_revision)
 use core.os.render.viewer.engine.state
@@ -8983,15 +9053,15 @@ shape engine_tools {
   expect_message "TOOLS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.snapping as grid
+use core.os.render.viewer.graphics.geometry.snapping as grid
 use core.os.render.viewer.engine.editor.timeline as timeline
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.viewer.engine.ui.performance as meter
 use core.os.render.viewer.engine.editor.commands as commands
 use core.os.render.backend.vk.state as vk
-use core.os.render.viewer.assets.viewer as assets
+use core.os.render.viewer.graphics.assets.viewer as assets
 use core.math.parse.img.svg as svg
-use core.os.render.viewer.toolkit.gui as ui
+use core.os.render.viewer.interface.toolkit.gui as ui
 use core.os.render.viewer.engine.ui.inspector as panel
 
 for scale in [1.0,1.25,1.5,2.0] {
@@ -9013,7 +9083,7 @@ for scale in [1.0,1.25,1.5,2.0] {
    }
 }
 
-assert(scene.scene_asset_name_from_gltf_path("etc/assets/models/Suzanne.glb")=="Suzanne","show file stem")
+assert(scene.scene_asset_name_from_gltf_path("etc/assets/models/weapons/guns/Mk23.glb")=="Mk23","show file stem")
 assert(grid.quantize(-0.15,0.1)< -0.19 && grid.quantize(0.15,0.1)>0.19,"symmetric midpoint")
 assert(grid.increment(0,3)==0.25 && grid.increment(2,4)==0.5,"unit presets")
 assert(grid.component({"gizmo_snap":true},2,1.0,0.021)>=0.02,"scale stays invertible")
@@ -9096,14 +9166,14 @@ shape engine_viewport_integration {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.state
 use core.os.render.viewer.engine.editor.viewport as tools
 use core.os.render.viewer.engine.editor.inspect.passes as passes
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.scene.identity as scenes
 use core.os.render.viewer.engine.shell as shell
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 
 runtime.exec_cmd("viewport reset")
 runtime.exec_cmd("viewport grid off")
@@ -9156,6 +9226,9 @@ fn has(list nodes,str id) bool {
 }
 for z in [0.85,1.25,2.0] {
    def wide=toolbar(1200.0*z,z)
+   for id in ["bar_grid","bar_projection","bar_bounds","bar_stats","bar_code","bar_play","bar_step","bar_stop","bar_mesh"] {
+      assert(has(wide,id),"wide actions "+id)
+   }
    for id in ["compact_view#menu","viewport_transform_menu#menu","viewport_gizmos#menu","viewport_snap_menu#menu","studio_shading"] {
       assert(has(wide,id),"toolbar control "+id)
    }
@@ -9220,10 +9293,9 @@ activate("compact_view#menu")
 activate("viewport_projection#menu")
 activate("viewport_ortho")
 assert(is_ortho && node("compact_view#menu").get("name","")=="View: Orthographic","merged View applies projection to runtime")
-activate("compact_view#menu")
-activate("property_pages#menu")
-activate("viewport_inspect_render")
-assert(_gui_show_inspector && _gui_inspector_tab==2,"View opens actual rendering Inspector")
+activate("studio_windows#menu")
+activate("window_render_view")
+assert(gui.window_visible("render_view"),"View opens the Render window")
 ;; Narrow enough that neither the real pass selector nor direct tool
 ;; icons fit: the global menu must still perform their actions.
 def tiny=toolbar(110.0,0.85)
@@ -9276,7 +9348,7 @@ use core.math.physics.storage as st
 use core.math.physics.voxel as vox
 use core.math.physics.bvh (read_f,write_f)
 use core.math.physics.bvh as tri
-use core.os.render.viewer.voxel.scene as chunks
+use core.os.render.viewer.graphics.voxel.scene as chunks
 use core.os.render.viewer.engine.editor.voxel as editor
 
 fn near(f64 a,f64 b) bool { (a-b)*(a-b)<1e-14 }
@@ -9389,7 +9461,7 @@ use core.math.physics.storage as st
 use core.math.physics.voxel as vox
 use core.math.physics.solver as solver
 use core.math.physics.bvh (read_f,write_f)
-use core.os.render.viewer.voxel.scene as scene
+use core.os.render.viewer.graphics.voxel.scene as scene
 
 fn near(f64 a,f64 b) bool { (a-b)*(a-b)<1e-14 }
 ;; Full 512-cell live capacity across 64 out of 96 registered chunks.
@@ -9503,9 +9575,9 @@ use core.math.physics.voxel as vox
 use core.math.physics.contacts as contacts
 use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.bvh as tri
-use core.os.render.viewer.voxel.rays as ray
-use core.os.render.viewer.voxel.scene as scene
-use core.os.render.viewer.voxel.receiver as receiver
+use core.os.render.viewer.graphics.voxel.rays as ray
+use core.os.render.viewer.graphics.voxel.scene as scene
+use core.os.render.viewer.graphics.voxel.receiver as receiver
 
 fn near(f64 a,f64 b) bool { abs(a-b)<1e-8 }
 def p=ray.create(32,16)
@@ -9715,7 +9787,7 @@ use core.math.physics.storage as st
 use core.math.physics.voxel as vox
 use core.math.physics.solver as solver
 use core.math.physics.bvh (read_f,write_f)
-use core.os.render.viewer.voxel.scene as scene
+use core.os.render.viewer.graphics.voxel.scene as scene
 
 fn magnitude(f64 x) f64 { x<0.0 ? -x : x }
 def ptr w=st.create(17)
@@ -9799,8 +9871,8 @@ shape engine_voxels {
   expect_message "VOXELS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.voxel.surface as volume
-use core.os.render.viewer.trace.rays as rays
+use core.os.render.viewer.graphics.voxel.surface as volume
+use core.os.render.viewer.graphics.trace.rays as rays
 use core.math.physics.bvh as tri
 def source=tri.create(2)
 assert(tri.add(source,-2.0,-2.0,0.0,2.0,-2.0,0.0,2.0,2.0,0.0,651),"first triangle")
@@ -9889,7 +9961,7 @@ shape engine_world_axes {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.state (M_PR)
 
@@ -9955,7 +10027,7 @@ shape engine_world_light {
   expect_message "WORLD-LIGHT-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.world.lighting as world
+use core.os.render.viewer.graphics.world.lighting as world
 use core.math.physics.bvh as tri
 
 def int res=8,tiles=3,width=24,height=24
@@ -10099,9 +10171,9 @@ shape engine_world_spatial {
   source ny <<'NY'
 use core
 use core.math.physics.bvh as tri
-use core.os.render.viewer.geometry.kdtree as kd
-use core.os.render.viewer.geometry.bsp as bsp
-use core.os.render.viewer.world.lighting as world
+use core.os.render.viewer.graphics.geometry.kdtree as kd
+use core.os.render.viewer.graphics.geometry.bsp as bsp
+use core.os.render.viewer.graphics.world.lighting as world
 
 ;; Unsorted repeated points, negative coordinates, and payloads independent
 ;; of storage order. Brute-force distance evaluation is the oracle.
@@ -10291,7 +10363,7 @@ shape engine_world_subset {
   source ny <<'NY'
 use core
 use core.os (exit)
-use core.os.render.viewer.world.scene as ws
+use core.os.render.viewer.graphics.world.scene as ws
 use core.math.physics.collider as collider
 use core.math.physics.bvh as tri
 
@@ -10344,5 +10416,97 @@ assert(ws.select(scene,classes).contains("error"),"selected static geometry stil
 free(v)
 print("WORLD-SUBSET-OK")
 exit(0)
+NY
+}
+
+shape engine_placement {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PLACEMENT-OK"
+  source ny <<'NY'
+use core
+use core.os (temp_dir,file_write,file_read,file_remove)
+use core.os.render.viewer.engine.editor.placements as place
+use core.os.render.viewer.engine.editor.inspect.sourceview as src
+use core.os.render.viewer.engine.editor.commands as commands
+use core.os.render.viewer.engine.editor.selection as sel
+use core.os.render.viewer.graphics.geometry.matrix as m
+def at=temp_dir()+"/ny-layout-"+to_str(ticks())+".glb"
+fn part() dict { {"mesh":{},"bounds_world":false,"min":[-1.0,-1.0,-1.0],"max":[1.0,1.0,1.0],"model":m.mat4_identity()} }
+fn scene(str path) dict { {"gltf_path":path,"parts":[part(),part()]} }
+def a=scene(at)
+place.load(a)
+commands.remember(a)
+assert(place.apply(a,0,{"edit_tx":3.0,"edit_sx":2.0}) && place.dirty(a,0),"temporary")
+def box=sel.selected_bounds(a,m.mat4_identity(),0)
+assert(box.len==6 && box[0]==1.0 && box[3]==5.0,"selection bounds follow edited part")
+assert(commands.restore(a,false) && !place.dirty(a,0) && commands.restore(a,true),"undo and redo")
+assert(place.apply(a,1,{"edit_ty":2.0}) && place.save(a,0),"commit one selection")
+def b=scene(at)
+place.load(b)
+assert(place.values(b,0).get("edit_tx")==3.0 && !place.dirty(b,0) && place.values(b,1).len==0,"only saved part survives")
+assert(place.restore(a,1) && !place.dirty(a,1),"restore transient move")
+assert(place.apply(b,-1,{"edit_tz":7.0}) && place.save(b,-1),"save root")
+def c=scene(at)
+place.load(c)
+assert(c["edit_tz"]==7.0 && place.values(c,0)["edit_sx"]==2.0,"round trip")
+_=file_remove(place.path_for(c))
+use core.os.render.viewer.engine.ui.hierarchy as picks
+def group=scene(at)
+place.load(group)
+assert(picks.select_viewport_part(group,0) && picks.select_viewport_part(group,1,true),"add part")
+def members=picks.selected_parts()
+assert(members.len==2 && picks.selected_part()==1,"last part is active")
+assert(place.apply(group,0,{"edit_ty":2.0,"edit_sx":1.5}),"initial offsets")
+def start=group["placements"]
+for drag in [1.0,2.0,3.0] {
+   assert(commands.edit_group(group,1,members,{"edit_tx":drag},drag==1.0,start),"one continuous drag")
+}
+assert(place.values(group,0)["edit_tx"]==3.0 && place.values(group,0)["edit_ty"]==2.0,"drag does not compound")
+def all=sel.group_bounds(group,m.mat4_identity(),members)
+assert(all.len==6 && all[1]== -1.0 && all[4]==3.0,"group bounds")
+commands.remember(group)
+assert(place.apply_group(group,1,{"edit_tx":3.0,"edit_ry":27.0},members),"rotate")
+commands.remember(group)
+assert(place.apply_group(group,1,{"edit_tx":3.0,"edit_ry":27.0,"edit_sx":2.0},members),"scale")
+assert(place.values(group,0)["edit_sx"]==3.0,"keep individual scale ratios")
+assert(!place.apply_group(group,1,{"edit_sx":50.0},members) && place.values(group,1)["edit_sx"]==2.0,"out-of-range member rejects entire edit")
+assert(!place.apply_group(group,1,{},[1,8]),"stale member rejects edit")
+assert(commands.restore(group,false) && place.values(group,0)["edit_sx"]==1.5 && place.values(group,0)["edit_ry"]==27.0,"undo scale together")
+assert(commands.restore(group,false) && place.values(group,0)["edit_ry"]==0.0 && place.values(group,1)["edit_tx"]==3.0,"undo rotation")
+assert(commands.restore(group,false) && place.values(group,0)["edit_tx"]==0.0 && !commands.restore(group,false),"single drag history entry")
+assert(!commands.edit_group(group,1,members,{"edit_sx":50.0}) && group["undo"].len==0,"invalid sample adds no history")
+assert(commands.restore(group,true) && commands.restore(group,true) && commands.restore(group,true),"rejected edit keeps redo after changing tools")
+assert(place.save(group,1,members) && place.reset_group(group,1,members,false) && place.dirty(group,0),"save and reset")
+assert(place.reset_group(group,1,members,true) && !place.dirty(group,0) && place.values(group,0)["edit_sx"]==3.0,"revert group")
+def reloaded=scene(at)
+place.load(reloaded)
+assert(place.values(reloaded,0)["edit_ty"]==2.0 && place.values(reloaded,1)["edit_ry"]==27.0,"save round trip")
+_=file_remove(place.path_for(group))
+group["parts"]=[group["parts"][1],group["parts"][0]]
+assert(picks.select_viewport_part(group,0,true) && picks.selected_parts().len==1 && picks.selected_part()==1,"toggle by identity after reorder")
+assert(picks.select_viewport_part(group,1,true) && picks.selected_part()<0,"toggle last off")
+assert(picks.select_viewport_part(group,0) && picks.select_viewport_part(reloaded,1,true) && picks.selected_parts().len==1,"scene boundary")
+picks.reset_selection()
+def hit=src.locate("inspector::inspect_obj_t_x")
+assert(hit.get("file")=="ui/inspector.ny" && hit.get("owner")=="fn _object_transform_tab","hover field source")
+assert(src.locate("studio_bar::bar_grid").get("file")=="runtime.ny","toolbar source")
+for item in [["expo_item_8","../apps/expo/mod.ny"],["export_build","../apps/editor/project/packaging.ny"],
+   ["bucket_gpu","editor/preview/mod.ny"],["distance_mode","editor/inspect/distance.ny"],
+   ["looks_mix","ui/looks.ny"],["scope_pause","editor/scope.ny"],["toolbar_catalog","editor/chrome.ny"],
+   ["pinB","editor/wayfinding.ny"],["recallA","editor/wayfinding.ny"],["assets_model_quick_pick","assets/browser.ny"],
+   ["assets_grid_mdl_calf_2","assets/catalog.ny"],["inspect_lighting#header","ui/inspector.ny"]] {
+   def source=src.locate("panel::"+item[0])
+   assert(source.get("file")==item[1] && int(source.get("line",0))>0,"F12 "+item[0]+" "+to_str(source.get("file","")))
+}
+assert(src.locate("code_peek::code_pin").len==0 && !src.take_open() && src.target().len==0,"nothing to open until a control is found")
+_=file_write(at,"one\ntwo\n")
+assert(src.commit(at,"one\ntwo\n",1,"three")=="" && src.commit(at,"one\ntwo\n",1,"old")!="","edit and conflict guard")
+match file_read(at) { ok(text) -> { assert(text=="one\nthree\n","preserve other lines") } err(_) -> { assert(false) } }
+_=file_remove(at)
+print("PLACEMENT-OK")
 NY
 }

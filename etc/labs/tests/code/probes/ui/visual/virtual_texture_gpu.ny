@@ -4,8 +4,8 @@ use core
 use core.math (abs)
 use core.os (temp_dir, pid, ticks, file_remove)
 use core.os.render as gfx
-use core.os.render.viewer.texture as tex
-use core.os.render.viewer.texture.virtual as vt
+use core.os.render.viewer.graphics.texture as tex
+use core.os.render.viewer.graphics.texture.virtual as vt
 use core.os.render.backend.vk as vk
 
 fn sample(ptr pixels, int width, int height, int x, int y, int r, int g, int b, str label) {

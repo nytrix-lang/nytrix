@@ -1,15 +1,15 @@
 ;; Keywords: engine editor chrome panels toolbar embedded os ui render viewer scene
 ;; Chrome and panel helpers for the embedded engine editor surface.
 ;; References:
-;; - core.os.render.viewer.editor.mod
+;; - core.os.render.viewer.apps.editor.mod
 ;; - core.os.render.viewer.engine.editor.mod
 module core.os.render.viewer.engine.editor.chrome(EDITOR_TAB_ITEMS, SHOT_PRESET_ITEMS, graph_node, graph_nodes, graph_links, selected_graph_node, standalone_now, standalone_rect, visibility_changed, visibility_snapshot, chrome_metrics, draw_header, draw_footer, draw_style_tab, draw_layout_tab, draw_graph_body)
 use core
 use core.math (clamp)
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.editor.ui.colorpicker as colorpicker
-use core.os.render.viewer.host.app as ui_app
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.editor.ui.colorpicker as colorpicker
+use core.os.render.viewer.base.host.app as ui_app
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 
 def EDITOR_TAB_ITEMS = ["Assets", "Scene", "Appearance", "Workspace", "Game"]
 def SHOT_PRESET_ITEMS = [

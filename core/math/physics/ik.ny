@@ -225,11 +225,15 @@ fn _link(ptr w,ptr pose,int j,bool inward,bool motor) {
    }
    dx+=(rx-dx)*stiff dy+=(ry-dy)*stiff dz+=(rz-dz)*stiff
    if int(read_f(w,j+2))==constraints.REVOLUTE {
-      ;; Imported humanoid hinges use the local X axis.
-      def theta=constraints._hinge_angle(ry*dz-rz*dy,ry*dy+rz*dz)
+      ;; Fold about the joint's own axis: across the body for knees and
+      ;; hanging arms, upright for an elbow bound in a T-pose.
+      def nx,ny,nz=read_f(w,j+8),read_f(w,j+9),read_f(w,j+10)
+      def f64 on=nx*rx+ny*ry+nz*rz,off=nx*dx+ny*dy+nz*dz
+      def f64 cx=ny*rz-nz*ry,cy=nz*rx-nx*rz,cz=nx*ry-ny*rx
+      def theta=constraints._hinge_angle(cx*dx+cy*dy+cz*dz,rx*dx+ry*dy+rz*dz-on*off)
       def angle=low(read_f(w,j+12),high(read_f(w,j+11),theta))
       def s,c=angle_sin(angle),angle_cos(angle)
-      dx=rx dy=ry*c-rz*s dz=ry*s+rz*c
+      dx=rx*c+cx*s+nx*on*(1.0-c) dy=ry*c+cy*s+ny*on*(1.0-c) dz=rz*c+cz*s+nz*on*(1.0-c)
    } else {
       def dot=(dx*rx+dy*ry+dz*rz)/(rest*rest)
       def limit=read_f(w,j+12)

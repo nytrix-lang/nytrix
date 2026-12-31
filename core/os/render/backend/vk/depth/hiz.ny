@@ -9,7 +9,7 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.texture as tex
 use core.os.render.backend.vk.buffers as buffers
 use core.os.render.backend.vk.pipeline as pipeline
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 def _shader="""#version 450
 layout(local_size_x=8,local_size_y=8) in;

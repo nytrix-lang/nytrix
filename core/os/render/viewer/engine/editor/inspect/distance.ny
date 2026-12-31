@@ -5,26 +5,26 @@ use core
 use core.common as common
 use core.math (sqrt,max,min)
 use core.math.physics.bvh as tri
-use core.os.render.viewer.voxel.surface as volume
-use core.os.render.viewer.voxel.rays as voxel_rays
-use core.os.render.viewer.lighting.irradiance as irradiance_cache
-use core.os.render.viewer.world.lighting as world_light
-use core.os.render.viewer.world.lightmap as authored_lightmap
-use core.os.render.viewer.world.reflection as world_reflection
-use core.os.render.viewer.world.scene as world_scene
+use core.os.render.viewer.graphics.voxel.surface as volume
+use core.os.render.viewer.graphics.voxel.rays as voxel_rays
+use core.os.render.viewer.graphics.lighting.irradiance as irradiance_cache
+use core.os.render.viewer.graphics.world.lighting as world_light
+use core.os.render.viewer.graphics.world.lightmap as authored_lightmap
+use core.os.render.viewer.graphics.world.reflection as world_reflection
+use core.os.render.viewer.graphics.world.scene as world_scene
 use core.math.physics.collider as collider
 use core.os.render.backend.vk.lighting.irradiance as irradiance_gpu
-use core.os.render.viewer.geometry.clusters as geo
-use core.os.render.viewer.geometry.impostor as impostor_bake
+use core.os.render.viewer.graphics.geometry.clusters as geo
+use core.os.render.viewer.graphics.geometry.impostor as impostor_bake
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.editor.inspect.impostor as impostor
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render as gfx
 use core.os.render.window as ui_window
 use core.os.render.backend.vk.renderer as vk_renderer
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 mut list _detail_bounds=[]
 mut ptr _detail_box=0

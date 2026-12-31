@@ -7,8 +7,8 @@ shape render_allocation_size_overflow {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.render.viewer.shared.utils as render_utils
-use core.os.render.viewer.shared as render_shared
+use core.os.render.viewer.base.shared.utils as render_utils
+use core.os.render.viewer.base.shared as render_shared
 
 def src = malloc(3 * render_shared.VERTEX_STRIDE)
 def idx = malloc(8)
@@ -51,7 +51,7 @@ shape render-camera-contract {
   source ny <<'NY'
 use core
 use core.os.render as camera
-use core.os.render.viewer.geometry.matrix as matrix
+use core.os.render.viewer.graphics.geometry.matrix as matrix
 
 def cam = camera.camera_init([8.0, 6.0, 11.0], -144.0, -18.0)
 assert(is_list(cam), "camera is positional list")
@@ -75,7 +75,7 @@ shape renderer_color_carriers {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.shared as colors
+use core.os.render.viewer.base.shared as colors
 fn check(any color) bool {
    assert(colors.color_component(color, 0) == 0.2, "red carrier")
    assert(colors.color_component(color, 1) == 0.4, "green carrier")

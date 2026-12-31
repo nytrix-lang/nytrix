@@ -9,12 +9,14 @@ shape museum_optics {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.engine.world.attachments as a
+use core.os.render.viewer.engine.world.weapons.attachments as a
 use core.os.render.viewer.engine.game as g
-use core.os.render.viewer.engine.world.training as tr
-use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.engine.world.range.training as tr
+use core.os.render.viewer.engine.world.weapons.muzzle as muzzle
+use core.os.render.viewer.engine.world.weapons.hold as hold
+use core.os.render.viewer.graphics.geometry.vector as vec
 mut dict d={}
-;; Scopes sit with their ring clamps (0.0381984 in Scope.glb) on the rail top
+;; Scopes sit with their ring clamps (0.0381984 in the model) on the rail top
 ;; and the eye on the tube axis (0.078 in the model).
 assert(abs(a.scope_lift(1)-(0.053-0.0381984))<1e-9,"Mk18 scope on its rail")
 assert(abs(a.scope_lift(3)-(0.049-0.0381984))<1e-9,"FAL scope on the cover rail")
@@ -34,10 +36,10 @@ for name in ["Holo","2.8x scope","5x scope"] {
    assert(a.fit(view,1,"Optic",name),"Relay accepts optic")
    for recoil in [0.0,0.6] {
       view["travel"]=recoil
-      def axes=tr._receiver(view,body,1,true,false)
+      def axes=hold.receiver(view,body,1,true,false)
       def ray=tr._sight_ray(view,body,axes,1)
-      def crown=tr.muzzle(axes,1,true)
-      def lens=name=="Holo" ? tr._on(axes,[float(a.optic_point(1)[0])+a.optic_side(view,1)+0.0017,0.090,0.020]) : tr.objective(axes,1)
+      def crown=muzzle.muzzle(axes,1,true)
+      def lens=name=="Holo" ? muzzle.place(axes,[float(a.optic_point(1)[0])+a.optic_side(view,1)+0.0017,0.090,0.020]) : muzzle.objective(axes,1)
       assert(abs(vec.vdot(vec.vsub(lens,crown),axes[1]))<1e-6,"mount centred over measured bore")
       if recoil==0.0 { assert(abs(float(lens[0]))<1e-6 && abs(float(lens[1]))<1e-6,"ADS lens centred") }
       assert(vec.vdot(ray[1],axes[3])>0.999999,"reticle follows live barrel")

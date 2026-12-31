@@ -6,20 +6,26 @@ use core.os as os
 use core.os.time as time
 
 enum Clock { RealClock, ManualClock(list cell) }
-enum Files { Disk, MemoryFiles(dict entries) }
-enum Output { Console, Buffer(list lines) }
 
+enum Files { Disk, MemoryFiles(dict entries) }
+
+enum Output { Console, Buffer(list lines) }
 fn host_clock() Clock { Clock.RealClock }
+
 fn host_files() Files { Files.Disk }
+
 fn stdout() Output { Output.Console }
+
 fn manual(int milliseconds=0) Clock {
    "Creates a monotonic clock advanced by the caller."
    Clock.ManualClock([milliseconds])
 }
+
 fn memory() Files {
    "Creates an isolated string store. Paths are literal keys."
    Files.MemoryFiles({})
 }
+
 fn capture() Output { Output.Buffer([""]) }
 
 fn now(Clock clock) int {
@@ -29,6 +35,7 @@ fn now(Clock clock) int {
       Clock.ManualClock(cell) -> int(cell[0])
    }
 }
+
 fn advance(Clock clock, int milliseconds) bool {
    "Advance a manual clock. A real clock never sleeps or changes here."
    if milliseconds < 0 { return false }
@@ -40,6 +47,7 @@ fn advance(Clock clock, int milliseconds) bool {
       }
    }
 }
+
 fn read(Files fs, str path) Result<str,int> {
    match fs {
       Files.Disk -> os.file_read(path)
@@ -49,6 +57,7 @@ fn read(Files fs, str path) Result<str,int> {
       }
    }
 }
+
 fn write(Files fs, str path, str data) Result<int,int> {
    match fs {
       Files.Disk -> os.file_write(path,data)
@@ -58,6 +67,7 @@ fn write(Files fs, str path, str data) Result<int,int> {
       }
    }
 }
+
 fn emit(Output sink, str line) int {
    match sink {
       Output.Console -> { print(line) }
@@ -65,6 +75,7 @@ fn emit(Output sink, str line) int {
    }
    0
 }
+
 fn captured(Output sink) str {
    match sink {
       Output.Console -> ""

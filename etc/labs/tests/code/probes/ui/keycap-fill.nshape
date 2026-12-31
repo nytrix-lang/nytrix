@@ -12,8 +12,8 @@ shape keycap_fill {
 ;; name, so the address of the list was drawn as a packed colour.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.events.keyboard as keyboard
-use core.os.render.viewer.toolkit.widgets as widgets
+use core.os.render.viewer.interface.events.keyboard as keyboard
+use core.os.render.viewer.interface.toolkit.widgets as widgets
 
 @effects(all)
 fn pixel(int x, int y) int {

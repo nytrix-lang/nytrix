@@ -1,0 +1,71 @@
+shape steep_aim {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf animation]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "AIM-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.os.render.viewer.play.player.rig.player as player
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.play.props as props
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.os.render.viewer.graphics.geometry.vector as vec
+use core.os.render.viewer.engine.world.range.training as drill
+use core.os.render.viewer.engine.world.weapons.grips as grips
+use core.os.render.viewer.play.player.rig.gait as gait
+
+;; Compare the final posed bore with the view ray at the floor.
+extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
+assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"probe never reads or writes a player save")
+assert(setenv(cstr("NY_ONE_POSE"),cstr("0"),1)==0,"ordinary view selection")
+assert(setenv(cstr("NY_FIT"),cstr(""),1)==0,"default receiver attachments")
+def data=player.load()
+def q=cast.query()
+def pad=tri.create(12)
+tri.add(pad,-200.0,0.10,-200.0,-200.0,0.10,200.0,200.0,0.10,200.0)
+tri.add(pad,-200.0,0.10,-200.0,200.0,0.10,200.0,200.0,0.10,-200.0)
+use core.os.render.viewer.engine.world.weapons.muzzle as muzzle
+tri.build(pad)
+for slot in [0,1,2,5] {
+   def name=["Mk23","Mk18","FAL","","","Ak12"][slot]
+   def d=drill.setup()
+   d["save_loaded"]=true d["time_scale"]=1.0
+   def gun=props.load(name)
+   d["tools"][slot]["hold"]=grips.load(name,gun,[0.0,0.0,0.0],1.0)
+   d["tools"][slot]["imported"]=true
+   gltf.gltf_free_data(gun)
+   def state={"shoulder":0,"drill":d,"slot":slot,"action":"select"}
+   def b=controller.spawn(0.0,0.28,0.0,0.0)
+   def bind=gait.player_binding(data["gltf"])
+   for pitch in [-68.0,-88.0] {
+      def sim={"yaw":0.0,"pitch":pitch}
+      for i in range(125) {
+         controller.advance(b,q,pad,sim,1.0/60.0)
+         ;; Test the unrestricted camera angle as well as normal play.
+         b["pitch"]=pitch
+         def eye=controller.view(b,q,pad,0)
+         b["first_person"]=true b["eye_pose"]=true
+         b["head_eye"]=controller.head_eye(b)
+         drill.update(state,b,eye,q,pad,sim,1.0/60.0)
+         _=gait.player_pose(bind,b,data)
+      }
+      def axes=b["grip"]
+      def tip=muzzle.muzzle(axes,slot,true)
+      def goal=vec.vmad(d["eye"],d["forward"],(0.10-float(d["eye"][1]))/float(d["forward"][1]))
+      def hit=vec.vmad(tip,axes[3],(0.10-float(tip[1]))/float(axes[3][1]))
+      def gap=vec.vsub(goal,hit)
+      print(name,b["pitch"],"miss mm",1000.0*sqrt(vec.vdot(gap,gap)),goal,hit,"tuck",d["tuck"],d.get("face_q",[]))
+      assert(float(axes[3][1])<0.0 && vec.vdot(gap,gap)<0.000025,"settled bore within 5 mm of reticle")
+   }
+}
+free(q) tri.destroy(pad) gltf.gltf_free_data(data)
+print("AIM-OK")
+NY
+}

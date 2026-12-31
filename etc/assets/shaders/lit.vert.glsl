@@ -30,6 +30,16 @@ layout(location=4) out vec3 vWorldPos ;
 layout(location=5) out vec4 vTangent ;
 layout(location=6) out vec2 vUV2 ;
 layout(location=7) flat out int vPartIdx ;
+#if defined(NY_BLOCK_WORLD) && !defined(NY_BLOCK_VEIL)
+// Leaves of the block world (kinds 15 to 19) stir in the wind. The field is
+// smooth over the crown, so no seam opens between its faces.
+vec3 plantMove(vec3 at,vec3 eye,float t){
+  float front=.5+.5*sin(dot(at.xz,vec2(.115,.073))-t*1.15+1.6*sin(dot(at.xz,vec2(-.031,.052))+t*.21));
+  float far=1.-smoothstep(90.,170.,length(at-eye));
+  return far*(.25+.75*front*front)*vec3(.075*sin(t*1.7+dot(at,vec3(.9,.55,.7))),.035*sin(t*2.3+dot(at,vec3(-.6,.4,.8))),
+                                        .065*sin(t*1.4+dot(at,vec3(.5,-.45,1.))));
+}
+#endif
 void main(){
   vPartIdx = 0 ;
   uint baseTexIndex = pcg.baseTexIndex ;
@@ -51,7 +61,36 @@ void main(){
   #endif
   vec4 wp = model * vec4(inPos, 1.0) ;
   vWorldPos = wp.xyz ;
+#if defined(NY_BLOCK_WORLD) && !defined(NY_BLOCK_VEIL)
+  // Climb high enough and the land closes into a globe under the eye: what
+  // lies `r` metres away on the map lies `r` metres along its curve. Same
+  // numbers as globe() in air.glsl and _on_globe in voxel/terrain.ny.
+  int plant=int(inUV.x+.5);
+  if(plant>14 && plant<20){
+    float unit=max(length(model[0].xyz),1e-6);
+    vec3 low=vec3(0.,model[3].y,0.);
+    wp.xyz+=unit*plantMove((wp.xyz-low)/unit,(vec3(pcg.camPosX,pcg.camPosY,pcg.camPosZ)-low)/unit,float((pcg.alphaPacked>>8u)&65535u)/64.);
+    vWorldPos=wp.xyz;
+  }
+  {
+    float unit=max(length(model[0].xyz),1e-6),lift=model[3].y,k=smoothstep(400.,5000.,(pcg.camPosY-lift)/unit);
+    if(k>0.){
+      vec3 o=(wp.xyz-vec3(pcg.camPosX,lift,pcg.camPosZ))/unit;
+      float r=length(o.xz),R=42000./k,a=min(r/R,2.4),h=sin(a*.5);
+      wp.xz=vec2(pcg.camPosX,pcg.camPosZ)+o.xz/max(r,.001)*sin(a)*(R+o.y)*unit;
+      wp.y=lift+(o.y*cos(a)-2.*R*h*h)*unit;
+    }
+  }
+#endif
   gl_Position = pcg.vp * wp ;
+#ifdef NY_BLOCK_VEIL
+  gl_Position = vec4(inPos.xy,0.,1.) ;
+#elif defined(NY_BLOCK_WORLD)
+  // Reversed depth from the lens planes (renderer.block_view): no
+  // difference of nearly equal numbers, so far ranges do not flicker.
+  float nearPlane=uintBitsToFloat(pcg.bsdf1Packed), farPlane=uintBitsToFloat(pcg.bsdf2Packed) ;
+  if(nearPlane>0.0) gl_Position.z = nearPlane*(farPlane-gl_Position.w)/(farPlane-nearPlane) ;
+#endif
   gl_PointSize = 1.0 ;
   mat3 model3 = mat3(model) ;
   bool negDet = !modelIdentityHint && determinant(model3) < 0.0 ;

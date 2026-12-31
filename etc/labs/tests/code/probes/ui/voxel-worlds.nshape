@@ -1,0 +1,83 @@
+shape voxel_worlds {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 90
+  expect compile_and_run
+  expect_message "VOXEL-WORLDS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.os (file_exists, file_remove, pid, msleep)
+use core.math.physics.bvh as tri
+use core.math.parse.3d.gltf.load as glb
+use core.os.render.viewer.graphics.voxel.terrain as terrain
+
+fn change(ptr root,f64 x,f64 z) {
+   ;; The land changes a moment after the last request.
+   msleep(400) terrain.step(root,x,z) terrain.settle(x,z) terrain.step(root,x,z)
+}
+def ptr root=tri.create(1024)
+assert(root!=0,"root")
+terrain.settle(40.0,40.0) terrain.step(root,40.0,40.0)
+;; Another seed is another land, and going back gives the first one again.
+def f64 first=terrain.height(300.0,220.0)
+_=terrain.land_configure("seed",7.0)
+assert(terrain.height(300.0,220.0)==first,"nothing moves before the pause")
+change(root,40.0,40.0)
+mut int moved=0
+for i in range(10) { if abs(terrain.height(300.0+float(i)*40.0,220.0)-first)>1.0 { moved+=1 } }
+assert(moved>5 && terrain.land_reshaped(),"a seed makes another land")
+_=terrain.land_configure("seed",0.0) change(root,40.0,40.0)
+assert(terrain.height(300.0,220.0)==first,"the same seed gives the same land")
+;; Every shape and style fills all windows.
+for shape in range(terrain.SHAPES.len) {
+   _=terrain.land_configure("shape",float(shape)) _=terrain.land_configure("style",float(shape%3))
+   change(root,40.0,40.0)
+   assert(terrain.stats()[0]==terrain.stats()[1],"every window is full "+to_str(shape))
+}
+;; The model studio: a plane, blocks, mirror, undo, redo and export.
+_=terrain.land_configure("shape",6.0)
+_=terrain.land_configure("style",0.0) change(root,40.0,40.0)
+assert(terrain.height(12.0,33.0)==0.0 && terrain.height(-900.0,450.0)==0.0,"the plane is flat")
+def dict far={"x":900.0,"y":900.0,"z":900.0}
+fn put_at(ptr root,f64 x,f64 z,dict far) bool {
+   _=terrain.aim([x,4.0,z],[0.0,-1.0,0.0])
+   terrain.brush("Block",true,1,far)
+}
+_=terrain.block_mirror(1)
+assert(put_at(root,41.25,40.25,far) && terrain.block_built()==2,"a stroke and its mirror image "+to_str(terrain.block_built()))
+_=terrain.block_mirror(0)
+assert(put_at(root,44.25,40.25,far) && terrain.block_built()==3,"mirror off")
+assert(terrain.block_undo() && terrain.block_built()==2,"undo")
+assert(terrain.block_undo() && terrain.block_built()==0,"a mirrored stroke goes as one")
+assert(!terrain.block_undo(),"nothing left")
+assert(terrain.block_redo() && terrain.block_redo() && terrain.block_built()==3 && !terrain.block_redo(),"redo")
+def str file="/tmp/ny-voxel-worlds-"+to_str(pid())+".glb"
+assert(terrain.block_export(file) && file_exists(file),"export")
+assert(!terrain.block_export(file),"an export never overwrites")
+def model=glb.load_gltf_file(file)
+assert(is_dict(model),"the export loads again")
+_=file_remove(file)
+def save=terrain.block_file(file)
+assert(terrain.block_save(save),"save overlay")
+terrain.settle(40.0,40.0) terrain.step(root,40.0,40.0)
+_=terrain.aim([41.25,4.0,40.25],[0.0,-1.0,0.0])
+assert(terrain.brush("Blueprint",false,1,far,2) && terrain.block_built()==3,"copy leaves source intact")
+_=terrain.aim([46.25,4.0,40.25],[0.0,-1.0,0.0])
+assert(terrain.brush("Blueprint",true,3,far,2) && terrain.block_built()==4,"paste")
+assert(!terrain.brush("Blueprint",true,3,far,2),"occupied paste fails")
+assert(terrain.block_undo() && terrain.block_built()==3,"undo blueprint")
+terrain.forget()
+assert(terrain.block_load(save) && terrain.block_built()==3 && !terrain.block_undo(),"reload blocks without stale undo")
+;; What was built stays with its own world.
+_=terrain.land_configure("shape",0.0) change(root,40.0,40.0)
+assert(terrain.block_file(file)!=save && !terrain.block_load(save) && terrain.block_built()==0,"another world is untouched")
+_=file_remove(save)
+_=terrain.land_configure("shape",6.0) change(root,40.0,40.0)
+assert(terrain.block_built()==3,"the first world kept its blocks")
+terrain.forget() terrain.release() tri.destroy(root)
+print("VOXEL-WORLDS-OK")
+NY
+}

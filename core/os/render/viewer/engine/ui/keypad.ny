@@ -8,7 +8,7 @@
 module core.os.render.viewer.engine.ui.keypad(is_open,open,shut,press,wrong,draw)
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts as key
 
 mut bool visible=false

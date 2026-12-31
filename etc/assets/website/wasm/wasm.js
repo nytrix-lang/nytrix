@@ -20,14 +20,49 @@
   const NY_TRUE = 8n;
   const NY_FALSE = 2n;
 
+  const _urlParams = new URLSearchParams(location.search);
+  const _perfEnabled = _urlParams.get("bench") === "1" || !!window.__nyPerfEnable;
+  const _profileImports = _perfEnabled && (_urlParams.get("profileImports") === "1" || !!window.__nyPerfProfileImports);
+  const _perf = _perfEnabled ? (window.__nyPerf = {
+    enabled: true,
+    t0: performance.now(),
+    startup: { preloadMs: 0, wasmCompileMs: 0, wasmInstantiateMs: 0, firstPresentMs: 0, shaderCompileCount: 0, shaderCompileMs: 0, wasmBytes: 0, assetsCount: 0, wasmGrowCount: 0 },
+    frames: [],
+    maxFrames: 2000,
+    imports: Object.create(null),
+    cur: null,
+    reset() { this.frames.length = 0; this.imports = Object.create(null); },
+    newFrame() {
+      const f = {
+        frameId: 0, rafMs: 0, cpuMs: 0, drawPassMs: 0, shadowPassMs: 0, presentMs: 0,
+        draws: 0, instancedDraws: 0, triangles: 0, programSwitches: 0, vaoBinds: 0,
+        textureBinds: 0, bufferUploads: 0, bufferUploadBytes: 0, texUploads: 0, texUploadBytes: 0,
+        uniformCalls: 0, staticShadowHit: 0, dynShadowCasters: 0,
+        wasmHeapBytes: 0, wasmGrowCount: this.startup.wasmGrowCount, jsHeapBytes: 0,
+        canvasW: canvas.width, canvasH: canvas.height, commands: 0,
+      };
+      this.cur = f;
+      return f;
+    },
+    commitFrame(f) {
+      if (!f) return;
+      if (currentRuntime && currentRuntime.memory) f.wasmHeapBytes = currentRuntime.memory.buffer.byteLength;
+      if (performance && performance.memory) f.jsHeapBytes = performance.memory.usedJSHeapSize;
+      f.wasmGrowCount = this.startup.wasmGrowCount;
+      if (this.frames.length >= this.maxFrames) this.frames.shift();
+      this.frames.push(f);
+      this.cur = null;
+    },
+  }) : null;
   const standalone = demos.length === 1 && demos[0].id === "app" &&
-    !new URLSearchParams(location.search).has("debug");
+    !_urlParams.has("debug");
   if (standalone) {
     document.title = demos[0].title;
     document.body.classList.add("standalone");
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", document.title);
   }
+  const renderOptions = demos.length === 1 ? demos[0].render || {} : {};
   let screenQuad, uploadWidth = 0, uploadHeight = 0;
   let gl = null;
   let program = null;
@@ -43,6 +78,13 @@
   let presentCount = 0;
   let frameTouched = false;
   let framePresented = false;
+  const _datasetCache = Object.create(null);
+  function setDataset(key, value) {
+    if (_datasetCache[key] !== value) {
+      _datasetCache[key] = value;
+      canvas.dataset[key] = value;
+    }
+  }
   let runtimeToken = 0;
   let outputLines = [];
   let stdoutLine = "";
@@ -324,9 +366,20 @@
     ];
   }
 
+  function syncCanvasSizeToWasm() {
+    const mr = currentRuntime && currentRuntime.memoryRef;
+    if (mr && mr._canvasSizePtr) {
+      ny.u8(mr);
+      const ci = mr._canvasSizePtr >>> 2;
+      mr._u32[ci] = stage.width >>> 0;
+      mr._u32[ci + 1] = stage.height >>> 0;
+    }
+  }
+
   function setStageSize(w = canvas.width || 1280, h = canvas.height || 720) {
     if (stage.width !== w) stage.width = w;
     if (stage.height !== h) stage.height = h;
+    syncCanvasSizeToWasm();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = "#050708";
@@ -436,9 +489,13 @@
         throw new Error(`${meta.id}: asset pack size mismatch`);
       }
     }
+    const prepared = [];
     for (const item of assets) {
       const path = typeof item === "string" ? item : String(item && item.path || "");
       if (!path) continue;
+      prepared.push({ item, path, base: path.split("/").pop() });
+    }
+    const loadOne = async ({ item, path, base }) => {
       let bytes;
       if (packedBytes && item && typeof item === "object" && Number.isInteger(item.offset) && Number.isInteger(item.size)) {
         const offset = Number(item.offset);
@@ -459,13 +516,9 @@
       }
       loadedAssetCount++;
       assetCache.set(path, bytes);
-      const base = path.split("/").pop();
       if (base && base !== path) assetCache.set(base, bytes);
       if (item && item.preload !== false && /\.(ttf|otf|woff2?)$/i.test(path) && typeof FontFace !== "undefined") {
         const family = `ny-${nextFontId++}`;
-        // A packed asset is a view into assets.data: hand FontFace the
-        // view, not its whole buffer. A face the browser rejects stays a
-        // plain file instead of failing the load.
         try {
           const face = new FontFace(family, bytes);
           await face.load();
@@ -474,8 +527,20 @@
           if (base && base !== path) assetFonts.set(base, { family, size: 0 });
         } catch (err) { console.warn(`${path}: ${err.message}`); }
       }
+    };
+    const concurrency = 8;
+    let cursor = 0;
+    const workers = [];
+    for (let w = 0; w < Math.min(concurrency, prepared.length); w++) {
+      workers.push((async () => {
+        while (cursor < prepared.length) {
+          const job = prepared[cursor++];
+          await loadOne(job);
+        }
+      })());
     }
-    canvas.dataset.assetsLoaded = String(loadedAssetCount);
+    await Promise.all(workers);
+    setDataset("assetsLoaded", String(loadedAssetCount));
   }
 
   function splitArgs(text) {
@@ -517,6 +582,7 @@
     if (!standalone && currentRuntime?.ran && stage.width > 1 && stage.height > 1) return;
     const host = canvas.parentElement;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const budget = webgl3d?.isSoftware && renderOptions.softwarePixels;
     let rw = 0, rh = 0;
     if (host) {
       rw = host.clientWidth;
@@ -526,7 +592,7 @@
       rw = rect.width;
       rh = rect.height;
     }
-    const key = `${rw}x${rh}@${dpr}`;
+    const key = `${rw}x${rh}@${dpr}/${budget}`;
     if (key === _lastFitKey && canvas.width > 1 && canvas.height > 1) return;
     _lastFitKey = key;
     if (host) {
@@ -539,8 +605,9 @@
       rw = Math.max(1, rw);
       rh = Math.max(1, rh);
     }
-    const w = Math.max(1, Math.floor(rw * dpr));
-    const h = Math.max(1, Math.floor(rh * dpr));
+    const scale = budget ? Math.min(dpr, Math.sqrt(budget / (rw * rh))) : dpr;
+    const w = Math.max(1, Math.floor(rw * scale));
+    const h = Math.max(1, Math.floor(rh * scale));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -548,6 +615,7 @@
     }
     if (stage.width !== w) stage.width = w;
     if (stage.height !== h) stage.height = h;
+    syncCanvasSizeToWasm();
     const sz = `${w}x${h}`;
     if (canvas.dataset.canvasSize !== sz) canvas.dataset.canvasSize = sz;
     if (canvas.dataset.framebuffer !== sz) canvas.dataset.framebuffer = sz;
@@ -564,10 +632,12 @@
   }
 
   function shader(type, source) {
+    const _st = _perf ? performance.now() : 0;
     const s = gl.createShader(type);
     gl.shaderSource(s, source);
     gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    if (_perf) { _perf.startup.shaderCompileCount++; _perf.startup.shaderCompileMs += performance.now() - _st; }
     return s;
   }
 
@@ -730,7 +800,7 @@
       uniform bool effect;
       out vec4 outColor;
       in vec3 surfaceNormal;
-      uniform vec4 baseColor, sun;
+      uniform vec4 baseColor, sun, liquid;
       uniform mat4 sunProjection;
       uniform vec2 sunFilter;
       uniform highp sampler2D sunMap;
@@ -859,11 +929,11 @@
         }
         #endif
         outColor = useInstColor ? paint : baseColor*paint;
+        float visibility = 1.0;
         if(lit) {
           vec3 n = dot(surfaceNormal,surfaceNormal)>1e-10 ? normalize(surfaceNormal)
                        : normalize(cross(dFdx(world),dFdy(world)));
           if(dot(n,eye-world)<0.0) n = -n;
-          float visibility = 1.0;
           #ifdef NY_SCENE
           if(sunFilter.x>0.0) visibility = fastShadow ? fastSunlight(sun.xyz,world) : sunlight(sun.xyz,world);
           #endif
@@ -874,6 +944,19 @@
           linear = min(linear,vec3(0.68))+h/(1.0+h/0.32);
           outColor.rgb = mix(12.92*linear,1.055*pow(linear,vec3(1.0/2.4))-0.055,
                              step(vec3(0.0031308),linear));
+        }
+        // Single-sample receiver lighting for the browser. The survey
+        // draw opts in for this frame only, including its unlit effects.
+        if (liquid.z>0.0 && world.y<liquid.x) {
+          float h = liquid.x-world.y;
+          vec3 lane = -refract(-sun.xyz,vec3(0,1,0),0.7502);
+          vec2 pos = world.xz + h*lane.xz/max(0.35,lane.y);
+          vec2 wave = pos*2.7 + 0.69*sin(pos.yx*3.1+liquid.y);
+          float caustic = max(0.0,1.0-3.8*abs(sin(wave.x)+cos(wave.y)));
+          vec3 light = outColor.rgb*(1.0+liquid.w*visibility*caustic*caustic*smoothstep(0.0,0.25,sun.y)*exp(-h*.12));
+          float wet = length(world-eye)*min(1.0,h/max(0.001,eye.y-world.y));
+          vec3 glow = mix(vec3(.012,.14,.39),vec3(.045,.78,.83),exp(-.19*h));
+          outColor.rgb = mix(glow,light,exp(-liquid.z*wet*vec3(.105,.078,.073)));
         }
       }`);
     const linkProg = (v, f) => {
@@ -912,7 +995,7 @@
     const locations = program => {
       const result = {program};
       for (const name of ["model","viewProjection","mvp","origin","scale","effect","shadowPass",
-                          "eye","baseColor","sun","sunProjection","sunFilter","sunMap","lit","fastShadow","useInstColor"])
+                          "eye","baseColor","sun","liquid","sunProjection","sunFilter","sunMap","lit","fastShadow","useInstColor"])
         result[name] = gl.getUniformLocation(program,name);
       return result;
     };
@@ -923,23 +1006,56 @@
     gl.useProgram(null);
     gl.bindVertexArray(null);
     const identity = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
-    return { cube, triangles,
+    let isSoftware = false;
+    try {
+      const ext = gl.getExtension("WEBGL_debug_renderer_info");
+      const rendererName = String((ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || "");
+      isSoftware = /swiftshader|llvmpipe|software/i.test(rendererName);
+    } catch (_) {}
+    // A small directional sky for outdoor scenes on the WebGL path.
+    // Reconstruct rays at the three vertices, including camera pitch.
+    const sky = renderOptions.outdoorSky ? locations(linkProg(
+      shader(gl.VERTEX_SHADER, `#version 300 es
+        uniform mat4 viewProjection;
+        out vec3 ray;
+        void main(){
+          vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+          mat4 m = transpose(viewProjection);
+          ray = inverse(transpose(mat3(m[0].xyz,m[1].xyz,m[3].xyz))) * vec3(p,1);
+          gl_Position = vec4(p,1,1);
+        }`),
+      shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        in vec3 ray;
+        uniform vec4 sun;
+        out vec4 color;
+        void main(){
+          vec3 d=normalize(ray);
+          vec3 air=mix(vec3(.81,.89,.98),vec3(.27,.54,.88),sqrt(max(d.y,0.)));
+          float glare=pow(max(dot(d,sun.xyz),0.),64.);
+          color=vec4(air+vec3(.48,.37,.22)*glare,1.);
+        }`))) : null;
+    return { cube, triangles, sky,
       color: colorLoc, colorInst: colorInstLoc,
       unlit: locations(unlitProg), unlitInst: locations(unlitInstProg),
       depth: locations(depthProgram), depthInst: locations(depthInstProgram),
       stream: gl.createBuffer(), indices: gl.createBuffer(), instanceBuf: gl.createBuffer(),
+      instanceBufCap: 0,
       vertices: new Uint8Array(0), elements: new Uint8Array(0),
       instF32: new Float32Array(2048), batchIdx: new Int32Array(256),
       commands: [], opaqueOrder: [], alphaOrder: [],
-      count: 0, shadow: null, isSoftware: false,
-      meshCache: new Map(), frameDraws: new Map(), nextMeshId: 0,
+      count: 0, shadow: null, isSoftware,
+      meshCache: new Map(), geomCache: new Map(), streamCache: new Map(),
+      streamSeenPrev: new Set(), streamSeenCur: new Set(),
+      frameDraws: new Map(), frameDrawPool: [], frameDrawPoolUsed: 0, nextMeshId: 0,
       packBuf: new Uint8Array(0), packU32: new Uint32Array(0),
       mvp: new Float32Array(16), lastVp: new Float32Array(16),
       lastShadowHash: null, lastShadowSize: 0,
       frameId: 0,
-      sunlight: [-0.42,0.74,0.52,2.25], diameter: 0.53, identity, model: identity.slice(),
+      sunlight: new Float32Array([-0.42,0.74,0.52,2.25]), liquid: new Float32Array(4),
+      diameter: 0.53, identity, model: identity.slice(),
       clearColor: null,
-      vp: identity.slice(), cameraPosition: [0, 0, 4], active: false, drawn: false };
+      vp: identity.slice(), cameraPosition: new Float32Array([0, 0, 4]), active: false, drawn: false };
   }
 
   function makeDepthTarget(size) {
@@ -968,13 +1084,9 @@
 
   function sunTarget(r) {
     if (r.shadow !== null) return r.shadow;
-    let maxShadow = 2048;
-    try {
-      const ext = gl.getExtension("WEBGL_debug_renderer_info");
-      const rendererName = String((ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || "");
-      r.isSoftware = /swiftshader|llvmpipe|software/i.test(rendererName);
-      if (r.isSoftware) maxShadow = 1024;
-    } catch (_) {}
+    // A software rasterizer scales with depth texels as well as colour
+    // pixels. Keep high resolution for hardware and non-game fixtures.
+    const maxShadow = r.isSoftware ? (renderOptions.softwarePixels ? 512 : 1024) : 2048;
     const size = Math.min(maxShadow,gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const live = makeDepthTarget(size);
     if (!live) return r.shadow = false;
@@ -989,28 +1101,86 @@
 
   function projectSun(r, target) {
     // Same 4:1 depth span and stable, texel-snapped orthographic basis as GL.
-    const [x,y,z] = r.sunlight, length = Math.hypot(x,z);
+    const sl = r.sunlight, x = sl[0], y = sl[1], z = sl[2], length = Math.hypot(x, z);
     const u = length>1e-5 ? z/length : 1, w = length>1e-5 ? -x/length : 0;
-    const rows = [[u,0,w],[y*w,z*u-x*w,-y*u],[-x,-y,-z]];
     const m = target.matrix, half = target.size/2;
-    for(let i=0;i<3;i++) {
-      let shift = 0;
-      for(let j=0;j<3;j++) {
-        const a = rows[i][j]/(i===2 ? 48 : 12);
-        m[j*4+i] = a;
-        shift -= a*r.cameraPosition[j];
-      }
-      m[12+i] = i===2 ? shift : Math.round(shift*half)/half;
-    }
+    const radius = renderOptions.shadowRadius || 12;
+    const invR = 1 / radius, invZ = 1 / (4 * radius);
+    const cx = r.cameraPosition[0], cy = r.cameraPosition[1], cz = r.cameraPosition[2];
+    const r00 = u * invR, r01 = 0, r02 = w * invR;
+    const r10 = (y*w) * invR, r11 = (z*u - x*w) * invR, r12 = (-y*u) * invR;
+    const r20 = (-x) * invZ, r21 = (-y) * invZ, r22 = (-z) * invZ;
+    m[0]=r00; m[1]=r10; m[2]=r20; m[3]=0;
+    m[4]=r01; m[5]=r11; m[6]=r21; m[7]=0;
+    m[8]=r02; m[9]=r12; m[10]=r22; m[11]=0;
+    const s0 = -(r00*cx + r01*cy + r02*cz);
+    const s1 = -(r10*cx + r11*cy + r12*cz);
+    const s2 = -(r20*cx + r21*cy + r22*cz);
+    m[12] = Math.round(s0 * half) / half;
+    m[13] = Math.round(s1 * half) / half;
+    m[14] = Math.round(s2 * 4096) / 4096;
     m[15] = 1;
+  }
+
+  function setDefaultVp(r) {
+    const x = r.cameraPosition[0], y = r.cameraPosition[1], z = r.cameraPosition[2];
+    const f = 1 / Math.tan(Math.PI/3);
+    const sx = f * canvas.height / Math.max(1, canvas.width);
+    const vp = r.vp;
+    vp[0]=sx; vp[1]=0; vp[2]=0; vp[3]=0;
+    vp[4]=0; vp[5]=f; vp[6]=0; vp[7]=0;
+    vp[8]=0; vp[9]=0; vp[10]=-1.0001; vp[11]=-1;
+    vp[12]=-x*sx; vp[13]=-y*f; vp[14]=z*1.0001-0.10001; vp[15]=z;
+  }
+
+  function flushPendingWebMeshes(memoryRef) {
+    if (!memoryRef || !memoryRef._drawStatePtr || !webgl3d || !webgl3d.active) return;
+    ny.u8(memoryRef);
+    const u32 = memoryRef._u32;
+    const ds = memoryRef._drawStatePtr >>> 2;
+    const count = u32[ds + 1];
+    if (!count) return;
+    const bufPtr = u32[ds + 2];
+    u32[ds + 1] = 0;
+    if (!bufPtr) return;
+    const f32 = memoryRef._f32;
+    const model = webgl3d.model;
+    let base32 = bufPtr >>> 2;
+    for (let i = 0; i < count; i++, base32 += 22) {
+      for (let k = 0; k < 16; k++) model[k] = f32[base32 + k];
+      drawTriangles(
+        memoryRef,
+        u32[base32 + 16],
+        u32[base32 + 17],
+        3,
+        u32[base32 + 18],
+        u32[base32 + 19],
+        u32[base32 + 20],
+        u32[base32 + 21]
+      );
+    }
   }
 
   function beginWebgl3d(memoryRef) {
     if (!gl || !webgl3d || gl.isContextLost()) return false;
     const r = webgl3d;
-    if (r.active) endWebgl3d();
+    if (r.active) { flushPendingWebMeshes(memoryRef); endWebgl3d(memoryRef); }
     r.frameId++;
+    if (memoryRef && memoryRef._drawStatePtr) {
+      ny.u8(memoryRef);
+      const u32 = memoryRef._u32;
+      const ds = memoryRef._drawStatePtr >>> 2;
+      u32[ds] = 1;
+      u32[ds + 1] = 0;
+      u32[ds + 3] = (u32[ds + 3] + 1) >>> 0;
+    }
+    r.liquid[0] = r.liquid[1] = r.liquid[2] = r.liquid[3] = 0;
     r.frameDraws.clear();
+    r.frameDrawPoolUsed = 0;
+    const prevSeen = r.streamSeenPrev;
+    r.streamSeenPrev = r.streamSeenCur;
+    prevSeen.clear();
+    r.streamSeenCur = prevSeen;
     r.count = r.vertexBytes = r.indexBytes = 0;
     r.receivers = false;
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -1019,13 +1189,21 @@
     const surface = memoryRef.surface;
     if (surface) {
       const {start,w,h} = surface;
-      const pixels = new Uint8Array(memoryRef.memory.buffer, start, w*h*4);
+      const pixels = ny.u8(memoryRef).subarray(start, start + w*h*4);
       if (surface.solidColor) {
         const sc = surface.solidColor;
         gl.clearColor(sc[0], sc[1], sc[2], sc[3]);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         if (!surface.pendingSolidFill) {
           pixels.fill(0);
+        } else if (surface.prevDirtyBands) {
+          const bands = surface.prevDirtyBands;
+          for (let b = 0; b < bands.length; b++) {
+            if (!bands[b]) continue;
+            const r0 = b * 32, r1 = Math.min(h, r0 + 32);
+            pixels.fill(0, r0 * w * 4, r1 * w * 4);
+            bands[b] = 0;
+          }
         } else if (surface.prevDirtyY1 > surface.prevDirtyY0) {
           const r0 = Math.max(0, surface.prevDirtyY0);
           const r1 = Math.min(h, surface.prevDirtyY1);
@@ -1036,20 +1214,35 @@
         surface.cleanAfter3d = true;
         surface.dirtyY0 = h;
         surface.dirtyY1 = 0;
+        if (surface.dirtyBands) surface.dirtyBands.fill(0);
         r.active = r.drawn = true;
         r.model.set(r.identity);
-        const [x,y,z] = r.cameraPosition, f = 1 / Math.tan(Math.PI/3);
-        const sx = f * canvas.height / Math.max(1,canvas.width);
-        r.vp.set([sx,0,0,0, 0,f,0,0, 0,0,-1.0001,-1, -x*sx,-y*f,z*1.0001-0.10001,z]);
+        setDefaultVp(r);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
         gl.depthFunc(gl.LEQUAL);
         framePresented = true;
-        canvas.dataset.framePixels = "1";
+        setDataset("framePixels", "1");
         return true;
       }
-      present(pixels,w,h,true);
-      pixels.fill(0);
+      if (surface.dirtyY1 > surface.dirtyY0) {
+        present(pixels,w,h,true,surface);
+        if (surface.dirtyBands) {
+          const bands = surface.dirtyBands;
+          for (let b = 0; b < bands.length; b++) {
+            if (!bands[b]) continue;
+            const r0 = b * 32, r1 = Math.min(h, r0 + 32);
+            pixels.fill(0, r0 * w * 4, r1 * w * 4);
+            bands[b] = 0;
+          }
+        } else {
+          const r0 = Math.max(0, surface.dirtyY0), r1 = Math.min(h, surface.dirtyY1);
+          if (r1 > r0) pixels.fill(0, r0 * w * 4, r1 * w * 4);
+        }
+      } else {
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      }
       surface.cleanAfter3d = true;
       surface.dirtyY0 = h;
       surface.dirtyY1 = 0;
@@ -1060,9 +1253,7 @@
     r.active = r.drawn = true;
     r.model.set(r.identity);
     // Older builds don't submit a view-projection matrix.
-    const [x,y,z] = r.cameraPosition, f = 1 / Math.tan(Math.PI/3);
-    const sx = f * canvas.height / Math.max(1,canvas.width);
-    r.vp.set([sx,0,0,0, 0,f,0,0, 0,0,-1.0001,-1, -x*sx,-y*f,z*1.0001-0.10001,z]);
+    setDefaultVp(r);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.depthFunc(gl.LEQUAL);
@@ -1100,6 +1291,7 @@
     cmd.rawColor = -1;
     cmd.translucent = channels[3] < 0.999;
     cmd.lit = false; cmd.effect = false; cmd.vertexColor = false;
+    cmd.sortKey = 0;
     return true;
   }
 
@@ -1151,6 +1343,47 @@
     return true;
   }
 
+  function eqBytes(a, b) {
+    if (a.length !== b.length) return false;
+    const len = a.length;
+    if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && len >= 16) {
+      const w = len >>> 2;
+      const ua = new Uint32Array(a.buffer, a.byteOffset, w);
+      const ub = new Uint32Array(b.buffer, b.byteOffset, w);
+      for (let i = 0; i < w; i++) if (ua[i] !== ub[i]) return false;
+      for (let i = w << 2; i < len; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+    for (let i = 0; i < len; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function hashBytesFull(bytes, start, len) {
+    let h1 = (len ^ 0x811c9dc5) | 0, h2 = (len ^ 0x9e3779b9) | 0;
+    const words = len >>> 2;
+    if (((bytes.byteOffset + start) & 3) === 0) {
+      const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset + start, words);
+      for (let i = 0; i < words; i++) {
+        const w = u32[i];
+        h1 = Math.imul(h1 ^ w, 0x01000193);
+        h2 = Math.imul(h2 + w, 0x85ebca6b);
+      }
+    } else {
+      for (let i = 0; i < len; i++) {
+        const b = bytes[start + i];
+        h1 = Math.imul(h1 ^ b, 0x01000193);
+        h2 = Math.imul(h2 + b, 0x85ebca6b);
+      }
+      return ((h1 >>> 0) + ":" + (h2 >>> 0));
+    }
+    for (let i = words << 2; i < len; i++) {
+      const b = bytes[start + i];
+      h1 = Math.imul(h1 ^ b, 0x01000193);
+      h2 = Math.imul(h2 + b, 0x85ebca6b);
+    }
+    return ((h1 >>> 0) + ":" + (h2 >>> 0));
+  }
+
   function packMesh36(r, bytes, start, count) {
     const outBytes = count * 36;
     if (r.packBuf.length < outBytes) {
@@ -1161,6 +1394,8 @@
     }
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let h1 = (count ^ 0x811c9dc5) | 0;
+    let h2 = (count ^ 0x9e3779b9) | 0;
     const dst = r.packU32;
     if ((start & 3) === 0 && (bytes.byteOffset & 3) === 0) {
       const srcU32 = new Uint32Array(bytes.buffer, bytes.byteOffset + start, count * 16);
@@ -1172,9 +1407,16 @@
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
         if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-        dst[d] = srcU32[s]; dst[d+1] = srcU32[s+1]; dst[d+2] = srcU32[s+2];
-        dst[d+3] = srcU32[s+3]; dst[d+4] = srcU32[s+4]; dst[d+5] = srcU32[s+5];
-        dst[d+6] = srcU32[s+6]; dst[d+7] = srcU32[s+7]; dst[d+8] = srcU32[s+8];
+        const w0 = srcU32[s], w1 = srcU32[s+1], w2 = srcU32[s+2];
+        const w3 = srcU32[s+3], w4 = srcU32[s+4], w5 = srcU32[s+5];
+        const w6 = srcU32[s+6], w7 = srcU32[s+7], w8 = srcU32[s+8];
+        dst[d] = w0; dst[d+1] = w1; dst[d+2] = w2;
+        dst[d+3] = w3; dst[d+4] = w4; dst[d+5] = w5;
+        dst[d+6] = w6; dst[d+7] = w7; dst[d+8] = w8;
+        h1 = Math.imul(h1 ^ w0 ^ w3 ^ w6, 0x01000193);
+        h1 = Math.imul(h1 ^ w1 ^ w4 ^ w7, 0x01000193);
+        h1 = Math.imul(h1 ^ w2 ^ w5 ^ w8, 0x01000193);
+        h2 = Math.imul((h2 + w0 + w5) ^ w8, 0x85ebca6b);
       }
     } else {
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1185,7 +1427,12 @@
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
         if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-        for (let k = 0; k < 9; k++) dst[d + k] = dv.getUint32(s + k * 4, true);
+        for (let k = 0; k < 9; k++) {
+          const w = dv.getUint32(s + k * 4, true);
+          dst[d + k] = w;
+          h1 = Math.imul(h1 ^ w, 0x01000193);
+          h2 = Math.imul(h2 + w, 0x85ebca6b);
+        }
       }
     }
     const valid = Number.isFinite(minX) && Number.isFinite(maxX) &&
@@ -1193,6 +1440,8 @@
       Number.isFinite(minZ) && Number.isFinite(maxZ);
     return {
       data: r.packBuf.subarray(0, outBytes),
+      h1: h1 >>> 0,
+      h2: h2 >>> 0,
       cx: valid ? (minX + maxX) * 0.5 : 0,
       cy: valid ? (minY + maxY) * 0.5 : 0,
       cz: valid ? (minZ + maxZ) * 0.5 : 0,
@@ -1299,6 +1548,21 @@
   }
 
   function deleteMeshResources(e) {
+    if (e.geom) {
+      const g = e.geom;
+      if (--g.refCount > 0) return;
+      if (g.geomKey && webgl3d) {
+        const bucket = webgl3d.geomCache.get(g.geomKey);
+        if (bucket === g) webgl3d.geomCache.delete(g.geomKey);
+        else if (Array.isArray(bucket)) {
+          const idx = bucket.indexOf(g);
+          if (idx >= 0) bucket.splice(idx, 1);
+          if (bucket.length === 0) webgl3d.geomCache.delete(g.geomKey);
+          else if (bucket.length === 1) webgl3d.geomCache.set(g.geomKey, bucket[0]);
+        }
+      }
+      e = g;
+    }
     gl.deleteVertexArray(e.depthVao);
     gl.deleteVertexArray(e.colorVao);
     if (e.instDepthVao) gl.deleteVertexArray(e.instDepthVao);
@@ -1310,6 +1574,66 @@
   function eqMat4(a, b) {
     for (let k = 0; k < 16; k++) if (a[k] !== b[k]) return false;
     return true;
+  }
+
+  function lookupOrCreateGeom(r, packed, bytes, ib, ni, ilen, wide, vertexColor) {
+    const iKey = ni ? hashBytesFull(bytes, ib, ilen) : "0";
+    const geomKey = packed.h1 + ":" + packed.h2 + ":" + (packed.data.length) + ":" + ni + ":" + (wide ? 1 : 0) + ":" + iKey;
+    const ibView = ni ? bytes.subarray(ib, ib + ilen) : null;
+    const bucket = r.geomCache.get(geomKey);
+    if (bucket) {
+      const arr = Array.isArray(bucket) ? bucket : [bucket];
+      for (let i = 0; i < arr.length; i++) {
+        const g = arr[i];
+        if (eqBytes(g.packedBytes, packed.data) && (!ni || (g.indexBytes && eqBytes(g.indexBytes, ibView)))) {
+          g.refCount++;
+          return g;
+        }
+      }
+    }
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, packed.data, gl.STATIC_DRAW);
+    let ibo = null;
+    if (ni) {
+      ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ibView, gl.STATIC_DRAW);
+    }
+    const { depthVao, colorVao } = createMeshVaos(vbo, ibo, vertexColor);
+    const geom = {
+      id: ++r.nextMeshId, vbo, ibo, depthVao, colorVao, vcEnabled: vertexColor,
+      instDepthVao: null, instColorVao: null, instVcEnabled: false,
+      vHash: packed.h1, iHash: ni ? (hashBytesFull(bytes, ib, ilen).length) : 0,
+      lastShadowVHash: packed.h1, dynamicUntilFrame: 0,
+      cx: packed.cx, cy: packed.cy, cz: packed.cz, ex: packed.ex, ey: packed.ey, ez: packed.ez,
+      packedBytes: packed.data.slice(), indexBytes: ibView ? ibView.slice() : null,
+      geomKey, refCount: 1,
+    };
+    if (!bucket) r.geomCache.set(geomKey, geom);
+    else if (Array.isArray(bucket)) bucket.push(geom);
+    else r.geomCache.set(geomKey, [bucket, geom]);
+    return geom;
+  }
+
+  function createPrivateGeom(r, packed, bytes, ib, ni, ilen, vertexColor) {
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, packed.data, gl.DYNAMIC_DRAW);
+    let ibo = null;
+    if (ni) {
+      ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes.subarray(ib, ib + ilen), gl.STATIC_DRAW);
+    }
+    const { depthVao, colorVao } = createMeshVaos(vbo, ibo, vertexColor);
+    return {
+      id: ++r.nextMeshId, vbo, ibo, depthVao, colorVao, vcEnabled: vertexColor,
+      instDepthVao: null, instColorVao: null, instVcEnabled: false,
+      vHash: packed.h1, iHash: 0, lastShadowVHash: packed.h1, dynamicUntilFrame: 0,
+      cx: packed.cx, cy: packed.cy, cz: packed.cz, ex: packed.ex, ey: packed.ey, ez: packed.ez,
+      packedBytes: null, indexBytes: null, geomKey: null, refCount: 1,
+    };
   }
 
   function drawTriangles(memoryRef,ptr,count,mode,indices=0,indexCount=0,flags=0,color=0xffffffff) {
@@ -1332,44 +1656,60 @@
       let entry = lookupMeshCache(r.meshCache, start, n, ib, ni, wide);
       if (!entry) {
         const packed = packMesh36(r, bytes, start, n);
-        vbo = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-        gl.bufferData(gl.ARRAY_BUFFER, packed.data, gl.STATIC_DRAW);
-        if (ni) {
-          ibo = gl.createBuffer();
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes.subarray(ib, ib + ilen), gl.STATIC_DRAW);
-        }
-        const { depthVao, colorVao } = createMeshVaos(vbo, ibo, vertexColor);
-        entry = { id: ++r.nextMeshId, start, n, ib, ni, wide,
-          vbo, ibo, depthVao, colorVao, vcEnabled: vertexColor,
-          instDepthVao: null, instColorVao: null, instVcEnabled: false,
+        const geom = lookupOrCreateGeom(r, packed, bytes, ib, ni, ilen, wide, vertexColor);
+        entry = {
+          geom, id: geom.id, start, n, ib, ni, wide,
+          vbo: geom.vbo, ibo: geom.ibo, depthVao: geom.depthVao, colorVao: geom.colorVao,
+          vcEnabled: geom.vcEnabled,
           vHash, iHash, vLen: length, iLen: ilen,
-          cx: packed.cx, cy: packed.cy, cz: packed.cz, ex: packed.ex, ey: packed.ey, ez: packed.ez,
-          lastModel: null, lastShadowVHash: vHash, dynamicUntilFrame: 0,
-          lastFrame: r.frameId };
+          cx: geom.cx, cy: geom.cy, cz: geom.cz, ex: geom.ex, ey: geom.ey, ez: geom.ez,
+          lastShadowVHash: vHash, dynamicUntilFrame: 0, lastFrame: r.frameId,
+        };
         insertMeshCache(r.meshCache, start, entry);
       } else {
         if (entry.vHash !== vHash) {
           const packed = packMesh36(r, bytes, start, n);
-          gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbo);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, packed.data);
+          if (entry.geom.refCount > 1 || entry.geom.geomKey) {
+            // Detach from shared immutable geometry before mutating in place.
+            deleteMeshResources({ geom: entry.geom });
+            const priv = createPrivateGeom(r, packed, bytes, ib, ni, ilen, vertexColor);
+            entry.geom = priv;
+            entry.id = priv.id;
+            entry.vbo = priv.vbo; entry.ibo = priv.ibo;
+            entry.depthVao = priv.depthVao; entry.colorVao = priv.colorVao;
+          } else {
+            gl.bindBuffer(gl.ARRAY_BUFFER, entry.geom.vbo);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, packed.data);
+            entry.geom.vHash = packed.h1;
+            entry.geom.cx = packed.cx; entry.geom.cy = packed.cy; entry.geom.cz = packed.cz;
+            entry.geom.ex = packed.ex; entry.geom.ey = packed.ey; entry.geom.ez = packed.ez;
+          }
           entry.vHash = vHash;
           entry.cx = packed.cx; entry.cy = packed.cy; entry.cz = packed.cz;
           entry.ex = packed.ex; entry.ey = packed.ey; entry.ez = packed.ez;
         }
         if (ni && entry.iHash !== iHash) {
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, entry.ibo);
-          gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, bytes.subarray(ib, ib + ilen));
+          if (entry.geom.refCount > 1 || entry.geom.geomKey) {
+            const packed = packMesh36(r, bytes, start, n);
+            deleteMeshResources({ geom: entry.geom });
+            const priv = createPrivateGeom(r, packed, bytes, ib, ni, ilen, vertexColor);
+            entry.geom = priv; entry.id = priv.id;
+            entry.vbo = priv.vbo; entry.ibo = priv.ibo;
+            entry.depthVao = priv.depthVao; entry.colorVao = priv.colorVao;
+          } else {
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, entry.geom.ibo);
+            gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, bytes.subarray(ib, ib + ilen));
+            entry.geom.iHash = iHash;
+          }
           entry.iHash = iHash;
         }
         entry.lastFrame = r.frameId;
-        vbo = entry.vbo;
-        ibo = entry.ibo;
       }
-      mesh = entry;
+      mesh = entry.geom;
+      vbo = mesh.vbo;
+      ibo = mesh.ibo;
       if (!translucent) {
-        let prevList = r.frameDraws.get(entry.id);
+        let prevList = r.frameDraws.get(mesh.id);
         if (prevList) {
           for (let j = 0; j < prevList.length; j++) {
             const pc = prevList[j];
@@ -1381,13 +1721,67 @@
         }
       }
     } else {
-      vertexOffset = r.vertexBytes;
-      indexOffset = r.indexBytes;
-      appendSpan(r,"vertices",r.vertexBytes,bytes,start,length);
-      r.vertexBytes += length;
-      if(ni) {
-        appendSpan(r,"elements",r.indexBytes,bytes,ib,ilen);
-        r.indexBytes += Math.ceil(ilen/4)*4;
+      // Pack 64-byte vertices to 36 bytes for both stream cache and streaming VBO.
+      const packed = packMesh36(r, bytes, start, n);
+      // Effects (mode 1/2) never cast shadows (skipped in depth pass), so
+      // frustum-cull them here before caching or uploading to the stream VBO.
+      if (effect) {
+        mulMat4(r.mvp, r.vp, r.model);
+        if (!aabbInFrustum(r.mvp, packed.cx, packed.cy, packed.cz, packed.ex, packed.ey, packed.ez, true)) {
+          return true;
+        }
+      }
+      if (!ni && length >= 2048) {
+        const sKey = packed.h1 + ":" + packed.h2 + ":" + n;
+        r.streamSeenCur.add(sKey);
+        const bucket = r.streamCache.get(sKey);
+        if (bucket) {
+          const arr = Array.isArray(bucket) ? bucket : [bucket];
+          for (let i = 0; i < arr.length; i++) {
+            const se = arr[i];
+            if (eqBytes(se.packedBytes, packed.data)) {
+              se.lastFrame = r.frameId;
+              mesh = se;
+              vbo = se.vbo;
+              break;
+            }
+          }
+        }
+        if (!mesh && r.streamSeenPrev.has(sKey) && r.streamCache.size < 256) {
+          const svbo = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, svbo);
+          gl.bufferData(gl.ARRAY_BUFFER, packed.data, gl.STATIC_DRAW);
+          const { depthVao, colorVao } = createMeshVaos(svbo, null, vertexColor);
+          const se = {
+            id: ++r.nextMeshId, vbo: svbo, ibo: null, depthVao, colorVao, vcEnabled: vertexColor,
+            instDepthVao: null, instColorVao: null, instVcEnabled: false,
+            vHash: packed.h1, iHash: 0,
+            cx: packed.cx, cy: packed.cy, cz: packed.cz, ex: packed.ex, ey: packed.ey, ez: packed.ez,
+            packedBytes: packed.data.slice(), lastFrame: r.frameId,
+            lastShadowVHash: packed.h1, dynamicUntilFrame: 0,
+          };
+          if (!bucket) r.streamCache.set(sKey, se);
+          else if (Array.isArray(bucket)) bucket.push(se);
+          else r.streamCache.set(sKey, [bucket, se]);
+          mesh = se;
+          vbo = svbo;
+        }
+      }
+      if (!mesh) {
+        vertexOffset = r.vertexBytes;
+        indexOffset = r.indexBytes;
+        const packedBytes = packed.data.length;
+        if (r.vertices.length < vertexOffset + packedBytes) {
+          const data = new Uint8Array(Math.max(4096, vertexOffset + packedBytes, r.vertices.length * 2));
+          data.set(r.vertices);
+          r.vertices = data;
+        }
+        r.vertices.set(packed.data, vertexOffset);
+        r.vertexBytes += packedBytes;
+        if (ni) {
+          appendSpan(r, "elements", r.indexBytes, bytes, ib, ilen);
+          r.indexBytes += Math.ceil(ilen / 4) * 4;
+        }
       }
     }
     const cmd = command(r);
@@ -1399,10 +1793,16 @@
     cmd.vbo = vbo; cmd.ibo = ibo;
     cmd.vertexOffset = vertexOffset; cmd.indexOffset = indexOffset;
     cmd.translucent = translucent; cmd.effect = effect; cmd.lit = lit; cmd.vertexColor = vertexColor;
+    cmd.sortKey = (((lit ? 4 : 0) | (effect ? 2 : 0) | (vertexColor ? 1 : 0)) << 20) + (mesh ? mesh.id : 0);
     if (mesh && !translucent) {
       let prevList = r.frameDraws.get(mesh.id);
-      if (!prevList) { prevList = [cmd]; r.frameDraws.set(mesh.id, prevList); }
-      else prevList.push(cmd);
+      if (!prevList) {
+        prevList = r.frameDrawPool[r.frameDrawPoolUsed++];
+        if (!prevList) { prevList = []; r.frameDrawPool.push(prevList); }
+        prevList.length = 0;
+        r.frameDraws.set(mesh.id, prevList);
+      }
+      prevList.push(cmd);
     }
     r.receivers ||= cmd.lit;
     return true;
@@ -1417,20 +1817,45 @@
   }
 
   function classifyShadowCasters(r) {
-    let dynCount = 0;
+    // Accumulate a per-mesh instance-set hash across ALL instances submitted
+    // this frame so static instanced meshes keep hitting the static shadow cache.
+    const seen = r._shadowMeshes || (r._shadowMeshes = []);
+    seen.length = 0;
     for (let i = 0; i < r.count; i++) {
       const c = r.commands[i];
       if (c.translucent || c.effect) { c.dynShadow = false; continue; }
       const m = c.mesh;
-      if (!m) { c.dynShadow = true; dynCount++; continue; }
-      if (!m.lastModel) {
-        m.lastModel = c.model.slice();
+      if (!m) { c.dynShadow = true; continue; }
+      if (m.shadowFrameSeen !== r.frameId) {
+        m.shadowFrameSeen = r.frameId;
+        m.curInstHash = 0;
+        m.curInstCount = 0;
+        seen.push(m);
+      }
+      // Commutative XOR + additive mix so instance order doesn't churn hash.
+      const mh = hashMat4(0x811c9dc5 | 0, c.model) | 0;
+      m.curInstHash = (m.curInstHash + mh) | 0;
+      m.curInstCount++;
+    }
+    for (let i = 0; i < seen.length; i++) {
+      const m = seen[i];
+      if (m.prevInstCount === undefined) {
+        m.prevInstHash = m.curInstHash;
+        m.prevInstCount = m.curInstCount;
         m.lastShadowVHash = m.vHash;
-      } else if (!eqMat4(m.lastModel, c.model) || m.lastShadowVHash !== m.vHash) {
+      } else if (m.prevInstHash !== m.curInstHash || m.prevInstCount !== m.curInstCount || m.lastShadowVHash !== m.vHash) {
         m.dynamicUntilFrame = r.frameId + 120;
-        m.lastModel.set(c.model);
+        m.prevInstHash = m.curInstHash;
+        m.prevInstCount = m.curInstCount;
         m.lastShadowVHash = m.vHash;
       }
+    }
+    let dynCount = 0;
+    for (let i = 0; i < r.count; i++) {
+      const c = r.commands[i];
+      if (c.translucent || c.effect) continue;
+      const m = c.mesh;
+      if (!m) { dynCount++; continue; }
       const isDyn = r.frameId <= m.dynamicUntilFrame;
       c.dynShadow = isDyn;
       if (isDyn) dynCount++;
@@ -1447,6 +1872,7 @@
       if (c.mesh) {
         h = Math.imul(h ^ c.mesh.id, 0x01000193);
         h = Math.imul(h ^ c.mesh.vHash, 0x01000193);
+        h = Math.imul(h ^ c.mesh.iHash, 0x01000193);
         h = hashMat4(h, c.model);
       }
     }
@@ -1456,24 +1882,28 @@
   function buildDrawOrder(r, depth) {
     const opaque = r.opaqueOrder;
     const alpha = r.alphaOrder;
+    const cmds = r.commands;
     opaque.length = 0;
     alpha.length = 0;
     for (let i = 0; i < r.count; i++) {
-      const c = r.commands[i];
+      const c = cmds[i];
       if (c.translucent) {
         if (!depth) alpha.push(i);
       } else {
         opaque.push(i);
       }
     }
-    opaque.sort((ia, ib) => {
-      const a = r.commands[ia], b = r.commands[ib];
-      const la = (a.lit ? 4 : 0) | (a.effect ? 2 : 0) | (a.vertexColor ? 1 : 0);
-      const lb = (b.lit ? 4 : 0) | (b.effect ? 2 : 0) | (b.vertexColor ? 1 : 0);
-      if (la !== lb) return la - lb;
-      const ma = a.mesh ? a.mesh.id : -1, mb = b.mesh ? b.mesh.id : -1;
-      return ma - mb;
-    });
+    // Insertion sort on precomputed integer sortKey (nearly sorted per frame).
+    for (let i = 1; i < opaque.length; i++) {
+      const idx = opaque[i];
+      const key = cmds[idx].sortKey;
+      let j = i - 1;
+      while (j >= 0 && cmds[opaque[j]].sortKey > key) {
+        opaque[j + 1] = opaque[j];
+        j--;
+      }
+      opaque[j + 1] = idx;
+    }
   }
 
   function ensureInstCapacity(r, floatCount, batchCount) {
@@ -1489,6 +1919,7 @@
     if (u.shadowPass) gl.uniform1i(u.shadowPass, 0);
     if (u.eye) gl.uniform3fv(u.eye, r.cameraPosition);
     if (u.sun) gl.uniform4fv(u.sun, r.sunlight);
+    if (u.liquid) gl.uniform4fv(u.liquid, r.liquid);
     if (u.sunMap) gl.uniform1i(u.sunMap, 1);
     if (u.sunFilter) gl.uniform2f(u.sunFilter, target ? target.size : 0, r.diameter);
     if (u.fastShadow) gl.uniform1i(u.fastShadow, r.isSoftware ? 1 : 0);
@@ -1525,6 +1956,7 @@
     const useProgramTracked = (u) => {
       if (u.program !== lastProg) {
         gl.useProgram(u.program);
+        if (_perf && _perf.cur) _perf.cur.programSwitches++;
         lastProg = u.program;
         curU = u;
         lastLit = null; lastEffect = null;
@@ -1547,10 +1979,21 @@
       vcConstWhite = true;
     }
 
+    let blendActive = false;
+    let sawTranslucent = false;
     let oi = 0;
     while (oi < total) {
       const isOpaque = oi < opaque.length;
-      const idx0 = isOpaque ? opaque[oi] : alpha[oi - opaque.length];
+      if (!isOpaque && !blendActive) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        blendActive = true;
+        sawTranslucent = true;
+      }
+      const list = isOpaque ? opaque : alpha;
+      const listIdx = isOpaque ? oi : oi - opaque.length;
+      const idx0 = list[listIdx];
       const c = r.commands[idx0];
       if (depth) {
         if (c.translucent || c.effect || (shadowMode === 1 && c.dynShadow) || (shadowMode === 2 && !c.dynShadow)) {
@@ -1559,24 +2002,25 @@
         }
       }
       const mesh = c.mesh;
-      // Hardware instancing batch for consecutive opaque commands sharing the same mesh and state.
-      if (isOpaque && mesh) {
+      // Hardware instancing batch for consecutive commands sharing the same mesh and state.
+      if (mesh) {
         const keyLit = c.lit, keyEff = c.effect, keyVc = c.vertexColor;
-        const maxScan = opaque.length;
-        let runEnd = oi + 1;
+        const maxScan = isOpaque ? opaque.length : alpha.length;
+        let runEnd = listIdx + 1;
         while (runEnd < maxScan) {
-          const nc = r.commands[opaque[runEnd]];
+          const nc = r.commands[list[runEnd]];
           if (!nc.mesh || nc.mesh.id !== mesh.id) break;
           if (!depth && (nc.lit !== keyLit || nc.effect !== keyEff || nc.vertexColor !== keyVc || !eqMat4(nc.vp, c.vp))) break;
           runEnd++;
         }
-        if (runEnd - oi >= 2) {
-          ensureInstCapacity(r, (runEnd - oi) * (depth ? 16 : 20), runEnd - oi);
+        const runLen = runEnd - listIdx;
+        if (runLen >= 2) {
+          ensureInstCapacity(r, runLen * (depth ? 16 : 20), runLen);
           let vis = 0;
           const bIdx = r.batchIdx;
           const instF = r.instF32;
-          for (let j = oi; j < runEnd; j++) {
-            const cj = r.commands[opaque[j]];
+          for (let j = listIdx; j < runEnd; j++) {
+            const cj = r.commands[list[j]];
             if (depth && ((shadowMode === 1 && cj.dynShadow) || (shadowMode === 2 && !cj.dynShadow))) continue;
             mulMat4(mvp, depth ? target.matrix : cj.vp, cj.model);
             if (!aabbInFrustum(mvp, mesh.cx, mesh.cy, mesh.cz, mesh.ex, mesh.ey, mesh.ez, !depth)) continue;
@@ -1590,7 +2034,7 @@
               instF[base + 18] = cj.cb;
               instF[base + 19] = cj.ca;
             }
-            bIdx[vis++] = opaque[j];
+            bIdx[vis++] = list[j];
           }
           if (vis >= 2) {
             const targetU = depth ? r.depthInst : ((keyLit || keyEff) ? r.colorInst : r.unlitInst);
@@ -1598,6 +2042,7 @@
             const vao = depth ? ensureMeshInstDepthVao(r, mesh) : ensureMeshInstColorVao(r, mesh, keyVc);
             if (vao !== lastVao) {
               gl.bindVertexArray(vao);
+              if (_perf && _perf.cur) _perf.cur.vaoBinds++;
               lastVao = vao; lastVbo = null; lastIbo = null; lastVertexOffset = -1; lastVertexColor = null;
             }
             if (!depth) {
@@ -1626,19 +2071,33 @@
               lastOriginX = lastOriginY = lastOriginZ = 0;
             }
             if (lastScale !== 1) { gl.uniform1f(curU.scale, 1); lastScale = 1; }
+            const floatsUsed = vis * (depth ? 16 : 20);
+            const uploadBytes = floatsUsed * 4;
             gl.bindBuffer(gl.ARRAY_BUFFER, r.instanceBuf);
-            gl.bufferData(gl.ARRAY_BUFFER, instF, gl.STREAM_DRAW, 0, vis * (depth ? 16 : 20));
+            if (uploadBytes > r.instanceBufCap) {
+              const newCap = Math.max(4096, uploadBytes * 2);
+              gl.bufferData(gl.ARRAY_BUFFER, newCap, gl.STREAM_DRAW);
+              r.instanceBufCap = newCap;
+            }
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, instF, 0, floatsUsed);
+            if (_perf && _perf.cur) {
+              _perf.cur.bufferUploads++;
+              _perf.cur.bufferUploadBytes += uploadBytes;
+              _perf.cur.draws++;
+              _perf.cur.instancedDraws++;
+              _perf.cur.triangles += ((c.count / 3) | 0) * vis;
+            }
             if (c.indexed) gl.drawElementsInstanced(gl.TRIANGLES, c.count, c.wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, c.indexOffset, vis);
             else gl.drawArraysInstanced(gl.TRIANGLES, 0, c.count, vis);
-            oi = runEnd;
+            oi += runLen;
             continue;
           } else if (vis === 0) {
-            oi = runEnd;
+            oi += runLen;
             continue;
           }
           // vis === 1: fall through to draw the single visible instance via non-instanced path
           const soleCmd = r.commands[bIdx[0]];
-          oi = runEnd;
+          oi += runLen;
           drawSingleCmd(soleCmd);
           continue;
         }
@@ -1646,6 +2105,11 @@
       oi++;
       drawSingleCmd(c);
     }
+    if (blendActive) {
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+    if (sawTranslucent) setDataset("webgl3dAlpha", "1");
     gl.bindVertexArray(null);
 
     function drawSingleCmd(c) {
@@ -1660,6 +2124,7 @@
         const vao = depth ? mesh.depthVao : mesh.colorVao;
         if (vao !== lastVao) {
           gl.bindVertexArray(vao);
+          if (_perf && _perf.cur) _perf.cur.vaoBinds++;
           lastVao = vao; lastVbo = null; lastIbo = null; lastVertexOffset = -1; lastVertexColor = null;
         }
         if (!depth) {
@@ -1677,6 +2142,7 @@
         const vao = c.cube ? r.cube : r.triangles;
         if (vao !== lastVao) {
           gl.bindVertexArray(vao);
+          if (_perf && _perf.cur) _perf.cur.vaoBinds++;
           lastVao = vao; lastVbo = null; lastIbo = null; lastVertexOffset = -1;
           if (vao === r.triangles) {
             if (depth) {
@@ -1698,11 +2164,11 @@
             lastVbo = vbo; lastVertexOffset = -1;
           }
           if (off !== lastVertexOffset) {
-            gl.vertexAttribPointer(0,3,gl.FLOAT,false,64,off);
+            gl.vertexAttribPointer(0,3,gl.FLOAT,false,36,off);
             if (!depth) {
-              gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,64,off+20);
-              gl.vertexAttribPointer(2,2,gl.FLOAT,false,64,off+12);
-              gl.vertexAttribPointer(3,3,gl.FLOAT,false,64,off+24);
+              gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,36,off+20);
+              gl.vertexAttribPointer(2,2,gl.FLOAT,false,36,off+12);
+              gl.vertexAttribPointer(3,3,gl.FLOAT,false,36,off+24);
             }
             lastVertexOffset = off;
           }
@@ -1754,80 +2220,136 @@
           const litVal = c.lit ? 1 : 0;
           if (litVal !== lastLit) { gl.uniform1i(curU.lit,litVal); lastLit = litVal; }
         }
-        if (c.translucent) {
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
-          gl.depthMask(false);
-        }
+      }
+      if (_perf && _perf.cur) {
+        _perf.cur.draws++;
+        _perf.cur.triangles += (c.count / 3) | 0;
+        _perf.cur.uniformCalls += 2;
       }
       if (c.indexed) gl.drawElements(gl.TRIANGLES,c.count,c.wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,c.indexOffset);
       else gl.drawArrays(gl.TRIANGLES,0,c.count);
-      if (c.translucent) {
-        gl.depthMask(true);
-        gl.disable(gl.BLEND);
-        canvas.dataset.webgl3dAlpha = "1";
-      }
     }
   }
 
-  function endWebgl3d() {
+  function endWebgl3d(memoryRef) {
     const r = webgl3d;
     if (!r?.active) return;
+    if (memoryRef) {
+      flushPendingWebMeshes(memoryRef);
+      if (memoryRef._drawStatePtr) {
+        ny.u8(memoryRef);
+        memoryRef._u32[memoryRef._drawStatePtr >>> 2] = 0;
+      }
+    }
     r.active = false;
     if (!r.count || gl.isContextLost()) return;
     if (r.vertexBytes) {
       gl.bindVertexArray(r.triangles);
       gl.bindBuffer(gl.ARRAY_BUFFER,r.stream);
       gl.bufferData(gl.ARRAY_BUFFER,r.vertices,gl.STREAM_DRAW,0,r.vertexBytes);
+      if (_perf && _perf.cur) { _perf.cur.bufferUploads++; _perf.cur.bufferUploadBytes += r.vertexBytes; }
       gl.enableVertexAttribArray(0);
       gl.enableVertexAttribArray(2);
       gl.enableVertexAttribArray(3);
-      gl.vertexAttribPointer(2,2,gl.FLOAT,false,64,12);
-      gl.vertexAttribPointer(3,3,gl.FLOAT,false,64,24);
+      gl.vertexAttribPointer(2,2,gl.FLOAT,false,36,12);
+      gl.vertexAttribPointer(3,3,gl.FLOAT,false,36,24);
       if (r.indexBytes) {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,r.indices);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,r.elements,gl.STREAM_DRAW,0,r.indexBytes);
+        if (_perf && _perf.cur) { _perf.cur.bufferUploads++; _perf.cur.bufferUploadBytes += r.indexBytes; }
       }
       gl.bindVertexArray(null);
     }
+    if (_perf && _perf.cur) { _perf.cur.commands = r.count; _perf.cur.frameId = r.frameId; }
     buildDrawOrder(r, false);
+    const _shT0 = _perf ? performance.now() : 0;
     const target = r.receivers && r.sunlight[3]>0 && r.diameter>=0 && sunTarget(r);
     if (target) {
       projectSun(r,target);
       const { dynCount } = classifyShadowCasters(r);
       const staticHash = computeShadowHash(r, target);
-      if (staticHash !== r.lastShadowHash || r.lastShadowSize !== target.size) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER,target.staticFbo);
+      const refresh = staticHash !== r.lastShadowHash || r.lastShadowSize !== target.size;
+      if (_perf && _perf.cur) {
+        _perf.cur.dynShadowCasters = dynCount;
+        _perf.cur.staticShadowHit = refresh ? 0 : 1;
+      }
+      // With an actively moving sun/camera and dynamic casters, render the whole
+      // map once. Once the static hash stabilizes, bake staticFbo so subsequent
+      // frames blit + draw only dynamic casters instead of re-walking the scene.
+      const staticMoving = staticHash !== r.prevCandidateHash;
+      r.prevCandidateHash = staticHash;
+      if (refresh && dynCount && staticMoving) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
         gl.viewport(0,0,target.size,target.size);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(0.35,1.0);
-        drawPass(r,target,true,1);
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-        r.lastShadowHash = staticHash;
-        r.lastShadowSize = target.size;
-      }
-      if (dynCount === 0) {
-        target.activeMap = target.staticMap;
-      } else {
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.staticFbo);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.fbo);
-        gl.blitFramebuffer(0, 0, target.size, target.size, 0, 0, target.size, target.size,
-          gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
-        gl.viewport(0,0,target.size,target.size);
-        gl.enable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(0.35,1.0);
-        drawPass(r,target,true,2);
+        drawPass(r,target,true,0);
         gl.disable(gl.POLYGON_OFFSET_FILL);
         target.activeMap = target.map;
+      } else {
+        if (refresh) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER,target.staticFbo);
+          gl.viewport(0,0,target.size,target.size);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(0.35,1.0);
+          drawPass(r,target,true,1);
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+          r.lastShadowHash = staticHash;
+          r.lastShadowSize = target.size;
+        }
+        if (dynCount === 0) {
+          target.activeMap = target.staticMap;
+        } else {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.staticFbo);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.fbo);
+          gl.blitFramebuffer(0, 0, target.size, target.size, 0, 0, target.size, target.size,
+            gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+          gl.viewport(0,0,target.size,target.size);
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(0.35,1.0);
+          drawPass(r,target,true,2);
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+          target.activeMap = target.map;
+        }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER,null);
       gl.viewport(0,0,canvas.width,canvas.height);
     }
+    if (_perf && _perf.cur) _perf.cur.shadowPassMs += performance.now() - _shT0;
+    const _dpT0 = _perf ? performance.now() : 0;
+    if (r.sky && r.receivers) {
+      gl.useProgram(r.sky.program);
+      gl.uniformMatrix4fv(r.sky.viewProjection, false, r.vp);
+      gl.uniform4fv(r.sky.sun, r.sunlight);
+      gl.bindVertexArray(null);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (_perf && _perf.cur) { _perf.cur.draws++; _perf.cur.triangles++; _perf.cur.programSwitches++; }
+    }
     drawPass(r,target,false,0);
-    if (r.meshCache.size > 512 && (r.frameId % 120) === 0) {
+    if (_perf && _perf.cur) _perf.cur.drawPassMs += performance.now() - _dpT0;
+    if (r.streamCache.size > 0 && (r.frameId & 15) === 0) {
+      for (const [k, bucket] of r.streamCache) {
+        if (Array.isArray(bucket)) {
+          let w = 0;
+          for (let i = 0; i < bucket.length; i++) {
+            const e = bucket[i];
+            if (r.frameId - e.lastFrame > 16) deleteMeshResources(e);
+            else bucket[w++] = e;
+          }
+          bucket.length = w;
+          if (w === 0) r.streamCache.delete(k);
+          else if (w === 1) r.streamCache.set(k, bucket[0]);
+        } else if (r.frameId - bucket.lastFrame > 16) {
+          deleteMeshResources(bucket);
+          r.streamCache.delete(k);
+        }
+      }
+    }
+    if (r.meshCache.size > 4096 && (r.frameId % 120) === 0) {
       let evicted = false;
       for (const [k, bucket] of r.meshCache) {
         if (Array.isArray(bucket)) {
@@ -1848,8 +2370,8 @@
       }
       if (evicted) r.lastShadowHash = null;
     }
-    canvas.dataset.framePixels = "1";
-    canvas.dataset.webgl3d = "1";
+    setDataset("framePixels", "1");
+    setDataset("webgl3d", "1");
   }
 
   function presentPixels(memoryRef, pixels, width, height) {
@@ -1864,7 +2386,7 @@
     }
     const rgba = bytes.subarray(start, start + w * h * 4);
     framePresented = true;
-    canvas.dataset.framePixels = "1";
+    setDataset("framePixels", "1");
     if (gl && !gl.isContextLost()) {
       present(rgba, w, h, false, s && start === s.start && w === s.w && h === s.h ? s : null);
     } else {
@@ -1890,26 +2412,55 @@
     if (overlay3d) webgl3d.drawn = false;
     if (overlay3d && !background && surf && surf.cleanAfter3d) {
       presentCount++;
-      canvas.dataset.presented = String(presentCount);
+      setDataset("presented", String(presentCount));
       return;
     }
     canvas.style.backgroundImage = "none";
+    const _prT0 = _perf ? performance.now() : 0;
     try {
       gl.useProgram(program);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.bindVertexArray(screenQuad);
+      if (_perf && _perf.cur) { _perf.cur.programSwitches++; _perf.cur.textureBinds++; _perf.cur.vaoBinds++; }
       // A Wasm view is valid until the next memory.grow. Upload synchronously
       // and reuse texture storage across frames of the same size.
       let useScissor = false;
+      let scissorBands = null;
       if (pixels) {
         if (w !== uploadWidth || h !== uploadHeight) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          if (_perf && _perf.cur) { _perf.cur.texUploads++; _perf.cur.texUploadBytes += pixels.byteLength; }
+        } else if (surf && surf.dirtyBands && surf.dirtyY1 > surf.dirtyY0) {
+          const bands = surf.dirtyBands;
+          const nb = bands.length;
+          let b = 0;
+          if (overlay3d) {
+            if (!surf.prevDirtyBands) surf.prevDirtyBands = new Uint8Array(nb);
+            surf.prevDirtyBands.set(bands);
+            scissorBands = [];
+          }
+          while (b < nb) {
+            if (!bands[b]) { b++; continue; }
+            const b0 = b;
+            while (b < nb && bands[b]) b++;
+            const r0 = b0 * 32, r1 = Math.min(h, b * 32);
+            if (r1 > r0) {
+              gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, w, r1 - r0, gl.RGBA, gl.UNSIGNED_BYTE,
+                pixels.subarray(r0 * w * 4, r1 * w * 4));
+              if (_perf && _perf.cur) { _perf.cur.texUploads++; _perf.cur.texUploadBytes += (r1 - r0) * w * 4; }
+              if (scissorBands) scissorBands.push(r0, r1);
+            }
+          }
+          surf.prevDirtyY0 = Math.max(0, surf.dirtyY0);
+          surf.prevDirtyY1 = Math.min(h, surf.dirtyY1);
+          if (scissorBands && scissorBands.length > 0) useScissor = true;
         } else if (overlay3d && surf && surf.dirtyY1 > surf.dirtyY0) {
           const r0 = Math.max(0, surf.dirtyY0), r1 = Math.min(h, surf.dirtyY1);
           if (r1 > r0) {
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, w, r1 - r0, gl.RGBA, gl.UNSIGNED_BYTE,
               pixels.subarray(r0 * w * 4, r1 * w * 4));
+            if (_perf && _perf.cur) { _perf.cur.texUploads++; _perf.cur.texUploadBytes += (r1 - r0) * w * 4; }
             surf.prevDirtyY0 = r0;
             surf.prevDirtyY1 = r1;
             const sy = Math.max(0, Math.floor((h - r1) * canvas.height / h));
@@ -1922,9 +2473,11 @@
           }
         } else {
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          if (_perf && _perf.cur) { _perf.cur.texUploads++; _perf.cur.texUploadBytes += pixels.byteLength; }
         }
       } else {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stage);
+        if (_perf && _perf.cur) { _perf.cur.texUploads++; _perf.cur.texUploadBytes += stage.width * stage.height * 4; }
       }
       uploadWidth = w;
       uploadHeight = h;
@@ -1945,13 +2498,31 @@
           gl.clear(gl.COLOR_BUFFER_BIT);
         }
       }
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      if (useScissor) gl.disable(gl.SCISSOR_TEST);
+      if (scissorBands && scissorBands.length > 0) {
+        gl.enable(gl.SCISSOR_TEST);
+        for (let k = 0; k < scissorBands.length; k += 2) {
+          const r0 = scissorBands[k], r1 = scissorBands[k + 1];
+          const sy = Math.max(0, Math.floor((h - r1) * canvas.height / h));
+          const sy1 = Math.min(canvas.height, Math.ceil((h - r0) * canvas.height / h));
+          if (sy1 > sy) {
+            gl.scissor(0, sy, canvas.width, sy1 - sy);
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+          }
+        }
+        gl.disable(gl.SCISSOR_TEST);
+      } else {
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        if (useScissor) gl.disable(gl.SCISSOR_TEST);
+      }
       if (overlay3d || (background && webgl3d?.clearColor)) gl.disable(gl.BLEND);
       if (background) return;
       presentCount++;
-      canvas.dataset.presented = String(presentCount);
-    } finally { gl.bindVertexArray(null); }
+      setDataset("presented", String(presentCount));
+      if (_perf && !_perf.startup.firstPresentMs) _perf.startup.firstPresentMs = performance.now() - _perf.t0;
+    } finally {
+      gl.bindVertexArray(null);
+      if (_perf && _perf.cur) _perf.cur.presentMs += performance.now() - _prT0;
+    }
   }
 
   // Mirror of rt_runtime_tag_raw_name (src/code/backend/runtime/shared.h) — maps Ny type name strings to
@@ -2027,6 +2598,40 @@
     },
     isManagedObject(memoryRef, p) {
       if (!memoryRef) return false;
+      if (memoryRef._fltBase && p >= memoryRef._fltBase && p < memoryRef._fltEnd && ((p - memoryRef._fltBase) & 15) === 8) {
+        const dv = ny.dv(memoryRef);
+        return dv.getInt32(p - 8, true) === 110;
+      }
+      if (memoryRef._fltRangesPtr) {
+        const bytes = ny.u8(memoryRef);
+        const rp = memoryRef._fltRangesPtr;
+        if (bytes.byteLength >= rp + 136) {
+          const u32 = memoryRef._u32;
+          const ri = rp >>> 2;
+          const cnt = u32[ri];
+          for (let i = 1; i < cnt && i < 16; i++) {
+            const lo = u32[ri + 2 + i * 2], hi = u32[ri + 3 + i * 2];
+            if (p >= lo && p < hi && ((p - lo) & 15) === 8) {
+              return memoryRef._dv.getInt32(p - 8, true) === 110;
+            }
+          }
+        }
+      }
+      if (memoryRef._strRangesPtr) {
+        const bytes = ny.u8(memoryRef);
+        const sp = memoryRef._strRangesPtr;
+        if (bytes.byteLength >= sp + 136) {
+          const u32 = memoryRef._u32;
+          const si = sp >>> 2;
+          const cnt = u32[si];
+          for (let i = 0; i < cnt && i < 16; i++) {
+            const lo = u32[si + 2 + i * 2], hi = u32[si + 3 + i * 2];
+            if (p >= lo + 16 && p < hi && (p & 7) === 0) {
+              return memoryRef._dv.getInt32(p - 8, true) === 120;
+            }
+          }
+        }
+      }
       if (p >= 0 && (p & 7) === 0) {
         const bits = memoryRef._objBits;
         if (!bits) return false;
@@ -2035,6 +2640,63 @@
         return byteIdx < bits.length && (bits[byteIdx] & (1 << (bit & 7))) !== 0;
       }
       return memoryRef._objFallback ? memoryRef._objFallback.has(p) : false;
+    },
+    NY_TBUF_TUPLE_MAGIC: 0x4e59544255465450n,
+    tbufTag(memoryRef, p) {
+      const t = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      if (t) return t.isTuple ? 103n : 100n;
+      if (!memoryRef || p <= 32 || (p & 7) !== 0) return 0n;
+      const bytes = ny.u8(memoryRef);
+      if (p > bytes.byteLength) return 0n;
+      const dv = memoryRef._dv;
+      const m = dv.getBigInt64(p - 32, true);
+      if (m !== 0x4e59544255464d47n && m !== 0x4e59544255465450n) return 0n;
+      const stride = Number(dv.getBigInt64(p - 16, true));
+      const cap = Number(dv.getBigInt64(p - 8, true));
+      const count = Number(dv.getBigInt64(p - 24, true));
+      if ((stride !== 8 && stride !== 24) || cap < 0 || count < 0 || count > cap || p + cap * stride > bytes.byteLength)
+        return 0n;
+      return m === 0x4e59544255465450n ? 103n : 100n;
+    },
+    getTbuf(memoryRef, p) {
+      let t = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      if (t) return t;
+      if (!memoryRef || p <= 32 || (p & 7) !== 0) return null;
+      const bytes = ny.u8(memoryRef);
+      if (p > bytes.byteLength) return null;
+      const dv = memoryRef._dv;
+      const m = dv.getBigInt64(p - 32, true);
+      if (m !== 0x4e59544255464d47n && m !== 0x4e59544255465450n) return null;
+      const count = Number(dv.getBigInt64(p - 24, true));
+      const stride = Number(dv.getBigInt64(p - 16, true));
+      const cap = Number(dv.getBigInt64(p - 8, true));
+      if ((stride !== 8 && stride !== 24) || cap < 0 || count < 0 || count > cap || p + cap * stride > bytes.byteLength)
+        return null;
+      if (memoryRef._tbufCtlPtr && p >= 48 && (p & 15) === 0) {
+        const u32 = memoryRef._u32;
+        const ctl = memoryRef._tbufCtlPtr >>> 2;
+        if (u32[ctl + 2] > 0 && p >= u32[ctl + 4] + 48 && p < u32[ctl + 5]) {
+          const bi = (p - 48) >>> 2;
+          if (u32[bi + 1] === 0x5442504c) u32[bi] = (u32[bi] | 0x80000000) >>> 0;
+        }
+      }
+      t = { ptr: p, count, capacity: cap, stride, memCapacity: cap, values: [], hasHeader: true };
+      if (m === 0x4e59544255465450n) t.isTuple = true;
+      globalThis.__nyWebTbufs ||= Object.create(null);
+      globalThis.__nyWebTbufs[p] = t;
+      return t;
+    },
+    pinYoung(memoryRef, value, ownerDictPtr = 0) {
+      if (!memoryRef || !memoryRef._gcWarmupHeap) return;
+      const p = typeof value === "bigint" ? Number(value) : Number(value || 0);
+      if (p < memoryRef._gcWarmupHeap || (p & 7) !== 0) return;
+      if (ownerDictPtr) {
+        if (!memoryRef._youngDicts || !memoryRef._youngDicts.has(ownerDictPtr)) {
+          (memoryRef._youngRefDicts ||= new Set()).add(ownerDictPtr);
+        }
+        return;
+      }
+      if (memoryRef._pinFlt) memoryRef._pinFlt(p);
     },
     int(v) {
       if (typeof v !== "bigint") return Number(v || 0);
@@ -2057,6 +2719,9 @@
       memoryRef._u8buf = buf;
       memoryRef._u8 = new Uint8Array(buf);
       memoryRef._dv = new DataView(buf);
+      memoryRef._f32 = new Float32Array(buf);
+      memoryRef._u32 = new Uint32Array(buf);
+      memoryRef._i32 = new Int32Array(buf);
       memoryRef._bufLen = buf.byteLength;
       return memoryRef._u8;
     },
@@ -2066,10 +2731,16 @@
       return ny._refreshViews(memoryRef);
     },
     dv(memoryRef) {
-      const d = memoryRef._dv;
-      if (d && d.byteLength !== 0) return d;
+      const u = memoryRef._u8;
+      if (u && u.byteLength !== 0) return memoryRef._dv;
       ny._refreshViews(memoryRef);
       return memoryRef._dv;
+    },
+    f32(memoryRef) {
+      const u = memoryRef._u8;
+      if (u && u.byteLength !== 0) return memoryRef._f32;
+      ny._refreshViews(memoryRef);
+      return memoryRef._f32;
     },
     tagof(memoryRef, value) {
       if (typeof value === "bigint") {
@@ -2079,8 +2750,8 @@
         const p = Number(v);
         const dv = ny.dv(memoryRef);
         if (p > dv.byteLength) return 0n;
-        const tbuf = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
-        if (tbuf) return tbuf.isTuple ? 103n : 100n;
+        const tt = ny.tbufTag(memoryRef, p);
+        if (tt) return tt;
         if (!ny.isManagedObject(memoryRef, p)) return 0n;
         const hi = dv.getInt32(p - 4, true);
         if (hi === 0) {
@@ -2101,8 +2772,8 @@
       const p = Number(v);
       const dv = ny.dv(memoryRef);
       if (p > dv.byteLength) return 0n;
-      const tbuf = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
-      if (tbuf) return tbuf.isTuple ? 103n : 100n;
+      const tt = ny.tbufTag(memoryRef, p);
+      if (tt) return tt;
       if (!ny.isManagedObject(memoryRef, p)) return 0n;
       return dv.getBigInt64(p - 8, true);
     },
@@ -2159,10 +2830,10 @@
     alloc(memoryRef, bytes) {
       const n = Math.max(1, Number(bytes || 0));
       let p = memoryRef.heapTop || 1048576;
-      p = (p + 15) & ~15;
+      p = Math.ceil(p / 16) * 16;
       if (memoryRef.asyncifyStart && p < memoryRef.asyncifyEnd &&
           p + n > memoryRef.asyncifyStart) {
-        p = (memoryRef.asyncifyEnd + 15) & ~15;
+        p = Math.ceil(memoryRef.asyncifyEnd / 16) * 16;
       }
       const next = p + n;
       let bufLen = memoryRef._bufLen || 0;
@@ -2170,13 +2841,21 @@
         ny._refreshViews(memoryRef);
         bufLen = memoryRef._bufLen;
       }
-      if (next >= bufLen) {
+      if (next > bufLen) {
         const mem = memoryRef.memory || fallbackMemory;
         const need = Math.ceil((next - bufLen) / 65536);
-        try { mem.grow(Math.max(1, need)); } catch (_) { throw new RangeError("Wasm heap exhausted"); }
+        // Every grow detaches all of the renderer's typed views. Amortise
+        // small allocations, retrying exactly at the module's memory cap.
+        try { mem.grow(Math.max(256, need)); } catch (_) {
+          try { mem.grow(Math.max(16, need)); } catch (_) {
+            try { mem.grow(need); } catch (_) { throw new RangeError("Wasm heap exhausted"); }
+          }
+        }
+        if (typeof _perf !== "undefined" && _perf) _perf.startup.wasmGrowCount++;
         ny._refreshViews(memoryRef);
       }
       memoryRef.heapTop = next;
+      memoryRef.allocCount = (memoryRef.allocCount || 0) + 1;
       return p;
     },
     writeI64(memoryRef, off, value) {
@@ -2215,10 +2894,11 @@
     tbufWriteHeader(memoryRef, table) {
       if (!table || !table.hasHeader) return;
       const p = table.ptr;
-      ny.writeI64(memoryRef, p - 32, ny.NY_TBUF_MAGIC);
-      ny.writeI64(memoryRef, p - 24, BigInt(table.count));
-      ny.writeI64(memoryRef, p - 16, BigInt(table.stride || 8));
-      ny.writeI64(memoryRef, p - 8, BigInt(table.capacity || table.count));
+      const view = ny.dv(memoryRef);
+      view.setBigInt64(p - 32, table.isTuple ? ny.NY_TBUF_TUPLE_MAGIC : ny.NY_TBUF_MAGIC, true);
+      view.setBigInt64(p - 24, BigInt(table.count), true);
+      view.setBigInt64(p - 16, BigInt(table.stride || 8), true);
+      view.setBigInt64(p - 8, BigInt(table.capacity || table.count), true);
     },
     tbufWriteCount(memoryRef, table) {
       if (!table || !table.hasHeader) return;
@@ -2269,7 +2949,7 @@
     listLen(memoryRef, list) {
       const p = ny.ptr(list);
       if (p <= 0) return 0;
-      const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) return ny.tbufSyncCount(memoryRef, table);
       const v = ny.readI64(memoryRef, p);
       return (v & 1n) === 1n ? Number(v >> 1n) : Number(v);
@@ -2277,7 +2957,7 @@
     listCap(memoryRef, list) {
       const p = ny.ptr(list);
       if (p <= 0) return 0;
-      const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) return table.capacity || ny.tbufSyncCount(memoryRef, table);
       const v = ny.readI64(memoryRef, p + 8);
       return (v & 1n) === 1n ? Number(v >> 1n) : Number(v);
@@ -2286,7 +2966,7 @@
       const p = ny.ptr(list);
       if (p <= 0) return 0n;
       const tagged = ny.tag(ny.int(len));
-      const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) {
         table.count = Math.max(0, ny.int(len));
         while (table.values.length < table.count) table.values.push(0n);
@@ -2300,7 +2980,7 @@
       const p = ny.ptr(list);
       const i = ny.int(idx);
       if (p <= 0) return fallback || 0n;
-      const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) {
         const count = ny.tbufSyncCount(memoryRef, table);
         if (i < 0 || i >= count) return fallback || 0n;
@@ -2314,7 +2994,7 @@
         const u = BigInt.asUintN(64, v);
         const pointer = Number(v);
         if (u >= 4096n) {
-          if (globalThis.__nyWebTbufs[pointer] || globalThis.__nyWebDicts[pointer]) return v;
+          if (ny.tbufTag(memoryRef, pointer) || globalThis.__nyWebDicts[pointer]) return v;
           if ((v & 1n) === 0n && ny.tagof(memoryRef, v) !== 0n) return v;
         }
         return BigInt.asIntN(64, (v << 1n) | 1n);
@@ -2326,8 +3006,9 @@
       const p = ny.ptr(list);
       const i = ny.int(idx);
       if (p <= 0 || i < 0) return value || 0n;
-      const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) {
+        ny.pinYoung(memoryRef, value);
         ny.tbufSyncCount(memoryRef, table);
         let stored = BigInt.asIntN(64, BigInt(value || 0));
         if ((stored & 1n) === 1n) stored >>= 1n;
@@ -2344,7 +3025,7 @@
     listAppend(memoryRef, list, value) {
       const p = ny.ptr(list);
       if (p <= 0) return list;
-      const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) {
         const at = ny.tbufSyncCount(memoryRef, table);
         table.count = at + 1;
@@ -2510,16 +3191,23 @@
     const pen = scratch.getContext("2d", { willReadFrequently: true });
     function surface(p, w, h) {
       const start = Number(p), size = w * h;
-      const buffer = memoryRef.memory.buffer;
+      const u8 = ny.u8(memoryRef);
+      const buffer = u8.buffer;
       if (start <= 0 || start % 4 || w <= 0 || h <= 0 || size > (buffer.byteLength - start) / 4)
         throw new RangeError("Invalid surface bounds");
       let s = memoryRef.surface;
       if (!s || s.start !== start || s.w !== w || s.h !== h) {
-        s = { start, w, h, solidColor: null, solidFillU32: 0, pendingSolidFill: false,
-          cleanAfter3d: false, dirtyY0: h, dirtyY1: 0, prevDirtyY0: h, prevDirtyY1: 0 };
+        const nb = Math.ceil(h / 32);
+        s = { start, w, h, buf: buffer, u32: new Uint32Array(buffer, start, size),
+          solidColor: null, solidFillU32: 0, pendingSolidFill: false,
+          cleanAfter3d: false, dirtyY0: h, dirtyY1: 0, prevDirtyY0: h, prevDirtyY1: 0,
+          dirtyBands: new Uint8Array(nb), prevDirtyBands: new Uint8Array(nb) };
         memoryRef.surface = s;
+      } else if (s.buf !== buffer || s.u32.byteLength === 0) {
+        s.buf = buffer;
+        s.u32 = new Uint32Array(buffer, start, size);
       }
-      return new Uint32Array(buffer, start, size);
+      return s.u32;
     }
     function materializeSolid(s, dst) {
       if (s && s.pendingSolidFill) {
@@ -2531,15 +3219,24 @@
       if (!s || y1 <= y0) return;
       s.solidColor = null;
       s.cleanAfter3d = false;
-      if (y0 < s.dirtyY0) s.dirtyY0 = Math.max(0, y0);
-      if (y1 > s.dirtyY1) s.dirtyY1 = Math.min(s.h, y1);
+      const cy0 = Math.max(0, y0), cy1 = Math.min(s.h, y1);
+      if (cy0 < s.dirtyY0) s.dirtyY0 = cy0;
+      if (cy1 > s.dirtyY1) s.dirtyY1 = cy1;
+      if (s.dirtyBands && cy1 > cy0) {
+        const b0 = cy0 >>> 5, b1 = (cy1 - 1) >>> 5;
+        for (let b = b0; b <= b1; b++) s.dirtyBands[b] = 1;
+      }
     }
     function over(dst, src, a) {
       if (a === 255) return src;
       if (!a) return dst;
-      const b = (dst >>> 24) * (255-a) / 255, alpha = a+b;
-      const channel = shift => Math.round((((src >>> shift)&255)*a + ((dst >>> shift)&255)*b)/alpha);
-      return channel(0) | channel(8) << 8 | channel(16) << 16 | Math.round(alpha) << 24;
+      const b = (dst >>> 24) * (255 - a) / 255;
+      const alpha = a + b;
+      const inv = 1 / alpha;
+      const r = (((src & 255) * a + (dst & 255) * b) * inv + 0.5) | 0;
+      const g = ((((src >>> 8) & 255) * a + ((dst >>> 8) & 255) * b) * inv + 0.5) | 0;
+      const bl = ((((src >>> 16) & 255) * a + ((dst >>> 16) & 255) * b) * inv + 0.5) | 0;
+      return r | (g << 8) | (bl << 16) | (((alpha + 0.5) | 0) << 24);
     }
     function rectangle(data, w, x0, y0, x1, y1, color, blend) {
       if (x1 <= x0 || y1 <= y0) return;
@@ -2576,6 +3273,10 @@
           s.cleanAfter3d = false;
           s.prevDirtyY0 = s.dirtyY0;
           s.prevDirtyY1 = s.dirtyY1;
+          if (s.dirtyBands && s.prevDirtyBands) {
+            s.prevDirtyBands.set(s.dirtyBands);
+            s.dirtyBands.fill(0);
+          }
           s.dirtyY0 = h;
           s.dirtyY1 = 0;
           return 1n;
@@ -2625,18 +3326,19 @@
       ny_web_surface_text: (p, width, height, id, text, x, y, color, spacing) => {
         const line = layout(id, text, spacing);
         if (!line || !line.width || line.width > 16384) return 0n;
-        const key = JSON.stringify([Number(id), spacing, line.value]);
+        const key = `${Number(id)}:${spacing}:${line.value}`;
         let mask = masks.get(key);
         if (!mask) {
-          scratch.width = line.width;
-          scratch.height = line.height;
+          if (scratch.width < line.width) scratch.width = line.width;
+          if (scratch.height < line.height) scratch.height = line.height;
+          pen.clearRect(0, 0, line.width, line.height);
           pen.font = fonts.get(Number(id)).css;
           pen.letterSpacing = spacing + "px";
           pen.textBaseline = "middle";
           pen.fillText(line.value, 0, line.height / 2);
           mask = pen.getImageData(0, 0, line.width, line.height).data;
           if (mask.length <= 262144) {
-            if (masks.size >= 64) masks.delete(masks.keys().next().value);
+            if (masks.size >= 256) masks.delete(masks.keys().next().value);
             masks.set(key, mask);
           }
         }
@@ -2814,7 +3516,7 @@
       "core.os.render.get_framebuffer_size": () => list2i(stage.width, stage.height),
       "core.os.render.get_frame_time": () => webFrameDt,
       "core.os.render.set_ortho_2d": () => 0n,
-      "core.os.render.viewer.geometry.matrix.mat4_identity": () => ny.tag(0),
+      "core.os.render.viewer.graphics.geometry.matrix.mat4_identity": () => ny.tag(0),
       "core.os.ui.render.core.geometry.matrix.mat4_identity": () => ny.tag(0),
       "core.os.ui.render.geometry.matrix.mat4_identity": () => ny.tag(0),
       // Compatibility with already-built WebAssembly modules.
@@ -2826,57 +3528,162 @@
         return ny.tag(1);
       },
       "core.os.render.begin_mode_3d": (x = 0, y = 0, z = 4) => {
-        if (webgl3d) webgl3d.cameraPosition = [Number(x) || 0, Number(y) || 0, Number(z) || 0];
+        if (webgl3d) {
+          webgl3d.cameraPosition[0] = Number(x) || 0;
+          webgl3d.cameraPosition[1] = Number(y) || 0;
+          webgl3d.cameraPosition[2] = Number(z) || 0;
+        }
         return bool(beginWebgl3d(memoryRef));
       },
       ny_web_3d_matrix_f32: (raw, model) => {
         if (!webgl3d) return NY_FALSE;
+        const isModel = Number(model) !== 0;
         const p = ny.ptr(raw);
         if (!p) return NY_FALSE;
-        const dv = ny.dv(memoryRef);
-        if (p + 64 > dv.byteLength) return NY_FALSE;
-        const matrix = Number(model) ? webgl3d.model : webgl3d.vp;
+        const u8 = ny.u8(memoryRef);
+        if (p + 64 > u8.byteLength) return NY_FALSE;
+        const matrix = isModel ? webgl3d.model : webgl3d.vp;
+        if (!isModel) {
+          let changed = false;
+          if ((p & 3) === 0) {
+            const f32 = memoryRef._f32;
+            const base = p >>> 2;
+            for (let i = 0; i < 16; ++i) {
+              if (matrix[i] !== f32[base + i]) { changed = true; break; }
+            }
+            if (!changed) return NY_TRUE;
+            flushPendingWebMeshes(memoryRef);
+            const f32b = memoryRef._f32;
+            for (let i = 0; i < 16; ++i) matrix[i] = f32b[base + i];
+          } else {
+            const dv = memoryRef._dv;
+            for (let i = 0; i < 16; ++i) {
+              if (matrix[i] !== dv.getFloat32(p + i * 4, true)) { changed = true; break; }
+            }
+            if (!changed) return NY_TRUE;
+            flushPendingWebMeshes(memoryRef);
+            const dvb = memoryRef._dv;
+            for (let i = 0; i < 16; ++i) matrix[i] = dvb.getFloat32(p + i * 4, true);
+          }
+          return NY_TRUE;
+        }
         if ((p & 3) === 0) {
-          matrix.set(new Float32Array(dv.buffer, dv.byteOffset + p, 16));
+          const f32 = memoryRef._f32;
+          const base = p >>> 2;
+          for (let i = 0; i < 16; ++i) matrix[i] = f32[base + i];
         } else {
+          const dv = memoryRef._dv;
           for (let i = 0; i < 16; ++i) matrix[i] = dv.getFloat32(p + i * 4, true);
         }
         return NY_TRUE;
       },
+      ny_web_3d_flush_meshes: (bufPtr, count) => {
+        if (!webgl3d || !webgl3d.active) return;
+        const n = Number(count) >>> 0;
+        const bp = Number(bufPtr) >>> 0;
+        if (!n || !bp) return;
+        ny.u8(memoryRef);
+        const f32 = memoryRef._f32;
+        const u32 = memoryRef._u32;
+        const model = webgl3d.model;
+        let base32 = bp >>> 2;
+        for (let i = 0; i < n; i++, base32 += 22) {
+          for (let k = 0; k < 16; k++) model[k] = f32[base32 + k];
+          drawTriangles(
+            memoryRef,
+            u32[base32 + 16],
+            u32[base32 + 17],
+            3,
+            u32[base32 + 18],
+            u32[base32 + 19],
+            u32[base32 + 20],
+            u32[base32 + 21]
+          );
+        }
+      },
+      ny_web_3d_draw_mesh_f32: (matPtr, p, count, idx, n, flags, color) => {
+        if (!webgl3d || !webgl3d.active) return NY_FALSE;
+        flushPendingWebMeshes(memoryRef);
+        const mp = ny.ptr(matPtr);
+        if (mp) {
+          const u8 = ny.u8(memoryRef);
+          if (mp + 64 <= u8.byteLength) {
+            const matrix = webgl3d.model;
+            if ((mp & 3) === 0) {
+              const f32 = memoryRef._f32;
+              const base = mp >>> 2;
+              for (let i = 0; i < 16; ++i) matrix[i] = f32[base + i];
+            } else {
+              const dv = memoryRef._dv;
+              for (let i = 0; i < 16; ++i) matrix[i] = dv.getFloat32(mp + i * 4, true);
+            }
+          }
+        }
+        return bool(drawTriangles(memoryRef, p, count, 3, idx, n, Number(flags), Number(color)));
+      },
       ny_web_3d_matrix: (values, model) => {
         if (!webgl3d) return NY_FALSE;
-        const table = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[ny.ptr(values)];
+        flushPendingWebMeshes(memoryRef);
         const matrix = Number(model) ? webgl3d.model : webgl3d.vp;
+        const p = ny.ptr(values);
+        if (p > 32 && (p & 7) === 0) {
+          const dv = ny.dv(memoryRef);
+          const m32 = p <= dv.byteLength ? dv.getBigInt64(p - 32, true) : 0n;
+          if (m32 === 0x4e59544255464d47n || m32 === 0x4e59544255465450n) {
+            const len = Number(dv.getBigInt64(p - 24, true));
+            const stride = Number(dv.getBigInt64(p - 16, true));
+            const cap = Number(dv.getBigInt64(p - 8, true));
+            if ((len === 16 || len === 18) && len <= cap && (stride === 8 || stride === 24) && p + len * stride <= dv.byteLength) {
+              const off = len - 16;
+              let fastOk = true;
+              if (stride === 24) {
+                const basePtr = p + off * 24;
+                for (let i = 0; i < 16; ++i) {
+                  const bp = basePtr + i * 24;
+                  const tag = dv.getInt32(bp + 16, true);
+                  const tagHi = dv.getInt32(bp + 20, true);
+                  if (tagHi === 0 && tag === 110) {
+                    const rawLo = dv.getInt32(bp, true);
+                    const rawHi = dv.getInt32(bp + 4, true);
+                    if (rawHi === 0 && rawLo > 8 && rawLo < dv.byteLength && (rawLo & 7) === 0 &&
+                        ny.isManagedObject(memoryRef, rawLo) && dv.getInt32(rawLo - 8, true) === 110) {
+                      matrix[i] = dv.getFloat64(rawLo, true);
+                    } else {
+                      matrix[i] = dv.getFloat64(bp, true);
+                    }
+                  } else if (tagHi === 0 && (tag === 1 || tag === 3)) {
+                    matrix[i] = Number(dv.getBigInt64(bp, true));
+                  } else {
+                    fastOk = false;
+                    break;
+                  }
+                }
+              } else {
+                const basePtr = p + off * 8;
+                for (let i = 0; i < 16; ++i) {
+                  const bp = basePtr + i * 8;
+                  const lo = dv.getInt32(bp, true);
+                  const hi = dv.getInt32(bp + 4, true);
+                  if (hi === 0 && (lo & 1) === 0 && lo >= 4096 && lo < dv.byteLength &&
+                      ny.isManagedObject(memoryRef, lo) && dv.getInt32(lo - 8, true) === 110) {
+                    matrix[i] = dv.getFloat64(lo, true);
+                  } else if (hi === 0 && (lo & 1) === 0 && lo >= 4096) {
+                    fastOk = false;
+                    break;
+                  } else {
+                    matrix[i] = hi === 0 ? (lo >>> 0) : Number(dv.getBigInt64(bp, true));
+                  }
+                }
+              }
+              if (fastOk) return NY_TRUE;
+            }
+          }
+        }
+        const table = ny.getTbuf(memoryRef, p);
         if (table) {
           const len = ny.tbufSyncCount(memoryRef, table);
           if (len !== 16 && len !== 18) return NY_FALSE;
           const off = len - 16;
-          if (table.stride === 24 && off + 16 <= (table.memCapacity || 0)) {
-            const dv = ny.dv(memoryRef);
-            const basePtr = table.ptr + off * 24;
-            let fastOk = true;
-            for (let i = 0; i < 16; ++i) {
-              const bp = basePtr + i * 24;
-              const tag = dv.getInt32(bp + 16, true);
-              const tagHi = dv.getInt32(bp + 20, true);
-              if (tagHi === 0 && tag === 110) {
-                const rawLo = dv.getInt32(bp, true);
-                const rawHi = dv.getInt32(bp + 4, true);
-                if (rawHi === 0 && rawLo > 8 && rawLo < dv.byteLength && (rawLo & 7) === 0 &&
-                    ny.isManagedObject(memoryRef, rawLo) && dv.getInt32(rawLo - 8, true) === 110) {
-                  matrix[i] = dv.getFloat64(rawLo, true);
-                } else {
-                  matrix[i] = dv.getFloat64(bp, true);
-                }
-              } else if (tagHi === 0 && (tag === 1 || tag === 3)) {
-                matrix[i] = Number(dv.getBigInt64(bp, true));
-              } else {
-                fastOk = false;
-                break;
-              }
-            }
-            if (fastOk) return NY_TRUE;
-          }
           if (memoryRef.readTyped) {
             for (let i = 0; i < 16; ++i) {
               const v = memoryRef.readTyped(table, off + i);
@@ -2892,18 +3699,32 @@
         return NY_TRUE;
       },
       ny_web_3d_vertices: (p, count, mode) => {
+        flushPendingWebMeshes(memoryRef);
         return bool(drawTriangles(memoryRef,p,count,Number(mode)));
+      },
+      ny_web_3d_liquid: (level, time, density, caustics) => {
+        if (!webgl3d?.active) return NY_FALSE;
+        flushPendingWebMeshes(memoryRef);
+        webgl3d.liquid[0] = level; webgl3d.liquid[1] = time;
+        webgl3d.liquid[2] = density; webgl3d.liquid[3] = caustics;
+        return NY_TRUE;
       },
       ny_web_3d_sun: (azimuth,elevation,diameter,energy) => {
         if (!webgl3d) return NY_FALSE;
+        flushPendingWebMeshes(memoryRef);
         const a = azimuth*Math.PI/180, e = elevation*Math.PI/180;
-        webgl3d.sunlight = [Math.sin(a)*Math.cos(e),Math.sin(e),Math.cos(a)*Math.cos(e),energy];
+        webgl3d.sunlight[0] = Math.sin(a)*Math.cos(e);
+        webgl3d.sunlight[1] = Math.sin(e);
+        webgl3d.sunlight[2] = Math.cos(a)*Math.cos(e);
+        webgl3d.sunlight[3] = energy;
         webgl3d.diameter = diameter;
         return NY_TRUE;
       },
-      ny_web_3d_mesh: (p,count,idx,n,flags,color) =>
-        bool(drawTriangles(memoryRef,p,count,3,idx,n,Number(flags),Number(color))),
-      "core.os.render.end_mode_3d": () => { endWebgl3d(); return NY_TRUE; },
+      ny_web_3d_mesh: (p,count,idx,n,flags,color) => {
+        flushPendingWebMeshes(memoryRef);
+        return bool(drawTriangles(memoryRef,p,count,3,idx,n,Number(flags),Number(color)));
+      },
+      "core.os.render.end_mode_3d": () => { endWebgl3d(memoryRef); return NY_TRUE; },
       ny_web_set_clear_color: (r, g, b, a) => {
         if (!webgl3d) return NY_FALSE;
         webgl3d.clearColor = [
@@ -3149,6 +3970,7 @@
     function resizeRaw(pointer, n) {
       const old = ny.ptr(pointer);
       const next = allocateRaw(n);
+      if (next) memoryRef.reallocCount = (memoryRef.reallocCount || 0) + 1;
       if (next && rawSizes.has(old)) {
         const length = Math.min(rawSizes.get(old).n, n);
         ny.u8(memoryRef).copyWithin(Number(next), old, old + length);
@@ -3230,7 +4052,7 @@
       if (ny.isFnValue(i)) return i;
       if (i > 0n && (i & 1n) === 0n && i < 0x100000000n) {
         const p = Number(i);
-        if (globalThis.__nyWebTbufs[p] || globalThis.__nyWebDicts[p]) return i;
+        if (ny.tbufTag(memoryRef, p) || globalThis.__nyWebDicts[p]) return i;
         if (ny.tagof(memoryRef, i) !== 0n) return i;
       }
       return BigInt.asIntN(64, (i << 1n) | 1n);
@@ -3245,7 +4067,7 @@
           const value = ny.readI64(memoryRef, base);
           const tag = ny.readI64(memoryRef, base + 16);
           if (tag === 110n) return ny.tagof(memoryRef, value) === 110n ? value : ny.fltBox(memoryRef, value);
-          if (tag === 120n || tag === 121n) return ny.tagof(memoryRef, value) === tag ? value : ny.string(memoryRef, runtimeCString(value));
+          if (tag === 120n || tag === 121n) { const vt = ny.tagof(memoryRef, value); return (vt === 120n || vt === 121n) ? value : ny.string(memoryRef, runtimeCString(value)); }
           return value;
         }
         if (at < entry.values.length) {
@@ -3276,7 +4098,7 @@
             }
             if (tag === 0) return boxScalarWord(value, true);
             if (tag === 110) return (value & 1n) === 0n && ny.tagof(memoryRef, value) === 110n ? value : ny.fltBox(memoryRef, value);
-            if (tag === 120 || tag === 121) return (value & 1n) === 0n && ny.tagof(memoryRef, value) === BigInt(tag) ? value : ny.string(memoryRef, runtimeCString(value));
+            if (tag === 120 || tag === 121) { const vt = (value & 1n) === 0n ? ny.tagof(memoryRef, value) : 0n; return (vt === 120n || vt === 121n) ? value : ny.string(memoryRef, runtimeCString(value)); }
           }
           return value;
         }
@@ -3290,6 +4112,12 @@
     memoryRef.readTyped = tbufReadValue;
     const tbufWriteValue = (p, entry, at, value, alreadyRaw = false) => {
       if (!entry || at < 0) return;
+      if (memoryRef._gcWarmupHeap && memoryRef._gcRemTbuf) {
+        const vp = typeof value === "bigint" ? Number(value) : Number(value || 0);
+        if (vp >= memoryRef._gcWarmupHeap && (vp & 7) === 0) memoryRef._gcRemTbuf(p);
+      } else {
+        ny.pinYoung(memoryRef, value);
+      }
       const stride = entry.stride || 8;
       if (stride >= 24) {
         entry.values[at] = value;
@@ -3299,9 +4127,10 @@
           // Writing a tagged integer here boxes it twice on the next read.
           const integer = !alreadyRaw && (value & 1n) !== 0n;
           const tag = integer ? 3n : ny.tagof(memoryRef, value);
-          ny.writeI64(memoryRef, base, integer ? value >> 1n : value);
-          ny.writeI64(memoryRef, base + 8, 0n);
-          ny.writeI64(memoryRef, base + 16, tag);
+          const dv = ny.dv(memoryRef);
+          dv.setBigInt64(base, integer ? value >> 1n : value, true);
+          dv.setBigInt64(base + 8, 0n, true);
+          dv.setBigInt64(base + 16, tag, true);
         }
         return;
       }
@@ -3311,12 +4140,12 @@
       if (at < (entry.memCapacity || 0)) ny.writeI64(memoryRef, p + at * stride, stored);
     };
     const webListLen = (lst) => {
-      const table = globalThis.__nyWebTbufs[ny.ptr(lst)];
+      const table = ny.getTbuf(memoryRef, ny.ptr(lst));
       if (table) return ny.tbufSyncCount(memoryRef, table);
       return ny.listLen(memoryRef, lst);
     };
     const webListGet = (lst, idx, fallback = 0n) => {
-      const table = globalThis.__nyWebTbufs[ny.ptr(lst)];
+      const table = ny.getTbuf(memoryRef, ny.ptr(lst));
       if (table) {
         const at = ny.int(idx);
         const found = tbufReadValue(table, at);
@@ -3326,7 +4155,7 @@
     };
     const webListGetRaw = (lst, idx, fallback = 0n) => {
       const p = ny.ptr(lst);
-      const table = globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (!table) return webListGet(lst, idx, fallback);
       const count = ny.tbufSyncCount(memoryRef, table);
       let i = Number(BigInt.asIntN(64, BigInt(idx || 0)));
@@ -3339,7 +4168,7 @@
           const value = ny.readI64(memoryRef, base);
           const tag = ny.readI64(memoryRef, base + 16);
           if (tag === 110n) return ny.tagof(memoryRef, value) === 110n ? value : ny.fltBox(memoryRef, value);
-          if (tag === 120n || tag === 121n) return ny.tagof(memoryRef, value) === tag ? value : ny.string(memoryRef, runtimeCString(value));
+          if (tag === 120n || tag === 121n) { const vt = ny.tagof(memoryRef, value); return (vt === 120n || vt === 121n) ? value : ny.string(memoryRef, runtimeCString(value)); }
           return value;
         }
         return BigInt(table.values[i] || 0n);
@@ -3349,7 +4178,7 @@
     };
     const webListSet = (lst, idx, value) => {
       const p = ny.ptr(lst);
-      const table = globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) {
         const count = ny.tbufSyncCount(memoryRef, table);
         const at = ny.int(idx);
@@ -3363,7 +4192,7 @@
       return ny.listSet(memoryRef, lst, idx, value);
     };
     const webListSetLen = (lst, n) => {
-      const table = globalThis.__nyWebTbufs[ny.ptr(lst)];
+      const table = ny.getTbuf(memoryRef, ny.ptr(lst));
       if (table) {
         const count = Math.max(0, ny.int(n));
         table.count = count;
@@ -3383,17 +4212,20 @@
       const bytes = ny.u8(memoryRef);
       if (oldCap > 0) bytes.copyWithin(newPtr, oldPtr, oldPtr + Math.min(oldCap, newCap) * stride);
       if (newCap > oldCap) bytes.fill(0, newPtr + oldCap * stride, newPtr + newCap * stride);
+      // Invalidate old buffer's magic header so Wasm runtime redirects stale pointers through JS.
+      if (oldPtr >= 32) ny.dv(memoryRef).setBigInt64(oldPtr - 32, 0n, true);
       table.ptr = newPtr;
       table.capacity = newCap;
       table.memCapacity = newCap;
       table.hasHeader = true;
       ny.tbufWriteHeader(memoryRef, table);
+      if (memoryRef._gcWarmupHeap && memoryRef._gcRemTbuf) memoryRef._gcRemTbuf(newPtr);
       globalThis.__nyWebTbufs[newPtr] = table;
       return BigInt(newPtr);
     };
     const webListAppend = (lst, val) => {
       const p = ny.ptr(lst);
-      const table = globalThis.__nyWebTbufs[p];
+      const table = ny.getTbuf(memoryRef, p);
       if (table) {
         const at = ny.tbufSyncCount(memoryRef, table);
         table.count = at + 1;
@@ -3514,7 +4346,7 @@
       const p = ny.ptr(value);
       if (globalThis.__nyWebDicts[p]) return BigInt(globalThis.__nyWebDicts[p].size);
       const tag = ny.tagof(memoryRef, value);
-      if (tag === 100n || tag === 103n) { const table = globalThis.__nyWebTbufs[p]; return BigInt(table ? ny.tbufSyncCount(memoryRef, table) : ny.listLen(memoryRef, value)); }
+      if (tag === 100n || tag === 103n) { const table = ny.getTbuf(memoryRef, p); return BigInt(table ? ny.tbufSyncCount(memoryRef, table) : ny.listLen(memoryRef, value)); }
       if (tag === 120n || tag === 121n || tag === 122n) {
         const hdr = ny.readI64(memoryRef, p - 16);
         return (hdr & 1n) === 1n ? hdr >> 1n : hdr;
@@ -3835,16 +4667,273 @@
         return NY_FALSE;
       }
     };
+    const fastDictKey = (key) => {
+      if (typeof key === "bigint") {
+        if ((key & 1n) === 1n) return key >> 1n;
+        if (key > 0n && key <= 0xffffffffn) {
+          const kp = Number(key);
+          if (kp < (memoryRef.heapStart || 0)) {
+            let k = staticCStrToJs.get(kp);
+            if (k === undefined) {
+              k = webDictKey(key);
+              if (typeof k === "string" && staticCStrToJs.size < 8192) staticCStrToJs.set(kp, k);
+            }
+            return k;
+          }
+        }
+      }
+      return webDictKey(key);
+    };
+    const dictKeyHashCache = new Map();
+    const dictKeyAsciiCache = new Map();
+    const staticKeyByStr = new Map();
+    let internedKeyCount = 0;
+    const isAsciiStr = (s) => {
+      if (typeof s !== "string" || s.length > 128) return false;
+      const c = dictKeyAsciiCache.get(s);
+      if (c !== undefined) return c;
+      let ok = true;
+      for (let i = 0; i < s.length; i++) {
+        if (s.charCodeAt(i) >= 128) { ok = false; break; }
+      }
+      if (dictKeyAsciiCache.size < 8192) dictKeyAsciiCache.set(s, ok);
+      return ok;
+    };
+    const canonicalKeyPtr = (key, name) => {
+      if (!memoryRef._dictCacheV2) return cacheableKeyPtr(key);
+      if (typeof name !== "string" || !isAsciiStr(name)) return 0;
+      const existing = staticKeyByStr.get(name);
+      if (existing) return existing;
+      if (typeof key === "bigint" && (key & 1n) === 0n && key > 0n && key <= 0xffffffffn) {
+        const kp = Number(key);
+        if (kp < (memoryRef.heapStart || 0) || (memoryRef._gcWarmupHeap && kp < memoryRef._gcWarmupHeap)) {
+          const t = kp < (memoryRef.heapStart || 0) ? 120n : ny.tagof(memoryRef, key);
+          if (kp < (memoryRef.heapStart || 0) || t === 120n || t === 121n) {
+            if (staticKeyByStr.size < 8192) staticKeyByStr.set(name, kp);
+            return kp;
+          }
+        }
+      }
+      if (internedKeyCount < 4096 && name.length > 0 && name.length <= 64) {
+        const raw = ny.alloc(memoryRef, 16 + name.length + 1);
+        const u8 = ny.u8(memoryRef);
+        const p = raw + 16;
+        const dv = memoryRef._dv;
+        dv.setUint32(raw, (name.length << 1) | 1, true);
+        dv.setUint32(raw + 4, 0, true);
+        dv.setUint32(raw + 8, 120, true);
+        dv.setUint32(raw + 12, 0, true);
+        for (let i = 0; i < name.length; i++) u8[p + i] = name.charCodeAt(i);
+        u8[p + name.length] = 0;
+        internedKeyCount++;
+        staticKeyByStr.set(name, p);
+        return p;
+      }
+      return 0;
+    };
+    const hashDictKey = (k) => {
+      if (typeof k === "string") {
+        const cached = dictKeyHashCache.get(k);
+        if (cached !== undefined) return cached;
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < k.length; i++) {
+          h = Math.imul(h ^ k.charCodeAt(i), 16777619) >>> 0;
+        }
+        if (dictKeyHashCache.size < 8192) dictKeyHashCache.set(k, h);
+        return h;
+      }
+      const n = Number(BigInt.asUintN(32, typeof k === "bigint" ? k : BigInt(k || 0)));
+      return Math.imul(n ^ 0x9e3779b1, 16777619) >>> 0;
+    };
+    const cacheableKeyPtr = (key) => {
+      if (typeof key !== "bigint" || (key & 1n) !== 0n || key <= 0n || key > 0xffffffffn) return 0;
+      const kp = Number(key);
+      if (kp < (memoryRef.heapStart || 0)) return kp;
+      // Never cache transient swept str_pool pointers as dict cache keys.
+      if (memoryRef._gcWarmupHeap && kp >= memoryRef._gcWarmupHeap) return 0;
+      const t = ny.tagof(memoryRef, key);
+      return (t === 120n || t === 121n) ? kp : 0;
+    };
+    const dictSetHash = (dp, kh) => {
+      let h = (Math.imul(dp, 0x9e3779b1) ^ Math.imul(kh, 0x85ebca6b)) >>> 0;
+      h = (h ^ (h >>> 16)) >>> 0;
+      return h & 65535;
+    };
+    const dictKeySlot = (dp, kh) => {
+      let h = (Math.imul(dp, 0x9e3779b1) ^ kh) >>> 0;
+      h = (h ^ (h >>> 16)) >>> 0;
+      return h & 65535;
+    };
+    const bumpDictGen = (dp) => {
+      if (!dp) return;
+      const bytes = ny.u8(memoryRef);
+      if (memoryRef._dictKeyGenPtr) {
+        if (bytes.byteLength >= dp + 12) {
+          const gi = (dp + 8) >>> 2;
+          memoryRef._u32[gi] = (memoryRef._u32[gi] + 1) >>> 0;
+        }
+        return;
+      }
+      if (!memoryRef._dictGenPtr) return;
+      const base = memoryRef._dictGenPtr;
+      if (bytes.byteLength >= base + 32768) {
+        const slot = (dp >>> 3) & 8191;
+        const u32 = memoryRef._u32;
+        const idx = (base >>> 2) + slot;
+        u32[idx] = (u32[idx] + 1) >>> 0;
+      }
+    };
+    const bumpDictKeyGen = (dp, kh) => {
+      if (!dp) return;
+      if (!memoryRef._dictKeyGenPtr) { bumpDictGen(dp); return; }
+      const bytes = ny.u8(memoryRef);
+      const base = memoryRef._dictKeyGenPtr;
+      if (bytes.byteLength >= base + 262144) {
+        const slot = dictKeySlot(dp, kh);
+        const u32 = memoryRef._u32;
+        const idx = (base >>> 2) + slot;
+        u32[idx] = (u32[idx] + 1) >>> 0;
+      }
+    };
+    const syncDictSize = (dp, size) => {
+      if (dp >= 16) ny.writeI64(memoryRef, dp - 16, ny.tag(size));
+    };
+    let dictCacheToggle = 0;
+    const cacheDictHit = (dp, kp, kh, val, found, keyName) => {
+      if (!memoryRef._dictGenPtr || !dp || !kp) return;
+      if (!memoryRef._dictCachePtr && memoryRef._initDictCache) {
+        memoryRef._dictCachePtr = memoryRef._initDictCache() >>> 0;
+      }
+      if (!memoryRef._dictCachePtr) return;
+      const bytes = ny.u8(memoryRef);
+      const cbase = memoryRef._dictCachePtr;
+      const gbase = memoryRef._dictGenPtr;
+      const kgbase = memoryRef._dictKeyGenPtr || 0;
+      if (kgbase) {
+        const v2 = Boolean(memoryRef._dictCacheV2);
+        if (v2 && (typeof keyName !== "string" || !isAsciiStr(keyName))) return;
+        if (bytes.byteLength < cbase + 65536 * 2 * 32 || bytes.byteLength < kgbase + 262144 || bytes.byteLength < dp + 12) return;
+        const u32 = memoryRef._u32;
+        const dg = u32[(dp + 8) >>> 2];
+        const keySlot = dictKeySlot(dp, kh);
+        const kg = u32[(kgbase >>> 2) + keySlot];
+        const set = dictSetHash(dp, v2 ? kh : kp);
+        const off0 = cbase + set * 64;
+        const off1 = off0 + 32;
+        const i0 = off0 >>> 2;
+        const i1 = off1 >>> 2;
+        const d0 = u32[i0], k0 = u32[i0 + 1];
+        const d1 = u32[i1], k1 = u32[i1 + 1];
+        let oi;
+        if (d0 === dp && k0 === kp) oi = i0;
+        else if (d1 === dp && k1 === kp) oi = i1;
+        else if (d0 === 0) oi = i0;
+        else if (d1 === 0) oi = i1;
+        else {
+          const g0 = u32[i0 + 2], ks0 = u32[i0 + 4], kg0 = u32[i0 + 3];
+          const curDg0 = u32[(d0 + 8) >>> 2];
+          if (u32[d0 >>> 2] !== 0x44494354 || g0 !== curDg0 || kg0 !== u32[(kgbase >>> 2) + (ks0 & 65535)]) oi = i0;
+          else {
+            const g1 = u32[i1 + 2], ks1 = u32[i1 + 4], kg1 = u32[i1 + 3];
+            const curDg1 = u32[(d1 + 8) >>> 2];
+            if (u32[d1 >>> 2] !== 0x44494354 || g1 !== curDg1 || kg1 !== u32[(kgbase >>> 2) + (ks1 & 65535)]) oi = i1;
+            else oi = ((dictCacheToggle++) & 1) ? i1 : i0;
+          }
+        }
+        const vb = found ? (typeof val === "bigint" ? val : BigInt(val || 0)) : 0n;
+        u32[oi] = dp;
+        u32[oi + 1] = kp;
+        u32[oi + 2] = dg;
+        u32[oi + 3] = kg;
+        u32[oi + 4] = keySlot;
+        u32[oi + 5] = v2 ? ((found ? 5 : 6) | (keyName.length << 8)) : (found ? 1 : 2);
+        u32[oi + 6] = Number(BigInt.asUintN(32, vb));
+        u32[oi + 7] = Number(BigInt.asUintN(32, vb >> 32n));
+        return;
+      }
+      // Legacy fallback layout (older bundles without __ny_web_dict_key_gen).
+      const fixed = cbase < memoryRef._heapBase;
+      const slots = fixed ? 8192 : 65536;
+      if (fixed && (!found || cbase + slots * 24 > memoryRef._heapBase)) return;
+      if (bytes.byteLength < cbase + slots * 24 || bytes.byteLength < gbase + 32768) return;
+      const slot = ((dp >>> 3) ^ Math.imul(kp, 0x9e3779b1)) & (slots - 1);
+      const gen = memoryRef._u32[(gbase >>> 2) + ((dp >>> 3) & 8191)];
+      const dv = memoryRef._dv;
+      const off = cbase + slot * 24;
+      dv.setUint32(off, dp, true);
+      dv.setUint32(off + 4, kp, true);
+      dv.setUint32(off + 8, gen, true);
+      dv.setUint32(off + 12, fixed ? 0 : (found ? 1 : 2), true);
+      dv.setBigInt64(off + 16, found ? (typeof val === "bigint" ? val : BigInt(val || 0)) : 0n, true);
+    };
+    const setDictEntry = (dp, table, keyWord, k, value) => {
+      if (table.has(k) && table.get(k) === value) return;
+      ny.pinYoung(memoryRef, value, dp);
+      const oldSize = table.size;
+      table.set(k, value);
+      if (table.size !== oldSize) syncDictSize(dp, table.size);
+      const kh = hashDictKey(k);
+      bumpDictKeyGen(dp, kh);
+      const kp = canonicalKeyPtr(keyWord, k);
+      if (kp) cacheDictHit(dp, kp, kh, value, true, k);
+    };
+    let cstrToggle = 0;
+    const cacheStaticCStr = (p, res) => {
+      if (!memoryRef._cstrCachePtr || !memoryRef._cstrCacheValsPtr || !p || !res) return;
+      const bytes = ny.u8(memoryRef);
+      const pb = memoryRef._cstrCachePtr;
+      const vb = memoryRef._cstrCacheValsPtr;
+      if (memoryRef._dictKeyGenPtr) {
+        if (bytes.byteLength < pb + 16384 * 4 || bytes.byteLength < vb + 16384 * 8) return;
+        let h = Math.imul(p, 0x9e3779b1) >>> 0;
+        h = (h ^ (h >>> 16)) >>> 0;
+        const base = (h & 8191) * 2;
+        const u32 = memoryRef._u32;
+        const p0 = u32[(pb >>> 2) + base];
+        const p1 = u32[(pb >>> 2) + base + 1];
+        let slot;
+        if (p0 === p || p0 === 0) slot = base;
+        else if (p1 === p || p1 === 0) slot = base + 1;
+        else slot = base + ((cstrToggle++) & 1);
+        const dv = memoryRef._dv;
+        dv.setUint32(pb + slot * 4, p, true);
+        dv.setBigInt64(vb + slot * 8, typeof res === "bigint" ? res : BigInt(res || 0), true);
+        return;
+      }
+      if (bytes.byteLength < pb + 4096 * 4 || bytes.byteLength < vb + 4096 * 8) return;
+      const slot = ((p >>> 2) ^ Math.imul(p, 0x9e3779b1)) & 4095;
+      const dv = ny.dv(memoryRef);
+      dv.setUint32(pb + slot * 4, p, true);
+      dv.setBigInt64(vb + slot * 8, typeof res === "bigint" ? res : BigInt(res || 0), true);
+    };
     const newWebDict = () => {
-      const base = ny.alloc(memoryRef, 32);
-      const handle = base + 16;
-      ny.writeI64(memoryRef, handle - 16, ny.tag(0));
-      ny.writeI64(memoryRef, handle - 8, 101n);
+      let handle, reused = false;
+      if (memoryRef._freeDictHandles && memoryRef._freeDictHandles.length > 0) {
+        handle = memoryRef._freeDictHandles.pop();
+        reused = true;
+      } else {
+        handle = ny.alloc(memoryRef, 32) + 16;
+      }
+      const dv = ny.dv(memoryRef);
+      dv.setBigInt64(handle - 16, 1n, true); // ny.tag(0)
+      dv.setBigInt64(handle - 8, 101n, true);
+      dv.setUint32(handle, 0x44494354, true); // DICT_GC_MAGIC
+      dv.setUint32(handle + 4, 0, true);
+      if (!reused) dv.setUint32(handle + 8, 0, true); // private per-dict generation
       globalThis.__nyWebDicts[handle] = new Map();
       ny.markObject(memoryRef, handle);
+      if (memoryRef._gcWarmupHeap && handle >= memoryRef._gcWarmupHeap) {
+        (memoryRef._youngDicts ||= new Map()).set(handle, 0);
+        memoryRef._youngDictAllocs = (memoryRef._youngDictAllocs || 0) + 1;
+      }
       return BigInt(handle);
     };
     return {
+      ny_web_alloc_flt_slab: (bytes) => {
+        const n = Number(bytes) || 0;
+        if (n <= 0) return 0;
+        return ny.alloc(memoryRef, n) >>> 0;
+      },
       rt_argc: () => ny.tag(refreshRunArgv(meta).length),
       "core.primitives.argc": () => ny.tag(refreshRunArgv(meta).length),
       rt_argv: () => 0n,
@@ -3905,7 +4994,7 @@
         const src = Number(BigInt.asIntN(64, BigInt(source || 0)));
         const n = Math.max(0, Number(BigInt.asIntN(64, BigInt(length || 0))));
         if (dst >= 0 && src >= 0 && dst + n <= mem.length && src + n <= mem.length)
-          mem.set(mem.slice(src, src + n), dst);
+          mem.copyWithin(dst, src, src + n);
         return BigInt(destination || 0);
       },
       rt_result_ok: (value) => result(104, value),
@@ -3951,13 +5040,18 @@
         return NY_TRUE;
       },
       rt_value_get_tagged: (value, key, fallback = 0n) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(value)];
+        const dp = ny.ptr(value);
+        const table = globalThis.__nyWebDicts[dp];
         if (table) {
-          const name = webDictKey(key);
-          return table.has(name) ? table.get(name) : fallback;
+          const name = fastDictKey(key);
+          const has = table.has(name);
+          const res = has ? table.get(name) : fallback;
+          const kp = canonicalKeyPtr(key, name);
+          if (kp) cacheDictHit(dp, kp, hashDictKey(name), res, has, name);
+          return res;
         }
         const index = runtimeAnyToI64(key);
-        const tbuf = globalThis.__nyWebTbufs[ny.ptr(value)];
+        const tbuf = ny.getTbuf(memoryRef, dp);
         if (tbuf) {
           const i = Number(index);
           const at = i < 0 ? ny.tbufSyncCount(memoryRef, tbuf) + i : i;
@@ -3967,10 +5061,18 @@
         return ny.listGet(memoryRef, value, ny.tag(Number(index)), fallback);
       },
       rt_value_index_read_tagged: (value, key, fallback = 0n) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(value)];
-        if (table) return table.has(webDictKey(key)) ? table.get(webDictKey(key)) : fallback;
+        const dp = ny.ptr(value);
+        const table = globalThis.__nyWebDicts[dp];
+        if (table) {
+          const name = fastDictKey(key);
+          const has = table.has(name);
+          const res = has ? table.get(name) : fallback;
+          const kp = canonicalKeyPtr(key, name);
+          if (kp) cacheDictHit(dp, kp, hashDictKey(name), res, has, name);
+          return res;
+        }
         const index = runtimeAnyToI64(key);
-        const tbuf = globalThis.__nyWebTbufs[ny.ptr(value)];
+        const tbuf = ny.getTbuf(memoryRef, dp);
         if (tbuf) {
           const at = Number(index);
           const resolved = at < 0 ? ny.tbufSyncCount(memoryRef, tbuf) + at : at;
@@ -3980,12 +5082,13 @@
         return ny.listGet(memoryRef, value, ny.tag(Number(index)), fallback);
       },
       rt_value_set_tagged: (value, key, item) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(value)];
+        const dp = ny.ptr(value);
+        const table = globalThis.__nyWebDicts[dp];
         if (table) {
-          table.set(webDictKey(key), item);
+          setDictEntry(dp, table, key, webDictKey(key), item);
           return value;
         }
-        const tbuf = globalThis.__nyWebTbufs[ny.ptr(value)];
+        const tbuf = ny.getTbuf(memoryRef, dp);
         if (tbuf) {
           const count = ny.tbufSyncCount(memoryRef, tbuf);
           const i = Number(runtimeAnyToI64(key));
@@ -4106,20 +5209,25 @@
       rt_heap_collect_raw: () => ny.tag(0),
       rt_alloc_string: (value) => ny.string(memoryRef, runtimeCString(value)),
       rt_cstr_to_str: (value) => {
-        const x = typeof value === "bigint" ? BigInt.asIntN(64, value) : BigInt.asIntN(64, BigInt(value || 0));
-        if (x === 0n) return 0n;
-        const p = Number(x);
+        if (value === 0n || value === 0) return 0n;
+        const p = typeof value === "bigint" ? Number(value) : Number(value || 0);
         const heapStart = memoryRef.heapStart || 0;
         if (p > 0 && p < heapStart) {
           const cached = staticCStrToManaged.get(p);
-          if (cached !== undefined) return cached;
+          if (cached !== undefined) {
+            cacheStaticCStr(p, cached);
+            return cached;
+          }
         }
+        const x = typeof value === "bigint" ? BigInt.asIntN(64, value) : BigInt.asIntN(64, BigInt(value || 0));
+        if (x === 0n) return 0n;
         const tag = ny.tagof(memoryRef, x);
         if (tag === 120n || tag === 121n) return x;
         const s = runtimeCString(x);
         const res = ny.string(memoryRef, s);
         if (p > 0 && p < heapStart && tag === 0n) {
           staticCStrToManaged.set(p, res);
+          cacheStaticCStr(p, res);
           if (memoryRef._internedStrings) memoryRef._internedStrings.set(Number(res), s);
         }
         return res;
@@ -4313,6 +5421,12 @@
       },
       rt_len_strict: rawLen,
       rt_any_lt: (a, b) => BigInt(orderedValue(a) < orderedValue(b)),
+      // Integer operands stay tagged and retain all 63 bits. Mixed pairs
+      // produce a boxed float, as in the native runtime.
+      rt_any_min: (a, b) => ny.isFloat(memoryRef, a) || ny.isFloat(memoryRef, b)
+        ? ny.fltFromNumber(memoryRef, Math.min(Number(orderedValue(a)), Number(orderedValue(b)))) : orderedValue(b) < orderedValue(a) ? b : a,
+      rt_any_max: (a, b) => ny.isFloat(memoryRef, a) || ny.isFloat(memoryRef, b)
+        ? ny.fltFromNumber(memoryRef, Math.max(Number(orderedValue(a)), Number(orderedValue(b)))) : orderedValue(b) > orderedValue(a) ? b : a,
       rt_any_le: (a, b) => BigInt(orderedValue(a) <= orderedValue(b)),
       rt_any_eq: (left, right) => ny.bool(ny.equal(memoryRef, left, right)),
       rt_any_add: (left, right) => {
@@ -4351,17 +5465,29 @@
         const dp = typeof dict === "bigint" ? Number(dict) : Number(dict || 0);
         const table = globalThis.__nyWebDicts[dp];
         if (!table) return fallback;
-        const val = table.get(webDictKey(key));
-        return val !== undefined ? val : fallback;
+        const k = fastDictKey(key);
+        const has = table.has(k);
+        const canonKp = typeof k === "string" ? canonicalKeyPtr(key, k) : 0;
+        if (has) {
+          const hitVal = table.get(k);
+          if (canonKp) cacheDictHit(dp, canonKp, hashDictKey(k), hitVal, true, k);
+          return hitVal;
+        }
+        if (canonKp) cacheDictHit(dp, canonKp, hashDictKey(k), 0n, false, k);
+        return fallback;
       },
       rt_dict_get_raw: (dict, key, fallback = 0n) => {
         const p = ny.ptr(dict);
         const table = globalThis.__nyWebDicts[p];
         if (table) {
-          const val = table.get(webDictKey(key));
-          return val !== undefined ? val : fallback;
+          const k = webDictKey(key);
+          const has = table.has(k);
+          const res = has ? table.get(k) : fallback;
+          const kp = typeof k === "string" ? canonicalKeyPtr(key, k) : 0;
+          if (kp) cacheDictHit(p, kp, hashDictKey(k), res, has, k);
+          return res;
         }
-        const tbuf = globalThis.__nyWebTbufs[p];
+        const tbuf = ny.getTbuf(memoryRef, p);
         if (tbuf) {
           const count = ny.tbufSyncCount(memoryRef, tbuf);
           const k = webDictKey(key);
@@ -4374,21 +5500,31 @@
         return fallback;
       },
       rt_dict_delete_raw: (dict, key) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(dict)];
-        if (table) table.delete(webDictKey(key));
+        const dp = ny.ptr(dict);
+        const table = globalThis.__nyWebDicts[dp];
+        if (table) {
+          const k = webDictKey(key);
+          if (table.delete(k)) { syncDictSize(dp, table.size); bumpDictKeyGen(dp, hashDictKey(k)); }
+        }
         return dict;
       },
       rt_dict_delete_str_raw: (dict, key) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(dict)];
-        if (table) table.delete(webDictKey(key));
+        const dp = ny.ptr(dict);
+        const table = globalThis.__nyWebDicts[dp];
+        if (table) {
+          const k = webDictKey(key);
+          if (table.delete(k)) { syncDictSize(dp, table.size); bumpDictKeyGen(dp, hashDictKey(k)); }
+        }
         return dict;
       },
       rt_dict_clone_raw: (dict) => {
         const source = globalThis.__nyWebDicts[ny.ptr(dict)];
         if (!source) return dict;
         const out = newWebDict();
-        const table = globalThis.__nyWebDicts[ny.ptr(out)];
+        const op = ny.ptr(out);
+        const table = globalThis.__nyWebDicts[op];
         for (const [k, v] of source) table.set(k, v);
+        syncDictSize(op, table.size);
         return out;
       },
       rt_dict_keys_raw: (dict) => {
@@ -4410,7 +5546,18 @@
         }
         return newWebTbufFromValues(pairs, 8);
       },
-      rt_contains_raw: (container, item) => containsRaw(container, item),
+      rt_contains_raw: (container, item) => {
+        const dp = ny.ptr(container);
+        const table = globalThis.__nyWebDicts[dp];
+        if (table) {
+          const k = webDictKey(item);
+          const has = table.has(k);
+          const kp = typeof k === "string" ? canonicalKeyPtr(item, k) : 0;
+          if (kp) cacheDictHit(dp, kp, hashDictKey(k), has ? table.get(k) : 0n, has, k);
+          return ny.bool(has);
+        }
+        return containsRaw(container, item);
+      },
       __unused_contains_raw: (container, item) => {
         const table = globalThis.__nyWebDicts[ny.ptr(container)];
         if (table) return ny.bool(table.has(webDictKey(item)));
@@ -4436,40 +5583,49 @@
         return containsRaw(container, key);
       },
       rt_dict_clear_raw: (dict) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(dict)];
-        if (table) table.clear();
+        const dp = ny.ptr(dict);
+        const table = globalThis.__nyWebDicts[dp];
+        if (table) { table.clear(); syncDictSize(dp, 0); bumpDictGen(dp); }
         return dict;
       },
       rt_dict_merge_raw: (dict, other) => {
-        const target = globalThis.__nyWebDicts[ny.ptr(dict)];
+        const dp = ny.ptr(dict);
+        const target = globalThis.__nyWebDicts[dp];
         const source = globalThis.__nyWebDicts[ny.ptr(other)];
-        if (target && source) for (const [k, v] of source) target.set(k, v);
+        if (target && source) {
+          for (const [k, v] of source) { ny.pinYoung(memoryRef, v, dp); target.set(k, v); }
+          syncDictSize(dp, target.size);
+          bumpDictGen(dp);
+        }
         return dict;
       },
       rt_native_dict_set_str_compact: (dict, key, value) => {
         const handle = ny.ptr(dict);
         const table = globalThis.__nyWebDicts[handle];
         if (!table) return dict;
-        table.set(webDictKey(key), value);
+        setDictEntry(handle, table, key, fastDictKey(key), value);
         return dict;
       },
       rt_native_dict_set_nir_i64: (dict, key, value) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(dict)];
+        const handle = ny.ptr(dict);
+        const table = globalThis.__nyWebDicts[handle];
         if (!table) return dict;
-        table.set(webDictKey(key), value);
+        setDictEntry(handle, table, key, webDictKey(key), value);
         return dict;
       },
       rt_native_dict_set_nir_i64_raw_int: (dict, key, value) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(dict)];
+        const handle = ny.ptr(dict);
+        const table = globalThis.__nyWebDicts[handle];
         if (!table) return dict;
-        table.set(webDictKey(key), BigInt.asIntN(64, (value << 1n) | 1n));
+        setDictEntry(handle, table, key, webDictKey(key), BigInt.asIntN(64, (value << 1n) | 1n));
         return dict;
       },
       rt_native_dict_set_nir_i64_raw_int_key: (dict, key, value) => {
-        const table = globalThis.__nyWebDicts[ny.ptr(dict)];
+        const handle = ny.ptr(dict);
+        const table = globalThis.__nyWebDicts[handle];
         if (!table) return dict;
         const k = BigInt.asIntN(64, BigInt(key || 0));
-        table.set((k & 1n) === 1n ? k >> 1n : k, ny.tag(ny.int(value)));
+        setDictEntry(handle, table, 0n, (k & 1n) === 1n ? k >> 1n : k, ny.tag(ny.int(value)));
         return dict;
       },
       rt_tbuf_register_static_handle: (value) => {
@@ -4477,8 +5633,7 @@
         return BigInt.asIntN(64, BigInt(value || 0));
       },
       rt_tbuf_clone_raw: (buffer) => {
-        registerWebTbuf(buffer);
-        const source = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const source = ny.getTbuf(memoryRef, ny.ptr(buffer));
         if (!source) return 0n;
         const count = ny.tbufSyncCount(memoryRef, source);
         const stride = source.stride || 8;
@@ -4505,7 +5660,7 @@
         return BigInt(ny.tbufAlloc(memoryRef, count, Math.max(8, count), 8, Array(count).fill(0n)).ptr);
       },
       rt_tbuf_len_raw: (buffer) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         return BigInt(table ? ny.tbufSyncCount(memoryRef, table) : 0);
       },
       rt_value_get_index_raw: (value, index, fallback = 0n) => {
@@ -4522,7 +5677,7 @@
           while (start > 0 && (bytes[start] & 0xc0) === 0x80) start--;
           return ny.string(memoryRef, dec.decode(bytes.subarray(start, end)));
         }
-        const table = globalThis.__nyWebTbufs[ny.ptr(v)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(v));
         if (table) {
           const at = i < 0 ? ny.tbufSyncCount(memoryRef, table) + i : i;
           const found = tbufReadValue(table, at);
@@ -4532,7 +5687,7 @@
       },
       rt_tbuf_append_tagged: (buffer, value) => {
         const p = ny.ptr(buffer);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (!table) return buffer;
         const at = ny.tbufSyncCount(memoryRef, table);
         table.count = at + 1;
@@ -4543,7 +5698,7 @@
       },
       rt_tbuf_append_raw: (buffer, value) => {
         const p = ny.ptr(buffer);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (!table) return buffer;
         const at = ny.tbufSyncCount(memoryRef, table);
         table.count = at + 1;
@@ -4554,7 +5709,7 @@
       },
       rt_tbuf_append_i64_raw: (buffer, value) => {
         const p = ny.ptr(buffer);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (!table) return buffer;
         const at = ny.tbufSyncCount(memoryRef, table);
         table.count = at + 1;
@@ -4565,37 +5720,41 @@
       },
       rt_tbuf_set_i64_raw: (buffer, index, value) => {
         const p = ny.ptr(buffer);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (!table) return buffer;
         const count = ny.tbufSyncCount(memoryRef, table);
         const i = Number(BigInt.asIntN(64, BigInt(index || 0)));
         if (i < 0 || i >= (table.capacity || count)) return buffer;
         tbufWriteValue(table.ptr, table, i, BigInt(value || 0), true);
-        table.count = Math.max(count, i + 1);
-        ny.tbufWriteCount(memoryRef, table);
+        if (i >= count) {
+          table.count = i + 1;
+          ny.tbufWriteCount(memoryRef, table);
+        }
         return buffer;
       },
       rt_tbuf_set_tagged: (buffer, index, value) => {
         const p = ny.ptr(buffer);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (!table) return buffer;
         const count = ny.tbufSyncCount(memoryRef, table);
         const i = Number(BigInt.asIntN(64, BigInt(index || 0)));
         if (i < 0 || i >= (table.capacity || count)) return buffer;
         tbufWriteValue(table.ptr, table, i, value);
-        table.count = Math.max(count, i + 1);
-        ny.tbufWriteCount(memoryRef, table);
+        if (i >= count) {
+          table.count = i + 1;
+          ny.tbufWriteCount(memoryRef, table);
+        }
         return buffer;
       },
       rt_tbuf_index_any_raw: (buffer, index) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         if (!table) return 0n;
         const i = Number(index);
         const found = tbufReadValue(table, i);
         return found === null ? 0n : found;
       },
       rt_tbuf_get: (buffer, index, fallback = 0n) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         const i = Number(BigInt.asIntN(64, BigInt(index || 0)));
         if (!table) return fallback;
         const count = ny.tbufSyncCount(memoryRef, table);
@@ -4603,7 +5762,7 @@
         return found === null ? fallback : found;
       },
       rt_tbuf_get_any: (buffer, index, fallback = 0n) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         const i = Number(BigInt.asIntN(64, BigInt(index || 0)));
         if (!table) return fallback;
         const count = ny.tbufSyncCount(memoryRef, table);
@@ -4611,7 +5770,7 @@
         return found === null ? fallback : found;
       },
       rt_tbuf_index_read_raw: (buffer, index, fallback = 0n) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         const i = Number(BigInt.asIntN(64, BigInt(index || 0)));
         if (!table) return fallback;
         const count = ny.tbufSyncCount(memoryRef, table);
@@ -4619,7 +5778,7 @@
         return found === null ? fallback : found;
       },
       rt_tbuf_index_any_f64: (buffer, index) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         if (!table) return 0;
         const i = Number(index);
         if (i < 0 || i >= ny.tbufSyncCount(memoryRef, table)) return 0;
@@ -4655,9 +5814,8 @@
         return found === null ? 0 : Number(ny.numeric(memoryRef, found));
       },
       rt_tbuf_extend: (buffer, other) => {
-        const destination = globalThis.__nyWebTbufs[ny.ptr(buffer)];
-        registerWebTbuf(other);
-        const source = globalThis.__nyWebTbufs[ny.ptr(other)];
+        const destination = ny.getTbuf(memoryRef, ny.ptr(buffer));
+        const source = ny.getTbuf(memoryRef, ny.ptr(other));
         let out = buffer;
         if (destination && source) {
           const dstCount = ny.tbufSyncCount(memoryRef, destination);
@@ -4826,7 +5984,7 @@
       rt_bigfloat_to_str: (value) => ny.string(memoryRef, ny.valueToString(memoryRef, value)),
       rt_clone_raw: (value) => {
         const p = ny.ptr(value);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (table) {
           const count = ny.tbufSyncCount(memoryRef, table);
           const stride = table.stride || 8;
@@ -4841,8 +5999,10 @@
         const dict = globalThis.__nyWebDicts[p];
         if (dict) {
           const out = newWebDict();
-          const copy = globalThis.__nyWebDicts[ny.ptr(out)];
+          const op = ny.ptr(out);
+          const copy = globalThis.__nyWebDicts[op];
           for (const [k, v] of dict) copy.set(k, v);
+          syncDictSize(op, copy.size);
           return out;
         }
         const tag = ny.tagof(memoryRef, value);
@@ -4858,8 +6018,8 @@
         return value;
       },
       rt_list_as_tuple: (lst) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(lst)];
-        if (table) table.isTuple = true;
+        const table = ny.getTbuf(memoryRef, ny.ptr(lst));
+        if (table) { table.isTuple = true; ny.tbufWriteHeader(memoryRef, table); }
         return lst;
       },
       rt_poll_key: () => ny.tag(0),
@@ -4913,7 +6073,7 @@
       rt_save_tga_rgba: () => ny.tag(-22),
       rt_sort_list: (lst) => {
         const p = ny.ptr(lst);
-        const table = globalThis.__nyWebTbufs[p];
+        const table = ny.getTbuf(memoryRef, p);
         if (table) {
           const values = [];
           const count = ny.tbufSyncCount(memoryRef, table);
@@ -4946,7 +6106,7 @@
         return BigInt(ny.tbufAlloc(memoryRef, n, Math.max(8, n), stride, Array(n).fill(0n)).ptr);
       },
       rt_tbuf_pop_any: (buffer) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         if (!table) return 0n;
         const count = ny.tbufSyncCount(memoryRef, table);
         if (count <= 0) return 0n;
@@ -4961,7 +6121,7 @@
         return value === null ? 0n : value;
       },
       rt_tbuf_pop_raw: (buffer) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         if (!table) return 0n;
         const count = ny.tbufSyncCount(memoryRef, table);
         if (count <= 0) return 0n;
@@ -4976,7 +6136,7 @@
         return value === null ? 0n : value;
       },
       rt_tbuf_tag: (buffer, index) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(buffer)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(buffer));
         const i = Number(BigInt.asIntN(64, BigInt(index || 0)));
         if (!table || i < 0 || i >= ny.tbufSyncCount(memoryRef, table)) return 0n;
         if ((table.stride || 8) >= 24 && i < (table.memCapacity || 0)) {
@@ -5102,6 +6262,15 @@
         }
         return BigInt(n);
       },
+      // Clang may lower a variable-width copy to the wasm32 libc ABI.
+      memmove: (dst, src, count) => {
+        const bytes = ny.u8(memoryRef);
+        const p = dst >>> 0, q = src >>> 0, n = count >>> 0;
+        if (p + n > bytes.length || q + n > bytes.length)
+          throw new WebAssembly.RuntimeError("memmove outside linear memory");
+        bytes.copyWithin(p, q, q + n);
+        return dst;
+      },
       rt_memset: (dst, val, count) => { ny.u8(memoryRef).fill(Number(val) & 255, ny.ptr(dst), ny.ptr(dst) + ny.ptr(count)); return 0n; },
       rt_memcpy: (dst, src, count) => { ny.u8(memoryRef).copyWithin(ny.ptr(dst), ny.ptr(src), ny.ptr(src) + ny.ptr(count)); return 0n; },
       rt_memset_raw: (dst, val, count) => {
@@ -5116,7 +6285,7 @@
         const n = Math.max(0, Number(BigInt.asIntN(64, BigInt(count || 0))));
         if (p > 0 && q > 0 && n > 0) {
           const bytes = ny.u8(memoryRef);
-          bytes.set(bytes.slice(q, q + n), p);
+          bytes.copyWithin(p, q, q + n);
         }
         return BigInt.asIntN(64, BigInt(dst || 0));
       },
@@ -5213,7 +6382,7 @@
       rt_list_len: (lst) => BigInt(webListLen(lst)),
       // Raw length (native rt_list_set_len_raw): an odd count is not tagged.
       rt_list_set_len_raw: (lst, n) => {
-        const table = globalThis.__nyWebTbufs[ny.ptr(lst)];
+        const table = ny.getTbuf(memoryRef, ny.ptr(lst));
         const count = Math.max(0, Number(BigInt.asIntN(64, BigInt(n || 0))));
         if (table) {
           table.count = count;
@@ -5344,8 +6513,8 @@
           if (p > dv.byteLength) return NY_FALSE;
           let want = tag < 0x100000000n && tag >= 0n ? Number(tag) : Number(BigInt.asIntN(64, tag));
           if ((want < 100 || want > 150) && (want & 1) === 1) want >>= 1;
-          const tbuf = globalThis.__nyWebTbufs && globalThis.__nyWebTbufs[p];
-          if (tbuf) return (tbuf.isTuple ? 103 : 100) === want ? NY_TRUE : NY_FALSE;
+          const tt = ny.tbufTag(memoryRef, p);
+          if (tt) return Number(tt) === want ? NY_TRUE : NY_FALSE;
           if (!ny.isManagedObject(memoryRef, p)) return NY_FALSE;
           const hi = dv.getInt32(p - 4, true);
           if (hi === 0) {
@@ -5890,60 +7059,6 @@
       while (e > 0n) { if (e & 1n) r *= b; b *= b; e >>= 1n; }
       return ny.tag(Number(r));
     };
-    fb.rt_fill_strided32_raw = (dst, count, strideBytes, valueBits) => {
-      const p = ny.ptr(dst), n = Number(count || 0), s = Number(strideBytes || 4), v = Number(BigInt.asUintN(32, BigInt(valueBits || 0)));
-      if (!p || n <= 0 || s <= 0) return 0n;
-      const dv = ny.dv(memoryRef);
-      for (let i = 0; i < n; i++) dv.setUint32(p + i * s, v, true);
-      return 0n;
-    };
-    fb.rt_copy_strided32_raw = (dst, dstStride, src, srcStride, count) => {
-      const dp = ny.ptr(dst), sp = ny.ptr(src), ds = Number(dstStride || 4), ss = Number(srcStride || 4), n = Number(count || 0);
-      if (!dp || !sp || n <= 0) return 0n;
-      const dv = ny.dv(memoryRef);
-      for (let i = 0; i < n; i++) dv.setUint32(dp + i * ds, dv.getUint32(sp + i * ss, true), true);
-      return 0n;
-    };
-    fb.rt_bounds_strided3_f32_raw = (src, count, strideBytes, outMin, outMax) => {
-      const sp = ny.ptr(src), n = Number(count || 0), s = Number(strideBytes || 12);
-      const minP = ny.ptr(outMin), maxP = ny.ptr(outMax);
-      if (!sp || n <= 0 || !minP || !maxP) return 0n;
-      const dv = ny.dv(memoryRef);
-      let mnx = Infinity, mny = Infinity, mnz = Infinity, mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
-      for (let i = 0; i < n; i++) {
-        const o = sp + i * s;
-        const x = dv.getFloat32(o, true), y = dv.getFloat32(o + 4, true), z = dv.getFloat32(o + 8, true);
-        if (x < mnx) mnx = x; if (y < mny) mny = y; if (z < mnz) mnz = z;
-        if (x > mxx) mxx = x; if (y > mxy) mxy = y; if (z > mxz) mxz = z;
-      }
-      dv.setFloat32(minP, mnx, true); dv.setFloat32(minP + 4, mny, true); dv.setFloat32(minP + 8, mnz, true);
-      dv.setFloat32(maxP, mxx, true); dv.setFloat32(maxP + 4, mxy, true); dv.setFloat32(maxP + 8, mxz, true);
-      return 1n;
-    };
-    fb.rt_normalize_strided3_f32_raw = (dst, count, strideBytes) => {
-      const p = ny.ptr(dst), n = Number(count || 0), s = Number(strideBytes || 12);
-      if (!p || n <= 0) return 0n;
-      const dv = ny.dv(memoryRef);
-      for (let i = 0; i < n; i++) {
-        const o = p + i * s;
-        const x = dv.getFloat32(o, true), y = dv.getFloat32(o + 4, true), z = dv.getFloat32(o + 8, true);
-        const len = Math.hypot(x, y, z);
-        if (len > 1e-8) { const inv = 1 / len; dv.setFloat32(o, x * inv, true); dv.setFloat32(o + 4, y * inv, true); dv.setFloat32(o + 8, z * inv, true); }
-      }
-      return 0n;
-    };
-    fb.rt_axpy_strided3_f32_raw = (dst, dstStride, src, srcStride, count, scale) => {
-      const dp = ny.ptr(dst), sp = ny.ptr(src), ds = Number(dstStride || 12), ss = Number(srcStride || 12), n = Number(count || 0), a = Number(scale || 0);
-      if (!dp || !sp || n <= 0) return 0n;
-      const dv = ny.dv(memoryRef);
-      for (let i = 0; i < n; i++) {
-        const d = dp + i * ds, s = sp + i * ss;
-        dv.setFloat32(d, dv.getFloat32(d, true) + a * dv.getFloat32(s, true), true);
-        dv.setFloat32(d + 4, dv.getFloat32(d + 4, true) + a * dv.getFloat32(s + 4, true), true);
-        dv.setFloat32(d + 8, dv.getFloat32(d + 8, true) + a * dv.getFloat32(s + 8, true), true);
-      }
-      return 0n;
-    };
     fb.rt_str_hash = v => { const t = ny.text(memoryRef, v, 0); let h = 0xcbf29ce484222325n; for (let k = 0; k < t.length; k++) h = BigInt.asIntN(64, (h ^ BigInt(t.charCodeAt(k))) * 0x100000001b3n); return h; };
     fb.rt_any_mod = (a, b) => {
       if (ny.isFloat(memoryRef, a) || ny.isFloat(memoryRef, b)) return boxF(num(a) % num(b));
@@ -5964,8 +7079,13 @@
     fb.rt_sequence_len_raw = v => host.rt_len(v);
     fb.rt_dict_len_raw = v => host.rt_len(v);
     fb.rt_malloc_raw_i64 = n => host.rt_malloc_i64(n);
-    fb.rt_runtime_alloc_count_raw = () => 0n;
-    fb.rt_tbuf_is_raw = b => globalThis.__nyWebTbufs[ny.ptr(b)] ? 1n : 0n;
+    fb.rt_runtime_alloc_count_raw = () => BigInt(memoryRef.allocCount || 0);
+    fb.rt_runtime_realloc_count_raw = () => BigInt(memoryRef.reallocCount || 0);
+    fb.rt_tbuf_is_raw = b => ny.tbufTag(memoryRef, ny.ptr(b)) ? 1n : 0n;
+    fb.ny_web_canvas_width = () => 0n;
+    fb.ny_web_canvas_height = () => 0n;
+    fb.ny_web_3d_draw_mesh_f32 = () => NY_FALSE;
+    fb.ny_web_3d_flush_meshes = () => {};
     fb.rt_tbuf_index_any = (b, i) => host.rt_tbuf_index_any_raw(b, i);
     fb.rt_tbuf_index_f64 = (b, i) => host.rt_tbuf_index_any_f64(b, i);
     fb.rt_value_index_read_raw = (v, i, f = 0n) => host.rt_value_get_index_raw ? host.rt_value_get_index_raw(v, i, f) : f;
@@ -5978,7 +7098,18 @@
     fb.rt_str_repeat_raw = (v, n) => ny.string(memoryRef, ny.text(memoryRef, v, 0).repeat(Math.max(0, Number(n))));
     fb.rt_bytes_index_read_raw = (b, i) => BigInt(ny.u8(memoryRef)[ny.ptr(b) + Number(i)] || 0);
     fb.rt_f64_to_json_str = v => ny.string(memoryRef, JSON.stringify(num(v)));
-    fb.rt_clear_raw = v => host.rt_dict_clear_raw ? host.rt_dict_clear_raw(v) : v;
+    // clear() preserves storage and identity. Animated scenes rebuild
+    // their dirty-node list every frame, so a no-op here grows it forever.
+    fb.rt_clear_raw = v => {
+      const table = ny.getTbuf(memoryRef, ny.ptr(v));
+      if (!table) return host.rt_dict_clear_raw(v);
+      if (!table.isTuple) {
+        table.count = 0;
+        table.values.length = 0;
+        ny.tbufWriteCount(memoryRef, table);
+      }
+      return v;
+    };
     // Threads run their body inline; hot reload never fires in a browser.
     fb.rt_thread_spawn_call_abi = (fn, arg) => { invoke(fn, [arg], true); return 1n; };
     fb.rt_thread_join = () => 0n;
@@ -6094,6 +7225,7 @@
     };
     fb.rt_tbuf_concat_raw = (a, b) => tbufFrom([...tbufItems(a), ...tbufItems(b)]);
     fb.rt_any_collection_remove_raw = (value, key) => {
+      if (host.rt_dict_delete_raw) return host.rt_dict_delete_raw(value, key);
       if (host.rt_dict_del) return host.rt_dict_del(value, key);
       const table = globalThis.__nyWebDicts[ny.ptr(value)];
       if (table) {
@@ -6124,13 +7256,28 @@
          * keeps unsupported runtime features observable instead of silently
          * corrupting later state. */
         if (!host[imp.name]) (window.__nyMissingImports ||= []).push(imp.name);
-        imports[imp.module][imp.name] = host[imp.name] || (() => {
+        const fn = host[imp.name] || (() => {
           if (/^(?:FT_|egl[A-Z]|gl[A-Z]|vk[A-Z]|wl_[a-z]|jack_[a-z]|pa_[a-z]|snd_[a-z])/.test(imp.name) ||
               ["_setjmp", "poll", "xkb_state_mod_index_is_active"].includes(imp.name)) {
             throw new Error(`${meta.id}: native renderer import ${imp.module}.${imp.name} is unreachable in the browser`);
           }
           throw new Error(`${meta.id}: unsupported import ${imp.module}.${imp.name}`);
         });
+        if (_profileImports) {
+          const name = imp.name;
+          imports[imp.module][name] = (...args) => {
+            const t0 = performance.now();
+            try { return fn(...args); }
+            finally {
+              let e = _perf.imports[name];
+              if (!e) e = _perf.imports[name] = { calls: 0, ms: 0 };
+              e.calls++;
+              e.ms += performance.now() - t0;
+            }
+          };
+        } else {
+          imports[imp.module][imp.name] = fn;
+        }
       }
     }
     return { imports, asyncifyRef };
@@ -6211,7 +7358,9 @@
       return;
     }
     try {
+      const _preT0 = _perf ? performance.now() : 0;
       await preloadAssets(meta);
+      if (_perf) { _perf.startup.preloadMs = performance.now() - _preT0; _perf.startup.assetsCount = loadedAssetCount; }
       if (token !== runtimeToken || currentMeta !== meta) return;
       const bytes = meta.wasmBytes || (meta.wasmBase64 ? (() => {
         const raw = atob(meta.wasmBase64);
@@ -6220,10 +7369,14 @@
         return b;
       })() : await (await fetch(meta.wasm)).arrayBuffer());
 
+      const _wcT0 = _perf ? performance.now() : 0;
       const module = await WebAssembly.compile(bytes);
+      if (_perf) { _perf.startup.wasmCompileMs = performance.now() - _wcT0; _perf.startup.wasmBytes = bytes.byteLength; }
       const memoryRef = { memory: fallbackMemory, heapTop: 1048576, heapStart: 1048576, _u8: null, _dv: null, _bufLen: 0, _objBits: null, _objFallback: null, _internedStrings: new Map(), bytes };
       const importState = makeImports(meta, module, memoryRef);
+      const _wiT0 = _perf ? performance.now() : 0;
       const instance = await WebAssembly.instantiate(module, importState.imports);
+      if (_perf) _perf.startup.wasmInstantiateMs = performance.now() - _wiT0;
       if (token !== runtimeToken || currentMeta !== meta) return;
       memoryRef.memory = instance.exports.memory || memoryRef.memory;
       let heapBase = 1048576;
@@ -6261,6 +7414,7 @@
         }
       }
       memoryRef.heapTop = Math.max(memoryRef.heapTop || 0, heapBase);
+      memoryRef._heapBase = heapBase;
       memoryRef._u8 = null;
       memoryRef._dv = null;
       memoryRef._bufLen = 0;
@@ -6268,7 +7422,7 @@
       const entry = selectedEntry(instance.exports);
       const browserEntry = Boolean(meta.asyncify) || ["ny_web_frame", "ny_web_render", "ny_web_main"].some(n => typeof instance.exports[n] === "function");
       const oneShot = !browserEntry;
-      currentRuntime = { id: meta.id, exports: instance.exports, memory: memoryRef.memory, entry, ran: false, oneShot, asyncify: null };
+      currentRuntime = { id: meta.id, exports: instance.exports, memory: memoryRef.memory, memoryRef, entry, ran: false, oneShot, asyncify: null };
       if (meta.asyncify) {
         if (!entry || typeof instance.exports.asyncify_get_state !== "function") throw new Error(`${meta.id}: asyncify metadata does not match this Wasm module`);
         currentRuntime.asyncify = makeAsyncify(instance, memoryRef, () => instance.exports[entry]());
@@ -6277,6 +7431,7 @@
       memoryRef.heapStart = Math.min(memoryRef.heapTop || 1048576, memoryRef.asyncifyStart || 1048576);
       setStageMode(oneShot ? "cli" : "web");
       fitCanvas();
+      syncCanvasSizeToWasm();
       setKernelStatus();
       resetOutput(runtimeHeader(meta, currentRuntime));
       running = autoRunInput && autoRunInput.checked;
@@ -6318,12 +7473,118 @@
             if (runtime !== currentRuntime) return;
             if (!running || document.hidden) { requestAnimationFrame(resume); return; }
             const nextDt = lastTime ? Math.min(0.05, (ts - lastTime) / 1000) : baseDt;
+            const _rafGap = _perf && lastTime ? (ts - lastTime) : 0;
             lastTime = ts;
+            const _pf = _perf ? _perf.newFrame() : null;
+            const _cpuT0 = _pf ? performance.now() : 0;
             try { runtime.asyncify.resume(nextDt); }
             catch (err) { reportRuntimeError(err); return; }
             if (runtime !== currentRuntime) return;
-            if (currentRuntime.asyncify.needsResume()) {
+            const needRes = currentRuntime.asyncify.needsResume();
+            if (needRes) {
               currentRuntime.asyncify.finishUnwind();
+              const mr = currentRuntime.memoryRef;
+              if (mr && mr._tbufCtlPtr && mr._gcBegin && mr._gcFinish) {
+                ny.u8(mr);
+                const u32 = mr._u32;
+                const ctl = mr._tbufCtlPtr >>> 2;
+                if (!u32[ctl] && webgl3d && webgl3d.frameId >= 5) {
+                  mr._gcWarmupHeap = mr.heapTop || 1048576;
+                  mr._youngDicts = new Map();
+                  mr._youngRefDicts = new Set();
+                  mr._freeDictHandles = [];
+                  mr._youngDictAllocs = 0;
+                  u32[ctl + 10] = mr._gcWarmupHeap >>> 0;
+                  u32[ctl] = 1;
+                }
+                if (u32[ctl] && (u32[ctl + 1] >= 4194304 || (mr._youngDictAllocs || 0) >= 2048) && mr._heapBase && mr.asyncifyStart) {
+                  mr._youngDictAllocs = 0;
+                  const warmup = mr._gcWarmupHeap;
+                  const asyncTop = u32[mr.asyncifyStart >>> 2];
+                  const epoch = mr._gcBegin(mr._heapBase, mr.asyncifyStart + 16, asyncTop) >>> 0;
+                  const dicts = globalThis.__nyWebDicts;
+                  const markDictValues = (table) => {
+                    let markedAny = false;
+                    for (const val of table.values()) {
+                      if (typeof val === "bigint" && (val & 7n) === 0n && val > 0n && val < 0x100000000n) {
+                        const vp = Number(val);
+                        if (vp >= warmup) {
+                          mr._gcMarkPtr(vp);
+                          markedAny = true;
+                        }
+                      }
+                    }
+                    return markedAny;
+                  };
+                  let needProp = false;
+                  if (mr._youngRefDicts) {
+                    for (const dp of mr._youngRefDicts) {
+                      if (mr._youngDicts && mr._youngDicts.has(dp)) continue;
+                      const tbl = dicts[dp];
+                      if (!tbl) { mr._youngRefDicts.delete(dp); continue; }
+                      if (markDictValues(tbl)) needProp = true;
+                      else mr._youngRefDicts.delete(dp);
+                    }
+                  }
+                  const scannedYoung = new Set();
+                  for (let iter = 0; iter < 16; iter++) {
+                    if (needProp) { mr._gcPropagate(); needProp = false; }
+                    let foundNewDict = false;
+                    if (mr._youngDicts && mr._youngDicts.size > 0) {
+                      ny.u8(mr);
+                      const u32m = mr._u32;
+                      for (const dp of mr._youngDicts.keys()) {
+                        if (scannedYoung.has(dp)) continue;
+                        if (u32m[(dp + 4) >>> 2] === epoch) {
+                          scannedYoung.add(dp);
+                          foundNewDict = true;
+                          const tbl = dicts[dp];
+                          if (tbl && markDictValues(tbl)) needProp = true;
+                        }
+                      }
+                    }
+                    if (!foundNewDict && !needProp) break;
+                  }
+                  if (mr._youngDicts && mr._youngDicts.size > 0) {
+                    ny.u8(mr);
+                    const u32m = mr._u32;
+                    for (const [dp, age] of mr._youngDicts) {
+                      if (u32m[(dp + 4) >>> 2] !== epoch) {
+                        mr._youngDicts.delete(dp);
+                        if (mr._youngRefDicts) mr._youngRefDicts.delete(dp);
+                        delete dicts[dp];
+                        ny.unmarkObject(mr, dp);
+                        u32m[dp >>> 2] = 0;
+                        const gi = (dp + 8) >>> 2;
+                        u32m[gi] = (u32m[gi] + 1) >>> 0;
+                        mr._freeDictHandles.push(dp);
+                      } else if (age >= 1) {
+                        // Promote long-lived dict out of young scan set (only track if it holds young refs).
+                        mr._youngDicts.delete(dp);
+                        const tbl = dicts[dp];
+                        if (tbl) {
+                          for (const val of tbl.values()) {
+                            if (typeof val === "bigint" && (val & 7n) === 0n && val > 0n && val < 0x100000000n && Number(val) >= warmup) {
+                              mr._youngRefDicts.add(dp);
+                              break;
+                            }
+                          }
+                        }
+                      } else {
+                        mr._youngDicts.set(dp, age + 1);
+                      }
+                    }
+                  }
+                  mr._gcFinish();
+                }
+              }
+            }
+            if (_pf) {
+              _pf.cpuMs = performance.now() - _cpuT0;
+              _pf.rafMs = _rafGap;
+              _perf.commitFrame(_pf);
+            }
+            if (needRes) {
               scheduleAsyncResume(nextDt);
             }
           };
@@ -6451,9 +7712,21 @@
   }
 
   function loop(ts) {
-    const dt = lastTime ? Math.min(0.05, (ts - lastTime) / 1000) : 0.016;
-    lastTime = ts;
-    if (running && (!currentRuntime || (!currentRuntime.oneShot && !currentRuntime.asyncify))) runFrame(dt);
+    // Asyncify already owns the frame clock in resume(). A second RAF
+    // updating lastTime here can turn the game's movement delta into zero.
+    if (running && (!currentRuntime || (!currentRuntime.oneShot && !currentRuntime.asyncify))) {
+      const dt = lastTime ? Math.min(0.05, (ts - lastTime) / 1000) : 0.016;
+      const _rafGap = _perf && lastTime ? (ts - lastTime) : 0;
+      lastTime = ts;
+      const _pf = _perf ? _perf.newFrame() : null;
+      const _cpuT0 = _pf ? performance.now() : 0;
+      runFrame(dt);
+      if (_pf) {
+        _pf.cpuMs = performance.now() - _cpuT0;
+        _pf.rafMs = _rafGap;
+        _perf.commitFrame(_pf);
+      }
+    }
     requestAnimationFrame(loop);
   }
 
@@ -6466,7 +7739,7 @@
   window.addEventListener("orientationchange", fitCanvas);
   window.addEventListener("hashchange", () => selectDemo(window.location.hash.slice(1), false));
   const specialKeys = {
-    Escape: 256, Enter: 257, Tab: 258, Backspace: 259, Insert: 260, Delete: 261,
+    Space: 32, Escape: 256, Enter: 257, Tab: 258, Backspace: 259, Insert: 260, Delete: 261,
     ArrowRight: 262, ArrowLeft: 263, ArrowDown: 264, ArrowUp: 265,
     PageUp: 266, PageDown: 267, Home: 268, End: 269,
     ShiftLeft: 340, ControlLeft: 341, AltLeft: 342, MetaLeft: 343,

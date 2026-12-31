@@ -11,14 +11,14 @@ shape viewer-api {
   source ny <<'NY'
 use core
 use core.math(abs)
-use core.os.render.viewer.player as player
-use core.os.render.viewer.environment as environment
-use core.os.render.viewer.environment.weather as weather
-use core.os.render.viewer.geometry.vector as vec
-use core.os.render.viewer.geometry.quaternion as quat
-use core.os.render.viewer.diagnostics.drive as drive
-use core.os.render.viewer.player.diagnostics.posesheet as posesheet
-use core.os.render.viewer.museum as museum
+use core.os.render.viewer.play.player as player
+use core.os.render.viewer.graphics.environment as environment
+use core.os.render.viewer.graphics.environment.weather as weather
+use core.os.render.viewer.graphics.geometry.vector as vec
+use core.os.render.viewer.graphics.geometry.quaternion as quat
+use core.os.render.viewer.base.diagnostics.drive as drive
+use core.os.render.viewer.play.player.diagnostics.posesheet as posesheet
+use core.os.render.viewer.play.museum as museum
 
 ;; A caller can use the player facade without owning an Engine world or UI.
 assert(!player.layers.active({}),"empty player impact layer")

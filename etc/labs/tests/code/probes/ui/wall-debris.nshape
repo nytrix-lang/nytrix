@@ -12,24 +12,64 @@ shape wall_debris {
 ;; spreads instead of stacking (under 0.9 m).
 use core
 use core.math (sqrt,abs)
-use core.os.render.viewer.geometry.quaternion (qrotate)
-use core.os.render.viewer.engine.world.glass as glass
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.graphics.geometry.quaternion (qrotate)
+use core.os.render.viewer.engine.world.parts.glass as glass
+use core.os.render.viewer.engine.world.ground.island as island
 ;; The training halls (walls, turrets) exist only in the lab scene; the
 ;; runtime enables them there, so a fixture has to as well.
 island.set_halls(true)
 
+;; Both wall orientations must retain their whole perimeter on first impact.
+for idx in [0,1] {
+   for side in [-1.0,0.0,1.0] {
+      def fresh={}
+      def wall=glass.walls(fresh,0,0)[idx]
+      def c=wall["c"],r=wall["r"]
+      def offset=float(side)*(float(wall["w"])*0.5-0.04)
+      def point=[float(c[0])+offset*float(r[0]),c[1],float(c[2])+offset*float(r[2])]
+      for shot in range(5) {
+         _=glass.wall_damage(fresh,idx,point,wall["n"],9.0)
+         mut f64 rim=0.0,left=0.0,right=0.0
+         for cell in wall["cells"] {
+            def poly=cell["poly"]
+            for k in cell["rim"] {
+               def a=poly[k],b=poly[(int(k)+1)%poly.len]
+               def dx=abs(float(a[0])-float(b[0])),dy=abs(float(a[1])-float(b[1]))
+               rim+=dx+dy
+               if dx<0.00001 {
+                  if float(a[0])<0.0 { left+=dy } else { right+=dy }
+               }
+            }
+         }
+         assert(abs(rim-2.0*(float(wall["w"])+float(wall["h"])))<0.001,"closed wall perimeter")
+         assert(abs(left-float(wall["h"]))<0.001 && abs(right-float(wall["h"]))<0.001,"both edges after hit "+to_str([idx,side,shot]))
+      }
+   }
+}
+;; An off-centre shot leaves bonds to a detached site in the support graph.
+def rangeWall={}
+def target=glass.walls(rangeWall,0,0)[0]
+for pt in [[52.58,1.5728,31.127],[52.58,1.56931,31.1228],[52.58,1.51305,31.1232],[52.58,1.61209,31.0941]] {
+   _=glass.wall_damage(rangeWall,0,pt,[-1.0,0.0,-0.05],12.0)
+}
+assert(target["shards"].len>0 && target["broken"]==0.0,"detached site on standing wall")
 def dict d={}
 def dict b={"x":40.0,"y":-12.3,"z":31.5,"vx":0.0,"vz":0.0}
 def panes=glass.panes(d,0,0)
 assert(panes.len==3 && abs(float(panes[1]["c"][1])-2.0)<0.001,"two vault lane windows at sill height")
-assert(glass.pierce(d,[43.0,2.0,2.0],[1.0,0.0,0.0],5.0,1.0)==1,"one pane before stop")
-assert(glass.pierce(d,[43.0,2.0,2.0],[1.0,0.0,0.0],10.0,1.0)==1,"second shot continues through the gap")
+assert(glass.pierce(d,[59.5,2.0,-41.0],[1.0,0.0,0.0],5.0,1.0)==1,"one pane before stop")
+assert(glass.pierce(d,[59.5,2.0,-41.0],[1.0,0.0,0.0],10.0,1.0)==1,"second shot continues through the gap")
 glass.tick(d,b,0,0,glass.GLAZE)
 assert(panes[1]["broken"]==0.0 && panes[2]["shards"].len==0,"windows reglaze")
 def walls=glass.walls(d,0,0)
 def w=walls[0]
 mut bool broke=false
+;; Hits in one place knock a hole through before the wall comes down.
+def list aim=[float(w["c"][0])-3.0,float(w["c"][1]),w["c"][2]]
+for i in range(4) { _=glass.wall_damage(d,0,w["c"],[1.0,0.0,0.0],11.0) }
+assert(float(w["broken"])==0.0 && w["shards"].len>0,"a cracked wall stands with pieces out")
+assert(int(glass.wall_ray(d,aim,[1.0,0.0,0.0],10.0)[0])== -1,"a round passes through the opening")
+assert(int(glass.wall_ray(d,[aim[0],aim[1],float(aim[2])+1.4],[1.0,0.0,0.0],10.0)[0])==0,"the rest still stops rounds")
 mut int n=0
 while !broke && n<40 { broke=glass.wall_damage(d,0,w["c"],[1.0,0.0,0.0],30.0) n+=1 }
 def f64 floor=float(w["floor"])
@@ -41,7 +81,7 @@ for i in range(360) {
       def qq=s["q"]
       def rr=qrotate(qq,w["r"]),uu=qrotate(qq,w["u"]),nn=qrotate(qq,w["n"])
       for l in s["local"] {
-         def f64 y=float(s["p"][1])+float(rr[1])*float(l[0])+float(uu[1])*float(l[1])-abs(float(nn[1]))*0.08
+         def f64 y=float(s["p"][1])+float(rr[1])*float(l[0])+float(uu[1])*float(l[1])-abs(float(nn[1]))*float(s["ht"])
          if floor-y>worst { worst=floor-y }
       }
    }
@@ -60,7 +100,7 @@ for i in range(all.len) {
       def f64 reach=0.38*(float(a["size"])+float(c["size"]))
       if dx*dx+dz*dz<reach*reach {
          pairs+=1
-         if abs(float(a["p"][1])-float(c["p"][1]))<0.15 { same+=1 }
+         if abs(float(a["p"][1])-float(c["p"][1]))<0.9*(float(a["ht"])+float(c["ht"])) { same+=1 }
       }
    }
 }

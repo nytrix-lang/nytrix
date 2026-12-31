@@ -13,7 +13,7 @@ use core.os.fs as fs
 use core.os.path as path
 use core.math.parse.data.json as json
 use core.math.encoding.base as base
-use core.os.render.viewer.diagnostics.gltf.probes as probes
+use core.os.render.viewer.base.diagnostics.gltf.probes as probes
 
 fn read_document(str file) dict {
    def str raw=unwrap(os.file_read(file))

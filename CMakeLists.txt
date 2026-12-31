@@ -285,7 +285,7 @@ set(NYTRIX_DWARF_VERSION "5" CACHE STRING "DWARF version for Unix-like debug bui
 set_property(CACHE NYTRIX_DWARF_VERSION PROPERTY STRINGS 2 3 4 5)
 
 set(NYTRIX_VERSION_MAJOR "0")
-set(NYTRIX_VERSION_MINOR "14")
+set(NYTRIX_VERSION_MINOR "15")
 set(NYTRIX_VERSION_PATCH "0")
 set(NYTRIX_VERSION_REF "" CACHE STRING
     "Git ref used for version metadata; empty prefers the upstream remote ref")
@@ -359,7 +359,7 @@ if(NOT _version_major)
   set(_version_major "0")
 endif()
 if(NOT _version_minor)
-  set(_version_minor "14")
+  set(_version_minor "15")
 endif()
 if(NOT _version_patch)
   set(_version_patch "0")
@@ -1945,7 +1945,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NYTRIX_USE_LLVM AND UNIX)
     add_custom_target(${name} DEPENDS "${out}")
   endfunction()
   nytrix_ui_app(ny-editor etc/labs/editor.ny)
-  nytrix_ui_app(ny-daw core/os/render/viewer/daw/app.ny)
+  nytrix_ui_app(ny-daw core/os/render/viewer/apps/daw/app.ny)
 endif()
 
 # Thin launcher: pure --native-only -c arithmetic never loads LLVM (~sub-ms).
@@ -2498,7 +2498,7 @@ function(nytrix_add_worker worker source)
 endfunction()
 
 if (NYTRIX_FMT_NATIVE_WORKER AND NYTRIX_USE_LLVM AND NOT CMAKE_CROSSCOMPILING)
-  nytrix_add_worker(ny-fmt-structure src/cmd/tools/fmt/structure.ny ny-fmt)
+  nytrix_add_worker(ny-fmt-structure core/comp/tools/fmt/worker.ny ny-fmt)
   set(NYTRIX_FMT_STRUCTURE_WORKER
     "${CMAKE_BINARY_DIR}/ny-fmt-structure${CMAKE_EXECUTABLE_SUFFIX}")
   if (BUILD_TESTING AND NYTRIX_USE_LLVM)
@@ -2533,14 +2533,21 @@ nytrix_add_tool(ny-doc "doc")
 nytrix_add_tool(ny-make "make")
 option(NYTRIX_READ_WORKER "Build opt-in Ny read-only command helpers" ON)
 if (NYTRIX_READ_WORKER AND NYTRIX_USE_LLVM AND UNIX AND NOT CMAKE_CROSSCOMPILING)
-  nytrix_add_worker(ny-tool-read src/cmd/tools/read.ny ny-fmt ny-doc ny-test ny-perf)
+  nytrix_add_worker(ny-tool-read core/comp/tools/worker.ny ny-fmt ny-doc ny-test ny-perf)
+  if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    nytrix_add_worker(ny-tool-exec core/comp/tools/execute.ny ny-test ny-perf)
+    add_dependencies(ny-tool-exec-worker ny-tool-read-worker)
+    foreach(owner IN ITEMS ny-test ny-perf)
+      target_compile_definitions(${owner} PRIVATE NY_TOOL_EXEC_WORKER=1)
+    endforeach()
+  endif()
   foreach(owner IN ITEMS ny-fmt ny-doc ny-test ny-perf)
     target_compile_definitions(${owner} PRIVATE NY_TOOL_READ_WORKER=1)
   endforeach()
   if (BUILD_TESTING)
     add_test(NAME ny-read-worker-parity
-      COMMAND "${Python3_EXECUTABLE}"
-        "${NYTRIX_ROOT}/etc/labs/tests/code/probes/tools/worker_parity.py"
+      COMMAND "$<TARGET_FILE:ny>"
+        "${NYTRIX_ROOT}/etc/labs/tests/code/probes/tools/worker_parity.ny"
         "${CMAKE_BINARY_DIR}")
     set_tests_properties(ny-read-worker-parity PROPERTIES
       WORKING_DIRECTORY "${NYTRIX_ROOT}" TIMEOUT 120)
@@ -2548,8 +2555,8 @@ if (NYTRIX_READ_WORKER AND NYTRIX_USE_LLVM AND UNIX AND NOT CMAKE_CROSSCOMPILING
 endif()
 if (BUILD_TESTING AND UNIX AND NOT CMAKE_CROSSCOMPILING AND NYTRIX_USE_LLVM)
   add_test(NAME ny-feedback
-    COMMAND "${Python3_EXECUTABLE}"
-      "${NYTRIX_ROOT}/etc/labs/tests/code/probes/tools/feedback.py"
+    COMMAND "$<TARGET_FILE:ny>"
+      "${NYTRIX_ROOT}/etc/labs/tests/code/probes/tools/feedback.ny"
       "$<TARGET_FILE:ny>")
   set_tests_properties(ny-feedback PROPERTIES
     WORKING_DIRECTORY "${NYTRIX_ROOT}" TIMEOUT 300)
@@ -3464,6 +3471,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   target_link_libraries(ny-fuzz PRIVATE pthread)
   if (TARGET ny-tool-read-worker)
     add_dependencies(ny-fuzz ny-tool-read-worker)
+    if (TARGET ny-tool-exec-worker)
+      add_dependencies(ny-fuzz ny-tool-exec-worker)
+      target_compile_definitions(ny-fuzz PRIVATE NY_TOOL_EXEC_WORKER=1)
+    endif()
     target_compile_definitions(ny-fuzz PRIVATE NY_TOOL_READ_WORKER=1)
     target_include_directories(ny-fuzz PRIVATE "${NYTRIX_ROOT}/src")
   endif()

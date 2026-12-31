@@ -1,23 +1,29 @@
 ;; Keywords: engine hierarchy selection tags assets os ui render viewer scene
 ;; Hierarchy tree helpers for scene nodes, materials, asset tags, and selection state.
 ;; References:
-;; - core.os.render.viewer.assets.catalog
-;; - core.os.render.viewer.toolkit.icons
+;; - core.os.render.viewer.graphics.assets.catalog
+;; - core.os.render.viewer.interface.toolkit.icons
 module core.os.render.viewer.engine.ui.hierarchy(
-   filtered_nodes, active_gltf, gltf_list, draw_body, draw_outliner, selected_node, selected_part, selected_material, reset_selection,
+   filtered_nodes, active_gltf, gltf_list, draw_body, draw_outliner, selected_node, selected_part, selected_parts, selected_material, reset_selection,
    take_camera_request, take_action, select_viewport_part, selection_clear, selected_kind, visibility_eye_button
 )
 
 use core
 use core.str as str
 use core.math (clamp, max, min)
-use core.os.render.viewer.assets.catalog as asset_catalog
-use core.os.render.viewer.diagnostics.dump as ui_profile
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.graphics.assets.catalog as asset_catalog
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
 use core.os.render.viewer.engine.editor.inspect.visibility as visibility
 use core.os.render.window.consts as key
 
+;; Draw order can change during an upload. Track source identities as well
+;; as indices. The active part is always the last surviving selection.
+mut list _picked=[]
+mut list _identities=[]
+
+fn selected_parts() list { _picked }
 mut _selected_node = -1
 mut _selected_part = -1
 mut _selected_material = -1
@@ -78,6 +84,8 @@ fn _clear_requests() {
 }
 
 fn _clear_selection() int {
+   _picked=[]
+   _identities=[]
    _selected_node = -1
    _selected_part = -1
    _selected_material = -1
@@ -110,18 +118,45 @@ fn _part_identity(any part) any {
    is_dict(part) ? part.get("editor_part_source",to_int(part)) : 0
 }
 
-fn _select_part(any parts, int idx) int {
+fn _modified() bool { (gui.input_mods() & (key.MOD_CONTROL|key.MOD_SHIFT))!=0 }
+
+fn _select_part(any parts, int idx,bool toggle=false) int {
    def any part = is_list(parts) && idx >= 0 && idx < parts.len ? parts.get(idx, 0) : 0
    if !is_dict(part) { return _clear_selection() }
-   _selected_part = idx
-   _selected_part_ref = _part_identity(part)
+   mut list ids=[],refs=[]
+   def bool remove=toggle && _picked.contains(idx)
+   if toggle {
+      for n in range(_picked.len) {
+         if _picked[n]!=idx {
+            ids=ids.append(_picked[n])
+            refs=refs.append(_identities[n])
+         }
+      }
+   }
+   if !remove {
+      ids=ids.append(idx)
+      refs=refs.append(_part_identity(part))
+   }
+   if ids.len==0 { return _clear_selection() }
+   _picked=ids
+   _identities=refs
+   _selected_part=int(ids[ids.len-1])
+   _selected_part_ref=refs[refs.len-1]
+   def active=parts[_selected_part]
    _selected_row_kind = "part"
-   _selected_node = int(part.get("node_idx", -1))
-   _selected_material = _part_material(part)
-   idx
+   _selected_node = int(active.get("node_idx", -1))
+   _selected_material = _part_material(active)
+   _selected_part
 }
 
-fn _select_node(any parts, int idx) int {
+fn _select_node(any parts, int idx,bool toggle=false) int {
+   if toggle && is_list(parts) {
+      for i in range(parts.len) {
+         if is_dict(parts[i]) && int(parts[i].get("node_idx",-1))==idx {
+            return _select_part(parts,i,true)
+         }
+      }
+   }
    _clear_selection()
    _selected_node = idx
    if is_list(parts) {
@@ -153,6 +188,22 @@ fn _sync_selection(any scene, any parts) bool {
    ;; A rebuild or reorder can change the part at a previously selected index.
    ;; Keep the actual selected object when it survives; never silently select
    ;; a different material by retaining a stale list index.
+   if _picked.len>1 {
+      for n in range(_picked.len) {
+         def int i=int(_picked[n])
+         if is_list(parts) && i<parts.len && to_int(_part_identity(parts[i]))==to_int(_identities[n]) { continue }
+         def refs=_identities
+         _clear_selection()
+         if is_list(parts) {
+            for ref in refs {
+               for k in range(parts.len) {
+                  if to_int(_part_identity(parts[k]))==to_int(ref) { _select_part(parts,k,true) break }
+               }
+            }
+         }
+         return false
+      }
+   }
    if _selected_part >= 0 {
       if is_list(parts) && _selected_part < parts.len && to_int(_part_identity(parts.get(_selected_part, 0))) == to_int(_selected_part_ref) {
          _selected_material = _part_material(parts.get(_selected_part,0))
@@ -169,6 +220,7 @@ fn _sync_selection(any scene, any parts) bool {
                i += 1
             }
          }
+         _picked=[] _identities=[]
          _selected_part, _selected_material, _selected_part_ref = -1, -1, 0
          if _selected_row_kind=="part" { _selected_row_kind=_selected_node>=0 ? "node" : "" }
       }
@@ -176,7 +228,7 @@ fn _sync_selection(any scene, any parts) bool {
    false
 }
 
-fn select_viewport_part(any scene, int idx) bool {
+fn select_viewport_part(any scene, int idx,bool toggle=false) bool {
    "Selects an exact draw part from the viewport, then reveals it in the next hierarchy draw."
    if !is_dict(scene) { return false }
    def parts=scene.get("parts",[])
@@ -184,8 +236,8 @@ fn select_viewport_part(any scene, int idx) bool {
    _sync_selection(scene,parts)
    _camera_request=-1
    _pending_action=""
-   _select_part(parts,idx)
-   _reveal_pending=true
+   _select_part(parts,idx,toggle)
+   _reveal_pending=_selected_part>=0
    true
 }
 
@@ -311,9 +363,9 @@ fn _draw_parts(idp, parts, win_w, list_h, max_rows, parity_lock, model_icon) int
       def any part = parts.get(pi, 0)
       def node_idx = is_dict(part) ? int(part.get("node_idx", -1)) : -1
       def mat_idx = is_dict(part) ? int(part.get("mat_idx", -1)) : -1
-      if gui.selectable(idp + "_part_" + to_str(pi), "Part " + to_str(pi), _selected_part == pi, row_w, row_h,
+      if gui.selectable(idp + "_part_" + to_str(pi), "Part " + to_str(pi), _picked.contains(pi), row_w, row_h,
          "node " + to_str(node_idx) + "  mat " + to_str(mat_idx), icon){
-         _select_part(parts, pi)
+         _select_part(parts,pi,_modified())
       }
       pi += 1
    }
@@ -376,7 +428,7 @@ fn _draw_tree(idp, scene, nodes, roots, tree_h, parity_lock, camera_icon, model_
       def label = asset_catalog.indent_prefix(min(12, int(row.get(1)))) + asset_catalog.hierarchy_node_label(node, idx)
       if gui.selectable(idp + "_node_" + to_str(idx), label, _selected_node == idx, 0.0, 34.0,
          asset_catalog.hierarchy_node_detail(node), _node_icon(node, parity_lock, camera_icon, model_icon, node_icon)) {
-         _select_node(scene.get("parts", []), idx)
+         _select_node(scene.get("parts", []),idx,_modified())
       }
       i += 1
    }
@@ -670,8 +722,8 @@ fn _outliner_find_key(any rows,str rk) int {
 }
 
 fn _outliner_select(any parts,str kind,int idx) int {
-   if kind=="part" { return _select_part(parts,idx) }
-   if kind=="node" { return _select_node(parts,idx) }
+   if kind=="part" { return _select_part(parts,idx,_modified()) }
+   if kind=="node" { return _select_node(parts,idx,_modified()) }
    if kind=="scene" {
       _clear_selection()
       _selected_row_kind="scene"
@@ -1271,7 +1323,7 @@ fn draw_outliner(idp, scene, height, bool parity_lock=false,int active_camera_no
          def any icon=row_kind=="free" ? free_icon : kind=="asset_model" ? model_icon : kind=="asset_camera" ? camera_icon :
          kind=="asset_light" ? light_icon : kind=="asset_animation" ? animation_icon :
          kind=="tree" ? group_icon : kind=="globe" ? env_icon : kind=="asset_grid" ? terrain_icon : node_icon
-         def bool selected=part_mode ? _selected_row_kind=="part" && _selected_part==idx :
+         def bool selected=part_mode ? _selected_row_kind=="part" && _picked.contains(idx) :
          node_mode ? _selected_row_kind=="node" && _selected_node==idx :
          root_mode && (scene_root_selected || (active_camera_node<-1 && _selected_row_kind=="scene"))
          def bool active_view=row_kind=="free" ? active_camera_node==-1 :
@@ -1285,7 +1337,7 @@ fn draw_outliner(idp, scene, height, bool parity_lock=false,int active_camera_no
          elif action==1 {
             if entity {
                _outliner_select(parts,row_kind,idx)
-               if node_mode { _camera_request=_outliner_camera_node(scene,g,nodes,tree,idx) }
+               if node_mode && !_modified() { _camera_request=_outliner_camera_node(scene,g,nodes,tree,idx) }
             } elif row_kind=="free" { _pending_action="free_view" }
             elif row_kind=="environment" { _pending_action="inspect_environment" }
          }

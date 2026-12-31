@@ -2,6 +2,7 @@
 ;; editing and the render boundary. The solver receives just one arena pointer.
 module core.math.physics.world(build,release,pose,attach,own,begin_play,end_play)
 use core
+use core.math.physics.solver as solver
 use core.math.physics.storage as arena
 use core.math.physics.instances as instances
 use core.math.physics.bvh as tri
@@ -46,6 +47,7 @@ fn begin_play(dict edit) dict {
    def copy=arena.snapshot(edit.get("world",0))
    if !copy { return {} }
    def state=dict_clone(edit)
+   state["physics_worker"]=0
    state["world"]=copy
    state["edit_world"]=edit
    state["tape"]=0
@@ -76,6 +78,8 @@ fn begin_play(dict edit) dict {
 }
 
 fn _release_dynamic(dict state) {
+   solver.release_worker(state.get("physics_worker",0))
+   state["physics_worker"]=0
    _release_resources(state)
    def auxiliary=state.get("auxiliary_worlds",[])
    state["auxiliary_worlds"]=[]
@@ -131,7 +135,7 @@ fn attach(dict state,list parts,int idx,int mode,dict settings) int {
    id
 }
 
-fn build(dict data,list parts,bool ragdoll,dict edits) dict {
+fn build(dict data,list parts,bool ragdoll,dict edits,bool streamed=false) dict {
    "Partition once, using optional node motion metadata. Static meshes remain exact."
    def nodes=data.get("gltf",{}).get("nodes",[])
    ;; Most primitives are static. Avoid allocating default dictionaries and
@@ -172,7 +176,11 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
          } else { groups[idx]=groups[idx].append(part) }
       }
    }
-   def ptr tree=collider.from_parts(fixed,64,false)
+   ;; A streamed scene can consist entirely of the player at load time.
+   ;; Reserve an empty attachment root so the first terrain chunks have
+   ;; the same lifetime and query path as authored static geometry.
+   mut ptr tree=collider.from_parts(fixed,64,false)
+   if !tree && streamed && fixed.len==0 { tree=tri.create(1) }
    def ptr w=arena.create(64+order.len,tree,4,55.0,1.0)
    if !w { tri.destroy(tree) return {"error":"Arena exhausted"} }
    mut state={"world":w,"tree":tree,"fields":sdf.cache(),"hulls":[],"ids":{},"ragdoll":ragdoll}

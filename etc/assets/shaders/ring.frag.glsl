@@ -9,6 +9,13 @@ void main(){
   float inner_ratio = vNormal.x ;
   float inner_alpha = clamp((d - inner_ratio) / fw, 0.0, 1.0) ;
   float alpha = outer_alpha * inner_alpha ;
+  if(vNormal.z<0.){
+    vec2 axis=vec2(cos(vNormal.y),sin(vNormal.y));
+    vec2 q=vec2(dot(uv,axis),abs(dot(uv,vec2(-axis.y,axis.x))));
+    float halfAngle=-vNormal.z;
+    float cut=q.x*sin(halfAngle)-q.y*cos(halfAngle);
+    alpha*=smoothstep(-.5,.5,cut/max(fwidth(cut),.0001));
+  }
   if(alpha <= 0.0) discard ;
   float outA = vColor.a * alpha ;
   outColor = vec4(vColor.rgb, outA) ;

@@ -7,7 +7,7 @@ shape irradiance_atlas_parity {
   expect_message "IRRADIANCE-ATLAS-PARITY-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.lighting.irradiance as cache
+use core.os.render.viewer.graphics.lighting.irradiance as cache
 @effects(all)
 fn fingerprint(ptr p,int n) int {
    mut int h=2166136261

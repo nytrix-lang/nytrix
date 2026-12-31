@@ -4,19 +4,25 @@ use core.verify as v
 use core.verify.runner as runner
 
 fn boundary(list t) bool { v.pick(t,100) < 13 }
+
 fn identity_law(list t) str {
    def n = v.pick(t,100)
    if n < 13 { return "other" }
    _ = v.show(t,to_str(n))
    "large"
 }
-fn vacuous(list t) bool { v.assume(t,false) }
-fn impossible(list t) bool { v.pick(t,0) == 0 }
-fn valid(list t) bool { v.pick(t,7) < 7 }
-fn input(list t) int { v.pick(t,100) }
-fn reference(int n) int { n }
-fn mutant(int n) int { if n >= 13 { return n+1 } n }
 
+fn vacuous(list t) bool { v.assume(t,false) }
+
+fn impossible(list t) bool { v.pick(t,0) == 0 }
+
+fn valid(list t) bool { v.pick(t,7) < 7 }
+
+fn input(list t) int { v.pick(t,100) }
+
+fn reference(int n) int { n }
+
+fn mutant(int n) int { if n >= 13 { return n+1 } n }
 test "strict replay" tag "verify" {
    def r = v.try_property(boundary,3,100)
    assert_eq(r["status"],"Violated")

@@ -567,7 +567,7 @@ static const char *tp_fallback_fix(const ny_tp_fallback_t *fb) {
            "int(x), float(x), str(x), or a typed local";
   if (strcmp(code, "hm-dynamic-member") == 0 ||
       strcmp(code, "hm-unknown-member") == 0)
-    return "prove the receiver shape with a type annotation, layout guard, or "
+    return "prove the receiver shape with a type annotation, struct guard, or "
            "correct import/member spelling";
   if (strcmp(code, "hm-index-dynamic-result") == 0)
     return "prove the container element type before indexing or guard the "

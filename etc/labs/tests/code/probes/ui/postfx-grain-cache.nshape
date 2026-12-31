@@ -11,8 +11,8 @@ use core
 use core.math (min, max, floor)
 use core.mem (memcmp)
 use core.os.render as gfx
-use core.os.render.viewer.effects.postfx as fx
-use core.os.render.viewer.shared as shared
+use core.os.render.viewer.graphics.effects.postfx as fx
+use core.os.render.viewer.base.shared as shared
 
 ;; The original immediate-mode grain loop, independent of the cache.
 ;; Initialize every vertex exactly as the old shared effect stream did.

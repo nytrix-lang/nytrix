@@ -29,6 +29,10 @@ for slot in range(vks.MAX_FRAMES_IN_FLIGHT) {
    assert(float(result.get("ns",0.0))>0.0,"completed device timestamp interval")
 }
 
+def stage_rows=queues.last_graphics_stages()
+assert(stage_rows.len>=2,"completed GPU stage intervals are available to the profiler")
+for row in stage_rows { assert(row.len==2 && int(row[0])>=0 && float(row[1])>=0.0,"GPU stage row is [marker, elapsed_ms]") }
+assert(gfx.renderer_frame_stats().get("gpu_stages",[]).len>=2,"renderer profiler publishes completed GPU stages")
 assert(gfx.shutdown(),"shutdown")
 print("GRAPHICS-TIMESTAMP-PROBE-OK")
 exit(0)

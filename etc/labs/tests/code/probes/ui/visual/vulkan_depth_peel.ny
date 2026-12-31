@@ -5,8 +5,8 @@ use core
 use core.common as common
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
-use core.os.render.viewer.effects.postfx as postfx
-use core.os.render.viewer.geometry.matrix as matrices
+use core.os.render.viewer.graphics.effects.postfx as postfx
+use core.os.render.viewer.graphics.geometry.matrix as matrices
 
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&
    gfx.init_window(160,128,"Second depth layer",0,false,false,1),"real Vulkan initialized")

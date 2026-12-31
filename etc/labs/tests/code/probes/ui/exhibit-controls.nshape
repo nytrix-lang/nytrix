@@ -18,10 +18,10 @@ use core.math.physics.bvh (read_f,write_f)
 use core.math (sin,cos,sqrt,abs)
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
-use core.os.render.viewer.engine.world.controls as controls
-use core.os.render.viewer.engine.world.solid as solid
+use core.os.render.viewer.engine.world.exhibits.controls as controls
+use core.os.render.viewer.engine.world.parts.solid as solid
 
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.ground.island as island
 
 ;; The four consoles now stand on the open lab floor.
 island.set_halls(true)
@@ -93,7 +93,12 @@ assert(controls.strike(d,from,dir,5.0),"a shot meets it")
 controls.update(state,d,b,eye,ahead,1.0/60.0)
 assert(controls.posts(d)[2]["at"][0]==1,"the shot pressed it")
 assert(controls.hint(d,from,dir).len>0,"looking at it names it")
-assert(controls.parts(d).len>20,"posts draw")
+assert(d["focused_post"]==2 && d["focused_key"]==0,"highlight follows the aimed cap")
+def focused_parts=controls.parts(d)
+assert(focused_parts.len>20 && controls.parts(d)==focused_parts,"cached post geometry is stable")
+_=controls.hint(d,eye,ahead)
+assert(d["focused_post"]== -1,"looking away releases focus")
+assert(controls.parts(d)!=focused_parts,"looking away refreshes the cap highlight")
 
 ;; Time stays slow beside the counter and resets on leaving. A second
 ;; walk-away must leave unrelated changes to the time scale alone.
@@ -115,16 +120,22 @@ controls.press(d,state,3,1)
 assert(abs(read_f(w,ball+1)-1.32)<1e-9 && read_f(w,ball+4)==0.0,"Drop lifts the ball back to its start")
 assert(to_str(d["notice"])=="Contacts  Drop","the drop is named")
 assert(controls.hint(d,[13.25,1.6,-8.2],[0.0,-0.5,-0.866]).len>=0,"hint")
-def int before_draw=solid.mark()
+;; In the live gallery the scene's own nodes draw the bodies they are bound
+;; to, so those are skipped here. The contact bay's nodes are unseen ones:
+;; its rings, balls and stack are drawn here either way.
 state["museum_live"]=true
 def dict bound={}
 bound[1]=1
 state["ids"]=bound
+def int before_live=solid.mark()
 controls.bodies(d,state)
-assert(solid.mark()==before_draw,"live scene nodes must not be drawn twice")
+def int live=solid.mark()-before_live
 state["museum_live"]=false
+def int before_all=solid.mark()
 controls.bodies(d,state)
-assert(solid.mark()!=before_draw,"standalone physics bodies retain the solid fallback")
+def int fallback=solid.mark()-before_all
+assert(live>0,"the contact bay's bodies are drawn in the live gallery")
+assert(fallback>live,"other bodies are left to their scene nodes, and drawn here without them")
 solid.release()
 
 ;; The walker collides with the bodies: walking at 3 m/s into the 0.65 kg

@@ -5,7 +5,7 @@ use core
 use core.common as common
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
-use core.os.render.viewer.geometry.meshlets as meshlets
+use core.os.render.viewer.graphics.geometry.meshlets as meshlets
 
 def bool msaa4=common.env_truthy("NY_HIZ_TEST_MSAA4")
 assert(gfx.set_backend_type(gfx.BACKEND_VK) &&

@@ -31,10 +31,26 @@ float outside(vec2 p){ return min(plots(p),bunker(p)); }
 const float SEA=-2.35;
 float farMask(vec2 p){ return smoothstep(330.,560.,length(p-vec2(-30,10))); }
 // Three neighbouring islands within swimming reach, on different bearings
-// (user, 2026-12-24: no continents). Their field falls 1 per 300 m from
+// around a sheltered basin. Their field falls 1 per 300 m from
 // a lobed shore, so their beaches, dunes and grass match the island's.
+float mainland(vec2 p){
+   float r=length(p);
+   if(r<820.) return -9.;
+   vec2 q=p+175.*(vec2(lattice(p*.0016,171u).x,lattice(p*.0016,172u).x)-.5);
+   float plate=(lattice(q*.00052,173u).x-.41)*5.5;
+   float edge=min(plate,(r-1080.)/330.)+.33*(lattice(q*.003,174u).x-.5);
+   float river=abs(lattice(q*.00091,175u).x-.5)*22.-.19;
+   return min(edge,river);
+}
+float highland(vec2 p,float edge){
+   if(edge>=-145.) return 0.;
+   float a=1.-abs(2.*lattice(p*.0018,176u).x-1.);
+   float b=1.-abs(2.*lattice(vec2(p.x+p.y,p.y-p.x)*.004,177u).x-1.);
+   return smoothstep(145.,485.,-edge)*(18.+235.*a*a*(.62+.38*b*b)+21.*b);
+}
 float farInland(vec2 p){
-   float best=-9.;
+   float best=mainland(p);
+   if(dot(p,p)>1120.*1120.) return best;
    for(int k=0;k<3;k++){
       vec3 n=k==0 ? vec3(445.,410.,115.) : k==1 ? vec3(-640.,250.,150.) : vec3(-220.,-560.,95.);
       float rr=n.z*(.78+.44*lattice(p*.011+vec2(float(k)*9.1,4.3),95u).x);
@@ -66,7 +82,7 @@ float ridge(vec2 p,uint octaves){
 float coastIsland(vec2 p,float d,float m){
    return max(d,0.)+6.*sin(p.x*.047+.8)*cos(p.y*.039+.3)+3.5*sin(p.x*.093-p.y*.071)-80.*m;
 }
-// The largest neighbour has radius <= 183 m, so farInland <= .61.
+// Neighbouring islands have radius <= 183 m.
 // Only the home island reaches the hill field, inside the near mask.
 float massif(vec2 p){ return massifIsland(p); }
 float coast(vec2 p,float d,float m){
@@ -78,7 +94,7 @@ float grassHollow(vec2 p){
    float basin=sin(p.y*.099+p.x*.042+.95*sin(p.x*.115-p.y*.036));
    return 1.-smoothstep(0.,.64,abs(basin));
 }
-float shape(vec2 p,uint octaves){
+float naturalShape(vec2 p,uint octaves){
    float o=outside(p),d=max(o,0.),mi=massifIsland(p),e=coastIsland(p,o,mi);
    float f=farMask(p);
    if(f>0.){
@@ -96,6 +112,7 @@ float shape(vec2 p,uint octaves){
    }
    if(mi>0.) land+=mi*(5.+66.*mi*ridge(p,octaves));
    if(f>0.){
+      land+=highland(p,e);
       float inland=f*(1.-smoothstep(-130.,25.,e));
       if(inland>0.) land+=inland*(3.+9.*lattice(p*.004,76u).x+4.*lattice(p*.013,77u).x);
    }
@@ -121,6 +138,7 @@ float shape(vec2 p,uint octaves){
    float cd=length(max(cq,vec2(0)))+min(max(cq.x,cq.y),0.);
    return mix(h,min(h,-.95),1.-smoothstep(0.,5.,cd));
 }
+float shape(vec2 p,uint octaves){ return naturalShape(p,octaves)+sculpt(p); }
 float ground(vec2 p){ return shape(p,6u); }
 // The ground with detail faded continuously from 6 octaves down to 2: no
 // step in the count, so moving the mesh or the eye never pops a ridge.

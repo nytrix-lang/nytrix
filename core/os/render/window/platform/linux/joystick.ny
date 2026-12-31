@@ -4,7 +4,7 @@
 ;; - core.os.render.window.platform.linux
 ;; - core.os.render.window
 ;; - core.os.render.window.consts
-module core.os.render.window.platform.linux.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings, gamepad_rumble, gamepad_triggers)
+module core.os.render.window.platform.linux.joystick(init, terminate, poll_joysticks, joystick_present, get_joystick_name, get_joystick_guid, get_joystick_axes, get_joystick_buttons, get_joystick_hats, joystick_is_gamepad, get_gamepad_state, get_gamepad_name, set_joystick_callback, update_gamepad_mappings, gamepad_rumble, gamepad_triggers, _seat_digital_triggers)
 use core
 use core.mem
 use core.os.fs as osfs
@@ -24,6 +24,12 @@ def ABS_CNT = 64
 def BTN_MISC = 256
 def BTN_JOYSTICK = 288
 def BTN_DIGI = 320
+def BTN_TL2 = 312
+def BTN_TR2 = 313
+def BTN_SELECT = 314
+def BTN_START = 315
+def PAD_BACK = 6
+def PAD_START = 7
 def ABS_HAT0X = 16
 def ABS_HAT3Y = 23
 def EV_SYN = 0
@@ -623,6 +629,32 @@ fn _build_linux_guid(any id_ptr, any device_name) str {
    guid
 }
 
+fn _maps_button(any mapping, int slot, int index) bool {
+   if !mapping || index < 0 { return false }
+   def e = mapping.get("buttons", dict(0)).get(slot, 0)
+   if !e { return false }
+   int(e.get(0, 0)) == gamepad_map.JOYSTICK_BUTTON && int(e.get(1, -1)) == index
+}
+
+fn _seat_digital_triggers(any key_map_ptr, int count, any mapping) bool {
+   ;; A virtual Xbox pad may report its triggers as buttons too, which a real
+   ;; one never does. The mapping counts without them, so R2 would arrive as
+   ;; Start and L3 as nothing. Number those two last when the mapping proves
+   ;; it skips them.
+   def l2 = _signed32(load32(key_map_ptr, (BTN_TL2 - BTN_MISC) * 4)), r2 = _signed32(load32(key_map_ptr, (BTN_TR2 - BTN_MISC) * 4))
+   if l2 < 0 || r2 != l2 + 1 || !_maps_button(mapping, PAD_BACK, l2) || !_maps_button(mapping, PAD_START, r2) { return false }
+   mut code = BTN_TR2 + 1
+   while code < KEY_CNT {
+      def index = _signed32(load32(key_map_ptr, (code - BTN_MISC) * 4))
+      if index > r2 { store32(key_map_ptr, index - 2, (code - BTN_MISC) * 4) }
+      code += 1
+   }
+   store32(key_map_ptr, count - 2, (BTN_TL2 - BTN_MISC) * 4)
+   store32(key_map_ptr, count - 1, (BTN_TR2 - BTN_MISC) * 4)
+   _dbg("digital triggers numbered last")
+   true
+}
+
 fn _open_device(str path) bool {
    if _find_slot_by_path(path) >= 0 || _rejected_nodes.get(path, false) { return false }
    def jid = _find_free_slot()
@@ -696,6 +728,7 @@ fn _open_device(str path) bool {
       }
       code += 1
    }
+   if raw_button_count > 0 && _bit_is_set(key_bits, BTN_SELECT) && _bit_is_set(key_bits, BTN_START) { _seat_digital_triggers(key_map_ptr, raw_button_count, gamepad_map.find_mapping(guid, "Linux")) }
    code = 0
    while code < ABS_CNT {
       if _bit_is_set(abs_bits, code) {

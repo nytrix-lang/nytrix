@@ -8,7 +8,7 @@
 ;; for near subjects, gentle at distance. The shader turns each pixel's
 ;; distance into a circle of confusion, coc = blur * |1 - focus/d| pixels
 ;; (a thin lens at a fixed aperture, independent of the scene's unit
-;; scale: `blur` is the disc of a point at infinity), and gathers a 32-tap golden-angle disc. Each tap counts only if
+;; scale: `blur` is the disc of a point at infinity), and gathers a 48-tap golden-angle disc. Each tap counts only if
 ;; its own blur reaches this pixel, and a tap behind this pixel may not
 ;; spread wider than this pixel's own blur, so a sharp subject keeps its
 ;; edge against a blurred background while a blurred foreground still
@@ -19,10 +19,11 @@
 ;; NY_DOF_APERTURE scales the blur (default 1); NY_UI_DOF_TRACE prints the
 ;; focus each second.
 module core.os.render.backend.vk.effects.dof(requested, set_enabled, supported, enabled, failed,
-   set_focus, set_aperture, focus, target, apply, release)
+   set_focus, set_aperture, focus_setting, aperture, focus, target, apply, release)
 use core
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
+use core.common as common
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.state as vks
 use core.os.render.backend.vk.renderer as renderer
 use core.os.render.backend.vk.texture as tex
@@ -85,7 +86,7 @@ if (radius < 0.75) { outColor = vec4(center,1.0) ; return ; }
 // The centre always counts, at the weight of one tap's area.
 vec3 sum = center ;
 float weight = 1.0 ;
-const int TAPS = 32 ;
+const int TAPS = 48 ;
 const float GOLDEN = 2.39996323 ;
 for (int i = 0 ; i < TAPS ; ++i) {
 float r = radius*sqrt((float(i)+0.5)/float(TAPS)) ;
@@ -96,7 +97,7 @@ float ds = meters(texelFetch(texSamplers[nonuniformEXT(pc.slots.y)],ivec2(su*vec
 float cs = coc(ds) ;
 // Background behind this pixel may not spread past this pixel's blur.
 if (ds > dc) cs = min(cs, max(cc, 0.0)) ;
-float w = clamp(cs - r + 1.0, 0.0, 1.0) ;
+float w = smoothstep(-0.75, 0.75, cs - r + 0.5) ;
 if (w <= 0.0) continue ;
 float lod = clamp(log2(max(cs*0.35,1.0)), 0.0, pc.limits.y) ;
 sum += textureLod(texSamplers[nonuniformEXT(pc.slots.x)],su,lod).rgb*w ;
@@ -137,6 +138,10 @@ fn set_aperture(f64 scale) {
    "Blur strength: 1 is a moderate lens, 2 a fast one, 0 the env default."
    _aperture = scale
 }
+
+fn focus_setting() f64 { _manual>0.0 ? _manual : 0.0 }
+
+fn aperture() f64 { _aperture>0.0 ? _aperture : 1.0 }
 
 fn focus() f64 { _focus }
 
@@ -251,13 +256,13 @@ fn apply(f64 near,f64 far,bool ortho=false) bool {
       return false
    }
    if !(near>0.0) || !(far>near) { return false }
-   def bool reverse=profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z")
+   def bool reverse=common.reverse_depth()
    ;; Focus: fixed, or eased toward the centre depth in diopters.
    def int now=ticks()
    def f64 dt=_last>0 ? min(0.25,max(0.0,float(now-_last)/1000000000.0)) : 0.0
    _last=now
    mut f64 fixed=_manual
-   if fixed<=0.0 {
+   if fixed<0.0 {
       def env=profile.env_trim_cached("NY_DOF_FOCUS")
       if env.len>0 { fixed=float(env) }
    }
@@ -265,7 +270,10 @@ fn apply(f64 near,f64 far,bool ortho=false) bool {
       _target=fixed
       _focus=fixed
    } else {
-      if _warm { _target=_autofocus(near,far,reverse) }
+      if _warm {
+         def f64 aim=_autofocus(near,far,reverse)
+         if abs(aim-_target)>0.015*_target { _target=aim }
+      }
       def f64 a=1.0/max(near,_focus),b=1.0/max(near,_target)
       def f64 k=1.0-exp(-dt*6.0)
       _focus=1.0/max(1.0/far,a+(b-a)*k)
@@ -282,10 +290,10 @@ fn apply(f64 near,f64 far,bool ortho=false) bool {
       renderer.clear_scene_color_capture()
       return false
    }
-   ;; The far background blurs to 1% of the height; the near foreground
-   ;; up to 1.6%.
-   def f64 px=float(_h)*0.010*scale
-   def f64 maxr=min(48.0,float(_h)*0.016*max(1.0,scale))
+   ;; The far background blurs to 0.6% of the height; the near foreground
+   ;; up to 1%.
+   def f64 px=float(_h)*0.006*scale
+   def f64 maxr=min(48.0,float(_h)*0.010*max(1.0,scale))
    store32(_pc,color,0)
    store32(_pc,_depth,4)
    store32(_pc,reverse ? 1 : 0,8)

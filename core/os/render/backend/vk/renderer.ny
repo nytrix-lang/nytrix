@@ -3,14 +3,14 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.renderer(reload_shaders, set_vsync, meadow_blades, meadow_sky, meadow_ready, warm_meadow_step, grains_step, invalidate_pc, inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, set_scissor_clip, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, portal_capture, portal_release, portal_current, portal_clip, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
+;; - core.os.render.viewer.graphics.geometry.matrix
+module core.os.render.backend.vk.renderer(compute_available, run_ready, run_done, reload_shaders, set_vsync, meadow_blades, meadow_sky, meadow_ready, warm_meadow_step, grains_step, invalidate_pc, inspection_targets, inspection_scene_supported, ui_cache_epoch, ui_cache_image, ui_cache_supported, ui_cache_guard, ui_cache_loaded, peel_prepare, peel_layer_begin, peel_layer_end, peel_capture, instancing_allowed, draw_flat_instanced, gibs_draw_owner, gibs_capture_active, gibs_skin_begin, gibs_skin_end, draw_mesh_tasks, bake_reflection_atlas, meshlet_depth, begin_geometry_pass, finish_geometry_pass, shadow_width, shadow_moments, shadow_height, shadow_detail, set_shadow_detail, configure_lighting, set_voxel_irradiance, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_model_matrix_f32, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, set_scissor_clip, scissor_rect_unchanged, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, temporal_depth_available, temporal_color_format, capture_temporal_scene, capture_temporal_history, portal_capture, portal_release, portal_current, portal_clip, block_view, set_lens, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, set_material_from_slab_cached, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage, set_flat_mdi_parts_baked, invalidate_flat_mdi_bake, invalidate_flat_mdi_slab, update_flat_mdi_models)
 use core
 use core.os.render.backend.vk.geometry.indirect as stream
 use core.os.render.backend.vk.compute.queues as async_compute
 use core.os.render.backend.vk.lighting.reflections as reflection_compute
 use core.os.render.backend.vk.depth as visibility
-use core.os.render.viewer.visibility.hiz as mesh_hiz
+use core.os.render.viewer.graphics.visibility.hiz as mesh_hiz
 use core.os.render.backend.vk.depth.capture as temporal_capture
 use core.os.render.backend.vk.depth.peel as peel
 use core.os.render.backend.vk.depth.hiz as screen_hiz
@@ -25,20 +25,20 @@ use core.mem
 use core.math
 use core.math.matrix
 use core.math.simd as simmd
-use core.os.render.viewer.geometry.matrix (mat4_identity)
+use core.os.render.viewer.graphics.geometry.matrix (mat4_identity)
 use core.os.render.window.native as native
 use core.os.render.window as lib_uiw
 use core.os.render.window.consts
 use core.os.render.window.consts (WINDOW_TRANSPARENT)
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.backend.vk.state as vk_state
 use core.os.render.backend.vk.geometry.tasks as mesh_tasks
 use core.os.render.backend.vk.compute.triangles as small_raster
 use core.os.render.backend.vk.utils
 use core.os.render.backend.vk.buffers
 use core.os.render.backend.vk.texture
-use core.os.render.viewer.texture (texture_format_is_srgb)
-use core.os.render.viewer.texture.virtual.registry as vt_registry
+use core.os.render.viewer.graphics.texture (texture_format_is_srgb)
+use core.os.render.viewer.graphics.texture.virtual.registry as vt_registry
 use core.os.render.backend.vk.pipeline
 use core.os.render.backend.vk.draw (draw_static_buffer_raw, draw_static_buffer_indexed_raw, draw_static_instanced, draw_vertices_raw)
 use core.os.render.backend.vk.vulkan
@@ -110,6 +110,8 @@ fn _handle_ok(any h) bool {
 
 fn _frames_in_flight() int { 4 }
 mut bool _queue_compute = false
+
+fn compute_available() bool { _queue_compute && bool(_device) }
 
 fn _ubo_size_value() int { int(vk_state._SCENE_LIGHT_UBO_SIZE) }
 
@@ -342,6 +344,8 @@ fn _release_geometry_targets(bool all=true) {
    _lp_first_pass=false _lp_frame_ready=false
    screen_hiz.release()
    shadow_atlas.release()
+   _drop_shadow_target()
+   _shadow_w=0 _shadow_h=0
    gibs.release()
    ;; The meadow's blade and probe buffers do not depend on the screen
    ;; size and are read through raw device addresses (push constants): only
@@ -368,8 +372,137 @@ fn _release_geometry_targets(bool all=true) {
    if _shadow_cascade_prev { free(_shadow_cascade_prev) _shadow_cascade_prev=0 }
 }
 
-fn _geometry_target(bool mipmaps) int {
-   def id = create_texture_ex(_swapchain_extent_w, _swapchain_extent_h, 0, _render_color_format(), 1, 33071, 33071, mipmaps)
+;; The sun draws into a target of its own. It used to borrow the window's,
+;; so shadows were only as fine as the window was large.
+mut int _shadow_detail= -1
+mut int _shadow_w=0
+mut int _shadow_h=0
+mut bool _shadow_open=false
+mut ?handle _shadow_color=0
+mut ?handle _shadow_color_mem=0
+mut ?handle _shadow_color_view=0
+mut ?handle _shadow_depth=0
+mut ?handle _shadow_depth_mem=0
+mut ?handle _shadow_depth_view=0
+mut ?handle _shadow_fb=0
+mut bool _shadow_tried=false
+
+fn set_shadow_detail(int level) bool {
+   "Texels of each sun tile. -1 follows the device; 0 the window's size, 1 to 3 finer."
+   if level< -1 || level>3 || level==_shadow_detail { return false }
+   _shadow_detail=level
+   true
+}
+
+fn shadow_detail() int {
+   "The level in use: 0 the window's size, 1 to 3 finer."
+   def int asked=ui_profile.env_int_cached("NY_SHADOW_DETAIL",-1,-1,3)
+   if asked>=0 { return asked }
+   if _shadow_detail>=0 { return _shadow_detail }
+   ;; Discrete cards take the finest map, shared memory a middling one and
+   ;; a CPU rasterizer keeps the window's.
+   _device_type==2 ? 3 : (_device_type==1 || _device_type==3 ? 1 : 0)
+}
+
+;; The variance method stores a second value for every texel below the
+;; first. Six rows of 4096 pass the 16384 texel image limit, so it keeps 2048.
+mut bool _shadow_moments=false
+
+fn shadow_moments(bool on) { _shadow_moments=on }
+
+fn shadow_width() int {
+   def int level=_cfg_msaa>1 ? 0 : shadow_detail()
+   level<=0 ? _swapchain_extent_w : (level==1 ? 2048 : (level==2 ? 3072 : 4096))
+}
+
+fn shadow_height() int {
+   def int level=_cfg_msaa>1 ? 0 : shadow_detail()
+   level<=0 ? _swapchain_extent_h : (level==1 ? 1536 : (level==2 || _shadow_moments ? 2048 : 4096))
+}
+
+fn _drop_shadow_target() {
+   if _shadow_fb { destroy_framebuffer(_device,_shadow_fb,0) }
+   if _shadow_color_view { destroy_image_view(_device,_shadow_color_view,0) }
+   if _shadow_depth_view { destroy_image_view(_device,_shadow_depth_view,0) }
+   if _shadow_color { destroy_image(_device,_shadow_color,0) }
+   if _shadow_depth { destroy_image(_device,_shadow_depth,0) }
+   if _shadow_color_mem { free_memory(_device,_shadow_color_mem,0) }
+   if _shadow_depth_mem { free_memory(_device,_shadow_depth_mem,0) }
+   _shadow_fb=0 _shadow_color_view=0 _shadow_depth_view=0 _shadow_color=0 _shadow_depth=0
+   _shadow_color_mem=0 _shadow_depth_mem=0
+   _shadow_tried=false _shadow_open=false
+}
+
+;; [image, memory, view] of a device-local attachment, or 0.
+fn _attachment(int w,int h,int format,int usage,int aspect) any {
+   def p=_renderer_alloc(256)
+   if !p { return 0 }
+   defer { free(p) }
+   memset(p,0,256)
+   store32(p,VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,0)
+   store32(p,1,20) store32(p,format,24) store32(p,w,28) store32(p,h,32) store32(p,1,36)
+   store32(p,1,40) store32(p,1,44) store32(p,1,48) store32(p,usage,56)
+   if create_image(_device,p,0,p+88)!=0 { return 0 }
+   def image=load64_h(p,88)
+   get_image_memory_requirements(_device,image,p+96)
+   def type_bits=load32(p,112)
+   store32(p,VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,128)
+   store64_h(p,load64_h(p,96),144)
+   store32(p,_find_memory_type(type_bits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),152)
+   if allocate_memory(_device,p+128,0,p+160)!=0 { destroy_image(_device,image,0) return 0 }
+   def memory=load64_h(p,160)
+   if bind_image_memory(_device,image,memory,0)!=0 { destroy_image(_device,image,0) free_memory(_device,memory,0) return 0 }
+   memset(p,0,88)
+   store32(p,VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,0)
+   store64_h(p,image,24)
+   store32(p,1,32) store32(p,format,36) store32(p,aspect,56) store32(p,1,64) store32(p,1,72)
+   if create_image_view(_device,p,0,p+168)!=0 { destroy_image(_device,image,0) free_memory(_device,memory,0) return 0 }
+   [image,memory,load64_h(p,168)]
+}
+
+fn _shadow_target_ready() bool {
+   if _shadow_tried { return !!_shadow_fb }
+   _shadow_tried=true
+   def color=_attachment(_shadow_w,_shadow_h,_render_color_format(),0x11,1)
+   if !is_list(color) { return false }
+   _shadow_color=color[0] _shadow_color_mem=color[1] _shadow_color_view=color[2]
+   def deep=_attachment(_shadow_w,_shadow_h,_depth_format,0x20,2)
+   if !is_list(deep) { return false }
+   _shadow_depth=deep[0] _shadow_depth_mem=deep[1] _shadow_depth_view=deep[2]
+   def p=_renderer_alloc(96)
+   if !p { return false }
+   memset(p,0,96)
+   store64_h(p,_shadow_color_view,64) store64_h(p,_shadow_depth_view,72)
+   store32(p,VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,0)
+   store64_h(p,_render_pass,24)
+   store32(p,2,32) store64_h(p,p+64,40)
+   store32(p,_shadow_w,48) store32(p,_shadow_h,52) store32(p,1,56)
+   def made=create_framebuffer(_device,p,0,p+80)
+   if made==0 { _shadow_fb=load64_h(p,80) }
+   free(p)
+   !!_shadow_fb
+}
+
+;; Leave the window's pass and open the sun's, cleared to far.
+fn _open_shadow_pass() bool {
+   if _shadow_w==_swapchain_extent_w && _shadow_h==_swapchain_extent_h { return false }
+   if _cfg_msaa>1 || !_shadow_target_ready() || !_handle_ok(_render_pass_load) { return false }
+   _flush()
+   cmd_end_render_pass(_current_frame_cb)
+   VkImageMemoryBarrierColor(_ptr_ri,_frame_draw_image(),VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|0x80,_frame_draw_image_pass_layout(),VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+   cmd_pipeline_barrier(_current_frame_cb,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,0,0,0,0,0,1,_ptr_ri)
+   for i in range(4) { store32_f32(_ptr_clear,1.0,4*i) }
+   store32_f32(_ptr_clear,_vk_reverse_z_cached ? 0.0 : 1.0,16)
+   store32(_ptr_clear,0,20)
+   _shadow_open=true
+   _open_pass(_render_pass,_shadow_fb,_shadow_w,_shadow_h,2,_ptr_clear)
+   true
+}
+
+fn _geometry_target(bool mipmaps,int w=0,int h=0) int {
+   def id = create_texture_ex(w>0 ? w : _swapchain_extent_w, h>0 ? h : _swapchain_extent_h, 0, _render_color_format(), 1, 33071, 33071, mipmaps)
    if id >= 0 { bindless_sync_texture_slot(id) }
    id
 }
@@ -388,7 +521,16 @@ fn begin_geometry_pass(int mode) bool {
       _pass_width = _swapchain_extent_w
       _pass_height = _swapchain_extent_h
    }
-   if mode == 1 && _sun_depth < 0 { _sun_depth = _geometry_target(false) }
+   if mode==1 && (_shadow_w!=shadow_width() || _shadow_h!=shadow_height()) {
+      if _shadow_w>0 {
+         _ = device_wait_idle(_device)
+         shadow_atlas.release()
+         if _sun_depth>=0 { destroy_texture(_sun_depth) _sun_depth= -1 }
+      }
+      _drop_shadow_target()
+      _shadow_w=shadow_width() _shadow_h=shadow_height()
+   }
+   if mode == 1 && _sun_depth < 0 { _sun_depth = _geometry_target(false,_shadow_w,_shadow_h) }
    if mode == 2 && _view_depth < 0 { _view_depth = _geometry_target(true) }
    if mode == 3 && _reflection_source < 0 { _reflection_source = _geometry_target(true) }
    if mode == 4 {
@@ -412,10 +554,14 @@ fn begin_geometry_pass(int mode) bool {
    }
    if (mode == 1 && _sun_depth < 0) || (mode == 2 && _view_depth < 0) ||
    (mode == 3 && _reflection_source < 0) { return false }
-   if mode == 4 || mode>=5 { clear(0.0,0.0,0.0,0.0) }
+   def bool own=mode==1 && _open_shadow_pass()
+   ;; A map of another size than the window can only be drawn by its own pass.
+   if mode==1 && !own && (_shadow_w!=_swapchain_extent_w || _shadow_h!=_swapchain_extent_h) { return false }
+   if own {}
+   elif mode == 4 || mode>=5 { clear(0.0,0.0,0.0,0.0) }
    elif mode == 3 { clear(0.0,0.0,0.0,1.0) }
    else { clear(1.0, 1.0, mode == 1 ? 1.0 : 0.0, 1.0) }
-   clear_depth()
+   if !own { clear_depth() }
    _restore_wireframe = _is_wireframe
    _is_wireframe = false
    _geometry_pass = mode
@@ -447,8 +593,13 @@ fn finish_geometry_pass(int revision=0, bool screen_hierarchy=false,int cascade=
    ;; A cascade atlas is inspectable only after all three reductions in
    ;; the same frame, not just because an older atlas remains allocated.
    if mode==1 && cascade==0 && !keep_cached { _inspection_mask=_inspection_mask&(~3840) }
-   def shadow_tile=target==_sun_depth && cascade>=0 && shadow_atlas.prepare(target,_pass_width,_pass_height,cascade,keep_cached) ? cascade : -1
+   def shadow_tile=target==_sun_depth && cascade>=0 && shadow_atlas.prepare(target,_shadow_w,_shadow_h,cascade,keep_cached,variance) ? cascade : -1
    def ok = _copy_frame_attachment(target, levels, false, target == _view_depth ? revision : 0,0,0,0,reduce,shadow_tile,variance,flush_shadow)
+   if _shadow_open {
+      cmd_end_render_pass(_current_frame_cb)
+      _shadow_open=false
+      _begin_load_render_pass()
+   }
    if ok { _inspection_mask=_inspection_mask|(1<<mode) }
    if ok && reduce && screen_hiz.texture_id()>=0 { _inspection_mask=_inspection_mask|128 }
    if shadow_tile>=0 && !ok { _inspection_mask=_inspection_mask&(~(512<<shadow_tile)) }
@@ -515,8 +666,8 @@ fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f6
          store32_f32(tail,float(cascades.get("blend0",0.0)),136)
          store32_f32(tail,float(cascades.get("blend1",0.0)),140)
          store32_f32(tail,float(atlas+1),144)
-         store32_f32(tail,float(_pass_width),148)
-         store32_f32(tail,float(_pass_height),152)
+         store32_f32(tail,float(_shadow_w),148)
+         store32_f32(tail,float(_shadow_h),152)
          store32_f32(tail,float(cascades.get("perspective",false) ? shadow_mode : -shadow_mode),156)
       }
    }
@@ -937,7 +1088,7 @@ fn _vk_refresh_frame_env_cache() {
    _flush_diag_on = ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG") || ui_profile.env_truthy_cached("NY_VK_PIPE_TRACE")
    _vk_frame_sleep_ms_cached = ui_profile.env_present_cached("NY_VK_FRAME_SLEEP_MS") ? ui_profile.env_int_cached("NY_VK_FRAME_SLEEP_MS", 0, 0, 64) : 0
    _vk_trace_proc_cached = ui_profile.trace_process_enabled()
-   _vk_reverse_z_cached = ui_profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z")
+   _vk_reverse_z_cached = common.reverse_depth()
    _flat_fast_env_gen = gen
    _flat_fast_on = common.env_toggle("NY_VK_FLAT_FAST_ON", true) ? 1 : 0
    _fr_prof_env_gen = gen
@@ -1046,6 +1197,42 @@ fn portal_clip(bool enabled,f64 heading,f64 distance) {
    _pc_dirty=true _pc_model_only_ok=false
 }
 
+;; The block world reaches thirty kilometres. Its vertices write reversed
+;; depth from the lens planes alone, which equals what every other draw gets
+;; through the flipped viewport but keeps all 24 bits far away.
+mut bool _block_on=false
+mut f64 _lens_near=0.0,_lens_far=0.0,_block_near=0.0,_block_far=0.0
+mut int _block_noise=0xffff,_block_info=0
+
+fn set_lens(f64 near,f64 far) { _lens_near=near _lens_far=far }
+
+fn _depth_viewport(bool flipped) {
+   if !_current_frame_cb { return }
+   store32_f32(_ptr_vp,0.0,0) store32_f32(_ptr_vp,float(_swapchain_extent_h),4)
+   store32_f32(_ptr_vp,float(_swapchain_extent_w),8) store32_f32(_ptr_vp,-float(_swapchain_extent_h),12)
+   store32_f32(_ptr_vp,flipped ? 1.0 : 0.0,16) store32_f32(_ptr_vp,flipped ? 0.0 : 1.0,20)
+   cmd_set_viewport(_current_frame_cb,0,1,_ptr_vp)
+}
+
+fn block_view(bool enabled,int noise,int info) {
+   if _vertex_offset != _last_flush_offset { _flush() }
+   if _block_on && _block_near>0.0 { _depth_viewport(true) }
+   _block_on=enabled _block_noise=noise _block_info=info _block_near=0.0 _block_far=0.0
+   if enabled && _vk_reverse_z_cached && _current_mvp {
+      ;; Rows 2 and 3 of a perspective matrix are parallel; their ratio and
+      ;; offset give the planes. Prefer the exact ones when they agree.
+      def ptr m=_current_mvp
+      def f64 x=load32_f32(m,12),y=load32_f32(m,28),z=load32_f32(m,44),w=load32_f32(m,60),l=x*x+y*y+z*z
+      if l>0.25 {
+         def f64 a=(x*load32_f32(m,8)+y*load32_f32(m,24)+z*load32_f32(m,40))/l,n=a*w-load32_f32(m,56)
+         if _lens_near>0.0 && n>_lens_near*0.94 && n<_lens_near*1.06 { _block_near=_lens_near _block_far=_lens_far }
+         elif n>0.0 && a>1.0 { _block_near=n _block_far=n*a/(a-1.0) }
+         if _block_near>0.0 { _depth_viewport(false) }
+      }
+   }
+   _pc_dirty=true _pc_model_only_ok=false
+}
+
 fn portal_current(int slot) int {
    slot>=0 && slot<_portal_images.len ? int(_portal_images[slot]) : -1
 }
@@ -1135,33 +1322,38 @@ fn _begin_load_render_pass() bool {
    if !_vk_handle_slab_ready(_framebuffers_slab, _framebuffers_count, _image_index) { return false }
    def fb = load64_h(_framebuffers_slab, _image_index * 8)
    if !_handle_ok(fb) { return false }
+   _open_pass(_render_pass_load, fb, _swapchain_extent_w, _swapchain_extent_h)
+   if _clip_sw >= 0 { _=_apply_scissor_rect_i32(0, 0, _swapchain_extent_w, _swapchain_extent_h) }
+   true
+}
+
+fn _open_pass(handle pass, handle fb, int width, int height, int clears=0, any values=0) {
    store32(_ptr_ri, VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, 0)
    store64_h(_ptr_ri, 0, 8)
-   store64_h(_ptr_ri, _render_pass_load, 16)
+   store64_h(_ptr_ri, pass, 16)
    store64_h(_ptr_ri, fb, 24)
    store32(_ptr_ri, 0, 32)
    store32(_ptr_ri, 0, 36)
-   store32(_ptr_ri, _swapchain_extent_w, 40)
-   store32(_ptr_ri, _swapchain_extent_h, 44)
-   store32(_ptr_ri, 0, 48)
-   store64_h(_ptr_ri, 0, 56)
+   store32(_ptr_ri, width, 40)
+   store32(_ptr_ri, height, 44)
+   store32(_ptr_ri, clears, 48)
+   store64_h(_ptr_ri, values, 56)
    cmd_begin_render_pass(_current_frame_cb, _ptr_ri, 0)
    store32_f32(_ptr_vp, 0.0, 0)
-   store32_f32(_ptr_vp, float(_swapchain_extent_h), 4)
-   store32_f32(_ptr_vp, float(_swapchain_extent_w), 8)
-   store32_f32(_ptr_vp, -float(_swapchain_extent_h), 12)
+   store32_f32(_ptr_vp, float(height), 4)
+   store32_f32(_ptr_vp, float(width), 8)
+   store32_f32(_ptr_vp, -float(height), 12)
    def reversed_depth=_vk_reverse_z_cached
    store32_f32(_ptr_vp, reversed_depth ? 1.0 : 0.0, 16)
    store32_f32(_ptr_vp, reversed_depth ? 0.0 : 1.0, 20)
    cmd_set_viewport(_current_frame_cb, 0, 1, _ptr_vp)
    store32(_ptr_sci, 0, 0)
    store32(_ptr_sci, 0, 4)
-   store32(_ptr_sci, _swapchain_extent_w, 8)
-   store32(_ptr_sci, _swapchain_extent_h, 12)
+   store32(_ptr_sci, width, 8)
+   store32(_ptr_sci, height, 12)
    cmd_set_scissor(_current_frame_cb, 0, 1, _ptr_sci)
    _active_scissor_x, _active_scissor_y = 0, 0
-   _active_scissor_w, _active_scissor_h = _swapchain_extent_w, _swapchain_extent_h
-   if _clip_sw >= 0 { _=_apply_scissor_rect_i32(0, 0, _swapchain_extent_w, _swapchain_extent_h) }
+   _active_scissor_w, _active_scissor_h = width, height
    _last_bound_pipe = 0
    _last_bound_ds = 0
    _last_bound_ubo_ds = 0
@@ -1173,7 +1365,6 @@ fn _begin_load_render_pass() bool {
    _last_line_width = -1.0
    _dynamic_vbo_bound = false
    _pc_dirty = true
-   true
 }
 
 fn set_next_frame_load_color(bool enabled) any {
@@ -1192,6 +1383,8 @@ mut int _clip_sh= -1
 @jit
 fn _apply_scissor_rect_i32(int x, int y, int w, int h) bool {
    if !vk_state.frame_open() || !_current_frame_cb { return false }
+   ;; The sun map is always drawn whole, whatever part of the window is open.
+   if _shadow_open { return true }
    mut sx, sy = int(x), int(y)
    mut sw, sh = int(w), int(h)
    if sx < 0 {
@@ -1279,7 +1472,6 @@ fn invalidate_pc() {
 }
 
 mut ?ptr _meadow_pcs_scratch = 0
-
 mut bool _meadow_blades_warmed = false
 
 fn meadow_ready() bool {
@@ -1443,7 +1635,9 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
    if !is_dict(tex_obj) { return false }
    def dst_image = tex_obj.get("image", 0)
    if !_handle_ok(dst_image) { return false }
-   def src_image = _frame_draw_image()
+   def bool sun=_shadow_open
+   def src_image = sun ? _shadow_color : _frame_draw_image()
+   def int full_w=sun ? _shadow_w : _swapchain_extent_w,full_h=sun ? _shadow_h : _swapchain_extent_h
    if !_handle_ok(src_image) { return false }
    ;; Fail before ending the current pass, including on scratch allocation
    ;; or an unavailable resume target. AA must leave the scene drawable.
@@ -1564,6 +1758,7 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
    }
    _flush()
    cmd_end_render_pass(_current_frame_cb)
+   _shadow_open=false
    if revision > 0 { visibility.record_depth(_current_frame_cb, _depth_image, _current_mvp, revision) }
    if temporal_depth {
       temporal_capture.record(_current_frame_cb, _depth_image, temporal_depth, temporal_buffer,
@@ -1620,8 +1815,8 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
    store32(copy_region, 0, 32)
    store32(copy_region, 0, 36)
    store32(copy_region, 1, 40)
-   store32(copy_region, _swapchain_extent_w, 56)
-   store32(copy_region, _swapchain_extent_h, 60)
+   store32(copy_region, full_w, 56)
+   store32(copy_region, full_h, 60)
    store32(copy_region, 1, 64)
    if _clip_sw>0 && _clip_sh>0 && _portal_images.contains(target) {
       store32(copy_region,_clip_sx,16) store32(copy_region,_clip_sy,20)
@@ -1651,7 +1846,7 @@ fn _copy_frame_attachment(int target, int levels, bool use_for_transmission, int
       0,
       1,
       src_bar)
-   _record_scene_capture_mips(_current_frame_cb, dst_image, _swapchain_extent_w, _swapchain_extent_h, capture_levels, dst_bar, copy_region)
+   _record_scene_capture_mips(_current_frame_cb, dst_image, full_w, full_h, capture_levels, dst_bar, copy_region)
    if target == _scene_color_capture_tex_id && capture_levels == _scene_color_capture_levels { _scene_mips_ready = true }
    if screen_reduce { _ = screen_hiz.record(_current_frame_cb) }
    if shadow_tile>=0 && shadow_atlas.record(_current_frame_cb,shadow_tile,shadow_variance,shadow_flush) {
@@ -2966,7 +3161,7 @@ fn _mdi_pipeline_supported(int p) bool {
       p == _unlit_pipeline || p == _unlit_nocull_pipeline ||
       p == _flip_pipeline || p == _flip_unlit_pipeline ||
       p == _mesh_opaque_pipeline || p == _mesh_opaque_nocull_pipeline ||
-      p == _mesh_opaque_nocull_flip_pipeline || p == _mesh_opaque_unlit_pipeline ||
+      p == _mesh_opaque_nocull_flip_pipeline || p == _mesh_opaque_unlit_pipeline || p == _block_fade_pipeline ||
       p == _mesh_opaque_unlit_nocull_pipeline || p == _mesh_opaque_unlit_nocull_flip_pipeline ||
       p == _mesh_fast_opaque_pipeline || p == _mesh_fast_opaque_nocull_pipeline ||
       p == _mesh_fast_opaque_flip_pipeline || p == _mesh_fast_opaque_nocull_flip_pipeline ||
@@ -3809,7 +4004,7 @@ fn begin_frame() bool {
    _vk_refresh_frame_env_cache()
    if _vk_stage_trace_on { _vk_stage("begin.enter") }
    def _prof_on = _vk_profile_on
-   def _t_begin = _prof_on ? ticks() : 0
+   def _t_begin = ticks()
    def _profile_frame = _total_frames + 1
    def _deep_on = (_vk_deep_debug == 1) && ((_prof_on && ((_profile_frame % _vk_profile_every()) == 0)) || ((_profile_frame % _vk_deep_every()) == 0))
    def _t_begin_deep = _deep_on ? ticks() : 0
@@ -3959,7 +4154,7 @@ fn begin_frame() bool {
    _pc_model_only_ok = false
    _last_is_mask = 0
    _last_is_unlit = _current_is_unlit
-   if _prof_on { _frame_begin_cpu_us = float(ticks() - _t_begin) / 1000.0 }
+   _frame_begin_cpu_us = float(ticks() - _t_begin) / 1000.0
    if _deep_on { _vk_deep_begin_total_ms = ui_profile.elapsed_ms(_t_begin_deep) }
    if _vk_stage_trace_on { _vk_stage("begin.done open=" + to_str(vk_state.frame_open())) }
    true
@@ -4106,6 +4301,8 @@ fn _pack_base_tex_word(int tex_id, int vc_mode) int {
    if band(vc_mode, 64) != 0 { flags = flags | 0x01000000 }
    ;; Bit 22 marks prelit voxel receivers of the dynamic sun map.
    if band(vc_mode, 128) != 0 { flags = flags | 0x00400000 }
+   ;; Bit 21 selects the block world material and its weather payload.
+   if band(vc_mode, 256) != 0 { flags = flags | 0x00200000 }
    if tex_id >= 0 && !_format_is_srgb(texture_format(tex_id)) { flags = flags | 0x02000000 }
    ;; Bit 23 is reserved for virtual base color. Keep the actual tail ID in
    ;; CPU material state for ownership, cache identity, and ordinary fallback.
@@ -5025,6 +5222,17 @@ fn set_mask(int m) any {
    0
 }
 
+fn run_ready() bool {
+   "Whether draws may skip the per-draw bookkeeping: the colour pass, with the built-in push constants."
+   _geometry_pass==0 && !_use_custom_pc && !_vk_capture_trace()
+}
+
+fn run_done() {
+   "Forget the material and matrix a run of chunks left in the push constants."
+   _material_state_serial+=1 _current_material_key=0
+   _model_dirty=true _pc_dirty=true _pc_model_only_ok=false
+}
+
 fn gibs_draw_owner(int key,int subkey) {
    if _geometry_pass!=4 { return }
    if _gibs_skin_key {
@@ -5130,6 +5338,10 @@ fn _sync_pc(bool task_only=false) any {
          store32(pc_ptr, _current_occlusion_uv_xf1, 236)
          store32(pc_ptr, _current_emissive_uv_xf0, 240)
          store32(pc_ptr, _current_emissive_uv_xf1, 244)
+         if _block_on {
+            store32(pc_ptr,_block_noise,192) store32_f32(pc_ptr,_block_near,196)
+            store32_f32(pc_ptr,_block_far,200) store32(pc_ptr,_block_info,204)
+         }
          if _portal_clip!=0 { store32_f32(pc_ptr,_portal_clip_a,240) store32_f32(pc_ptr,_portal_clip_d,244) }
       }
       store32(pc_ptr, _current_normal_tex_word, 248)
@@ -5191,8 +5403,9 @@ fn draw_mesh_tasks(ptr data,int gen,bool nocull,int icnt,?handle pipe_override,i
    ;; an uncertified/stale HZB query.
    def bool large_prepass=certified_prepass && mesh_tasks.prepass_worthwhile(data,gen)
    ;; Skinned GPU mesh tasks use the same fragment shader and render pass in
-   ;; the depth prepass; allowing them avoids a late CPU deform + upload.
-   def bool skin_prepass=_geometry_pass==2 && variant==2 && pose!=0 && joint_count>0
+   ;; the depth prepass and the sun's maps. A body that cast its shadow from
+   ;; the CPU was bent vertex by vertex every frame: two thirds of the Lab's.
+   def bool skin_prepass=(_geometry_pass==1 || _geometry_pass==2) && variant==2 && pose!=0 && joint_count>0
    if !data || !mesh_tasks.available() || !vk_state.frame_open() || !_current_frame_cb ||
    (_geometry_pass!=0 && !previous && !large_prepass && !skin_prepass) || _peel_draw_word!=0 || _is_wireframe || bool(_use_custom_pc) || !pipe_override { return false }
    if pipe_override!=(nocull ? _mesh_opaque_nocull_pipeline : _mesh_opaque_pipeline) { return false }
@@ -5621,7 +5834,7 @@ fn _vk_end_frame_present_image(bool backend_is_win32, bool _deep_on) bool {
 
 fn _end_frame_internal(bool present) bool {
    def _prof_on = _vk_profile_on
-   def _t_end = _prof_on ? ticks() : 0
+   def _t_end = ticks()
    def _profile_frame = _total_frames
    def _deep_on = (_vk_deep_debug == 1) && ((_prof_on && ((_profile_frame % _vk_profile_every()) == 0)) || ((_profile_frame % _vk_deep_every()) == 0))
    def _t_end_deep = _deep_on ? ticks() : 0
@@ -5726,7 +5939,7 @@ fn _end_frame_internal(bool present) bool {
    _last_prim_raw_points = _prim_raw_points
    _last_prim_text_calls = _prim_text_calls
    _last_prim_text_glyphs = _prim_text_glyphs
-   if _prof_on { _frame_end_cpu_us = float(ticks() - _t_end) / 1000.0 }
+   _frame_end_cpu_us = float(ticks() - _t_end) / 1000.0
    _last_frame_begin_cpu_us = _frame_begin_cpu_us
    _last_frame_end_cpu_us = _frame_end_cpu_us
    _last_frame_flush_cpu_us = _frame_flush_cpu_us
@@ -5956,7 +6169,7 @@ fn _destroy_pipelines() {
    def pipelines = [
       _pipeline,
       _nocull_pipeline, _unlit_pipeline, _unlit_nocull_pipeline, _mesh_opaque_pipeline,
-      _mesh_opaque_nocull_pipeline, _mesh_opaque_nocull_flip_pipeline, _mesh_opaque_unlit_pipeline, _mesh_opaque_unlit_nocull_pipeline,
+      _mesh_opaque_nocull_pipeline, _mesh_opaque_nocull_flip_pipeline, _mesh_opaque_unlit_pipeline, _block_fade_pipeline, _block_veil_pipeline, _block_grass_pipeline, _block_tree_pipeline, _mesh_opaque_unlit_nocull_pipeline,
       _mesh_opaque_unlit_nocull_flip_pipeline, _mesh_alpha_pipeline, _mesh_alpha_nocull_pipeline, _mesh_alpha_nocull_flip_pipeline,
       _mesh_alpha_unlit_pipeline, _mesh_alpha_unlit_nocull_pipeline, _mesh_alpha_unlit_nocull_flip_pipeline, _mesh_alpha_flip_pipeline,
       _mesh_alpha_unlit_flip_pipeline, _mesh_fast_opaque_pipeline, _mesh_fast_opaque_nocull_pipeline, _mesh_fast_opaque_flip_pipeline,
@@ -5987,6 +6200,10 @@ fn _destroy_pipelines() {
    _mesh_opaque_nocull_pipeline = 0
    _mesh_opaque_nocull_flip_pipeline = 0
    _mesh_opaque_unlit_pipeline = 0
+   _block_fade_pipeline = 0
+   _block_veil_pipeline = 0
+   _block_grass_pipeline = 0
+   _block_tree_pipeline = 0
    _mesh_opaque_unlit_nocull_pipeline = 0
    _mesh_opaque_unlit_nocull_flip_pipeline = 0
    _mesh_alpha_pipeline = 0
@@ -6203,6 +6420,10 @@ fn shutdown() any {
    _mesh_opaque_nocull_pipeline = 0
    _mesh_opaque_nocull_flip_pipeline = 0
    _mesh_opaque_unlit_pipeline = 0
+   _block_fade_pipeline = 0
+   _block_veil_pipeline = 0
+   _block_grass_pipeline = 0
+   _block_tree_pipeline = 0
    _mesh_opaque_unlit_nocull_pipeline = 0
    _mesh_opaque_unlit_nocull_flip_pipeline = 0
    _mesh_alpha_pipeline = 0
@@ -8241,6 +8462,8 @@ fn frame_stats() dict {
       "vram_mb": _device_vram_mb,
       "device_type": _device_type,
       "gpu_ms": async_compute.last_graphics_ms(),
+      "recording_ms": async_compute.last_recording_stages(),
+      "gpu_stages": async_compute.last_graphics_stages(),
       "draws": vk_state._last_frame_draw_calls,
       "dynamic_draws": vk_state._last_frame_dynamic_draw_calls,
       "static_draws": vk_state._last_frame_static_draw_calls,

@@ -1,14 +1,14 @@
 ;; Keywords: engine shell workspace layout panels docking os ui render viewer scene
 ;; Docking shell layout and workspace state for multi-panel UI applications.
 ;; References:
-;; - core.os.render.viewer.toolkit.dock
-;; - core.os.render.viewer.toolkit.gui
+;; - core.os.render.viewer.interface.toolkit.dock
+;; - core.os.render.viewer.interface.toolkit.gui
 module core.os.render.viewer.engine.shell(TOOL_IDS, apply_tool_plan, hide_tools, reset_tool_scrolls, sanitize_workspace_state, workspace_visibility, focus_window_ids, capture_layout_state, shot_plan, dock_class, studio_dock_layout, compact_studio, dock_projection, viewport_projection, tiled_layout_plan)
 use core
 use core.math (max,clamp)
 use core.str as str
-use core.os.render.viewer.toolkit.gui as ui_layout
-use core.os.render.viewer.toolkit.dock as ui_editor
+use core.os.render.viewer.interface.toolkit.gui as ui_layout
+use core.os.render.viewer.interface.toolkit.dock as ui_editor
 
 def TOOL_IDS = ["editor_main", "profiler", "node_graph", "inspector", "workspace_grid", "asset_browser", "widget_probe", "widget_gallery"]
 
@@ -28,7 +28,8 @@ fn studio_dock_layout(f64 width,f64 scale) str {
    def z=max(0.5,scale)
    def w=max(1120.0*z,width)
    def left=clamp(w*0.16,270.0*z,310.0*z)
-   def right=clamp(w*0.17,280.0*z,320.0*z)
+   ;; Wide enough for the titles of the four tabs open at first.
+   def right=clamp(w*0.22,290.0*z,350.0*z)
    def bar=ui_layout.dense() ? max(2.0,3.0*z) : max(3.0,5.0*z)
    def remain=max(1.0,w-left-2.0*bar)
    def a=str.to_fixed(left/(w-bar),4)

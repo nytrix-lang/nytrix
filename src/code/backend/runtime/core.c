@@ -136,7 +136,7 @@ int rt_map_oracle_check_slow(uintptr_t p, size_t n) {
   uintptr_t gap = g_rt_oracle_gap;
   uintptr_t lo = atomic_load_explicit(&g_rt_oracle_lo, memory_order_acquire);
   uintptr_t hi = atomic_load_explicit(&g_rt_oracle_hi, memory_order_acquire);
-  if (cnt && e < lo && lo - e > gap)
+  if (cnt && e < lo && (lo - e > gap || lo <= RT_ORACLE_LOW_IMAGE))
     return -1;
   if (cnt && p > hi && p - hi > gap)
     return -1;
@@ -7047,8 +7047,10 @@ int64_t rt_any_le(int64_t left, int64_t right) {
   }
 }
 
-/* min/max/abs of dynamic values keep the operand's own type: decoding both
- * sides to integers first turned max(xs[0], 1) with xs = [78.5] into 78. */
+/*
+ * min/max/abs of dynamic values keep the operand's own type: decoding both
+ * sides to integers first turned max(xs[0], 1) with xs = [78.5] into 78.
+ */
 int64_t rt_any_min(int64_t left, int64_t right) {
   switch (rt_any_order_kind(left, right)) {
   case 0:
@@ -13464,6 +13466,30 @@ size_t rt_fc_core_excludes(uintptr_t (*out)[2], size_t cap) {
   if (n < cap) {
     out[n][0] = (uintptr_t)rt_tbuf_handle_cache;
     out[n][1] = out[n][0] + sizeof(rt_tbuf_handle_cache);
+    ++n;
+  }
+  /*
+   * Mapped-range books and caches. A large block starts on a page, so its range start is
+   * also an address inside the block: scanned as a reference, it kept every
+   * large string and byte buffer alive for good.
+   */
+  const uintptr_t books[][2] = {
+      {(uintptr_t)g_rt_oracle_extra, sizeof(g_rt_oracle_extra)},
+      {(uintptr_t)g_rt_oracle_snapshot, sizeof(g_rt_oracle_snapshot)},
+      {(uintptr_t)rt_oracle_dedup_s, sizeof(rt_oracle_dedup_s)},
+      {(uintptr_t)rt_oracle_dedup_e, sizeof(rt_oracle_dedup_e)},
+      /*
+       * Address classification and lookup caches: every hit is rechecked.
+       */
+      {(uintptr_t)rt_tbuf_neg_cache, sizeof(rt_tbuf_neg_cache)},
+      {(uintptr_t)ny_native_dict_cache, sizeof(ny_native_dict_cache)},
+      {(uintptr_t)ny_native_dict_lookup_cache,
+       sizeof(ny_native_dict_lookup_cache)},
+      {(uintptr_t)g_get_ic_table, sizeof(g_get_ic_table)},
+  };
+  for (size_t i = 0; i < sizeof(books) / sizeof(books[0]) && n < cap; ++i) {
+    out[n][0] = books[i][0];
+    out[n][1] = books[i][0] + books[i][1];
     ++n;
   }
   return n;

@@ -73,4 +73,4 @@ Next:
 
 - [Functions](../spec/functions.md#attributes)
 - [Runtime](../spec/runtime.md#attributes-and-effects)
-- [Ownership](safety.md#ownership)
+- [Ownership](debugging.md#ownership)

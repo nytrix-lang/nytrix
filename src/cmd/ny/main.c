@@ -2274,12 +2274,13 @@ static bool ny_wasm_symbol_end(const char *p, const char **end) {
   return q > p;
 }
 
-
-/* Pure scalar runtime helpers defined inside the wasm module. Imported from
+/*
+ * Pure scalar runtime helpers defined inside the wasm module. Imported from
  * JS they cost a wasm-to-JS call each (rt_store32_idx ran 50M times for one
  * CPU-rendered Museum frame); defined here clang inlines them. Each body
  * matches the native runtime fast path (src/code/backend/runtime). A helper
- * is replaced only when its declaration has exactly this signature. */
+ * is replaced only when its declaration has exactly this signature.
+ */
 typedef struct {
   const char *decl;
   const char *body;
@@ -2425,8 +2426,10 @@ static const ny_wasm_prelude_fn ny_wasm_prelude[] = {
      "define internal double @rt_sqrt_f64(double %x) {\n"
      "  %r = call double @llvm.sqrt.f64(double %x)\n  ret double %r\n}",
      "declare double @llvm.sqrt.f64(double)"},
-    /* Native casts with (int64_t)v; wasm traps on NaN or out-of-range
-     * truncation, so saturate instead (NaN gives 0). */
+    /*
+     * Native casts with (int64_t)v; wasm traps on NaN or out-of-range
+     * truncation, so saturate instead (NaN gives 0).
+     */
     {"declare i64 @rt_f64_to_i64(double)",
      "define internal i64 @rt_f64_to_i64(double %x) {\n"
      "  %r = call i64 @llvm.fptosi.sat.i64.f64(double %x)\n  ret i64 %r\n}",
@@ -2562,59 +2565,83 @@ static const ny_wasm_prelude_fn ny_wasm_prelude[] = {
      NULL},
 };
 
-/* Replaces matching declaration lines in IR with the prelude bodies. */
+/*
+ * Replaces matching declaration lines in IR with the prelude bodies.
+ * Collect exact declaration matches in source order. Copy the IR once,
+ * even when a large NYR module uses every helper. Shared LLVM intrinsics
+ * must be declared once, including declarations later in the input.
+ */
 static char *ny_wasm_apply_prelude(char *ir, size_t *len) {
-  for (size_t k = 0; k < sizeof(ny_wasm_prelude) / sizeof(ny_wasm_prelude[0]);
-       k++) {
-    const ny_wasm_prelude_fn *fn = &ny_wasm_prelude[k];
-    size_t dl = strlen(fn->decl);
-    char *hit = ir;
-    while ((hit = strstr(hit, fn->decl)) != NULL) {
-      if ((hit == ir || hit[-1] == '\n') &&
-          (hit[dl] == ' ' || hit[dl] == '\n'))
-        break;
-      hit += dl;
-    }
-    if (!hit)
-      continue;
-    char *eol = strchr(hit, '\n');
-    if (!eol)
-      eol = hit + strlen(hit);
-    bool add_need = false;
-    if (fn->needs) {
-      const char *paren = strchr(fn->needs, '(');
-      if (paren) {
-        size_t plen = (size_t)(paren - fn->needs) + 1;
-        char prefix[128];
-        if (plen < sizeof(prefix)) {
-          memcpy(prefix, fn->needs, plen);
-          prefix[plen] = '\0';
-          add_need = !strstr(ir, prefix);
-        } else {
-          add_need = !strstr(ir, fn->needs);
-        }
-      } else {
-        add_need = !strstr(ir, fn->needs);
-      }
-    }
-    size_t body_len = strlen(fn->body) + (add_need ? strlen(fn->needs) + 1 : 0);
-    size_t head = (size_t)(hit - ir), tail = *len - (size_t)(eol - ir);
-    char *out = malloc(head + body_len + tail + 1);
-    memcpy(out, ir, head);
-    size_t o = head;
-    if (add_need) {
-      o += (size_t)sprintf(out + o, "%s\n", fn->needs);
-    }
-    memcpy(out + o, fn->body, strlen(fn->body));
-    o += strlen(fn->body);
-    memcpy(out + o, eol, tail);
-    o += tail;
-    out[o] = '\0';
-    free(ir);
-    ir = out;
-    *len = o;
+  enum { N = sizeof(ny_wasm_prelude) / sizeof(ny_wasm_prelude[0]) };
+  struct {
+    const char *start, *end;
+    size_t index;
+  } edits[N];
+  bool found[N] = {false}, declared[N] = {false};
+  size_t decl_len[N], prefix_len[N], count = 0;
+  for (size_t k = 0; k < N; k++) {
+    const char *need = ny_wasm_prelude[k].needs;
+    const char *paren = need ? strchr(need, '(') : NULL;
+    prefix_len[k] = paren ? (size_t)(paren - need) + 1 : 0;
+    decl_len[k] = strlen(ny_wasm_prelude[k].decl);
   }
-  return ir;
+
+  for (const char *p = ir; (p = strstr(p, "declare ")); p += 8) {
+    if (p != ir && p[-1] != '\n')
+      continue;
+    for (size_t k = 0; k < N; k++) {
+      const ny_wasm_prelude_fn *fn = &ny_wasm_prelude[k];
+      if (prefix_len[k] && !strncmp(p, fn->needs, prefix_len[k]))
+        declared[k] = true;
+      if (found[k] || strncmp(p, fn->decl, decl_len[k]))
+        continue;
+      if (p[decl_len[k]] != ' ' && p[decl_len[k]] != '\n')
+        continue;
+      const char *end = strchr(p, '\n');
+      edits[count].start = p;
+      edits[count].end = end ? end : ir + *len;
+      edits[count++].index = k;
+      found[k] = true;
+    }
+  }
+  if (!count)
+    return ir;
+
+  size_t cap = *len + 1;
+  for (size_t i = 0; i < count; i++) {
+    const ny_wasm_prelude_fn *fn = &ny_wasm_prelude[edits[i].index];
+    cap += strlen(fn->body) + (fn->needs ? strlen(fn->needs) + 1 : 0);
+  }
+  char *out = malloc(cap);
+  if (!out) {
+    free(ir);
+    return NULL;
+  }
+  char *dst = out;
+  const char *src = ir;
+  for (size_t i = 0; i < count; i++) {
+    size_t k = edits[i].index;
+    const ny_wasm_prelude_fn *fn = &ny_wasm_prelude[k];
+    size_t n = (size_t)(edits[i].start - src);
+    memcpy(dst, src, n);
+    dst += n;
+    if (fn->needs && !declared[k]) {
+      dst += sprintf(dst, "%s\n", fn->needs);
+      for (size_t j = 0; j < N; j++)
+        if (ny_wasm_prelude[j].needs &&
+            !strcmp(fn->needs, ny_wasm_prelude[j].needs))
+          declared[j] = true;
+    }
+    n = strlen(fn->body);
+    memcpy(dst, fn->body, n);
+    dst += n;
+    src = edits[i].end;
+  }
+  size_t tail = *len - (size_t)(src - ir);
+  memcpy(dst, src, tail + 1);
+  *len = (size_t)(dst - out) + tail;
+  free(ir);
+  return out;
 }
 
 static int ny_wasm_encode_function_values(const char *path) {
@@ -2622,7 +2649,9 @@ static int ny_wasm_encode_function_values(const char *path) {
   char *ir = ny_wasm_read_file(path, &len);
   if (!ir)
     return -1;
-  /* Defined function names, as written after "define ... @". */
+  /*
+   * Defined function names, as written after "define ... @".
+   */
   size_t cap = 1024, count = 0;
   char **names = malloc(cap * sizeof(char *));
   for (const char *line = ir; line && *line;) {
@@ -2639,7 +2668,9 @@ static int ny_wasm_encode_function_values(const char *path) {
     const char *nl = strchr(line, '\n');
     line = nl ? nl + 1 : NULL;
   }
-  /* A sorted list keeps the membership test cheap on 100k functions. */
+  /*
+   * A sorted list keeps the membership test cheap on 100k functions.
+   */
   qsort(names, count, sizeof(char *),
         ny_wasm_name_cmp);
   static const char pat[] = "ptrtoint (ptr @";
@@ -2692,6 +2723,8 @@ static int ny_wasm_encode_function_values(const char *path) {
   free(ir);
   out[out_len] = '\0';
   out = ny_wasm_apply_prelude(out, &out_len);
+  if (!out)
+    return -1;
   FILE *f = fopen(path, "wb");
   int rc = f && fwrite(out, 1, out_len, f) == out_len ? (int)rewritten : -1;
   if (f)
@@ -2889,7 +2922,9 @@ int main(int argc, char **argv, char **envp) {
       }
     }
     if (first + 1 < argc) {
-      /* Registries and arenas are per compilation. Isolate independent roots. */
+      /*
+       * Registries and arenas are per compilation. Isolate independent roots.
+       */
       const char **args = calloc(first + 2, sizeof(*args));
       if (!args) return 2;
       for (int i = 0; i < first; ++i) args[i] = argv[i];
@@ -3918,12 +3953,14 @@ int main(int argc, char **argv, char **envp) {
       exit_code = 1;
       free(clang);
     } else {
-      /* clang's driver would run `wasm-opt -O2` itself, and Binaryen then
+      /*
+       * clang's driver would run `wasm-opt -O2` itself, and Binaryen then
        * inlines every once-called function: the whole std init and main
        * loop became one 235 KB _ny_top_entry that Asyncify flattened past
        * V8's 50000-local limit ("local count too large"). Link without it
        * and run wasm-opt here with a cap on one-caller inlining. The 1 GiB
-       * cap keeps every address below 2^31 for the browser host. */
+       * cap keeps every address below 2^31 for the browser host.
+       */
       int fn_values_rewritten = ny_wasm_encode_function_values(ir);
       if (fn_values_rewritten < 0)
         fprintf(stderr, "ny: --emit-wasm: cannot encode function values in %s\n", ir);
@@ -3965,13 +4002,22 @@ int main(int argc, char **argv, char **envp) {
         init_mem = ((stack_sz + 65536u + 65535u) & ~65535ull);
       init_mem = ((init_mem + 65535u) & ~65535ull);
 
-      char stack_arg[64], init_mem_arg[64];
+      uint64_t max_mem = opt.wasm_max_memory ? opt.wasm_max_memory : 1073741824ull;
+      if (init_mem > max_mem) {
+        fprintf(stderr, "ny: initial memory and stack exceed --wasm-max-memory\n");
+        return 2;
+      }
+      char stack_arg[64], init_mem_arg[64], max_mem_arg[64];
+      snprintf(max_mem_arg, sizeof(max_mem_arg), "-Wl,--max-memory=%llu",
+               (unsigned long long)max_mem);
       snprintf(stack_arg, sizeof(stack_arg), "-Wl,-z,stack-size=%llu",
                (unsigned long long)stack_sz);
       snprintf(init_mem_arg, sizeof(init_mem_arg), "-Wl,--initial-memory=%llu",
                (unsigned long long)init_mem);
 
-      /* Collect defined C-ABI functions in the emitted IR for --export-if-defined. */
+      /*
+       * Collect defined C-ABI functions in the emitted IR for --export-if-defined.
+       */
       size_t auto_exp_cap = 32, auto_exp_cnt = 0;
       char **auto_exp = malloc(auto_exp_cap * sizeof(char *));
       size_t ir_len = 0;
@@ -4012,7 +4058,7 @@ int main(int argc, char **argv, char **envp) {
       }
       free(ir_buf);
 
-      size_t max_args = 40 + opt.wasm_export_count + auto_exp_cnt;
+      size_t max_args = 48 + opt.wasm_export_count + auto_exp_cnt;
       const char **args = calloc(max_args, sizeof(const char *));
       char **owned = calloc(opt.wasm_export_count + auto_exp_cnt + 1, sizeof(char *));
       size_t an = 0, on = 0;
@@ -4021,6 +4067,10 @@ int main(int argc, char **argv, char **envp) {
       args[an++] = opt_flag;
       args[an++] = (opt.wasm_simd == 0) ? "-mno-simd128" : "-msimd128";
       args[an++] = "-mbulk-memory";
+      if (opt.wasm_threads) {
+        args[an++] = "-matomics";
+        args[an++] = "-Wl,--shared-memory";
+      }
       args[an++] = "-mnontrapping-fptoint";
       args[an++] = "-msign-ext";
       args[an++] = "-mmutable-globals";
@@ -4063,7 +4113,19 @@ int main(int argc, char **argv, char **envp) {
         args[an++] = buf;
       }
       args[an++] = init_mem_arg;
-      args[an++] = "-Wl,--max-memory=1073741824";
+      args[an++] = max_mem_arg;
+      /*
+       * The web packager supplies the companion to its browser host.
+       * Standalone and threaded targets do not share that ABI.
+       */
+      const char *web_runtime = getenv("NYTRIX_WASM_BROWSER_RUNTIME");
+      if (!opt.wasm_freestanding && !opt.wasm_threads && web_runtime &&
+          *web_runtime && web_runtime[0] != '-') {
+        args[an++] = "-ffreestanding";
+        args[an++] = "-x";
+        args[an++] = "c";
+        args[an++] = web_runtime;
+      }
       args[an++] = "-x";
       args[an++] = "ir";
       args[an++] = "-o";
@@ -4087,7 +4149,8 @@ int main(int argc, char **argv, char **envp) {
       if (wasm_opt) {
         const char *simd_flag = (opt.wasm_simd == 0) ? "--disable-simd" : "--enable-simd";
         const char *opt_args[] = {wasm_opt, opt.emit_wasm_path, wopt_flag,
-            simd_flag, "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
+            simd_flag, opt.wasm_threads ? "--enable-threads" : "--disable-threads",
+            "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
             "--enable-sign-ext", "--enable-mutable-globals", "--enable-multivalue",
             "--enable-reference-types",
             "--one-caller-inline-max-function-size", "1500",

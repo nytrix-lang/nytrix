@@ -14,12 +14,12 @@ use core.math.physics.bvh as tri
 use core.math.physics.trace as trace
 use core.math.physics.controller as controller
 use core.os (temp_dir,pid,ticks,file_remove)
-use core.os.render.viewer.engine.world.training as training
-use core.os.render.viewer.engine.world.hud as hud
-use core.os.render.viewer.engine.world.island as island
-use core.os.render.viewer.engine.world.loose as loose
-use core.os.render.viewer.engine.world.savegame as savegame
-use core.os.render.viewer.shared.sessionfile as sessionfile
+use core.os.render.viewer.engine.world.range.training as training
+use core.os.render.viewer.engine.world.player.hud as hud
+use core.os.render.viewer.engine.world.ground.island as island
+use core.os.render.viewer.engine.world.weapons.loose as loose
+use core.os.render.viewer.engine.world.player.savegame as savegame
+use core.os.render.viewer.base.shared.sessionfile as sessionfile
 
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 assert(setenv(cstr("NY_SAVE"),cstr("0"),1)==0,"test uses no player save")

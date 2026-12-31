@@ -23,7 +23,7 @@ use core.os (file_read)
 use core.os.path as ospath
 use core.os.render.backend.gl.lit as lit
 use core.os.render.backend.gl.meadow as meadow
-use core.os.render.viewer.shared.utils as utils
+use core.os.render.viewer.base.shared.utils as utils
 
 fn src(str file) str {
    match file_read(ospath.resolve_repo_asset("etc/assets/shaders/"+file)) {
@@ -35,7 +35,7 @@ fn src(str file) str {
 fn has(str s,str part) bool { text.find(s,part)>=0 }
 
 mut str frag=src("lit.frag.glsl")
-for part in ["display.glsl","portal.glsl","sunfilter.glsl","suncascade.glsl"] { frag=replace(frag,"#include \""+part+"\"",src(part)) }
+for part in ["display.glsl","portal.glsl","air.glsl","sunfilter.glsl","suncascade.glsl"] { frag=replace(frag,"#include \""+part+"\"",src(part)) }
 def passes=[0,0,2,3,3]
 for kind in range(5) {
    def str out=lit.gl_source(frag,kind)

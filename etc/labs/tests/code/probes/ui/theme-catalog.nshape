@@ -11,7 +11,7 @@ use core
 use core.os (file_read)
 use core.os.path as path
 use core.math.parse.data.json as json
-use core.os.render.viewer.toolkit.theme as theme
+use core.os.render.viewer.interface.toolkit.theme as theme
 
 fn source(str name) str {
    def file=path.resolve_repo_asset("etc/assets/themes/"+name+".json")

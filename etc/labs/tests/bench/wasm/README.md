@@ -5,11 +5,6 @@ Six real workloads, one C ABI, both halves compiled to freestanding
 sections, explicit 1 MiB `--stack-first` stack, bulk memory, and optional
 SIMD128.
 
-Methodology, deterministic fixture definitions, FNV-1a 64-bit checksum fold,
-and anti-cheat gates are adapted from **Blood** (`anomalyco/blood`, MIT
-License). Attribution is preserved for the duel design and fixture
-specification; all Nytrix and C implementations here are written for Nytrix.
-
 ## Reproduce
 
 ```sh

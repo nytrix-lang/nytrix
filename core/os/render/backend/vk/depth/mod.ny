@@ -4,12 +4,12 @@ module core.os.render.backend.vk.depth(init,release,rotate,record_depth,matching
 use core
 use core.common as common
 use core.os.path as ospath
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 use core.os.render.backend.vk.state (_device)
 use core.os.render.backend.vk.buffers (_find_memory_type)
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source)
 use core.os.render.backend.vk.vulkan
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 mut ?handle _hiz_destination=0
 mut ?handle _hiz_memory=0
@@ -106,7 +106,7 @@ fn _create_compute() bool {
    if _hiz_compute_pipeline { return true }
    if !_hiz_task_slab || !_hiz_task_layout || _hiz_level_count<2 { return false }
    def raw_source=_hiz_reduction_source()
-   def shader_source=profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z") ?
+   def shader_source=common.reverse_depth() ?
    raw_source.replace("#version 450","#version 450\n#define NY_VK_REVERSE_Z 1") : raw_source
    if shader_source.len==0 { return false }
    def shader=create_shader_module_from_source(shader_source,"comp")
@@ -409,7 +409,7 @@ fn _build_cpu_pyramid() bool {
    ;; Called after the prior slot's fence and before the current command
    ;; buffer is submitted. The same slice is safe even without ping-pong.
    _hiz_cpu_built=hiz.build_view(_hiz_pyramid,_hiz_mapped+_hiz_cpu_prior*_hiz_stride+16,
-      _hiz_width*_hiz_height,_hiz_slab+128,true,profile.env_truthy_cached("NYTRIX_VK_REVERSE_Z"))
+      _hiz_width*_hiz_height,_hiz_slab+128,true,common.reverse_depth())
    if _hiz_cpu_built { _hiz_cpu_builds+=1 }
    else { _hiz_cpu_prior=-1 }
    _hiz_cpu_built

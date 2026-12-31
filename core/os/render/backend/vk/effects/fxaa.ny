@@ -1,8 +1,8 @@
 ;; Optional spatial antialiasing of the completed Vulkan scene, before UI.
-module core.os.render.backend.vk.effects.fxaa(requested, set_enabled, supported, enabled, failed, apply, release)
+module core.os.render.backend.vk.effects.fxaa(quality,set_quality,requested, set_enabled, supported, enabled, failed, apply, release)
 use core
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.state as vks
 use core.os.render.backend.vk.renderer as renderer
 use core.os.render.backend.vk.vulkan as vulkan
@@ -10,6 +10,17 @@ use core.os.render.backend.vk.vulkan as vulkan
 ;; The explicit override is useful to callers and tests; otherwise opt in
 ;; through the environment. Other renderers continue the normal scene path.
 mut int _override = -1
+
+;; Smooth thin high-contrast detail without a history buffer or camera jitter.
+mut int _quality=2
+
+fn quality() int { _quality }
+
+fn set_quality(int n) bool {
+   if n<0 || n>2 || n==_quality { return false }
+   _quality=n
+   true
+}
 
 fn requested() bool { _override >= 0 ? _override == 1 : profile.env_truthy_cached("NY_UI_FXAA") }
 
@@ -33,12 +44,12 @@ layout(set=0, binding=0) uniform sampler2D texSamplers[1024];
 layout(push_constant) uniform Params { layout(offset=64) uint slot; } pc;
 layout(location=0) out vec4 outColor;
 vec3 sampleScene(vec2 uv, vec2 texel) {
-    return textureLod(texSamplers[nonuniformEXT(pc.slot)],
+    return textureLod(texSamplers[nonuniformEXT(pc.slot & 1023u)],
         clamp(uv, 0.5 * texel, vec2(1.0) - 0.5 * texel), 0.0).rgb;
 }
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 void main() {
-    vec2 texel = 1.0 / vec2(textureSize(texSamplers[nonuniformEXT(pc.slot)], 0));
+    vec2 texel = 1.0 / vec2(textureSize(texSamplers[nonuniformEXT(pc.slot & 1023u)], 0));
     vec2 uv = gl_FragCoord.xy * texel;
     vec3 center = sampleScene(uv, texel);
     float m = luma(center);
@@ -52,7 +63,9 @@ void main() {
     float se = luma(c_se);
     float lo = min(m, min(min(nw, ne), min(sw, se)));
     float hi = max(m, max(max(nw, ne), max(sw, se)));
-    if (hi - lo < max(0.024, hi * 0.105)) {
+    // Low ten bits name the sampler. Upper bits select an edge profile.
+    float profile=float(pc.slot >> 10u)-1.0;
+    if (hi - lo < max(0.024, hi * 0.105)*(1.0-0.35*profile)) {
         outColor = vec4(center, 1.0);
         return;
     }
@@ -67,7 +80,7 @@ void main() {
     vec3 ring = 0.25 * (c_nw + c_ne + c_sw + c_se);
     float impulse = smoothstep(0.55, 1.0, abs(luma(ring) - m) / (hi - lo));
     vec3 edge = (lb < lo || lb > hi) ? a : b;
-    outColor = vec4(mix(edge, ring, 0.30 * impulse), 1.0);
+    outColor = vec4(mix(edge, ring, (0.30+0.15*profile) * impulse), 1.0);
 }
 """
 mut ?handle _pipe = 0
@@ -130,7 +143,7 @@ fn apply(bool force=false) bool {
       renderer.clear_scene_color_capture()
       return false
    }
-   store32(_pc, tex, 0)
+   store32(_pc, tex | (_quality<<10), 0)
    def w = float(vks._swapchain_extent_w)
    def h = float(vks._swapchain_extent_h)
    def ok = gfx.draw_shader_rect(0.0, 0.0, w, h, _pipe, _pc, 4, 64)

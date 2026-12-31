@@ -6,7 +6,7 @@ use core.common as common
 use core.os.render as gfx
 use core.os.render.backend.vk.effects.temporal as taa
 use core.os.render.backend.vk.effects.fxaa as fxaa
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.backend.vk.state as vks
 use core.os.render.backend.vk.vulkan as vk
 

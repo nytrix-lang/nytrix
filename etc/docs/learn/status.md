@@ -38,13 +38,13 @@ different source shape or flag set for the owned native backend or a browser.
 checking an AOT artifact rather than native JIT execution. Command defaults
 and available backends depend on the build; `ny --help` reports its options.
 See [Native](../spec/native.md) for target and ABI rules, [REPL](repl.md) for
-interactive execution, and [Browser](browser.md) for browser capabilities.
+interactive execution, and [Browser](rendering.md#browser-and-webassembly) for browser capabilities.
 
 ## Feature boundaries
 
 | Area | Current boundary | Reference |
 | --- | --- | --- |
-| Memory safety checks | `--heap=safe` checks Nytrix-managed raw allocations. LLVM routes also support emitted-code ASan, UBSan, MSan, and TSan lanes. Static ownership checking remains opt-in and covers documented local shapes; these checks do not prove safety of every FFI buffer, alias graph, or control-flow path. | [Safety](safety.md), [Ownership](safety.md#ownership) |
+| Memory safety checks | `--heap=safe` checks Nytrix-managed raw allocations. LLVM routes also support emitted-code ASan, UBSan, MSan, and TSan lanes. Static ownership checking remains opt-in and covers documented local shapes; these checks do not prove safety of every FFI buffer, alias graph, or control-flow path. | [Safety](debugging.md#safety), [Ownership](debugging.md#ownership) |
 | Types, traits, and overloads | Shared semantic checks precede backend selection; lowering still has target- and shape-specific limits. | [Types](../spec/types.md), [Traits](../spec/traits.md) |
 | Refinements and proofs | A bounded calculus; false and unknown proof obligations are not evidence. | [Types](../spec/types.md#proof-and-refinement-types), [Proofs](proofs.md) |
 | Dependent types and indexed data | Value-indexed `Fin`, dependent parameters and returns with call-site substitution, Sigma pairs, GADT evidence, first-class `Type` values, type-level functions, and runtime-index checks are implemented within the spec's boundaries. | [Dependent types](../spec/dependent.md), [Types](../spec/types.md#proof-and-refinement-types) |
@@ -54,7 +54,7 @@ interactive execution, and [Browser](browser.md) for browser capabilities.
 | Ownership | Opt-in borrow, move, and allowance checks; aggregate and alias tracking is partial. Cleanup policy is separate. | [Ownership](../spec/ownership.md), [Heap policy](../spec/runtime.md#heap-policy) |
 | Compile-time generation | Bounded evaluation and syntax insertion; generated declarations pass through normal checks. | [Comptime](../spec/comptime.md) |
 | C interop | Declaration import and aggregate ABI support depend on frontend, target, and signature. | [Native](../spec/native.md) |
-| UI, audio, and networking | Host capabilities differ between native and browser routes. | [UI](ui.md), [Networking](networking.md), [Browser](browser.md) |
+| UI, audio, and networking | Host capabilities differ between native and browser routes. | [UI](ui.md), [Networking](networking.md), [Browser](rendering.md#browser-and-webassembly) |
 | Audio decoders | Native: WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, CELT-only Opus (5-20 ms), MP1/MP2/MP3. SILK and hybrid Opus need optional libsndfile; AAC, WMA, AMR, Speex are unsupported. `NY_SNDFILE_DISABLE=1` forces the native route. | `core/os/sound/res.ny` |
 
 ## Native analysis tools
@@ -80,7 +80,7 @@ build ran without linking Z3, Unicorn, or libcrypto into the compiler tools.
 4. Keep checks for the boundaries the application relies on, including expected
    failures and cleanup.
 
-[Testing](testing.md) explains focused fixtures. A fixture covers its declared
+[Testing](debugging.md#testing) explains focused fixtures. A fixture covers its declared
 inputs and execution routes, not every member of a feature family. Changelog
 results are historical evidence, not a test of the current checkout.
 
@@ -100,6 +100,6 @@ defer fix and its focused test command.
 
 Next:
 
-- [Testing](testing.md) — run a target-specific fixture.
-- [Troubleshooting](troubleshooting.md) — investigate an unsupported path.
+- [Testing](debugging.md#testing) — run a target-specific fixture.
+- [Troubleshooting](debugging.md#troubleshooting) — investigate an unsupported path.
 - [Execution pipeline](../spec/pipeline.md) — identify backend boundaries.

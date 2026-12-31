@@ -128,7 +128,7 @@ def PRELUDE = """use core
 use core.math (min,max,floor)
 use core.mem (memcmp)
 use core.os (ticks)
-use core.os.render.viewer.shared as shared
+use core.os.render.viewer.base.shared as shared
 
 mut ptr _old_vb=0
 mut int _old_vb_cap=0
@@ -299,11 +299,11 @@ fn _print_raw(str text) {
 
 fn _root_dir() str {
    def cwd = getcwd()
-   if fs.is_file(path.join(cwd, "core/os/render/viewer/effects/postfx.ny")) { return cwd }
+   if fs.is_file(path.join(cwd, "core/os/render/viewer/graphics/effects/postfx.ny")) { return cwd }
    mut dir = cwd
    mut i = 0
    while i < 8 {
-      if fs.is_file(path.join(dir, "core/os/render/viewer/effects/postfx.ny")) { return dir }
+      if fs.is_file(path.join(dir, "core/os/render/viewer/graphics/effects/postfx.ny")) { return dir }
       dir = path.dirname(dir)
       i += 1
    }
@@ -358,7 +358,7 @@ fn main() int {
    def baseline_path = _abs_path(baseline_arg, root)
    def out_dir = _abs_path(out_arg, root)
    _mkdir_p(out_dir)
-   def current_path = path.join(root, "core/os/render/viewer/effects/postfx.ny")
+   def current_path = path.join(root, "core/os/render/viewer/graphics/effects/postfx.ny")
    def generated = PRELUDE + "\n" + _extract(_read_text(baseline_path), _read_text(current_path)) + "\n" + TEST
    def source_path = path.join(out_dir, "generation-O" + opt + ".ny")
    _write_text(source_path, generated)

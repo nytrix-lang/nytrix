@@ -1013,7 +1013,7 @@ static int repl_lazy_ident_ignored(const char *name) {
       "while",    "for",    "in",      "return", "break",    "continue",
       "use",      "module", "as",      "lambda", "defer",    "try",
       "catch",    "throw",  "finally", "case",   "match",    "enum",
-      "struct",   "layout", "extern",  "embed",  "comptime", "impl",
+      "struct",   "extern",  "embed",  "comptime", "impl",
       "operator", "self",   "true",    "false",  "nil",      "none",
       "del",      "export", "type",    "core",   "int",      "float",
       "number",   "str",    "list",    "dict",   "set",      "tuple",

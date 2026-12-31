@@ -127,10 +127,10 @@ name is not looked up in an implicit public repository. Use
 - For offline installs, verify the exact package content is cached.
 
 See [Programs](programs.md) for module structure and
-[Troubleshooting](troubleshooting.md) for import errors.
+[Troubleshooting](debugging.md#troubleshooting) for import errors.
 
 Next:
 
 - [Programs](programs.md) — local module imports.
 - [Tooling](tooling.md#find-api-documentation) — inspect module APIs.
-- [Troubleshooting](troubleshooting.md) — diagnose import errors.
+- [Troubleshooting](debugging.md#troubleshooting) — diagnose import errors.

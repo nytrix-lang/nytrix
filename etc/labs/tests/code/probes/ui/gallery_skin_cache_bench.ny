@@ -9,6 +9,7 @@ for i in range(64) {
    pose[i]={"node":i,"T":[float(i),0.0,0.0]}
    joints=joints.append(i)
 }
+
 for i in range(300) { solids[i+64]=true }
 def list exhibits=[]
 for i in range(24) { exhibits=exhibits.append({"node":i+1000,"T":[1.0,2.0,3.0]}) }
@@ -68,6 +69,7 @@ for i in range(100) {
    assert(baseline(pose,joints,solids,exhibits)==cached_nodes(pose,changed,joints,dirty,exhibits),"node count parity")
    assert(baseline(pose,joints,solids,exhibits)==cached_both(cache,changed,pose,joints,dirty,exhibits),"both count parity")
 }
+
 def int n=800
 mut int total=0
 def int start0=ticks()

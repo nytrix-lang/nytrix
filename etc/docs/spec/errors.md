@@ -139,4 +139,4 @@ ny --diag-rich file.ny
 
 - [Types](types.md) for compile-time type rules.
 - [Syntax](syntax.md) for parser-level forms.
-- [Troubleshooting](../learn/troubleshooting.md) for debugging workflow and fixes by symptom.
+- [Troubleshooting](../learn/debugging.md#troubleshooting) for debugging workflow and fixes by symptom.

@@ -24,7 +24,7 @@ fn check_property(fnptr law) int {
    def token = __env_get("NY_VERIFY_REPLAY")
    if token { return _finish(verify.try_replay(law,token)) }
    _finish(verify.try_campaign(law,_setting("NY_VERIFY_SEED",1),
-      _setting("NY_VERIFY_SEEDS",1),_setting("NY_VERIFY_TRIALS",100)))
+         _setting("NY_VERIFY_SEEDS",1),_setting("NY_VERIFY_TRIALS",100)))
 }
 
 @effects(io, alloc, e)
@@ -32,5 +32,5 @@ fn check_compare(fnptr generate, fnptr left, fnptr right) int {
    def token = __env_get("NY_VERIFY_REPLAY")
    if token { return _finish(verify.try_compare(generate,left,right,0,1,token)) }
    _finish(verify.try_compare(generate,left,right,_setting("NY_VERIFY_SEED",1),
-      _setting("NY_VERIFY_SEEDS",1)*_setting("NY_VERIFY_TRIALS",100)))
+         _setting("NY_VERIFY_SEEDS",1)*_setting("NY_VERIFY_TRIALS",100)))
 }

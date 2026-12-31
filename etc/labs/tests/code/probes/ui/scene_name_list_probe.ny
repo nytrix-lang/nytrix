@@ -2,8 +2,8 @@
 ;; scene/mod.ny as a root can misresolve a same-module exported wrapper call.
 ;; Run: NYTRIX_STD_CACHE=0 build/release/ny-full --run=jit --no-progress <file>
 use core
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.assets.catalog as catalog
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.assets.catalog as catalog
 
 fn check(list items, str expected) {
    def str result=scene.format_name_list(items)

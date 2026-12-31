@@ -12,6 +12,7 @@ uniform sampler2D sunMap;
 uniform vec2 sunFilter;
 // Cascade atlas: on, tile width, tile height, +1 perspective (-1 ortho).
 uniform vec4 sunAtlas, sunSplits;
+uniform float sunReach;
 uniform mat4 sunNear, sunMid, sunFar;
 // Contact AO: strength, radius (scene units), method, on.
 uniform vec4 aoParams;
@@ -52,20 +53,24 @@ float sunDepth(int id, int row, vec2 size, vec2 px) {
 #include "sunfilter.glsl"
 #include "suncascade.glsl"
 #include "glscreen.glsl"
-float cascadeVisibility(int cascade, vec3 world, vec3 geomNormal, vec3 L) {
+float cascadeVisibility(int cascade, vec3 world, vec3 plane, vec3 L) {
     vec2 sz = sunAtlas.yz;
     int row = cascade*int(sunAtlas.z);
     mat4 lightVP = cascade==0 ? sunNear : (cascade==1 ? sunMid : sunFar);
-    vec3 plane = sunPlane(world,geomNormal,L);
     vec3 q; vec2 center; float texelDepth, bias;
     if (!sunTileSetup(lightVP,sz,world,plane,L,q,center,texelDepth,bias)) return -1.0;
     return sunTileFilter(0,row,sz,lightVP,plane,L,center,q.z-bias,sunFilter.y);
 }
+float rayDepth(int depth,vec2 uv,ivec2 extent){return viewDistanceAt(uv);}
 float sunlight(vec3 L, vec3 worldPoint, vec3 geomNormal) {
     if (sunAtlas.x < 0.5) return 1.0;
     vec4 cam = gl_ProjectionMatrix*vec4(worldPoint,1.0);
     float depth = sunAtlas.w>0.0 ? cam.w : cam.z/max(cam.w,1e-8);
-    float v = sunCascades(worldPoint,geomNormal,L,depth,sunSplits);
+    float v = sunCascades(worldPoint,geomNormal,L,depth,sunSplits,sunReach);
+    if (v>0.2 && sunFilter.x>0.5 && viewInfo.w>0.5) {
+        v=min(v,traceSunContact(gl_ProjectionMatrix,worldPoint,geomNormal,L,max(viewTrace.y,0.0001),
+                               int(sunFilter.x)*8,0,ivec2(1.0/viewRect.zw+0.5),1.0));
+    }
     return v>=0.0 ? v : 1.0;
 }
 
@@ -233,7 +238,14 @@ void main() {
     float alpha = texel.a*gl_Color.a*tint.a;
     float ao = maps.w>=0.0 ? texture2D(aoMap,aoUV).r : 1.0;
     vec3 channel;
-    if (params.x<1.5) channel = 0.5+0.5*N;
+    if (params.x>10.5) channel = gl_FrontFacing ? vec3(.12,.86,.72) : vec3(1.,.32,.19);
+    else if (params.x>9.5) channel = max(0.,emission.w)*encode(base);
+    else if (params.x>8.5) {
+        float visibility=1.;
+        if(shadowLight>=0 && shadowLight<count) visibility=sunlight(normalize(-cone[shadowLight].xyz),world,N);
+        channel=vec3(visibility);
+    }
+    else if (params.x<1.5) channel = 0.5+0.5*N;
     else if (params.x<2.5) channel = vec3(0.0,params.y,params.z);
     else if (params.x<3.5) channel = vec3(ao);
     else if (emission.w<0.0) channel = encode(base);
@@ -264,6 +276,7 @@ void main() {
                 if (i>=count) break;
                 vec3 L = -cone[i].xyz;
                 float atten = 1.0;
+                vec3 shade = vec3(1.0);
                 if (source[i].w>0.5) {
                     L = source[i].xyz-world;
                     float d2 = max(dot(L,L),1e-8);
@@ -281,8 +294,8 @@ void main() {
                     L = normalize(L);
                     if (i==0) { bounceCol = energy[i].rgb; bounceDir = L; }
                 }
-                if (i==shadowLight) atten *= sunlight(L,world,Ng);
-                Lo += punctual(N,V,L,diffuseColor,F0,F90,dF0,dF90,a,energyComp,energy[i].rgb*atten);
+                if (i==shadowLight) shade = sunRim(sunlight(L,world,Ng));
+                Lo += punctual(N,V,L,diffuseColor,F0,F90,dF0,dF90,a,energyComp,energy[i].rgb*atten*shade);
             }
         }
         // Image based: the procedural sky (or overcast dome) with the

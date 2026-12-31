@@ -2,7 +2,7 @@
 ;; Synthetic input and window capture for driving an app under X11 or Xwayland.
 ;; Opens its own display connection, finds a top-level window by title, sends
 ;; XTest key/button/motion events and reads the window back as an RGB image.
-;; Used by core.os.render.viewer.diagnostics.drive for headless game and UI runs.
+;; Used by core.os.render.viewer.base.diagnostics.drive for headless game and UI runs.
 ;; References:
 ;; - core.os.render.window.platform.linux.x11
 ;; - core.math.parse.img.png

@@ -1197,7 +1197,7 @@ static bool ny_effect_row_type_name_is_plain(const char *name) {
   const char *keyword_start = name;
   while (*keyword_start == '*' || *keyword_start == '?')
     ++keyword_start;
-  static const char *const keywords[] = {"struct", "enum", "layout"};
+  static const char *const keywords[] = {"struct", "enum"};
   for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); ++i) {
     size_t keyword_len = strlen(keywords[i]);
     if (strncmp(keyword_start, keywords[i], keyword_len) != 0 ||
@@ -1577,7 +1577,7 @@ ny_effect_row_type_parse_name(ny_effect_row_type_parser_t *parser) {
   while (keyword_start < parser->len && (parser->text[keyword_start] == '*' ||
                                          parser->text[keyword_start] == '?'))
     ++keyword_start;
-  static const char *const composite_keywords[] = {"struct", "enum", "layout"};
+  static const char *const composite_keywords[] = {"struct", "enum"};
   for (size_t i = 0;
        i < sizeof(composite_keywords) / sizeof(composite_keywords[0]); ++i) {
     const char *keyword = composite_keywords[i];

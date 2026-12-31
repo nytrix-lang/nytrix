@@ -8,8 +8,8 @@ shape view_frustum_depth {
   expect_stdout "FRUSTUM-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.clusters as bounds
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.clusters as bounds
+use core.os.render.viewer.graphics.geometry.matrix as mat
 def p=bounds.create(1)
 def m=mat.mat4_identity()
 assert(bounds.frustum(p,m))

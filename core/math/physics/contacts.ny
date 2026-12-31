@@ -15,6 +15,9 @@ use core.math.physics.voxel as voxel_patch
 use core.math.physics.bvh as tri
 use core.math.physics.narrowphase as narrow
 
+;; Warm rows reuse the solver's partition workspace until generate returns.
+;; Slots 0..13 mirror the contact header, 14 links the body's previous rows,
+;; 15..17 hold angular impulses and 18 holds the final patch impulse.
 fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key,int samples=0,f64 ox=0.0,f64 oy=0.0,f64 oz=0.0) {
    def a,b=arena.owner_row(w,ca),arena.owner_row(w,cb)
    if a==b || !a || !b { return }
@@ -45,14 +48,17 @@ fn record(ptr w,int ca,int cb,f64 x,f64 y,f64 z,f64 gap,int key,int samples=0,f6
    mut matched=false
    while prev!=0 {
       if int(read_f(w,prev+1))==b && int(read_f(w,prev+12))==feature &&
+      read_f(w,prev+13)==read_f(w,j+13) &&
       x*read_f(w,prev+2)+y*read_f(w,prev+3)+z*read_f(w,prev+4)>0.95 {
          matched=true
-         write_f(w,prev+13,0.0)
+         ;; A warm impulse belongs to one manifold only. A negative
+         ;; marker suppresses the exit and prevents a second copy.
+         write_f(w,prev+13,-1.0)
          mut i=6
          while i<10 { write_f(w,j+i,read_f(w,prev+i)*read_f(w,21)) i+=1 }
-         i=91
-         while i<94 { write_f(w,j+i,read_f(w,prev+i)*read_f(w,21)) i+=1 }
-         write_f(w,j+102,read_f(w,prev+102)*read_f(w,21))
+         i=0
+         while i<3 { write_f(w,j+91+i,read_f(w,prev+15+i)*read_f(w,21)) i+=1 }
+         write_f(w,j+102,read_f(w,prev+18)*read_f(w,21))
          break
       }
       prev=int(read_f(w,prev+14))
@@ -149,6 +155,19 @@ fn _field(ptr w,int a,int b) {
 ;; spin dropped the warm start every other tick and resting piles chattered.
 fn _sweeps(ptr w,int a,int b) bool {
    def sa,sb=read_f(w,a+47),read_f(w,b+47)
+   ;; A diagonal, fast approach can change the closest feature
+   ;; during the tick even without rotation. Use conservative advancement
+   ;; for fast convex pairs, leaving axial box and ball contacts analytic.
+   if read_f(w,a+10)>=arena.CAPSULE || read_f(w,b+10)>=arena.CAPSULE ||
+   read_f(w,a+26)<0.9999999 || read_f(w,b+26)<0.9999999 {
+      def f64 dt=read_f(w,4)
+      mut int axis=0
+      while axis<3 {
+         if abs(read_f(w,a+3+axis)-read_f(w,b+3+axis))*dt>
+         read_f(w,a+7+axis)+read_f(w,b+7+axis) { return true }
+         axis+=1
+      }
+   }
    if sa<=0.0 && sb<=0.0 { return false }
    def reach=(sa*gjk.sweep_radius(w,a)+sb*gjk.sweep_radius(w,b))*read_f(w,4)
    def thin=low(low(read_f(w,a+7),low(read_f(w,a+8),read_f(w,a+9))),low(read_f(w,b+7),low(read_f(w,b+8),read_f(w,b+9))))
@@ -549,7 +568,7 @@ fn generate(ptr w) {
          def parent=arena.owner_row(w,a)
          sync_compound(w,a,parent,q)
       }
-      write_f(w,a+16,float(a)) write_f(w,a+39,0.0)
+      write_f(w,a+16,float(a)) write_f(w,a+38,1.0) write_f(w,a+39,0.0)
       memcpy(w+(a+17)*8,w+a*8,24)
       if read_f(w,a+14)==0.0 && int(read_f(w,a+10))!=arena.COMPOUND {
          def spin=gjk.angular_speed(w,a)
@@ -562,11 +581,14 @@ fn generate(ptr w) {
       i+=1
    }
    def n=arena.contact_count(w)
-   def backup=arena.contact(w,arena.ROWS*arena.capacity(w))
-   if n>0 { memcpy(w+8*backup,w+8*arena.contact(w,0),8*arena.CONTACT*n) }
+   def backup=arena.warm_start(w)
    i=0
    while i<n {
-      def k=backup+i*arena.CONTACT
+      def k=backup+i*arena.WARM_STRIDE
+      def src=arena.contact(w,i)
+      memcpy(w+k*8,w+src*8,14*8)
+      memcpy(w+(k+15)*8,w+(src+91)*8,3*8)
+      write_f(w,k+18,read_f(w,src+102))
       def a=int(read_f(w,k))
       write_f(w,k+14,read_f(w,a+39)) write_f(w,a+39,float(k))
       i+=1
@@ -600,7 +622,7 @@ fn generate(ptr w) {
    }
    i=0
    while i<n {
-      def k=backup+i*arena.CONTACT
+      def k=backup+i*arena.WARM_STRIDE
       if read_f(w,k+13)>0.0 { arena.emit_event(w,4,int(read_f(w,k)),int(read_f(w,k+1))) }
       i+=1
    }

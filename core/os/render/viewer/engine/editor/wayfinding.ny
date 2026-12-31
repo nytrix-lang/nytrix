@@ -3,9 +3,9 @@ module core.os.render.viewer.engine.editor.wayfinding(plan, matches, compare, dr
 use core
 use core.str as str
 use core.math (max, min)
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.shots as shots
-use core.os.render.viewer.assets.catalog as assets
+use core.os.render.viewer.graphics.assets.catalog as assets
 
 def list destinations = [
    ["Wing E","E   Spectrum"], ["Wing F","F   Kinetics"],

@@ -1,10 +1,10 @@
 ;; CPU object picking. The caller supplies the same framebuffer projection
 ;; and scene-level model matrix used to draw scene.parts (including dock
 ;; projection). Each display part's own model is applied exactly once.
-module core.os.render.viewer.engine.editor.selection(pick,pick_detail,selected_bounds,scene_bounds)
+module core.os.render.viewer.engine.editor.selection(pick,pick_detail,selected_bounds,group_bounds,scene_bounds)
 use core
 use core.math (min,max,sqrt)
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.math.parse.3d.gltf.shared as gltf
 
 fn _finite(f64 v) bool { !is_nan(v) && !is_inf(v) }
@@ -261,7 +261,9 @@ fn pick_detail(dict scene,list parts_to_clip,f64 w,f64 h,f64 x,f64 y) dict {
       if !is_dict(p) || !p.get("visible",true) || p.get("editor_hidden",false) { continue }
       def model=_matrix(p.get("model",0))
       if model.len!=18 { continue }
-      def ray=_ray(mat.mat4_mul(clip,model),nx,ny)
+      def offset=p.get("editor_transform",0)
+      def m=is_list(offset) ? mat.mat4_mul(clip,offset) : clip
+      def ray=_ray(mat.mat4_mul(m,model),nx,ny)
       if ray.len!=7 { continue }
       def geometry=_geometry(p) ? p : _matched(table,p)
       def local=_local_bounds(p,geometry)
@@ -272,7 +274,7 @@ fn pick_detail(dict scene,list parts_to_clip,f64 w,f64 h,f64 x,f64 y) dict {
          ;; A deforming mesh's original accessor bounds are not reliable.
          if box_t<0.0 && int(geometry.get("skin_idx",-1))<0 && !geometry.get("morphable",false) { continue }
       } else {
-         box_t=_box(bounds_ray,_display_bounds(p))
+         box_t=_box(is_list(offset) ? _ray(_authored_bounds_transform(scene,m),nx,ny) : bounds_ray,_display_bounds(p))
       }
       if geometry.len>0 && _geometry(geometry) {
          def count=int(geometry.get("iptr",0) ? geometry.get("icnt",0) : geometry.get("vcnt",0))/3
@@ -325,10 +327,12 @@ fn _part_world_box(dict p,dict table,list world,list authored) list {
    if model.len!=18 { return [] }
    def geometry=_geometry(p) ? p : _matched(table,p)
    def local=_local_bounds(p,geometry)
-   if _bounds(local) { return _world_box(local,mat.mat4_mul(world,model)) }
+   def offset=p.get("editor_transform",0)
+   def base=is_list(offset) ? mat.mat4_mul(world,offset) : world
+   if _bounds(local) { return _world_box(local,mat.mat4_mul(base,model)) }
    ;; Render-only metadata may only have authored world min/max. It is
    ;; already node-transformed and must never receive model a second time.
-   _world_box(_display_bounds(p),authored)
+   _world_box(_display_bounds(p),is_list(offset) ? mat.mat4_mul(authored,offset) : authored)
 }
 
 fn selected_bounds(dict scene,list scene_to_world,int idx) list {
@@ -347,6 +351,21 @@ fn _union(list a,list b) list {
    if a.len!=6 { return b }
    [min(float(a[0]),float(b[0])),min(float(a[1]),float(b[1])),min(float(a[2]),float(b[2])),
       max(float(a[3]),float(b[3])),max(float(a[4]),float(b[4])),max(float(a[5]),float(b[5]))]
+}
+
+fn group_bounds(dict scene,list scene_to_world,list ids) list {
+   if ids.len==1 { return selected_bounds(scene,scene_to_world,int(ids[0])) }
+   def world=_matrix(scene_to_world)
+   if world.len!=18 || ids.len==0 { return [] }
+   def parts=scene.get("parts",[])
+   def authored=_authored_bounds_transform(scene,world)
+   def table=_source_table(scene)
+   mut out=[]
+   for i in ids {
+      if i<0 || i>=parts.len || !is_dict(parts[i]) || !parts[i].get("visible",true) || parts[i].get("editor_hidden",false) { continue }
+      out=_union(out,_part_world_box(parts[i],table,world,authored))
+   }
+   out
 }
 
 fn scene_bounds(dict scene,list scene_to_world) list {

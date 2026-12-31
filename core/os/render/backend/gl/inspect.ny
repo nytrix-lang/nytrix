@@ -6,35 +6,40 @@ use core
 use core.mem
 use core.str as text
 use core.math (sin,cos,pow,max,abs)
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.graphics.lighting as lighting
 use core.common as cmn
 use core.os.render.backend.gl.shadow as shadow
 use core.os.render.backend.gl.screen as screen
 use core.os.render.backend.gl.lit as lit
 use core.os (file_read)
 use core.os.time (ticks)
-use core.os.render.viewer.environment.weather as weather
+use core.os.render.viewer.graphics.environment.weather as weather
 use core.os.path as path
 
 mut int mode=0
+
 ;; Display state shared with the Vulkan scene pass (postfx.sun_key): the
 ;; daylight exposure lift (stops) and the sky fill of buried halls.
 mut f64 look_lift=0.0
 mut f64 look_fill=1.0
 mut list look_dir=[]
 mut bool look_cast=true,look_outdoor=false
+
 ;; Lat-long environment textures for lit shading (render set_env_tex /
 ;; set_env_spec_tex), as the Vulkan lit pipeline samples them: GL name,
 ;; mip level count, already linear (float) or sRGB-encoded bytes.
 mut list env_maps=[[-1,0,false],[-1,0,false]]
+
 fn set_env(int tex,bool spec,int levels,bool linear) {
    "Binds the diffuse (spec=false) or specular environment for the next lit views (tex <= 0 clears)."
    env_maps[spec ? 1 : 0]=[tex>0 ? tex : -1,levels,linear]
 }
+
 fn look(f64 lift,f64 fill,list sun=[],bool cast=true,bool outdoor=false) {
    "Sets the exposure lift, sky fill and sun direction [x, y, z] (toward the source) for the lit shader and sky."
    look_lift=lift look_fill=fill look_dir=sun look_cast=cast look_outdoor=outdoor
 }
+
 ;; Light uniforms in compat.frag.glsl (source/energy/cone arrays).
 def int LIGHTS=64
 #linux {
@@ -104,7 +109,7 @@ def int LIGHTS=64
       def int b=cmn.env_int_clamped("NYTRIX_VK_FOG_B",135,0,255)
       def int near=cmn.env_int_clamped("NYTRIX_VK_FOG_NEAR_PERCENT",75,0,95)
       "\n#define NY_VK_FOG_FAR float("+to_str(far)+")\n#define NY_VK_FOG_NEAR_FRACTION (float("+to_str(near)+
-         ")/100.0)\n#define NY_VK_FOG_COLOR vec3(float("+to_str(r)+")/255.0,float("+to_str(g)+")/255.0,float("+to_str(b)+")/255.0)"
+      ")/100.0)\n#define NY_VK_FOG_COLOR vec3(float("+to_str(r)+")/255.0,float("+to_str(g)+")/255.0,float("+to_str(b)+")/255.0)"
    }
    fn _load_shader(int kind,str file,ptr scratch) bool {
       match file_read(path.resolve_repo_asset(file)) {
@@ -124,8 +129,7 @@ def int LIGHTS=64
          err(code) -> { print("[gl] missing shader",file,code) return false }
       }
    }
-   mut int sky=0,sky_tick=0,sky_base= -1,sky_right= -1,sky_up= -1,sky_sun= -1,sky_weather= -1,sky_key= -1,sky_flags= -1
-   mut f64 phase=0.0
+   mut int sky=0,sky_base= -1,sky_right= -1,sky_up= -1,sky_sun= -1,sky_weather= -1,sky_key= -1,sky_flags= -1
    fn _sky_init(ptr scratch) bool {
       ;; At the far plane: the runtime may draw the sky after opaque geometry.
       def vertex="#version 330 compatibility\nout vec2 screen; void main(){screen=gl_Vertex.xy;gl_Position=vec4(gl_Vertex.xy,1.0,1.0);}"
@@ -173,8 +177,8 @@ def int LIGHTS=64
       if sky<0 || !is_list(view_proj) || view_proj.len!=18 { return false }
       def list m=view_proj
       def f64 det=float(m[2])*(float(m[7])*float(m[13])-float(m[11])*float(m[9]))+
-         float(m[6])*(float(m[11])*float(m[5])-float(m[3])*float(m[13]))+
-         float(m[10])*(float(m[3])*float(m[9])-float(m[7])*float(m[5]))
+      float(m[6])*(float(m[11])*float(m[5])-float(m[3])*float(m[13]))+
+      float(m[10])*(float(m[3])*float(m[9])-float(m[7])*float(m[5]))
       if abs(det)<1e-12 { return false }
       if sky==0 {
          def scratch=zalloc(2048)
@@ -182,11 +186,8 @@ def int LIGHTS=64
          defer { free(scratch) }
          if !_sky_init(scratch) { if sky>0 { glDeleteProgram(sky) } sky= -1 return false }
       }
-      def int now=ticks()
-      if sky_tick>0 && now>sky_tick && now-sky_tick<1000000000 { phase+=float(now-sky_tick)*1e-9*weather.speed() }
-      phase=weather.sky_time(phase)
-      sky_tick=now
-      def f64 cover=weather.coverage()+(weather.evolving() ? weather.coverage()*(1.0-weather.coverage())*0.48*sin(phase*0.041) : 0.0)
+      def f64 phase=weather.advance(ticks())
+      def f64 cover=weather.cloud_cover()
       def f64 rad=0.01745329252,a=lighting.azimuth*rad,e=lighting.elevation*rad
       ;; The sky may precede or follow the material pass (the runtime defers it
       ;; after opaque geometry, as Vulkan does): test depth LEQUAL at the far
@@ -255,13 +256,13 @@ def int LIGHTS=64
       location>=0
    }
    fn begin_view(int view,ptr slab,int lights,f64 x,f64 y,f64 z,list focus,f64 radius,list low=[],list high=[],any vp=0,int width=0,int height=0,bool first=false,f64 unit=1.0) {
-      if view<0 || view>4 { return }
+      if view<0 || view>=lighting.VIEWS.len { return }
       ;; The Vulkan lit shader itself where GL 4.5 is available.
       if look_dir.len>3 {
          def f64 dx=float(look_dir[0]),dy=float(look_dir[1]),dz=float(look_dir[2])
          if lit.begin_view(view,slab,lights,x,y,z,[dx,dy,dz,look_cast,float(look_dir[3]),look_fill,look_lift],look_fill,
             env_maps[0],env_maps[1],unit,width,height,look_outdoor) {
-            mode=view==0 ? 5 : view
+            mode=view==0 ? 5 : lighting.shader_view(view)
             shadow.configure(lit.program,look_cast ? 0 : -1,low,high,vp,width,height,dx,dy,dz,first)
             return
          }
@@ -273,7 +274,7 @@ def int LIGHTS=64
          print("[gl] Cannot compile the material inspection shader")
          return
       }
-      mode=view==0 ? 5 : view
+      mode=view==0 ? 5 : lighting.shader_view(view)
       glUseProgram(program)
       glUniform1i(relief_id,1)
       glUniform1i(ao_id,2)
@@ -326,7 +327,7 @@ def int LIGHTS=64
          glUniform4f(cones[sun],-dx,-dy,-dz,0.0)
       }
       glUniform1i(count_id,total)
-      shadow.configure(program,mode==5 && lighting.shadows && !lighting.sun_blocked ? sun : -1,low,high,vp,width,height,dx,dy,dz,first)
+      shadow.configure(program,((mode==5 && lighting.shadows) || mode==9) && !lighting.sun_blocked ? sun : -1,low,high,vp,width,height,dx,dy,dz,first)
       ;; Contact AO as the Vulkan pass: strength, radius in scene units, method.
       def f64 contact=view==3 && lighting.contact==0.0 ? 1.0 : lighting.contact
       glUniform4f(contact_id,contact,lighting.radius*(unit>0.0 ? unit : 1.0),float(lighting.ao_mode),mode==5 || view==3 ? 1.0 : 0.0)
@@ -353,11 +354,11 @@ def int LIGHTS=64
       glUniform4f(location,float(mode),float((word>>8)&255)/255.0,float(word&255)/255.0,textured ? 1.0 : 0.0)
    }
    fn resume_view(int view) {
-      if view<0 || view>4 { return }
-      if lit.resume() { mode=view==0 ? 5 : view return }
+      if view<0 || view>=lighting.VIEWS.len { return }
+      if lit.resume() { mode=view==0 ? 5 : lighting.shader_view(view) return }
       if program<=0 { return }
       glUseProgram(program)
-      mode=view==0 ? 5 : view
+      mode=view==0 ? 5 : lighting.shader_view(view)
    }
    fn end_view() {
       if mode!=0 { glUseProgram(0) mode=0 lit.end_view() }
@@ -368,7 +369,7 @@ def int LIGHTS=64
       screen.release()
       lit.release()
       if sky>0 { glDeleteProgram(sky) }
-      sky=0 sky_tick=0 phase=0.0
+      sky=0
       if program>0 { glDeleteProgram(program) }
       program=0
       location= -1

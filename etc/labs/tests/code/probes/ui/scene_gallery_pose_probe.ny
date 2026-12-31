@@ -3,7 +3,7 @@
 ;; Run: NYTRIX_STD_CACHE=0 build/release/ny-full --run=jit --no-progress <file>
 use core
 use core.math.physics.storage as arena
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 
 fn part_world_x(list parts,int idx) f64 {
    def p=parts.get(idx,0)
@@ -16,7 +16,6 @@ fn part_world_x(list parts,int idx) f64 {
 def ptr world=arena.create(2)
 assert(world,"gallery probe physics arena")
 defer { arena.destroy(world) }
-
 def g={
    "nodes":[
       {"name":"Actor","translation":[0.0,0.0,0.0],"children":[1,2]},
@@ -25,20 +24,22 @@ def g={
    ],
    "scenes":[{"nodes":[0]}],"scene":0,"animations":[]
 }
+
 def dict data={"gltf":g,"__skin_mats_cache":{}}
 def list parts=[
    {"node_idx":0,"skin_idx":-1},
    {"node_idx":1,"skin_idx":-1},
    {"node_idx":2,"skin_idx":-1}
 ]
+
 def dict state={
    "world":world,"ids":{1:5},"binding":{"clips":{},"arm":0,"ids":[0]},
    "player_pose":{0:{"node":0,"T":[0.0,0.0,0.0]}},
    "museum_live":true,"ragdoll":false,"walk":true,"exhibits":[],
    "replay_started":true,"pose_dump":""
 }
-def dict sc={"physics":state,"parts":parts,"gltf_data":data}
 
+def dict sc={"physics":state,"parts":parts,"gltf_data":data}
 assert(scene.update_player_skin(sc),"first gallery pose")
 def first=state.get("__gallery_dirty_nodes",[])
 assert(first.len==1 && int(first[0].get("node",-1))==1,"first dirty node")

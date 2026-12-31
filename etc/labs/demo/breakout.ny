@@ -8,7 +8,7 @@ use core.os.fixture as fixture
 use core.common as common
 use core.math as math
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as ui_dump
+use core.os.render.viewer.base.diagnostics.dump as ui_dump
 use core.os.render.window as window
 use core.os.render.window.consts (KEY_A, KEY_D, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_ENTER, KEY_R, KEY_ESCAPE, WINDOW_MAXIMIZE)
 def f64 VIEW_W, VIEW_H = 960.0, 640.0

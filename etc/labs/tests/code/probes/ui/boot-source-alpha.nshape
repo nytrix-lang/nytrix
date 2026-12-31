@@ -12,7 +12,7 @@ use core
 use core.os (file_read)
 use core.math as math
 use core.math.parse.img.png as png
-use core.os.render.viewer.boot as boot
+use core.os.render.viewer.base.boot as boot
 
 ;; Exercise the actual PNG decoder and boot sampler without creating a GPU.
 def encoded=file_read("etc/assets/images/logo.png")

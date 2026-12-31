@@ -11679,8 +11679,7 @@ static bool mach_ymm_store_v256_ptr(nyr_x64_mach_enc_t *e, unsigned reg) {
 
 /*
  * vmovdqa ymmD, ymmS — VEX.256.66.0F 6F /r
- */
-/*
+ *
  * vmovapd ymmD, ymmS — VEX.256.66.0F 28 /r (FP domain copy; avoids integer
  * bypass domain-crossing stalls before FP arithmetic/FMA).
  */
@@ -17271,9 +17270,11 @@ static bool mach_emit_chained_early_exit(nyr_x64_mach_enc_t *e,
   mach_ce_val_t *vals = calloc(m->vreg_len ? m->vreg_len : 1, sizeof(*vals));
   if (!vals)
     return true;
-  /* Seed vals[] with entry-block pure parameter loads, constants, and copies
+  /*
+   * Seed vals[] with entry-block pure parameter loads, constants, and copies
    * (e.g. `full = (1 << 13) - 1`, `cols = ld #0`, `neg1 = -1`, `zero = 0`)
-   * computed before the primary early-exit guard. */
+   * computed before the primary early-exit guard.
+   */
   {
     const nyr_mach_block_t *eb = &m->blocks[entry_blk];
     if (eb->first_inst <= m->inst_len &&
@@ -17319,8 +17320,10 @@ static bool mach_emit_chained_early_exit(nyr_x64_mach_enc_t *e,
       if (in->opcode == NYR_MACH_NOP)
         continue;
       if (in->opcode == NYR_MACH_STORE) {
-        /* Safe to ignore stores to non-param frame slots (e.g. PHI seeds):
-         * early return never reads them, fallthrough re-executes b2. */
+        /*
+         * Safe to ignore stores to non-param frame slots (e.g. PHI seeds):
+         * early return never reads them, fallthrough re-executes b2.
+         */
         if (in->dst.kind != NYR_MACH_OPERAND_FRAME ||
             in->dst.as.frame_index < m->param_count)
           shape = false;
@@ -17474,7 +17477,9 @@ static bool mach_emit_chained_early_exit(nyr_x64_mach_enc_t *e,
   free(vals);
   if (!shape)
     return true;
-  /* Compute liveness and prune unused nodes (keep only DAG feeding cmp). */
+  /*
+   * Compute liveness and prune unused nodes (keep only DAG feeding cmp).
+   */
   mach_ce_note_use(nodes, &ca, nnodes);
   mach_ce_note_use(nodes, &cb, nnodes);
   for (int i = nnodes - 1; i >= 0; --i) {
@@ -17495,7 +17500,9 @@ static bool mach_emit_chained_early_exit(nyr_x64_mach_enc_t *e,
   int cc = mach_cmov_cc(cond);
   if (cc < 0)
     return true;
-  /* Allocate strictly from scratch pool {rax(0), r10(10), r11(11)}. */
+  /*
+   * Allocate strictly from scratch pool {rax(0), r10(10), r11(11)}.
+   */
   static const int pool[3] = {0, 10, 11};
   int busy[3] = {-1, -1, -1};
   for (int i = 0; i < nnodes; ++i) {
@@ -17526,7 +17533,9 @@ static bool mach_emit_chained_early_exit(nyr_x64_mach_enc_t *e,
     nodes[i].reg = pool[chosen];
     busy[chosen] = i;
   }
-  /* Emit DAG into a temporary buffer; commit only if short jump fits. */
+  /*
+   * Emit DAG into a temporary buffer; commit only if short jump fits.
+   */
   size_t start_len = e->code.len;
   for (int i = 0; i < nnodes; ++i) {
     if (nodes[i].last_use < 0)
@@ -27175,9 +27184,11 @@ regalloc_snapshot_ready:;
             snprintf(pt_sym, sizeof(pt_sym), "%s%s", pref,
                      is_mtx_lock ? "pthread_mutex_lock"
                                  : "pthread_mutex_unlock");
-            /* test %rdi, %rdi; jz slow; test $7, %dil; jnz slow;
+            /*
+             * test %rdi, %rdi; jz slow; test $7, %dil; jnz slow;
              * call pthread_mutex_*@PLT; jmp done;
-             * slow: call rt_mutex_*64@PLT; done: */
+             * slow: call rt_mutex_*64@PLT; done:
+             */
             if (!mach_u8(e, 0x48) || !mach_u8(e, 0x85) || !mach_u8(e, 0xff) ||
                 !mach_u8(e, 0x74))
               return false;
@@ -27190,7 +27201,9 @@ regalloc_snapshot_ready:;
             if (!mach_u8(e, 0x00) || !mach_u8(e, 0xe8) ||
                 !mach_add_reloc(e, pt_sym, NY_RELOC_PLT32) ||
                 !mach_i32(e, 0) ||
-                /* movslq %eax, %rax: the C result is a 32-bit int. */
+                /*
+                 * movslq %eax, %rax: the C result is a 32-bit int.
+                 */
                 !mach_u8(e, 0x48) || !mach_u8(e, 0x63) || !mach_u8(e, 0xc0) ||
                 !mach_u8(e, 0xeb))
               return false;

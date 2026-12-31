@@ -5,14 +5,14 @@ use core.common as common
 use core.os.ffi as ffi
 use core.math.parse.img.exr as exr
 use core.os.render as gfx
-use core.os.render.viewer.texture.bcn as bc
+use core.os.render.viewer.graphics.texture.bcn as bc
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.renderer as vr
-use core.os.render.viewer.shared.utils as ru
+use core.os.render.viewer.base.shared.utils as ru
 use core.os.render.backend.gl as gl
 use core.os.render.backend.gl.state as gs
-use core.os.render.viewer.trace.output as exr_writer
-use core.os.render.viewer.host.runtime as viewer
+use core.os.render.viewer.graphics.trace.output as exr_writer
+use core.os.render.viewer.base.host.runtime as viewer
 
 ;; Standard uncompressed scanline FLOAT EXR, with non-display-range values.
 ;; The header builder is the same one used by the bucket renderer.

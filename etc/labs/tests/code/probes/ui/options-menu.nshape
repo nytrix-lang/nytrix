@@ -18,11 +18,12 @@ use core.os.render as gfx
 use core.os.render.window.consts as key
 use core.os.render.viewer.engine.ui.pausemenu as menu
 use core.os.render.viewer.engine.ui.options as opt
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.effects.style as style
 use core.os.render.backend.vk.effects.dof as dof
-use core.os.render.viewer.engine.world.practice as tuning
-use core.os.render.viewer.engine.world.pad as pad
-use core.os.render.viewer.environment.daylight as daylight
+use core.os.render.viewer.engine.world.player.practice as tuning
+use core.os.render.viewer.engine.world.player.pad as pad
+use core.os.render.viewer.graphics.environment.daylight as daylight
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 def str file="build/options-menu-probe.txt"
 assert(setenv(cstr("NY_OPTIONS_FILE"),cstr(file),1)==0 && setenv(cstr("NY_SAVE"),cstr("1"),1)==0,"options file")
@@ -43,11 +44,17 @@ fn frame(f64 w,f64 h) list {
 }
 
 fn b(bool on) f64 { on ? 1.0 : 0.0 }
+fn has(list ids,str id) bool {
+   for v in ids { if to_str(v)==id { return true } }
+   false
+}
 
 ;; The live knob behind each option, read from its owner, not from options.
 fn probe(str id) f64 {
    if id=="shadows" { return lighting.shadows ? 1.0+float(lighting.shadow_mode) : 0.0 }
+   if id=="contact_rays" { return float(lighting.contact_rays) }
    if id=="shadow_soft" { return lighting.sun_diameter==0.53 ? 1.0 : lighting.sun_diameter }
+   if id=="ao_gain" { return lighting.contact }
    if id=="ao" { return lighting.contact>0.0 ? 1.0+float(lighting.ao_mode) : 0.0 }
    if id=="gi" { return lighting.indirect }
    if id=="reflections" { return b(lighting.reflections) }
@@ -73,7 +80,21 @@ fn probe(str id) f64 {
    if id=="shake" { return tuning.camera_shake }
    if id=="speed_fov" { return tuning.speed_fov }
    if id=="sway" { return b(tuning.hud_sway) }
+   if id=="light_radius" { return lighting.radius }
+   if id=="legend" { return float(pad.legend) }
+   if id=="pad_curve" { return tuning.pad_curve }
+   if id=="pad_ads" { return tuning.pad_ads }
+   if id=="pad_boost" { return tuning.pad_boost }
+   if id=="tips" { return b(tuning.show_tips) }
+   if id=="auto_rise" { return b(tuning.auto_rise) }
+   if id=="rest_time" { return tuning.rest_time }
+   if id=="always_health" { return b(tuning.always_health) }
+   if id=="swim_speed" { return tuning.swim_speed }
+   if id=="wall_time" { return tuning.wall_time }
+   if id=="hook_range" { return tuning.hook_range }
    if id=="speed_lines" { return b(tuning.speed_lines) }
+   if id=="reticle_mode" { return float(tuning.reticle_mode) }
+   if id=="marker_mode" { return float(tuning.marker_mode) }
    if id=="reticle_scale" { return tuning.reticle_scale }
    if id=="crosshair" { return b(tuning.show_reticle) }
    if id=="compass" { return b(tuning.show_compass) }
@@ -102,21 +123,26 @@ _=act(key.KEY_ENTER)
 assert(menu.page_id()==3 && menu.current_tab()==0,"Options opens on Display")
 opt.capture_defaults()
 assert(opt.defaults_ready(),"defaults captured")
+;; Settings search spans tabs, matches every word case-insensitively, and
+;; ignores unknown ids.
+assert(has(opt.search("shadow"),"shadows") && has(opt.search("shadow"),"shadow_soft"),"search finds settings")
+assert(has(opt.search("FIELD OF VIEW"),"fov") && has(opt.search("field of view"),"fov"),"search ignores case and matches words")
+assert(opt.search("no-such-setting-anywhere").len==0,"search misses nothing unrelated")
 
 ;; Tabs: Q/E, Page Up/Down (LB/RB), Tab, and a click on the strip.
 _=act(key.KEY_E)
 assert(menu.current_tab()==1,"E next tab")
 _=act(key.KEY_Q)
 _=act(key.KEY_Q)
-assert(menu.current_tab()==4,"Q wraps")
+assert(menu.current_tab()==7,"Q wraps")
 _=act(key.KEY_PAGE_DOWN)
 assert(menu.current_tab()==0,"Page Down wraps")
 def l=frame(900.0,600.0)
-def f64 cell=(float(l[2])-2.0*24.0*(float(l[5])/32.0))/5.0
-def f64 tx=float(l[0])+24.0*(float(l[5])/32.0)+cell*3.5,ty=float(l[9])+float(l[10])*0.5
+def f64 cell=(float(l[2])-2.0*24.0*(float(l[5])/32.0))/8.0
+def f64 tx=float(l[0])+24.0*(float(l[5])/32.0)+cell*5.5,ty=float(l[9])+float(l[10])*0.5
 _=menu.pointer(900.0,600.0,line,tx,ty,key.EVENT_MOUSE_BUTTON_PRESSED)
 _=menu.pointer(900.0,600.0,line,tx,ty,key.EVENT_MOUSE_BUTTON_RELEASED)
-assert(menu.current_tab()==3,"click picks the Audio tab")
+assert(menu.current_tab()==5,"click picks the Audio tab")
 
 ;; Change every setting on every tab and check its knob moved.
 mut dict changed={}
@@ -125,7 +151,7 @@ for t in range(opt.TABS.len) {
    menu.set_tab(t)
    for id0 in opt.tab_rows(t) {
       def str id=to_str(id0)
-      if opt.kind(id)=="run" || id=="preset" { continue }
+      if opt.kind(id)=="run" || id=="preset" || id=="fx_look" || id=="weather" || id=="mood" { continue }
       go(id)
       def f64 before=probe(id)
       if id=="aa" {
@@ -134,6 +160,14 @@ for t in range(opt.TABS.len) {
          continue
       }
       mut list r=act(key.KEY_RIGHT)
+      if id=="renderer" {
+         assert(menu.page_id()==2 && opt.renderer_switch()=="","ask before restarting")
+         _=act(key.KEY_ESCAPE)
+         assert(menu.page_id()==3 && opt.renderer_switch()=="","cancel restart")
+         _=act(key.KEY_ENTER)
+         _=act(key.KEY_DOWN)
+         r=act(key.KEY_ENTER)
+      }
       if to_str(r[0])=="" { r=act(key.KEY_LEFT) }
       assert(to_str(r[0])=="option" && to_str(r[1])==id,"changes "+id)
       assert(probe(id)!=before,"knob follows "+id+" "+opt.shown(id))
@@ -151,7 +185,7 @@ for t in range(opt.TABS.len) {
 }
 assert(count>=30,"every option driven ("+to_str(count)+")")
 ;; Enter flips a toggle too.
-menu.set_tab(4)
+menu.set_tab(6)
 go("compass")
 def f64 compass=probe("compass")
 assert(act(key.KEY_ENTER)[0]=="option" && probe("compass")!=compass,"Enter toggles")
@@ -170,7 +204,7 @@ for id in changed.keys() { assert(abs(probe(to_str(id))-float(changed[id]))<0.00
 assert(opt.saved_count()>=count,"file applied every option")
 
 ;; Reset to defaults on one tab goes through a confirmation.
-menu.set_tab(4)
+menu.set_tab(6)
 go("defaults")
 _=act(key.KEY_ENTER)
 assert(menu.page_id()==2,"reset asks first")
@@ -180,6 +214,29 @@ assert(act(key.KEY_ENTER)==["option","defaults",0.0] && menu.page_id()==3,"confi
 assert(b(tuning.third_person)==0.0 && tuning.camera_shake==opt.default_of("shake"),"gameplay defaults")
 assert(abs(lighting.bloom-float(changed["bloom"]))<0.001,"other tabs keep their values")
 
+;; A look sets many knobs in one step; touching one makes it the player's own.
+_=opt.reset_all()
+assert(!style.active() && opt.shown("fx_look")=="Off","no look at rest")
+for i in range(1,style.LOOKS().len-1) {
+   assert(opt.change("fx_look",float(i)) && style.active() && int(opt.value("fx_look"))==i,"look "+to_str(i))
+}
+assert(opt.change("fx_look",3.0) && opt.change("fx_ink",0.5) && opt.shown("fx_look")=="Custom","a changed look is custom")
+def str kept=opt.lines()
+assert(opt.reset_tab(2) && opt.reset_tab(3)==false && !style.active(),"reset clears the look")
+for row in str.split(kept,"\n") {
+   def list part=str.split(to_str(row),"=")
+   if part.len==2 { _=opt.parse_line(to_str(part[0]),to_str(part[1])) }
+}
+assert(opt.lines()==kept && opt.shown("fx_look")=="Custom" && opt.shown("fx_ink")=="50%","a mixed look survives saving")
+_=opt.change("fx_look",0.0)
+assert(style.source(false).len>8000 && style.source(true).len>8000 && 4*(style.WORDS+(style.count()+2)/3)<=256,"shader sources and push block")
+;; Debug pictures: asking twice returns to the scene.
+for i in range(1,style.VIEWS.len) {
+   def str id=to_str(style.VIEWS[i][0])
+   assert(style.set_view(id) && style.view()==i && style.active() && style.wants_depth()==(style.blocks()==0),"view "+id)
+}
+assert(style.set_view(to_str(style.VIEWS[style.view()][0])) && style.view()==0 && !style.active(),"back to the picture")
+
 ;; Quality presets set the graphics knobs together; Custom is where they land.
 menu.set_tab(1)
 go("preset")
@@ -188,9 +245,9 @@ assert(b(lighting.shadows)==0.0 && lighting.contact==0.0 && lighting.indirect==0
 _=act(key.KEY_RIGHT)
 assert(b(lighting.shadows)==1.0 && lighting.shadow_mode==1 && opt.preset_index()==1,"Medium")
 _=act(key.KEY_RIGHT)
-assert(lighting.sun_diameter==0.53 && lighting.contact>0.0 && lighting.ao_mode==2 && lighting.indirect>0.0 && opt.shown("preset")=="High","High")
+assert(lighting.contact_rays==0 && lighting.sun_diameter==0.53 && lighting.contact==0.0 && lighting.indirect==0.0 && opt.value("shadow_detail")==2.0 && opt.shown("preset")=="High","High")
 _=act(key.KEY_RIGHT)
-assert(b(lighting.reflections)==1.0 && tuning.fx_scale==1.5 && opt.preset_index()==3,"Ultra")
+assert(opt.value("shadow_detail")==3.0 && b(lighting.reflections)==0.0 && lighting.contact==0.0 && tuning.fx_scale==1.5 && opt.preset_index()==3,"Ultra")
 go("shadows")
 _=act(key.KEY_LEFT)
 assert(opt.preset_index()==4 && opt.shown("preset")=="Custom","a manual change makes it Custom")
@@ -204,7 +261,7 @@ for hz in [144,165,180,240,360] {
 assert(opt.step("frame_cap",1) && opt.frame_cap_ns()==0,"wrap to unlimited")
 _=opt.change("reticle_scale",2.0)
 assert(tuning.reticle_scale==1.6 && opt.shown("reticle_scale")=="160%","bounded size")
-_=opt.reset_tab(4)
+_=opt.reset_tab(6)
 assert(tuning.reticle_scale==1.0,"restore reticle size")
 
 ;; Damaged lines are ignored, the rest still apply; the older keys still load.

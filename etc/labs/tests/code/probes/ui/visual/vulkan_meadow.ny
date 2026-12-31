@@ -5,7 +5,7 @@ use core.common as common
 use core.os.render as gfx
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.compute.blades as blades
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 
 if common.env_trim("VK_DRIVER_FILES")!="/usr/share/vulkan/icd.d/lvp_icd.json" { exit(0) }
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(64,64,"Grass",0,false,false,1),"init")

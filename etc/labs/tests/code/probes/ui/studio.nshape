@@ -11,7 +11,7 @@ shape studio_compact_menus {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.commands as commands
 use core.os.render.viewer.engine.editor.inspect.passes as passes
 use core.os.render.window.consts
@@ -91,8 +91,9 @@ fn choose(str label,str expected,f64 width=640.0,f64 budget=-1.0,bool mesh=false
 
 fn bar(f64 width,f64 budget=-1.0,bool narrow=false) {
    assert(frame(0,width,budget)=="","idle bar")
-   def ids=narrow ? ["compact_all"] : ["compact_edit","compact_view","compact_engine"]
-   def labels=narrow ? ["Engine"] : ["Edit","View","Tools"]
+   mut list ids=narrow ? ["compact_all"] : ["compact_edit","compact_view","compact_engine"]
+   mut list labels=narrow ? ["Engine"] : ["Edit","View","Tools"]
+   if unified && !narrow { ids=ids.append("studio_windows") labels=labels.append("Window") }
    mut f64 right=0.0
    mut f64 y=-1.0
    mut int count=0
@@ -150,7 +151,14 @@ open_menu("compact_engine")
 open_menu("compact_sub_2")
 choose("Wireframe","shading wireframe")
 open_menu("compact_engine")
-open_menu("compact_sub_5")
+open_menu("compact_sub_2")
+open_menu("render_shadow_soft")
+choose("Soft","quality shadow_soft 2")
+open_menu("compact_engine")
+open_menu("compact_sub_7")
+for label in ["Gravity","Indirect light","Stream around camera","Advance 10 ticks"] {
+   assert(command_item(label).get("disabled",false),"inactive voxel option is disabled")
+}
 assert(command_item("Voxel play").get("disabled",false),"inactive voxel command is disabled")
 choose("Voxelize static asset","voxel build")
 open_menu("compact_engine")
@@ -478,18 +486,24 @@ choose("Orthographic","")
 _=frame()
 assert(viewport["ortho"] && suffix("compact_view#menu").get("name","")=="View: Orthographic","projection state applied by shared rows")
 open_menu("compact_view")
+assert(!command_item("Hierarchy").len && !command_item("Appearance").len && !suffix("property_pages#menu").len,"panels live in the Window menu only")
+_=frame(KEY_ESCAPE)
+open_menu("studio_windows")
 choose("Hierarchy","outliner")
-open_menu("compact_view")
-open_menu("property_pages")
-assert(suffix("property_pages#menu").get("name","")=="Inspector","Inspector is the visible name")
-assert(command_item("Material").get("disabled",true)==false,"root material link retained")
-choose("Material","inspect_material")
-open_menu("compact_view")
-open_menu("property_pages")
-choose("Rendering","inspect_render")
-open_menu("compact_view")
-open_menu("property_pages")
-choose("Mesh","properties 6")
+open_menu("studio_windows")
+choose("Inspector","properties 0")
+open_menu("studio_windows")
+choose("Render","window render_view")
+open_menu("studio_windows")
+choose("Style","window studio_style")
+open_menu("compact_edit")
+choose("Edit mesh","mesh")
+viewport["undo"]=false viewport["redo"]=true
+_=frame()
+open_menu("compact_edit")
+assert(command_item("Undo transform").get("disabled",false),"Undo follows the history in use")
+choose("Redo transform","redo")
+viewport["undo"]=true viewport["redo"]=false
 ;; Long camera menus remain complete in the unified path.
 camera_names=[]
 for i in range(17) { camera_names=camera_names.append("Shot "+to_str(i+1)) }
@@ -545,15 +559,14 @@ choose("Normals","shading normals",130.0)
 ;; Edit/Render/Debug. View remains the only persistent owner of those rows.
 open_menu("compact_all",130.0)
 open_menu("compact_edit",130.0)
-assert(!command_item("Undo transform").len && !command_item("Redo transform").len,"unified fallback still owns transform history")
+assert(command_item("Undo transform").len>0 && command_item("Redo transform").len>0,"Edit always offers Undo and Redo")
 open_menu("compact_sub_3",130.0)
 assert(!command_item("Move gizmo").len && !command_item("Toggle snapping").len && !command_item("Place on floor").len &&
    !suffix("scene_direct_menu#menu").len,"no duplicate scene tools")
 choose("Generate voxel foliage","foliage 24681357",130.0)
 open_menu("compact_all",130.0)
 open_menu("compact_engine",130.0)
-open_menu("compact_sub_2",130.0)
-assert(!command_item("Focus").len && !command_item("Fit scene").len && !command_item("Lit").len,"no duplicate view actions under Tools > Render")
+assert(!command_item("Focus").len && !command_item("Fit scene").len && !command_item("Lit").len,"no duplicate view actions under Tools")
 choose("Render view in tiles","bucket",130.0)
 open_menu("compact_all",130.0)
 open_menu("compact_engine",130.0)
@@ -570,17 +583,18 @@ open_menu("compact_view")
 for id in ["viewport_projection","viewport_directions","viewport_framing","saved_cameras","camera_navigation","viewport_all","viewport_shading"] {
    assert(!suffix(id+"#menu").len,"preview hides scene-only group "+id)
 }
-assert(command_item("Frame statistics").len>0 && command_item("Hierarchy").len>0 &&
-   command_item("Appearance").len>0 && command_item("Workspace layout").len>0,"preview retains global view navigation")
-choose("Appearance","appearance")
-open_menu("compact_view")
-open_menu("property_pages")
-assert(command_item("Material").get("disabled",false),"preview does not expose a scene selection")
-choose("Rendering","inspect_render")
+assert(command_item("Frame statistics").len>0,"preview retains frame statistics")
+_=frame(KEY_ESCAPE)
+open_menu("studio_windows")
+choose("Style","window studio_style")
 _=frame(0,130.0)
 open_menu("compact_all",130.0)
 open_menu("compact_view",130.0)
 assert(!suffix("viewport_projection#menu").len && !suffix("viewport_all#menu").len && !suffix("viewport_shading#menu").len,"narrow preview also omits scene controls")
+gui.close_all_popups()
+_=frame(0,130.0)
+open_menu("compact_all",130.0)
+open_menu("studio_windows",130.0)
 choose("Hierarchy","outliner",130.0)
 viewport["asset_preview"]=false
 _=frame(0,130.0)
@@ -615,7 +629,7 @@ shape studio_context_menus {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.menus as ctx
 use core.os.render.window.consts
 
@@ -865,12 +879,12 @@ shape studio_menus {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.commands as commands
 use core.os.render.viewer.engine.ui.inspector as inspector
 use core.os.render.viewer.engine.ui.panels as panels
 use core.os.render.viewer.engine.editor.scope as scope
-use core.os.render.viewer.editor.ui.prompt as prompt
+use core.os.render.viewer.apps.editor.ui.prompt as prompt
 use core.os.render.window.consts
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Menu"),"offscreen")
 gui.set_headless_input(true)
@@ -894,7 +908,7 @@ assert(frame(KEY_ENTER)=="mesh" && !gui.any_popup_open(),"accept Edit")
 frame(KEY_F10)
 frame(KEY_LEFT)
 frame(KEY_UP)
-assert(frame(KEY_ENTER)=="stats details","wrap to Debug and last item")
+assert(frame(KEY_ENTER)=="voxel help","wrap to Voxels and last item")
 frame(KEY_F10)
 frame(KEY_ESCAPE)
 assert(!gui.any_popup_open(),"escape")
@@ -1153,10 +1167,10 @@ shape studio_mesh_tools {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.inspect.mesh as tool
-use core.os.render.viewer.toolkit.gizmo as gizmo
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.interface.toolkit.gizmo as gizmo
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.window.consts
 use core.math.parse.3d.gltf.load as ld
 use core.math.parse.3d.gltf.vertices as vertices
@@ -1354,11 +1368,11 @@ shape studio_part_visibility {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as renderer
 use core.os.render.viewer.engine.editor.inspect.visibility as vis
 use core.os.render.viewer.engine.editor.selection as select
-use core.os.render.viewer.world.scene as spatial
+use core.os.render.viewer.graphics.world.scene as spatial
 use core.math.parse.3d.gltf as gltf
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(100,100,"Visibility mock"),"CPU framebuffer")
@@ -1511,8 +1525,8 @@ shape studio_runtime_visibility {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.state
 use core.os.render.viewer.engine.workspace as workspace
@@ -1523,7 +1537,7 @@ use core.os.render.viewer.engine.editor.selection as select
 use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.editor.inspect.distance as detail
 use core.os.render.viewer.engine.editor.voxel as voxel
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.scene.identity as scenes
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(640,600,"Runtime visibility"),"CPU mock")
 gui.reset_state()
@@ -1681,12 +1695,12 @@ shape studio_scale {
   source ny <<'NY'
 use core
 use core.os.render.window.consts
-use core.os.render.viewer.host.app as app
-use core.os.render.viewer.host.runtime as runtime
+use core.os.render.viewer.base.host.app as app
+use core.os.render.viewer.base.host.runtime as runtime
 use core.os.render as gfx
 use core.os.render.viewer.engine.workspace as workspace
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 use core.mem (cstr)
 #if windows {
@@ -1759,18 +1773,22 @@ shape studio_scene_reload {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.graphics.scene as renderer
 use core.os.render.viewer.engine.editor.inspect.visibility as vis
 use core.os.render.viewer.engine.runtime as runtime
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.scene.identity as scenes
+use core.os.render.viewer.graphics.scene.identity as scenes
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320,240,"Scene reload"),"CPU renderer")
 assert(ensure_matrices(),"engine matrices")
 _win_w=320.0 _win_h=240.0
 runtime._setup_camera()
 def a_path="etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf"
-def b_path="etc/assets/models/Cow.glb"
+use core.os (temp_dir,file_remove)
+use core.os.render.viewer.play.props as props
+use core.math.parse.3d.gltf.builder as gb
+def b_path=temp_dir()+"/ny-reload-"+to_str(ticks())+".glb"
+assert(gb.write_glb(props.create("Barrel"),b_path),"generate two-material barrel")
 
 fn raw_parts(dict group) list {
    def parts=group.get("collision_parts",[])
@@ -1821,9 +1839,9 @@ for i in range(a_parts.len) {
    assert(to_int(a_parts[i]["vptr"])!=to_int(cached_parts[i]["vptr"]) &&
       to_int(a_parts[i]["iptr"])!=to_int(cached_parts[i]["iptr"]),"snapshot cannot borrow live allocations")
 }
-assert(runtime._load_scene_runtime_sync(b_path,false,false),"replace Hierarchy with real Cow")
+assert(runtime._load_scene_runtime_sync(b_path,false,false),"replace Hierarchy with real barrel")
 def dict b=scenes.active_scene
-assert(raw_parts(b).len==1 && a.get("parts",[]).len==0,"old draw group released")
+assert(raw_parts(b).len==2 && a.get("parts",[]).len==0,"old draw group released")
 assert(geometry_signature(cached_parts)==a_sig,"unloading scene cannot invalidate cached buffers")
 
 assert(runtime._load_scene_runtime_sync(a_path,false,false),"reload Hierarchy")
@@ -1846,11 +1864,12 @@ for i in range(other_parts.len) {
 _=renderer.destroy_scene(other)
 assert(geometry_signature(restored_parts)==a_sig,"destroying one cache hit preserves the other")
 ;; Repeat replacement with both assets now hot.
-assert(runtime._load_scene_runtime_sync(b_path,false,false) && scenes.active_scene.get("cached",false),"hot Cow")
+assert(runtime._load_scene_runtime_sync(b_path,false,false) && scenes.active_scene.get("cached",false),"hot barrel")
 assert(runtime._load_scene_runtime_sync(a_path,false,false) && scenes.active_scene.get("cached",false),"hot Hierarchy again")
 assert(geometry_signature(raw_parts(scenes.active_scene))==a_sig,"repeated replacement retains source geometry")
 runtime._gui_unload_scene()
 gfx.shutdown()
+assert(is_ok(file_remove(b_path)),"remove reload fixture")
 print("SCENE-RELOAD-OK")
 NY
 }
@@ -1867,10 +1886,10 @@ shape studio_tab_targets {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.files.ui as files
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK))
@@ -1995,8 +2014,8 @@ shape studio_viewport_selection {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.toolkit.gizmo as gizmo
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.interface.toolkit.gizmo as gizmo
 use core.os.render.viewer.engine.editor.selection as select
 
 def data=gltf.load_gltf_file("etc/assets/models/tests/triangle.gltf")
@@ -2260,7 +2279,7 @@ shape studio_viewport_tools {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.viewport as tools
 use core.os.render.viewer.engine.editor.commands as commands
 use core.os.render.window.consts
@@ -2349,7 +2368,7 @@ fn activate(str id) {
 }
 
 fn open(str id) {
-   if id=="compact_view" && !node("compact_view#menu").len {
+   if (id=="compact_view" || id=="studio_windows") && !node(id+"#menu").len {
       activate("compact_all#menu")
       assert(frame()=="" && frame()=="","open collapsed global menu")
    }
@@ -2535,16 +2554,10 @@ for direction in ["front","back","left","right","top","bottom"] {
    open("viewport_directions")
    choose("viewport_view_"+direction,"view_"+direction)
 }
-for page in ["scene","view","render","material"] {
-   open("compact_view")
-   open("property_pages")
-   choose("viewport_inspect_"+page,"inspect_"+page)
-}
+open("studio_windows")
+choose("window_inspector","properties 0")
 st["selected"]=false
 st["part_selected"]=true
-open("compact_view")
-   open("property_pages")
-choose("viewport_inspect_material","inspect_material")
 open("compact_view")
 open("viewport_framing")
 choose("viewport_frame_selection","frame_selection")
@@ -2569,9 +2582,8 @@ assert(node("viewport_frame_selection").get("disabled",false) &&
    node("viewport_frame_scene").get("disabled",false),"no empty-scene framing")
 assert(!gui.accessibility_action(node("viewport_frame_selection")["id"],"activate"),"disabled action rejected")
 _=frame(KEY_ESCAPE)
-open("property_pages")
-assert(node("viewport_inspect_material").get("disabled",false),"material requires selection")
-choose("viewport_inspect_scene","inspect_scene")
+open("studio_windows")
+choose("window_inspector","properties 0")
 
 ;; Real pointer input at measured bounds exercises both menu header and
 ;; checked item. Pressing and releasing the item changes state exactly once.
@@ -2634,10 +2646,6 @@ assert(st["helpers"],"compact helpers activate")
 open("compact_view")
 choose("viewport_stats")
 assert(!st["stats"],"compact view activates")
-open("compact_view")
-open("property_pages")
-assert(node("property_pages#menu").get("name","")=="Inspector","actual Inspector name retains menu ID")
-choose("viewport_inspect_render","inspect_render")
 assert(gui.request_focus(node("viewport_all#menu")["id"]),"focus tools menu")
 _=frame(KEY_ENTER)
 assert(node("viewport_all#menu").get("expanded",false),"Enter opens compact tools menu")
@@ -2685,9 +2693,6 @@ open("viewport_increments")
 open("viewport_move_grid")
 choose("choice_6")
 assert(st["move_grid"]==6,"last snap increment fits")
-open("compact_view")
-open("property_pages")
-choose("viewport_inspect_material","inspect_material")
 if node("compact_view#menu").len==0 {
    pointer("compact_all#menu",EVENT_MOUSE_BUTTON_PRESSED)
    pointer("compact_all#menu",EVENT_MOUSE_BUTTON_RELEASED)
@@ -2755,6 +2760,7 @@ assert(float(global_bounds[0])+float(global_bounds[2])<=float(view_bounds[0]) &&
    abs(float(global_bounds[1])-float(view_bounds[1]))<=1.0 &&
    abs(float(view_bounds[1])-float(neighbor_bounds[1]))<=1.0,"merged row cells have no overlap")
 open("compact_engine")
+assert(frame(KEY_RIGHT)=="" && node("studio_windows#menu").get("expanded",false),"Right moves on to Window")
 assert(frame(KEY_RIGHT)=="" && node("viewport_transform_menu#menu").get("expanded",false),"keyboard crosses global-to-tools menu cells")
 _=frame(KEY_ESCAPE)
 assert(!gui.any_popup_open(),"merged row dismisses")

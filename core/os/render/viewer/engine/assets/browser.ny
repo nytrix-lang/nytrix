@@ -1,18 +1,18 @@
 ;; Keywords: engine browser assets model gltf os ui render viewer scene
 ;; Asset browser panel helpers for choosing and loading GLTF scenes.
 ;; References:
-;; - core.os.render.viewer.assets.catalog
-;; - core.os.render.viewer.assets.viewer
+;; - core.os.render.viewer.graphics.assets.catalog
+;; - core.os.render.viewer.graphics.assets.viewer
 module core.os.render.viewer.engine.assets.browser(draw_body, prepare_state)
 use core
 use core.str as str
 use core.math (clamp, max, min)
-use core.os.render.viewer.assets.catalog as asset_catalog
+use core.os.render.viewer.graphics.assets.catalog as asset_catalog
 use core.os.render.window.consts as uin
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.viewer.engine.assets.catalog as viewer_catalog
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.interface.toolkit.icons as icons
 
 fn _result(str filter, bool filter_changed, int tab, bool show_paths, str action="", str model="") dict {
    {"filter": filter, "filter_changed": filter_changed, "tab": tab, "show_paths": show_paths, "action": action, "model": model}

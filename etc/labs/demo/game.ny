@@ -8,19 +8,19 @@
 ;;
 ;; The Museum's pieces stay in their modules (museum/ for the scene recipe,
 ;; engine/world/ for training, the range and the HUD); museum/game.ny turns
-;; them into the hook table registered here. etc/labs/demo/beacons.ny is a
-;; second, self-contained game on the same boundary.
+;; them into the hook table registered here. Run that module directly for the
+;; Museum without the editor, or to build it for the browser.
 ;;
-;;   ny etc/labs/demo/game.ny            walk into the Museum (F4: editor)
+;;   ny etc/labs/demo/game.ny            walk into the Museum
 ;;   NY_MUSEUM_SCENE=lab ny etc/labs/demo/game.ny     the Debug Lab
 ;;   ny etc/labs/demo/game.ny --edit     open the editor first
 use core
 use core.os (exit)
 use core.os.args as args
 use core.os.render.viewer.engine.game as engine
-use core.os.render.viewer.editor.runtime as editor
-use core.os.render.viewer.museum.game as museum
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.apps.editor.runtime as editor
+use core.os.render.viewer.play.museum.game as museum
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.effects.dof as dof
 
 #main {

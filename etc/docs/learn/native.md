@@ -77,8 +77,8 @@ Do not infer support for one ABI from a passing test on another.
 Optimized code may move or eliminate source bindings. If a native failure is
 hard to locate, reproduce with lower optimization and inspect the NYIR and
 native artifacts for the failing boundary. See
-[Execution routes](status.md#execution-routes), [Testing](testing.md), and
-[Troubleshooting](troubleshooting.md).
+[Execution routes](status.md#execution-routes), [Testing](debugging.md#testing), and
+[Troubleshooting](debugging.md#troubleshooting).
 
 Next:
 

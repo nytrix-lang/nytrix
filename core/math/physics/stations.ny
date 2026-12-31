@@ -17,6 +17,17 @@
 ;;   domino    a nudged first tile topples a row of ten
 ;;   seesaw    2 kg at 1 m balances 1 kg at 2 m on a pivot joint
 ;;   motor     a joint motor swings a door to 90 degrees and holds it
+;;
+;; Run this file to use them from the command line:
+;;   ny core/math/physics/stations.ny list
+;;   ny core/math/physics/stations.ny take [name ...] [--record]
+;;   ny core/math/physics/stations.ny bench [name ...]
+;;
+;; take: records each station as a tape, judges its physical measure,
+;; replays the tape tick for tick, then compares the final state's
+;; fingerprint with etc/assets/dict/takes/<name>.take (--record writes it).
+;; A take passes when the measure holds, the replay matches and the
+;; fingerprint is unchanged. bench: solver ms per step and contacts.
 module core.math.physics.stations(names,pending,build,release,tick,verdict,take,bench,STEPS)
 use core
 use core.math (abs,sqrt,sin,cos,atan2)
@@ -26,6 +37,7 @@ use core.math.physics.joints as joints
 use core.math.physics.replay as replay
 use core.math.physics.buoyancy as water
 use core.math.physics.bvh (read_f,write_f,low,high)
+use core.os (file_read,file_write,file_exists,args)
 
 ;; Ten seconds at the solver's 60 Hz.
 def int STEPS=600
@@ -451,3 +463,75 @@ fn bench(str name,int steps=STEPS) dict {
    release(s)
    {"ms":total/float(steps),"worst":worst,"contacts":float(contacts)/float(steps),"peak":peak,"bodies":n}
 }
+
+fn _pick(list rest) list {
+   mut list chosen=[]
+   for r in rest {
+      def str name=to_str(r)
+      if name.len>0 && !name.startswith("-") { chosen=chosen.append(name) }
+   }
+   chosen.len>0 ? chosen : names()
+}
+
+fn _pad(str s,int n) str {
+   mut str out=s
+   while out.len<n { out=out+" " }
+   out
+}
+
+fn _command() bool {
+   "Run one command line. Returns whether every station passed."
+   def str dir="etc/assets/dict/takes/"
+   mut list given=[]
+   mut bool seen=false
+   ;; Everything after this file's own path.
+   for x in args() {
+      def str v=to_str(x)
+      if seen { given=given.append(v) }
+      elif v.endswith("stations.ny") { seen=true }
+   }
+   def str cmd=given.len>0 ? to_str(given[0]) : "take"
+   mut list rest=[]
+   for i in range(given.len) { if i>0 { rest=rest.append(given[i]) } }
+   def bool record=rest.contains("--record")
+   mut int failed=0
+   if cmd=="list" {
+      for n in names() { print(n) }
+   } elif cmd=="bench" {
+      print(_pad("station",10),_pad("bodies",7),_pad("ms/step",9),_pad("worst ms",9),_pad("contacts",9),"peak")
+      for n in _pick(rest) {
+         def r=bench(n)
+         if r.len==0 { print(n,"unknown") failed+=1 continue }
+         print(_pad(n,10),_pad(to_str(r["bodies"]),7),_pad(to_str(float(int(float(r["ms"])*1000.0))/1000.0),9),
+            _pad(to_str(float(int(float(r["worst"])*1000.0))/1000.0),9),_pad(to_str(float(int(float(r["contacts"])*10.0))/10.0),9),r["peak"])
+      }
+   } elif cmd=="take" {
+      for n in _pick(rest) {
+         def r=take(n)
+         def str file=dir+to_str(n)+".take"
+         def int code=int(r.get("hash",0))
+         def str hash=to_str(code)
+         mut str mark="missing "+file
+         def bool passed=bool(r.get("pass",false))
+         if record {
+            mark="skipped"
+            if passed {
+               mark=is_ok(file_write(file,hash+"\n")) ? "recorded" : "cannot write "+file
+            }
+         } elif file_exists(file) {
+            mut str want=""
+            match file_read(file) { ok(text) -> { want=to_str(text).strip() } err(e) -> { _=e } }
+            mark=want==hash ? "match" : "CHANGED "+want+" -> "+hash
+         }
+         def bool ok=passed && (mark=="recorded" || mark=="match")
+         if !ok { failed+=1 }
+         print("[take]",_pad(n,9),ok ? "PASS" : "FAIL",_pad(to_str(r.get("value",0.0)),12),"replay",r.get("replay",-9),mark,"·",r.get("note",""))
+      }
+   } else {
+      print("usage: ny core/math/physics/stations.ny list | take [name ...] [--record] | bench [name ...]")
+      failed=1
+   }
+   failed==0
+}
+
+#main { if !_command() { exit(1) } }

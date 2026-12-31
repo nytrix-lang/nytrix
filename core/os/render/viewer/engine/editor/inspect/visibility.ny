@@ -2,7 +2,7 @@
 ;; are editable. Authored source geometry, glTF and exports remain intact.
 module core.os.render.viewer.engine.editor.inspect.visibility(visible,can_toggle,set_visible,node_visible,node_state,set_node_visible,show_all,hidden_count,revision,isolate_part,isolate_node)
 use core
-use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.graphics.scene as renderer
 
 fn _part(dict scene,int i) dict {
    def parts=scene.get("parts",[])

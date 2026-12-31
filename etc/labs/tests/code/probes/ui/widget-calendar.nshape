@@ -10,8 +10,8 @@ shape widget_calendar {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.calendar as cal
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.calendar as cal
 
 assert(cal.leap_year(2000) && !cal.leap_year(1900) && cal.leap_year(2024),"leap centuries")
 assert(cal.days_in_month(2024,2)==29 && cal.days_in_month(2023,2)==28 && cal.days_in_month(0,1)==0,"month lengths")

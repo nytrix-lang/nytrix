@@ -6,13 +6,13 @@ use core.common as common
 use core.math (min,max,abs)
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.host.batch as batch
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.spinner as spinner
-use core.os.render.viewer.toolkit.spinners.catalog as catalog
-use core.os.render.viewer.toolkit.spinners.paint as sp
-use core.os.render.viewer.toolkit.spinners.painter as painter
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.base.host.batch as batch
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.spinner as spinner
+use core.os.render.viewer.interface.toolkit.spinners.catalog as catalog
+use core.os.render.viewer.interface.toolkit.spinners.paint as sp
+use core.os.render.viewer.interface.toolkit.spinners.painter as painter
 
 @noinline
 @effects(all)

@@ -4,10 +4,10 @@
 ;; NYTRIX_VK_ALLOW_HEADLESS=1 NY_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.backend.vk.renderer as vr
-use core.os.render.viewer.engine.world.foliage as foliage
+use core.os.render.viewer.engine.world.ground.foliage as foliage
 
 def int W=320
 def int H=240

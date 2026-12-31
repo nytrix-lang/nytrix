@@ -33,7 +33,7 @@ def declaration_sources = [
    "#define PARSED_FLAG 1",
    "#link \"m\"",
    "#include \"stddef.h\"",
-   "layout ParsedLayout { i32 value }",
+   "@repr(c) struct ParsedLayout { i32 value }",
    "struct ParsedStruct { i32 value }",
    "enum ParsedEnum { Unit, Payload(int value) }",
    "module ParsedModule { fn nested() int { return 1 } }",

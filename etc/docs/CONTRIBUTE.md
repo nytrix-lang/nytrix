@@ -3,7 +3,7 @@
 
 Start from the source and a reduced reproducer with a known result. Use
 [`spec/`](spec/index.md) for language contracts, [`learn/`](learn/index.md) for
-user workflows, and the [architecture map](learn/architecture.md) to locate
+user workflows, and the [architecture map](spec/architecture.md) to locate
 compiler subsystems.
 
 ## Contributor reference
@@ -15,7 +15,7 @@ compiler subsystems.
 | Engine, Museum, player and world work | [Rendering guide](learn/rendering.md) |
 | Compiler performance gaps and target | [Benchmark dashboard](spec/stats.md#benchmark-dashboard) and [how to read the results](spec/stats.md#reading-the-results) |
 | NYC C compiler | [Compiler and verification evidence](spec/nyc.md) |
-| Source ownership | [Compiler architecture](learn/architecture.md) |
+| Source ownership | [Compiler architecture](spec/architecture.md) |
 | Commands, traces, pass isolation, and runtime failures | [Compiler debugging](learn/debugging.md) |
 | Benchmarking, profiles, sample validation, and editor compilation | [Performance](learn/performance.md) |
 | Visible drawing, input, resize, and frame cost | [UI verification](learn/ui.md#verification) |

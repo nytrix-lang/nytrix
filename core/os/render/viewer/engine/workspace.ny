@@ -1,27 +1,28 @@
 ;; Workspace layout, dock persistence, panel visibility and selection caches.
 module core.os.render.viewer.engine.workspace(_gui_default_zoom, _gui_set_zoom, _gui_move_display, _gui_layout_preset_env, _gui_shot_env, _batch_dump_enabled, _proof_dump_active, _chrome_visible, _gui_enabled_now, _ui_scene_visible, _gui_probe_mode_enabled, _gui_shell_show, _gui_shell_tabs, _gui_sanitize_workspace_state, _gui_sync_workspace_visibility, _gui_capture_layout_state, _gui_apply_layout_state, _gui_invalidate_model_filter_cache, _gui_invalidate_model_catalog_caches, _refresh_model_catalog, _gui_filtered_model_catalog, _gui_selected_pick_index, _gui_asset_derived_state, _gui_init_editor_graph, _scene_selection_bounds_cache_clear, _scene_selection_bounds, _scene_selection_bounds_cache_update, _selection_overlay_clear_rects, _selection_overlay_hit_test, _selection_overlay_handle_click, _apply_selection_overlay_probe_env, _gizmo_trace, _gui_apply_shell_shot, _gui_apply_probe_preset, _gui_close_editor_shell, _gui_editor_shell_open, _gui_any_panel_visible, _gui_close_tool_window, _gui_has_tiled_peer, _gui_pinned_tool_opts, _gui_fit_standalone_editor, _gui_fit_standalone_asset_browser, _gui_dock_enabled, _gui_studio_split, _gui_request_dock_reset, _gui_dock_begin_frame, _gui_apply_tiled_layout, _gui_refresh_auto_scale, _scene_editor_tools_enabled, _gui_editor_rect, _gui_inspector_rect, _gui_dock_ready)
 use core
-use core.os.render.viewer.scene.identity (active_scene)
+use core.os.render.viewer.graphics.scene.identity (active_scene)
 use core.math
 use core.os.render.viewer.engine.state
 use core.os (exit, file_read, file_write, ticks)
 use core.str as str
 use core.os.fs as osfs
 use core.os.path as ospath
-use core.os.render.viewer.host.app as ui_app
-use core.os.render.viewer.assets.catalog as asset_catalog
-use core.os.render.viewer.assets.viewer as ui_assets
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.host.app as ui_app
+use core.os.render.viewer.graphics.assets.catalog as asset_catalog
+use core.os.render.viewer.graphics.assets.viewer as ui_assets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.viewer.engine.ui.selection as ui_selection
 use core.os.render.viewer.engine.editor.selection as render_selection
-use core.os.render.viewer.scene as scene_engine
-use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.viewer.graphics.scene as scene_engine
+use core.os.render.viewer.graphics.geometry.matrix as rmat
 use core.os.render.viewer.engine.assets.catalog as viewer_catalog
-use core.os.render.viewer.toolkit.dock as ui_editor
+use core.os.render.viewer.interface.toolkit.dock as ui_editor
 use core.os.render.viewer.engine.editor.chrome as demo_editor
 use core.os.render.viewer.engine.editor.files as file_panel
 use core.os.render.viewer.engine.editor.inspect.passes as passes
+use core.os.render.viewer.engine.ui.sections as sections
 use core.os.render.viewer.engine.shell as ui_shell
 use core.os.render.viewer.engine.ui.performance as perf_hud
 
@@ -212,7 +213,7 @@ fn _gui_apply_layout_state(any st) bool {
    _gui_workspace_mode = int(st.get("mode", _gui_workspace_mode))
    _gui_center_tab = int(st.get("center_tab", _gui_center_tab))
    _gui_side_tab = int(st.get("side_tab", _gui_side_tab))
-   _gui_editor_tab = int(st.get("editor_tab", _gui_editor_tab))
+   _gui_editor_tab = min(int(st.get("editor_tab", _gui_editor_tab)),_gui_editor_tab_items.len-1)
    _gui_gallery_tab = int(st.get("gallery_tab", _gui_gallery_tab))
    _gui_browser_tab = int(st.get("browser_tab", _gui_browser_tab))
    _gui_inspector_tab = int(st.get("inspector_tab", _gui_inspector_tab))
@@ -566,8 +567,9 @@ fn _gui_fit_standalone_asset_browser() bool {
 ;; The panels live in a dockspace around a "@viewport" spacer, so they can be
 ;; rearranged by dragging tabs and splitters, and the arrangement is restored
 ;; on the next start. NY_UI_DOCK=0 keeps the fixed tiled presets instead.
-;; The layout file is NY_UI_LAYOUT_FILE, or engine-studio-layout-v3.txt in the nytrix
-;; config directory; replays do not persist unless the variable is set.
+;; The layout file is NY_UI_LAYOUT_FILE, or engine-studio-layout-v4.txt in the nytrix
+;; config directory; replays do not persist unless the variable is set. A v3
+;; file is read once: ui/sections.ny adds the windows it does not know.
 mut _gui_dock_ready = false
 mut _gui_dock_saved = ""
 mut _gui_dock_preset = ""
@@ -597,14 +599,27 @@ fn _gui_dock_path() str {
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") { return "" }
    def base = ospath.config_dir()
    if base.len <= 0 { return "" }
-   if _dock_class==1 { return base + "/nytrix/engine-studio-shared-v3.txt" }
-   base + (_dock_class==0 ? "/nytrix/engine-studio-compact-v3.txt" : "/nytrix/engine-studio-layout-v3.txt")
+   base + "/nytrix/engine-studio-"+(_dock_class==1 ? "shared" : (_dock_class==0 ? "compact" : "layout"))+"-v4.txt"
 }
+
+fn _gui_dock_source() str {
+   ;; The file to read: this version's, else the one an older build left.
+   def path=_gui_dock_path()
+   if path=="" || osfs.is_file(path) || !str.endswith(path,"-v4.txt") { return path }
+   str.str_slice(path,0,path.len-6)+"v3.txt"
+}
+
+mut bool _gui_dock_built=false
 
 fn _gui_dock_default_layout() bool {
    "Builds the initial layout from visible tools only. Hidden tools reserve no viewport space."
+   _gui_dock_built=true
    gui.undock_window("studio_drawer")
    gui.show_window("studio_drawer",false)
+   for r in sections.rows() {
+      gui.undock_window(to_str(r[0]))
+      gui.show_window(to_str(r[0]),false)
+   }
    def ids = ["editor_main", "inspector", "profiler", "workspace_grid", "node_graph", "widget_probe", "widget_gallery", "asset_browser"]
    mut i = 0
    while i < ids.len {
@@ -678,7 +693,7 @@ mut bool _dock_reset_pending=false
 
 fn _gui_request_dock_reset() { _dock_reset_pending=true }
 
-fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool {
+fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false,f64 reveal=1.0) bool {
    "Restores or builds the layout once, runs the dockspace, and writes the layout file when the arrangement has changed."
    def preset = _gui_layout_preset_env()
    def capture = _batch_dump_enabled()
@@ -700,7 +715,7 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool 
       _gui_dock_ready = true
       _gui_dock_preset = dock_preset
       mut loaded = false
-      def path = _gui_dock_path()
+      def path = _gui_dock_source()
       if !capture && _gui_show_editor && _gui_workspace_mode==1 && path.len > 0 && osfs.is_file(path) {
          def saved = file_read(path)
          if is_ok(saved) {
@@ -708,6 +723,7 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool 
             ;; Older sessions could persist just the Assets leaf during
             ;; shutdown. Such a tree covers the entire 3D viewport.
             if str.find(saved_tree,"@viewport")>=0 { loaded=gui.dock_layout_load("engine",saved_tree) }
+            if loaded { _=sections.adopt("engine",saved_tree,dock_kind==2) }
          }
       }
       if !loaded {
@@ -729,6 +745,14 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool 
       _drawer_docked=false
       if !_gui_dock_default_layout() && capture { exit(2) }
    }
+   ;; A tree just built holds only the core panels; the rest join as tabs.
+   ;; Captures compare those panels alone.
+   if _gui_dock_built {
+      _gui_dock_built=false
+      if _gui_show_editor && _gui_show_inspector && !capture { _=sections.adopt("engine","",dock_kind==2) }
+      _gui_dock_saved=gui.dock_layout_save("engine")
+   }
+   sections.settle()
    if drawer!=_drawer_docked {
       if drawer {
          gui.show_window("studio_drawer",true)
@@ -744,7 +768,7 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false,bool files=false) bool 
    def bool show_assets = studio_split || (_gui_show_browser && !_gui_show_editor)
    gui.show_window("asset_browser", show_assets)
    if files { gui.focus_window(show_assets ? "asset_browser" : "editor_main") }
-   gui.dockspace("engine", 0.0, inset, _win_w, _win_h-inset)
+   gui.dockspace("engine", 0.0, inset, _win_w, _win_h-inset, reveal)
    _gui_dock_tick += 1
    if _gui_show_editor && _gui_workspace_mode==1 && !drawer && !capture && !gui.mouse_down() {
       def save_now = ticks()

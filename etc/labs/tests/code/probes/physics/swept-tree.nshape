@@ -1,0 +1,145 @@
+shape swept_tree {
+  family "physics"
+  generator "regression"
+  features ["physics", "broadphase"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_stdout "SWEPT-TREE-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.broadphase as db
+use core.math (abs)
+use core.math.physics.bvh (read_f,write_f)
+;; Independent separating-axis test for a centred segment and an expanded
+;; box. Use binary fractions so grazing cases compare exactly.
+fn intersects(ptr tree,int id,f64 x,f64 y,f64 z,f64 dx,f64 dy,f64 dz) bool {
+   def j=db.offset(id)
+   def mx=x+dx*0.5-(read_f(tree,j)+read_f(tree,j+3))*0.5
+   def my=y+dy*0.5-(read_f(tree,j+1)+read_f(tree,j+4))*0.5
+   def mz=z+dz*0.5-(read_f(tree,j+2)+read_f(tree,j+5))*0.5
+   def ex=(read_f(tree,j+3)-read_f(tree,j))*0.5+0.125
+   def ey=(read_f(tree,j+4)-read_f(tree,j+1))*0.5+0.25
+   def ez=(read_f(tree,j+5)-read_f(tree,j+2))*0.5+0.375
+   abs(mx)<=ex+abs(dx)*0.5 && abs(my)<=ey+abs(dy)*0.5 && abs(mz)<=ez+abs(dz)*0.5 &&
+   abs(my*dz-mz*dy)<=ey*abs(dz)+ez*abs(dy) &&
+   abs(mz*dx-mx*dz)<=ez*abs(dx)+ex*abs(dz) &&
+   abs(mx*dy-my*dx)<=ex*abs(dy)+ey*abs(dx)
+}
+
+fn check_tree() {
+   def tree=db.create(64)
+   def q=malloc(72)
+   def ids=malloc(512)
+   def small=malloc(16)
+   def seen=malloc(512)
+   mut i=0
+   while i<64 {
+      assert(db.update(tree,i,float(i%4),float(int(i/4)%4),float(int(i/16)),0.25,0.125,0.25,0.0,0.0,0.0,0.0))
+      db.set_sleeping(tree,i,i%3==0)
+      i+=1
+   }
+   def before=__runtime_alloc_count()
+   mut k=0
+   while k<768 {
+      ;; Recycle leaves, rotate branches and move sleeping proxies during
+      ;; the second half. Keep the sleep mask independent of tree order.
+      if k>=384 {
+         def moving=(k*37)%64
+         if k%4==0 { assert(db.erase(tree,moving),"erase before reuse") }
+         _=db.update(tree,moving,float(k%17)*0.25,float(k%13)*0.25,float(k%19)*0.25,
+            0.25,0.125,0.25,float(k%3)-1.0,0.0,0.0,0.0)
+         db.set_sleeping(tree,moving,moving%3==0)
+      }
+      def x=float(k%7)-1.0,y=float(k%5)-1.0,z=float(k%6)-1.0
+      def dx=float(k%9)-4.0,dy=float(k%11)-5.0,dz=float(k%13)-6.0
+      def active=k%2==0
+      def n=db.sweep(tree,q,ids,64,x,y,z,dx,dy,dz,0.125,0.25,0.375,active)
+      def m=db.sweep(tree,q,small,2,x,y,z,dx,dy,dz,0.125,0.25,0.375,active)
+      assert(m==(n<2 ? n : 2),"bounded result count")
+      memset(seen,0,512)
+      i=0
+      while i<n {
+         def id=int(read_f(ids,i))
+         assert(id>=0 && id<64 && read_f(seen,id)==0.0,"valid unique id")
+         if i<m { assert(read_f(small,i)==float(id),"stable prefix") }
+         write_f(seen,id,1.0)
+         i+=1
+      }
+      def found=db.closest(tree,q,small,x,y,z,dx,dy,dz,0.125,0.25,0.375,active)
+      assert(found==(n>0),"nearest existence")
+      if found {
+         def first=int(read_f(small,0))
+         def time=read_f(small,1)
+         assert(read_f(seen,first)==1.0 && time>=0.0 && time<=1.0,"nearest is a candidate")
+         ;; Evaluate the reported point itself. An edge graze may have
+         ;; zero duration, so sampling just after the hit is insufficient.
+         def j=db.offset(first)
+         def px=x+dx*time,py=y+dy*time,pz=z+dz*time
+         assert(px>=read_f(tree,j)-0.125000001 && px<=read_f(tree,j+3)+0.125000001 &&
+         py>=read_f(tree,j+1)-0.250000001 && py<=read_f(tree,j+4)+0.250000001 &&
+         pz>=read_f(tree,j+2)-0.375000001 && pz<=read_f(tree,j+5)+0.375000001,"entry reaches selected proxy")
+         if time>0.000001 {
+            def cut=time-0.000001
+            assert(db.sweep(tree,q,ids,64,x,y,z,dx*cut,dy*cut,dz*cut,0.125,0.25,0.375,active)==0,"clear before entry")
+         }
+      }
+      i=0
+      while i<64 {
+         def expected=(!active || i%3!=0) && intersects(tree,i,x,y,z,dx,dy,dz)
+         assert((read_f(seen,i)>0.0)==expected,"tree differs from separating axes")
+         i+=1
+      }
+      k+=1
+   }
+   assert(__runtime_alloc_count()==before,"no query allocations")
+   free(seen) free(small) free(ids) free(q) db.destroy(tree)
+}
+check_tree()
+
+def p=db.create(3)
+def scratch=malloc(72)
+def hits=malloc(24)
+assert(db.update(p,0,1.0,8.0,0.0,0.1,0.1,0.1))
+assert(db.update(p,1,7.0,7.0,0.0,0.1,0.1,0.1))
+write_f(hits,1,91.0)
+assert(db.raycast(p,scratch,hits,1,0.0,0.0,0.0,10.0,10.0,0.0)==1,"off-axis candidate must not consume capacity")
+assert(read_f(hits,0)==1.0 && read_f(hits,1)==91.0,"hit and guard")
+assert(db.raycast(p,scratch,hits,1,10.0,10.0,0.0,-10.0,-10.0,0.0)==1,"reverse")
+assert(db.raycast(p,scratch,hits,2,0.0,0.0,1.0,10.0,10.0,0.0)==0,"parallel miss")
+assert(db.sweep(p,scratch,hits,2,0.0,0.0,1.0,10.0,10.0,0.0,0.0,0.0,1.0)==1,"expanded cast")
+assert(db.raycast(p,scratch,hits,1,7.0,0.0,0.0,0.0,7.0,0.0)==1,"vertical")
+assert(db.raycast(p,scratch,hits,1,7.0,7.0,0.0,0.0,0.0,0.0)==1,"stationary")
+db.set_sleeping(p,0,true)
+db.set_sleeping(p,1,true)
+assert(db.sweep(p,scratch,hits,2,0.0,0.0,0.0,10.0,10.0,0.0,0.0,0.0,0.0,true)==0,"sleep")
+db.set_sleeping(p,1,false)
+assert(db.sweep(p,scratch,hits,2,0.0,0.0,0.0,10.0,10.0,0.0,0.0,0.0,0.0,true)==1,"wake")
+assert(db.update(p,2,20.0,0.0,0.0,0.1,0.1,0.1,80.0),"fast proxy")
+assert(db.raycast(p,scratch,hits,1,80.0,0.0,0.0,0.0,0.0,0.0)==1,"predicted path")
+assert(db.update(p,2,20.0,0.0,0.0,0.1,0.1,0.1),"braking shrinks proxy")
+assert(db.raycast(p,scratch,hits,1,80.0,0.0,0.0,0.0,0.0,0.0)==0,"old path discarded")
+assert(!db.update(p,2,20.01,0.0,0.0,0.1,0.1,0.1),"small drift stays inside margin")
+db.set_sleeping(p,2,true)
+assert(db.update(p,2,30.0,0.0,0.0,0.1,0.1,0.1),"relocate sleeper")
+assert(db.sweep(p,scratch,hits,1,30.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,true)==0,"still asleep")
+assert(db.erase(p,2) && db.update(p,2,30.0,0.0,0.0,0.1,0.1,0.1),"reuse slot")
+assert(db.sweep(p,scratch,hits,1,30.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,true)==1,"new body awake")
+db.destroy(p)
+def tie=db.create(3)
+assert(!db.closest(tie,scratch,hits,0.0,0.0,0.0,1.0,0.0,0.0) && read_f(hits,0)== -1.0,"empty tree")
+for id in [2,0,1] {
+   assert(db.update(tie,id,1.25,0.0,0.0,0.25,0.25,0.25,0.0,0.0,0.0,0.0))
+}
+assert(db.closest(tie,scratch,hits,0.0,0.0,0.0,1.0,0.0,0.0),"inclusive endpoint")
+assert(read_f(hits,0)==0.0 && read_f(hits,1)==1.0,"lowest id wins ties")
+db.set_sleeping(tie,0,true)
+assert(db.closest(tie,scratch,hits,1.25,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,true),"initial overlap")
+assert(read_f(hits,0)==1.0 && read_f(hits,1)==0.0,"nearest awake id")
+db.destroy(tie)
+free(hits)
+free(scratch)
+print("SWEPT-TREE-OK")
+NY
+}

@@ -1,0 +1,67 @@
+shape air_tumble {
+  family "physics"
+  generator "embedded"
+  features [physics animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0;--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "TUMBLE-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.controller as controller
+use core.math.physics.trace as cast
+use core.math.physics.bvh as tri
+use core.os.render.viewer.play.player.rig.tumble as tumble
+def q=cast.query()
+def pad=tri.create(2)
+tri.add(pad,-20.0,0.0,-20.0,-20.0,0.0,20.0,20.0,0.0,20.0)
+tri.add(pad,-20.0,0.0,-20.0,20.0,0.0,20.0,20.0,0.0,-20.0)
+tri.build(pad)
+mut f64 worst=1.0
+for hz in [30,60,120] { for kind in range(4) { for y in [0.48,3.8] {
+   def b=controller.spawn(0.0,y,0.0,0.0)
+   b["placed"]=true b["air"]=0.22 b["vy"]= -1.75
+   def state={}
+   mut list prev=[0,0,0,1]
+   mut bool turned=false,finished=false
+   for i in range(hz) {
+      controller.advance(b,q,pad,{"key_z":i<3,"key_s":kind==1,"key_a":kind==2,"key_d":kind==3},1.0/float(hz))
+      def f64 phase=tumble.sample(state,b)
+      assert(abs(tumble.sample(state,b)-phase)<0.00001,"same-time view")
+      def r=phase>0.0 ? tumble.rotation(state,phase,0.0) : [0.0,0.0,0.0,1.0]
+      if phase>0.35 && phase<0.65 {
+         assert(float(r[kind<2 ? 0 : 2])*(kind==0 || kind==3 ? 1.0 : -1.0)>0.68,"requested roll axis")
+         turned=true
+      }
+      if turned && phase==0.0 { finished=true }
+      mut f64 dot=0.0
+      for k in range(4) { dot+=float(prev[k])*float(r[k]) }
+      if abs(dot)<worst { worst=abs(dot) }
+      prev=r
+   }
+   assert(turned && finished && b["ground"],"complete one turn and settle")
+} } }
+for hz in [30,60,120] {
+   for delay in [0,1] {
+      def b=controller.spawn(0.0,0.181,0.0,0.0)
+      b["placed"]=true b["ground"]=true
+      for i in range(1+hz/6) {
+         controller.advance(b,q,pad,{"key_space":i==0,"key_z":i==delay,"move_y":i==delay ? -1.0 : 0.0},1.0/float(hz))
+      }
+      assert(float(b.get("flip",0.0))>0.0 && float(b["flip_z"])>0.99,"takeoff tap retains stick backflip")
+   }
+   def late=controller.spawn(0.0,0.48,0.0,0.0)
+   late["placed"]=true late["air"]=0.2 late["vy"]= -1.75
+   for i in range(hz/2) {
+      controller.advance(late,q,pad,{"yaw":i==0 ? 0.0 : 90.0,"key_z":i==0,"key_s":i==0},1.0/float(hz))
+   }
+   assert(float(late["roll"])>0.0 && float(late["roll_z"])>0.99,"backflip lands along takeoff axis")
+}
+print("minimum frame quaternion dot",worst)
+assert(worst>0.85,"no landing snap at 30 Hz")
+tri.destroy(pad) free(q)
+print("TUMBLE-OK")
+NY
+}

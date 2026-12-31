@@ -16,7 +16,7 @@ use core
 use core.common as common
 use core.os (file_write, file_read, file_remove, file_exists, temp_dir, msleep, now_ms, pid)
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.host.elm as elm
+use core.os.render.viewer.base.host.elm as elm
 use core.os.render.window as window
 use core.os.render.window.consts as event_kind
 use core.os.render as gfx

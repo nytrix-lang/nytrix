@@ -10,12 +10,12 @@ shape gltf_camera_bookmarks_prism {
   source ny <<'NY'
 use core
 use core.math
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.os.render.viewer.engine.shots as shots
 use core.os.render.viewer.engine.cli as cli
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.source as source
-use core.os.render.viewer.museum.session as native
+use core.os.render.viewer.play.museum.session as native
 use core.os.render.viewer.engine.assets.museum as route
 def fit = {"fit_scale": 2.0,"fit_tx": 1.0,"fit_ty": -1.0,"fit_tz": 2.0}
 for spec in [route.mannequin,route.servo] {
@@ -26,7 +26,7 @@ for spec in [route.mannequin,route.servo] {
    assert(!lab.contains("error"),"generated lab loaded")
    def authored=shots.catalog(lab)
    assert(authored.get("views").len==(spec==route.mannequin ? 5 : 7) && authored.get("initial")>=0,"native rig viewpoints")
-   ;; Motion now uses the full Player.glb controller skeleton; the separate
+   ;; Motion now uses the full player skeleton; the separate
    ;; procedural Servo scene still uses the original 22-joint Prism rig.
    def int expected_joints=spec==route.mannequin ? 52 : 22
    assert(lab.get("gltf").get("skins")[0].get("joints").len==expected_joints,"complete authored rig skin")
@@ -63,7 +63,7 @@ shape gltf_camera_bookmarks {
   source ny <<'NY'
 use core
 use core.math
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.os.render.viewer.engine.shots as shots
 use core.os.render.viewer.engine.cli as cli
 use core.math.parse.3d.gltf as gltf
@@ -485,18 +485,18 @@ shape ui_gltf_catalog {
   source ny <<'NY'
 use core
 use core.os (file_exists)
-use core.os.render.viewer.assets.catalog as catalog
+use core.os.render.viewer.graphics.assets.catalog as catalog
+use core.os.render.viewer.play.props as props
 def rows = catalog.gltf_catalog_scan(["etc/assets/models"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
 def stock = catalog.gltf_catalog_make(["etc/assets/models"])
-for exhibit in ["Barrel", "Cow", "Dragon", "Medkit", "Milky", "Suzanne", "Teapot"] {
-   def path = "etc/assets/models/" + exhibit + ".glb"
-   assert(file_exists(path), "retained model " + exhibit)
-   assert(paths.get(exhibit,"")==path, "missing exhibit " + exhibit)
-   assert(catalog.gltf_catalog_resolve(stock,exhibit)==path, "wrong named asset " + exhibit)
+for exhibit in ["Mk23", "Mk18", "Ak12", "FAL"] {
+   assert(props.has(exhibit) && props.create(exhibit)["doc"]["skins"].len==1, "generated rig "+exhibit)
+   assert(paths.get(exhibit,"")=="" && catalog.gltf_catalog_resolve(stock,exhibit)=="","no stale catalog entry "+exhibit)
 }
-for exhibit in ["Abalone", "Armadillo", "Avocado", "Bunny", "Chess", "Duck", "Helmet", "Mannequin", "SheenChair", "Sofa", "Spot", "Watch", "Chair", "CarbonFibre", "Museum", "Lantern", "Lamp", "Motion", "Prism-Humanoid", "Prism-Servo"] {
+for exhibit in props.names() { assert(!names.contains(exhibit), "generated prop has no file: " + exhibit) }
+for exhibit in ["Abalone", "Armadillo", "Avocado", "Bunny", "Chess", "Cow", "Dragon", "Duck", "Helmet", "SheenChair", "Sofa", "Spot", "Suzanne", "Teapot", "Watch", "Chair", "CarbonFibre", "Mannequin", "Museum", "Lantern", "Lamp", "Motion", "Prism-Humanoid", "Prism-Servo"] {
    assert(!names.contains(exhibit), "retired or project-only model in bundled catalog: " + exhibit)
 }
 assert(names.contains("triangle"), "catalog discovers glTF fixture")

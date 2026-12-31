@@ -9,7 +9,7 @@ use core.os.fixture as fixture
 use core.common as common
 use core.math as math
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as ui_dump
+use core.os.render.viewer.base.diagnostics.dump as ui_dump
 use core.os.render.window as window
 use core.os.render.window.consts (KEY_W, KEY_S, KEY_UP, KEY_DOWN, KEY_ENTER, KEY_ESCAPE, KEY_SPACE, KEY_R, WINDOW_MAXIMIZE)
 

@@ -1,19 +1,19 @@
 use core
 use core.test
-use core.os.render.viewer.host.scene as scene
-use core.os.render.viewer.toolkit.flex as flex
+use core.os.render.viewer.base.host.scene as scene
+use core.os.render.viewer.interface.toolkit.flex as flex
 use core.os.render.viewer.engine.ui.selection as selection
 
 fn toolbar(any mode) any {
    mut buttons = []
    for label in ["move","rotate","scale"] {
       buttons = buttons.append(flex.node({"id":label,"w":80,"h":32,"role":"button",
-         "label":label,"msg":label,"disabled":label == "rotate" && mode == 2}))
+               "label":label,"msg":label,"disabled":label == "rotate" && mode == 2}))
    }
    flex.node({"id":"tools","dir":"row","w":240,"h":32},buttons)
 }
-fn update(any mode, any msg) any { selection.selection_gizmo_mode(msg,mode) }
 
+fn update(any mode, any msg) any { selection.selection_gizmo_mode(msg,mode) }
 test "selection toolbar keyboard focus" tag "headless" {
    def ui = scene.new(0,240.0,32.0)
    _ = scene.draw(ui,toolbar)

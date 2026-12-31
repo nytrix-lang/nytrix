@@ -5,8 +5,8 @@ use core.os (env,file_write,msleep)
 use core.common as common
 use core.os.render as gfx
 use core.os.render.window as window
-use core.os.render.viewer.boot as boot
-use core.os.render.viewer.host.batch as batch
+use core.os.render.viewer.base.boot as boot
+use core.os.render.viewer.base.host.batch as batch
 use core.math.parse.img.png as png
 
 fn render(f64 timeline,int w,int h,list fb,bool immediate=false) ptr {

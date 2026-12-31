@@ -7,7 +7,7 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state (_device)
 use core.os.render.backend.vk.buffers (mapped_commands)
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source)
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 def int capacity=4096
 def int _cmd_output=16+12*capacity

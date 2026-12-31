@@ -67,4 +67,4 @@ Next:
 
 - [Start](start.md) — compile and run a source file.
 - [Programs](programs.md) — organize reusable source.
-- [Testing](testing.md) — make checks reproducible.
+- [Testing](debugging.md#testing) — make checks reproducible.

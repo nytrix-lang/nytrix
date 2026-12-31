@@ -45,9 +45,9 @@ use core.math (max, min)
 use core.math.parse.data.json as json
 use core.os.render.window.consts
 use core.os.render as render
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.host.app as app
-use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.host.app as app
+use core.os.render.viewer.apps.gallery as gallery
 use core.os.render.window
 
 mut START_W = 1120

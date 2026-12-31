@@ -375,7 +375,7 @@ use core
 @allowance(x, [1,2])
 fn generated(any raw, int x) int {
    def before = x
-   layout guard AllowanceGuard value = raw else {
+   struct guard AllowanceGuard value = raw else {
       x = 7
    }
    return before + x

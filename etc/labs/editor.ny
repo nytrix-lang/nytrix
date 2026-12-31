@@ -2,16 +2,16 @@
 ;; Code, Files, Input, Sound player, Studio and Scene share a window. Scripted scene sessions
 ;; keep the engine's renderer and capture options. See --engine --help.
 use core.os.args as args
-use core.os.render.viewer.editor.launch as launch
-use core.os.render.viewer.editor.runtime as editor
+use core.os.render.viewer.apps.editor.launch as launch
+use core.os.render.viewer.apps.editor.runtime as editor
 use core
 use core.common as common
 use core.os (exit)
 use core.os.render.viewer.engine.standalone as standalone
-use core.os.render.viewer.editor.daw_link as daw_link
+use core.os.render.viewer.apps.editor.daw_link as daw_link
 ;; The Museum is this editor's default game; etc/labs/demo/game.ny is the
 ;; same game as a standalone file.
-use core.os.render.viewer.museum.game as museum_game
+use core.os.render.viewer.play.museum.game as museum_game
 
 #main {
    museum_game.register()

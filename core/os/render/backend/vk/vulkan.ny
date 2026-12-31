@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
+;; - core.os.render.viewer.graphics.geometry.matrix
 module core.os.render.backend.vk.vulkan(
    VkImageMemoryBarrierColor, vk_get_instance_proc_addr, vk_create_instance, destroy_instance, vk_result_code,
    enumerate_instance_extension_properties, enumerate_instance_layer_properties, enumerate_physical_devices,
@@ -390,7 +390,6 @@ fn VkImageMemoryBarrierColor(?ptr bar, any image, int src_access, int dst_access
    fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR(any _pd, any _surf, any _p) i32 { 0 }
    fn vkGetPhysicalDeviceWaylandPresentationSupportKHR(any _pd, any _fam, any _dpy) i32 { 0 }
 } #endif
-
 mut _pfn_vkCreateXcbSurfaceKHR = 0
 mut _pfn_vkCreateXlibSurfaceKHR = 0
 mut _pfn_vkCreateWin32SurfaceKHR = 0

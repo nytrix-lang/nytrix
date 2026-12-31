@@ -6,8 +6,8 @@
 ;;   etc/labs/tests/code/probes/ui/visual/engine_scene_reload.ny
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as renderer
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as renderer
 use core.os.render.viewer.engine.editor.inspect.visibility as vis
 
 def int W=320
@@ -47,7 +47,16 @@ fn capture(dict group,str label) list {
 }
 
 def a_path="etc/labs/tests/code/probes/ui/fixtures/hierarchy-eight.gltf"
-def b_path="etc/assets/models/Cow.glb"
+use core.os (temp_dir,file_remove)
+use core.os.render.viewer.play.props as props
+use core.math.parse.3d.gltf.builder as gb
+
+def b_path=temp_dir()+"/ny-reload-"+to_str(ticks())+".glb"
+def barrel=props.create("Barrel")
+
+;; Match the 72-unit height of the hierarchy in the same camera.
+barrel["doc"]["nodes"][0]["scale"]=[80.0,80.0,80.0]
+assert(gb.write_glb(barrel,b_path),"generate two-material barrel")
 def a=renderer.load_scene_path(a_path)
 assert(is_dict(a) && int(a.get("gpu_parts_count",0))==8,"Hierarchy has eight actual GPU draws")
 def initial=capture(a,"Hierarchy first")
@@ -55,14 +64,15 @@ assert(int(initial[0])>1000,"Hierarchy visibly drawn")
 assert(vis.set_node_visible(a,-1,false),"hide all actual Hierarchy draw records")
 assert(vis.hidden_count(a)==8 && capture(a,"Hierarchy hidden")[0]==0,"hidden geometry is absent")
 def b=renderer.load_scene_path(b_path)
-assert(is_dict(b) && renderer.destroy_scene(a),"load Duck and release outgoing Hierarchy")
-def duck=capture(b,"Duck")
-assert(int(duck[0])>1000 && duck!=initial,"different asset visibly drawn")
+assert(is_dict(b) && renderer.destroy_scene(a),"load barrel and release outgoing Hierarchy")
+def drum=capture(b,"Barrel")
+assert(int(drum[0])>1000 && drum!=initial,"different asset visibly drawn")
 def restored=renderer.load_scene_path(a_path)
-assert(is_dict(restored) && renderer.destroy_scene(b),"reload Hierarchy and release Duck")
+assert(is_dict(restored) && renderer.destroy_scene(b),"reload Hierarchy and release barrel")
 assert(restored.get("cached",false) && int(restored.get("gpu_parts_count",0))==8,"hot reload has valid GPU draws")
 assert(vis.hidden_count(restored)==0 && vis.revision(restored)==0,"visibility belongs to the old scene instance")
 assert(capture(restored,"Hierarchy reloaded")==initial,"actual cache-hit framebuffer is pixel-identical")
 assert(renderer.destroy_scene(restored),"release restored scene")
 gfx.shutdown()
+assert(is_ok(file_remove(b_path)),"remove reload fixture")
 print("ENGINE-SCENE-RELOAD-PIXELS-OK")

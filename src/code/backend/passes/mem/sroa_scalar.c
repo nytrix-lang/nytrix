@@ -50,8 +50,10 @@ static nyr_inst_t sroa_raw_inst(nyr_op_t op, int dst, int a, int b, int64_t imm,
   return in;
 }
 
-/* A local slot has full-word semantics. Narrow or specially qualified
- * pointer accesses must keep their original width and memory effects. */
+/*
+ * A local slot has full-word semantics. Narrow or specially qualified
+ * pointer accesses must keep their original width and memory effects.
+ */
 static bool sroa_can_promote_local_access(const nyr_inst_t *in) {
   if (!in || in->scalar_class != NYIR_SCALAR_I64_RAW ||
       (in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |

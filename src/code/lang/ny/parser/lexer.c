@@ -139,8 +139,10 @@ static bool ny_lex_utf8(const unsigned char *p, size_t n, uint32_t *out,
 
 static inline const unsigned char *ny_scan_ident_ascii(
     const unsigned char *p, const unsigned char *end) {
-  /* Fast path for short identifiers (most tokens are 1-10 chars): avoid setting
-   * up 6 AVX2 constants for every short identifier. */
+  /*
+   * Fast path for short identifiers (most tokens are 1-10 chars): avoid setting
+   * up 6 AVX2 constants for every short identifier.
+   */
   size_t rem = (size_t)(end - p);
   size_t head = rem < 12 ? rem : 12;
   for (size_t i = 0; i < head; ++i) {
@@ -693,7 +695,6 @@ static token_kind identifier_type_fast(lexer_t *lx, const char *start,
     return NY_T_IDENT;
   case 6:
     if (w == ny_kw_lit8("extern", 6)) return NY_T_EXTERN;
-    if (w == ny_kw_lit8("layout", 6)) return NY_T_STRUCT;
     if (w == ny_kw_lit8("module", 6)) return NY_T_MODULE;
     if (w == ny_kw_lit8("return", 6)) return NY_T_RETURN;
     if (w == ny_kw_lit8("sizeof", 6)) return NY_T_SIZEOF;
@@ -843,8 +844,6 @@ static token_kind identifier_type(lexer_t *lx, const char *start, size_t len) {
                   "'lambda' is not used in Nytrix", "use 'fn' instead");
       return NY_T_IDENT;
     }
-    if (len == 6 && memcmp(start, "layout", 6) == 0)
-      return NY_T_STRUCT;
     break;
   case 's':
     if (len == 6) {

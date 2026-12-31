@@ -10,8 +10,8 @@ shape files_manager_optimized_sidebar {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.ui as files
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.ui as files
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "backend")
 def win=gfx.init_window(1000,720,"files")

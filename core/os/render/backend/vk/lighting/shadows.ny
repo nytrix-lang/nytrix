@@ -8,7 +8,7 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.texture as tex
 use core.os.render.backend.vk.buffers as buffers
 use core.os.render.backend.vk.pipeline as pipeline
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 def _shader="""#version 450
 layout(local_size_x=8,local_size_y=8) in;
@@ -52,7 +52,8 @@ void main() {
         }
     }
     atlas.values[p.x+(p.y+pc.offsets.x)*pc.sizes.x]=moment.x;
-    atlas.values[p.x+(p.y+pc.offsets.x+pc.offsets.y)*pc.sizes.x]=moment.y;
+    // Only the variance method allocates and reads the second half.
+    if(pc.offsets.w!=0) atlas.values[p.x+(p.y+pc.offsets.x+pc.offsets.y)*pc.sizes.x]=moment.y;
 }
 """
 mut ?handle _owner=0
@@ -75,6 +76,7 @@ mut int _atlas_h=0
 mut int _mask=0
 mut int _dirty_mask=0
 mut bool _last_variance=false
+mut bool _moments=true
 mut bool _ready=false
 mut bool _attempted=false
 
@@ -156,19 +158,19 @@ fn _init_pipeline(handle source_sampler,int bytes) bool {
    true
 }
 
-fn prepare(int source,int w,int h,int cascade,bool keep_cached=false) bool {
+fn prepare(int source,int w,int h,int cascade,bool keep_cached=false,bool moments=true) bool {
    "Allocate once per extent/source; no per-frame descriptor writes or CPU readback."
    if cascade==0 && !keep_cached { invalidate() }
-   if !vks._device || !vks._bindless_ds || w<2 || h<2 || w>4096 || h>2048 { return false }
+   if !vks._device || !vks._bindless_ds || w<2 || h<2 || w>4096 || h>4096 { return false }
    def src=vks._textures.get(source,0)
    if !is_dict(src) { return false }
    def view=src.get("view",0)
    def img=src.get("image",0)
    def sampler=src.get("sampler",0)
    if !view || !img || !sampler { return false }
-   if _owner!=vks._device || _w!=w || _h!=h || _source_view!=view {
+   if _owner!=vks._device || _w!=w || _h!=h || _source_view!=view || _moments!=moments {
       release()
-      _owner=vks._device _source_view=view _source_image=img _w=w _h=h
+      _owner=vks._device _source_view=view _source_image=img _w=w _h=h _moments=moments
    }
    if _attempted { return !!_pipe && !!_set && !!_scratch && _slot>=0 && !!_buffer && !!_image }
    _attempted=true
@@ -179,8 +181,8 @@ fn prepare(int source,int w,int h,int cascade,bool keep_cached=false) bool {
    free(props)
    if !supported { return false }
    _pitch=w
-   ;; All three cascades at full size.
-   _atlas_h=2*(3*h)
+   ;; All three cascades at full size, then their second moments.
+   _atlas_h=(moments ? 6 : 3)*h
    def bytes=_pitch*_atlas_h*4
    ;; Bound the atlas allocation and the required staging initialization.
    if bytes<=0 || bytes>201326592 { return false }
@@ -208,7 +210,7 @@ fn _memory_barrier(any cb,int src_stage,int dst_stage,int src_access,int dst_acc
 }
 
 fn record(any cb,int cascade,bool variance,int flush_override=-1) bool {
-   if !cb || !_pipe || !_set || !_scratch || !_buffer || !_image || !_source_image || cascade<0 || cascade>2 { return false }
+   if !cb || !_pipe || !_set || !_scratch || !_buffer || !_image || !_source_image || cascade<0 || cascade>2 || (variance && !_moments) { return false }
    if variance!=_last_variance { _mask=0 _dirty_mask=0 _ready=false _last_variance=variance }
    def bar=_scratch
    def region=_scratch+96
@@ -254,6 +256,7 @@ fn record(any cb,int cascade,bool variance,int flush_override=-1) bool {
             store32(r0,1,16) store32(r0,1,28) store32(r0,crow,36)
             store32(r0,_pitch,44) store32(r0,cdh,48) store32(r0,1,52)
             rcnt+=1
+            if !_moments { ci+=1 continue }
             def ptr r1=region+rcnt*56
             memset(r1,0,56)
             store64(r1,(crow+plane_h)*_pitch*4,0)

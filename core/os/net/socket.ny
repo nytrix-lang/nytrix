@@ -5,7 +5,7 @@
 ;; References:
 ;; - core.os.net
 ;; - core.os
-module core.os.net.socket(htons, ipv4_parse, ipv4_format, ipv6_parse, gethostbyname, _make_sockaddr, socket_connect, socket_bind, socket_bound_port, socket_accept, socket_accept_info, read_socket, write_socket, socket_connect_async, socket_accept_async, read_socket_async, write_socket_part_async, write_socket_all_async, read_socket_until_async, socket_set_timeout_ms, socket_set_recv_timeout_ms, socket_set_send_timeout_ms, read_socket_exact, write_socket_part, write_socket_all, write_socket_line, read_socket_until, close_socket, write_socket_bytes, socket_set_nonblocking, socket_set_nodelay, socket_so_error, socket_poll_fds, socket_connect_ip, socket_connect_happy, tcp_connect_host, udp_socket, udp_sendto, udp_recvfrom, udp_recvfrom_info)
+module core.os.net.socket(htons, ipv4_parse, ipv4_format, ipv6_parse, gethostbyname, _make_sockaddr, socket_connect, socket_bind, socket_bound_port, socket_accept, socket_accept_info, read_socket, write_socket, socket_connect_async, socket_accept_async, read_socket_async, write_socket_part_async, write_socket_all_async, read_socket_until_async, socket_set_timeout_ms, socket_set_recv_timeout_ms, socket_set_send_timeout_ms, read_socket_exact, write_socket_part, write_socket_all, write_socket_line, read_socket_until, close_socket, write_socket_bytes, socket_set_nonblocking, socket_set_nodelay, socket_so_error, socket_poll_fds, socket_connect_ip, socket_connect_happy, tcp_connect_host, udp_socket, udp_bind, udp_sendto, udp_recvfrom, udp_recvfrom_info)
 use core
 use core.str (_substr)
 use core.str
@@ -329,7 +329,7 @@ fn socket_bind(str host, int port) int {
 }
 
 fn socket_bound_port(int fd) int {
-   "Return the local TCP port chosen for a bound socket, or -1 on failure."
+   "Return the local IP port chosen for a bound socket, or -1 on failure."
    if fd < 0 { return -1 }
    mut cleanup = [0, 0]
    defer {
@@ -998,6 +998,21 @@ fn udp_socket() int {
    _net_socket(AF_INET, SOCK_DGRAM, 0)
 }
 
+fn udp_bind(str ip, int port) int {
+   "Bind one IPv4 datagram socket. Port zero requests a local ephemeral port."
+   if port<0 || port>65535 { return -1 }
+   def addr=ipv4_parse(ip)
+   if addr==0 && ip!="0.0.0.0" { return -1 }
+   def fd=udp_socket()
+   if fd<0 { return -1 }
+   def sa=_make_sockaddr(addr,port)
+   if !sa { _=close_socket(fd) return -1 }
+   def rc=_c_bind(fd,sa,16)
+   free(sa)
+   if rc!=0 { _=close_socket(fd) return -1 }
+   fd
+}
+
 fn _udp_wait_readable(int fd,int timeout_ms) bool {
    if fd<0||timeout_ms<0 { return false }
    def deadline=sysclock.monotonic_ns()+timeout_ms*1000000
@@ -1064,12 +1079,12 @@ fn udp_recvfrom_info(int fd, int max_len, int timeout_ms) dict {
       if cleanup[2] { free(cleanup[2]) }
    }
    def buf = malloc(max_len + 1)
-   def addr = malloc(16)
-   def alen = malloc(4)
-   if buf == 0 || addr == 0 || alen == 0 { return {"ok": false, "data": "", "ip": "", "port": 0} }
    cleanup[0] = buf
+   def addr = malloc(16)
    cleanup[1] = addr
+   def alen = malloc(4)
    cleanup[2] = alen
+   if buf == 0 || addr == 0 || alen == 0 { return {"ok": false, "data": "", "ip": "", "port": 0} }
    store32(alen, 16, 0)
    def n = _c_recvfrom(fd, buf, max_len, 0, addr, alen)
    if n <= 0 { return {"ok": false, "data": "", "ip": "", "port": 0} }

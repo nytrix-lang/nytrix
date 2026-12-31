@@ -13,6 +13,8 @@ use core.common as cmn
 
 ;; Capture aid: NY_HOOK="x,y,z" makes every grapple press hook that point,
 ;; so a swing can be filmed without aiming. Unset, nothing changes.
+;; Fastest swing, and the most speed that is kept after letting go.
+def f64 FLING=30.0
 mut list _forced=[]
 mut bool _forced_read=false
 
@@ -38,9 +40,16 @@ fn sample(dict b,ptr q,ptr tree,bool button,f64 reach,bool latch=false,bool reel
    if latch { down=b.get("hook",false) ? !pressed : pressed }
    if !down || b.get("swimming",false) || b.get("gliding",false) || b.get("recovery",0) ||
    float(b["mantle"])>0.0 || float(b["roll"])>0.0 || float(b["prone"])>0.2 {
-      ;; Letting go in the air pops the body up a little out of the arc.
-      if b.get("hook",false) && !down && !b.get("ground",false) && float(b["vy"])> -4.0 {
-         b["vy"]=float(b["vy"])+1.6
+      ;; Letting go in the air throws the body on along its arc: more the
+      ;; faster it goes, with a lift that is largest on the way up.
+      if b.get("hook",false) && !down && !b.get("ground",false) {
+         def f64 vx=float(b.get("vx",0.0)),vy=float(b["vy"]),vz=float(b.get("vz",0.0))
+         if latch {
+            def f64 s=sqrt(vx*vx+vy*vy+vz*vz),k=s>3.0 ? 1.0+low(4.0,0.20*s)/s : 1.0
+            b["vx"]=vx*k b["vz"]=vz*k
+            if vy> -6.0 { b["vy"]=vy*(vy>0.0 ? k : 1.0)+1.8+1.4*low(1.0,high(0.0,s/14.0)) }
+            b["fling"]=low(FLING,s*k)
+         } elif vy> -4.0 { b["vy"]=vy+1.6 }
       }
       b["hook"]=false
       return
@@ -132,7 +141,8 @@ fn pull(dict b,f64 vx,f64 vy,f64 vz,f64 dt,f64 wx=0.0,f64 wz=0.0) list {
    ;; press bites at once; never shorter than 1.8 m.
    ;; A long line reels fast, a short one slowly, so a far anchor is reached
    ;; in an arc and a near one swings: 12.5 m/s at 19 m, 6 m/s at 4.5 m.
-   def f64 reel=(4.0+0.45*d)*(b.get("ground",false) || held<0.25 ? 1.15 : 1.0)
+   def bool swing=b.get("hook_latch",false) && !b.get("on_rope",false)
+   def f64 reel=(swing ? 6.5+0.62*d : 4.0+0.45*d)*(b.get("ground",false) || held<0.25 ? 1.15 : 1.0)
    ;; Never more than 0.35 m shorter than the body is far: a body held back
    ;; by the ground would otherwise bank slack and be flung when it lets go.
    ;; Reeling stops at the hang length, so close in the body swings under
@@ -149,6 +159,7 @@ fn pull(dict b,f64 vx,f64 vy,f64 vz,f64 dt,f64 wx=0.0,f64 wz=0.0) list {
    b["rope"]=rope
    if b.get("glide_trace",false) { print("[rope] d",d,"rope",rope,"pos",float(b["x"]),float(b["y"]),float(b["z"]),"v",vx,vy,vz) }
    mut f64 ux=vx,uy=vy,uz=vz
+   def f64 came=sqrt(vx*vx+vy*vy+vz*vz)
    ;; Off the ground the first pull is a hop toward the line, not a yank.
    if b.get("ground",false) && ny>0.2 && !latch { uy=high(uy,5.5*ny) }
    ;; A winch is a launch: off the ground at once, then along the line
@@ -169,31 +180,51 @@ fn pull(dict b,f64 vx,f64 vy,f64 vz,f64 dt,f64 wx=0.0,f64 wz=0.0) list {
       mut f64 want=low(3.0,(d-rope)*9.0)
       if reeling { want+=reel }
       if inward<want { def f64 add=want-inward ux+=nx*add uy+=ny*add uz+=nz*add }
+      if swing {
+         ;; The line turns the motion, it does not eat it: what it takes out
+         ;; of the fall comes back along the arc. Winching in a turning body
+         ;; also spins it up, as pulling the arms in does.
+         def f64 on=ux*nx+uy*ny+uz*nz,ax=ux-nx*on,ay=uy-ny*on,az=uz-nz*on,s=sqrt(ax*ax+ay*ay+az*az)
+         if s>1.0 {
+            def f64 spin=winch ? low(1.03,1.0+0.55*(was-rope)/rope) : 1.0,full=came*came*0.995-on*on
+            mut f64 k=full>s*s ? low(1.35,sqrt(full)/s) : 1.0
+            k*=spin
+            ;; Going down it gathers a little more than gravity gives, up to
+            ;; a good running swing, so a few passes build real speed.
+            if ay<0.0 && s<17.0 && wx*wx+wz*wz>0.01 { k*=1.0+0.34*dt }
+            ux=nx*on+ax*k uy=ny*on+ay*k uz=nz*on+az*k
+         }
+      }
    }
    ;; Steering pumps the swing: the wish direction pushes across the rope.
    def f64 along=wx*nx+wz*nz
    def f64 tx=wx-nx*along,ty=-ny*along,tz=wz-nz*along
-   ux+=tx*7.5*dt uy+=ty*7.5*dt uz+=tz*7.5*dt
+   def f64 pump=swing ? 11.0 : 7.5
+   ux+=tx*pump*dt uy+=ty*pump*dt uz+=tz*pump*dt
    ;; A zip to a near anchor eases in over its last 1.5 m, like catching a
    ;; ledge, instead of flinging the body past it when the line lets go.
    mut f64 near=hang
    mut f64 ease=1.5
    mut bool zip=hang<3.0
-   if latch { near=1.8 ease=8.0 zip=winch }
+   if latch { near=1.8 ease=swing ? 3.0 : 8.0 zip=winch }
    if zip && d<near+ease {
       def f64 sp=sqrt(ux*ux+uy*uy+uz*uz)
-      def f64 cap=5.0+3.0*(d-near)
+      def f64 cap=swing ? 8.0+7.0*(d-near) : 5.0+3.0*(d-near)
       if sp>cap { def f64 k=cap/sp ux*=k uy*=k uz*=k }
    }
    ;; Air drag settles a hanging swing over a few passes.
    mut bool settle=rope<=hang && hang>3.0
    mut f64 drag=0.4
    if latch { settle=!winch drag=0.2 }
+   ;; A line in use loses next to nothing; only a body left to hang comes to rest.
+   if swing { drag=came>5.0 || wx*wx+wz*wz>0.01 ? 0.03 : 0.35 }
    if settle { def f64 k=exp(-drag*dt) ux*=k uy*=k uz*=k }
    ;; Keep the swing fast but bounded; a long winch may go faster.
    def f64 speed=sqrt(ux*ux+uy*uy+uz*uz)
    mut f64 top=20.0
    if winch { top=30.0 }
+   if swing { top=winch ? 34.0 : FLING }
    if speed>top { def f64 k=top/speed ux*=k uy*=k uz*=k }
+   if swing { b["fling"]=low(FLING,speed) }
    [ux,uy,uz]
 }

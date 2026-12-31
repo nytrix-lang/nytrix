@@ -12,9 +12,9 @@ module native_call_return_context_probe()
 use core
 use core.os.render as gfx
 use core.math.physics.storage as st
-use core.os.render.viewer.voxel.diorama as diorama
-use core.os.render.viewer.voxel.construction as construction
-use core.os.render.viewer.voxel.scene as scene
+use core.os.render.viewer.graphics.voxel.diorama as diorama
+use core.os.render.viewer.graphics.voxel.construction as construction
+use core.os.render.viewer.graphics.voxel.scene as scene
 
 #main {
    ;; Retain the renderer's bool-returning snapshot without invoking it or

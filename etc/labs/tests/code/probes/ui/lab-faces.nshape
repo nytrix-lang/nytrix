@@ -1,0 +1,55 @@
+shape lab_faces {
+  family "runtime-ui"
+  generator "embedded"
+  features [geometry]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "FACES-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.math (abs)
+use core.os.render.viewer.play.museum.design as design
+use core.os.render.viewer.play.museum.voxel as voxel
+
+;; Check co-oriented planes separately. Touching walls with opposite
+;; normals and trims which only meet at an edge do not fight for depth.
+fn audit(dict scene) int {
+   def planes={}
+   mut int boxes=0
+   for o in scene["objects"] {
+      if o.contains("rotation") { continue }
+      def str kind=o["primitive"]
+      mut list s=o["scale"]
+      if str.startswith(kind,"Seated / ") || str.startswith(kind,"Chamfer / ") {
+         def dims=str.split_words(kind)
+         s=[0.01*float(str.atof(dims[2])),0.01*float(str.atof(dims[3])),0.01*float(str.atof(dims[4]))]
+      } elif kind!="box" { continue }
+      def t=o["translation"]
+      boxes+=1
+      for axis in range(3) {
+         def int u=(axis+1)%3,v=(axis+2)%3
+         for sign in [-1,1] {
+            def f64 plane=float(t[axis])+0.5*float(sign)*float(s[axis])
+            def int key=int(1000.0*plane+(plane<0.0 ? -0.5 : 0.5))*8+axis*2+(sign>0 ? 1 : 0)
+            def list others=planes.get(key,[])
+            for prior in others {
+               if prior[0]==o["material"] { continue }
+               def p=prior[1],w=prior[2]
+               if abs(float(t[u])-float(p[u]))>=0.5*(float(s[u])+float(w[u]))-0.001 { continue }
+               if abs(float(t[v])-float(p[v]))>=0.5*(float(s[v])+float(w[v]))-0.001 { continue }
+               print(o["name"],t,prior[3],p,axis,plane)
+               assert(false,"overlapping coplanar faces with different finishes")
+            }
+            planes[key]=others.append([o["material"],t,s,o["name"]])
+         }
+      }
+   }
+   boxes
+}
+def count=audit(design.create({"merge":false,"lab":true}))
+assert(count>1200,"scan includes generated chamfered walls")
+print("FACES-OK",count,audit(design.create({"merge":false})),audit(voxel.recipe()))
+NY
+}

@@ -1,8 +1,8 @@
 ;; Keywords: viewer app runtime ui editor os render
 ;; Public viewer facade that wires runtime, window, input, and UI helpers together.
 ;; References:
-;; - core.os.render.viewer.host.runtime
-;; - core.os.render.viewer.host.loop
+;; - core.os.render.viewer.base.host.runtime
+;; - core.os.render.viewer.base.host.loop
 module core.os.render.viewer(
    new_text_context, set_font, begin_text, flush_text, text_run_count, text_char_count,
    FONT_CANDIDATES, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_CANDIDATES,
@@ -24,25 +24,25 @@ use core.os.render.window.consts
 use core.os.render
 use core.os.render.window as ui_window
 use core.os.render.window.native as win_native
-use core.os.render.viewer.term
-use core.os.render.viewer.term.vterm
-use core.os.render.viewer.term.terminal as terminal_api
-use core.os.render.viewer.events.gamepad
-use core.os.render.viewer.toolkit.dock
-use core.os.render.viewer.events.keyboard
-use core.os.render.viewer.events.clipboard
-use core.os.render.viewer.toolkit.widgets
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.toolkit.icons
-use core.os.render.viewer.toolkit.gizmo
-use core.os.render.viewer.toolkit.gui
-use core.os.render.viewer.editor
-use core.os.render.viewer.host.app
-use core.os.render.viewer.host.batch
-use core.os.render.viewer.host.bootstrap
-use core.os.render.viewer.host.idle
-use core.os.render.viewer.host.loop
-use core.os.render.viewer.host.runtime
+use core.os.render.viewer.apps.term
+use core.os.render.viewer.apps.term.vterm
+use core.os.render.viewer.apps.term.terminal as terminal_api
+use core.os.render.viewer.interface.events.gamepad
+use core.os.render.viewer.interface.toolkit.dock
+use core.os.render.viewer.interface.events.keyboard
+use core.os.render.viewer.interface.events.clipboard
+use core.os.render.viewer.interface.toolkit.widgets
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.interface.toolkit.icons
+use core.os.render.viewer.interface.toolkit.gizmo
+use core.os.render.viewer.interface.toolkit.gui
+use core.os.render.viewer.apps.editor
+use core.os.render.viewer.base.host.app
+use core.os.render.viewer.base.host.batch
+use core.os.render.viewer.base.host.bootstrap
+use core.os.render.viewer.base.host.idle
+use core.os.render.viewer.base.host.loop
+use core.os.render.viewer.base.host.runtime
 use core.str as str
 
 ;; Compatibility state for callers that do not supply their own context.

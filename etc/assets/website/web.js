@@ -185,10 +185,8 @@ const MARKDOWN_DOC_PRIORITY = [
   "learn/comptime",
   "learn/proofs",
   "learn/effect",
-  "learn/ownership",
   "learn/native",
-  "learn/testing",
-  "learn/troubleshooting",
+  "learn/debugging",
   "spec/index",
   "spec/units",
   "spec/pipeline",
@@ -206,7 +204,6 @@ const MARKDOWN_DOC_PRIORITY = [
   "spec/syntax",
   "CHANGELOG",
   "CONTRIBUTE",
-  "TODO",
   "NY",
   "NYTRIX",
 ];
@@ -217,7 +214,7 @@ const OVERVIEW_DOC_ROUTES = {
     "learn/start",
     "learn/programs",
     "learn/status",
-    "learn/testing",
+    "learn/debugging",
     "learn/ui",
     "learn/native",
   ]),
@@ -235,7 +232,6 @@ const DOC_CARD_SUMMARIES = new Map(
     README: "Docs map and command index.",
     CHANGELOG: "Release notes and maintenance checks.",
     CONTRIBUTE: "Contributor workflow and technical reference.",
-    TODO: "Open work and acceptance criteria.",
     "learn/start": "Build, run, and check one file.",
     "learn/status": "Experimental status, execution routes, and feature limits.",
     "learn/programs": "Scripts, modules, imports, entrypoints.",
@@ -248,10 +244,8 @@ const DOC_CARD_SUMMARIES = new Map(
     "learn/comptime": "Comptime tables, templates, and generated code.",
     "learn/proofs": "Compile-time facts and proof witnesses.",
     "learn/effect": "Effect contracts and checked boundaries.",
-    "learn/ownership": "Borrowing, transfer, and cleanup contracts.",
     "learn/native": "C ABI, layouts, pointers, handles.",
-    "learn/testing": "Executable assertions and test runs.",
-    "learn/troubleshooting": "Common failures and quick fixes.",
+    "learn/debugging": "Write tests, trace failures and check ownership.",
     "spec/index": "Language and compiler reference index.",
     "spec/units": "Source units, imports, modules, and execution.",
     "spec/pipeline": "How source becomes a checked program and running artifact.",
@@ -270,7 +264,6 @@ const DOC_CARD_SUMMARIES = new Map(
   }),
 );
 const MARKDOWN_DOC_LABELS = new Map([
-  ["TODO", "Open work"],
   ["CONTRIBUTE", "Contributing"],
   ["CHANGELOG", "Changelog"],
   ["learn/comptime", "Comptime"],
@@ -499,19 +492,20 @@ const collapseIcon = () =>
 // only where both pages describe the same subsystem.
 const DOC_ICONS = {
   readme: "book", overview: "book", index: "book", cookbook: "book", ny: "book",
-  todo: "checklist", contribute: "git_branch", changelog: "history",
+  contribute: "git_branch", changelog: "history",
   architecture: "tree", browser: "globe", build: "wrench",
   comptime: "comptime", concurrency: "timer", currying: "functional",
   debugging: "debug", effect: "effect", examples: "script",
   library: "library", stats: "history", native: "cpu",
   networking: "network", numbers: "math", ownership: "lock",
-  packages: "package", performance: "gauge", programs: "mod",
+  packages: "package", performance: "gauge", porting: "porting",
+  programs: "mod", rendering: "rendering",
   proofs: "proof", quirks: "list", repl: "repl", safety: "shield",
   start: "play", status: "info", testing: "test", tooling: "gear",
   tour: "route", troubleshooting: "alert", ui: "window",
   verification: "prover", "control-flow": "workflow", dependent: "dependent",
   errors: "error", functions: "callable", ir: "compiler", kernel: "kernel",
-  linker: "link", memory: "mem", nyc: "nyc", nyc: "nyc", nyc: "nyc", nyr: "cpu", nytrix: "nytrix",
+  linker: "link", memory: "mem", nyc: "nyc", nyc: "nyc", nyr: "cpu", nytrix: "nytrix",
   operators: "hash", patterns: "regex", pipeline: "tree", runtime: "runtime",
   syntax: "code", traits: "reflect", types: "primitives", units: "collections",
   values: "database",
@@ -531,8 +525,19 @@ const MODULE_ICONS = new Set([
   "mod", "nytrix", "os", "primitives", "progress", "proof",
   "prover", "reflect", "regex", "runtime", "set", "str", "tactic",
   "tbuf", "test", "tuple", "unicode", "glob", "parser", "report",
-  "term",
+  "term", "checksum", "encoding", "search", "verify", "ast", "film", "physics", "fuzz",
 ]);
+
+// Use complete namespace segments so similarly named modules do not collide.
+const TOOL_ICONS = {
+  bench: "gauge", cli: "terminal", doc: "book", film: "film", fingerprints: "checksum",
+  fixtures: "test", fmt: "code_edit", gate: "verify", mesh: "meshlets", metrics: "meter",
+  project: "package", records: "database", reports: "report", shapes: "asset_model", worker: "gear",
+};
+const VIEWER_ICONS = {
+  apps: "layout_grid", base: "layers", engine: "gear", film: "film",
+  graphics: "rendering", interface: "layout_columns", play: "play", ui: "window",
+};
 
 function moduleIconName(route) {
   const r = String(route || "");
@@ -551,6 +556,17 @@ function moduleIconName(route) {
     if (leaf === "atomic") return "atom";
     if (leaf === "editor") return "code_edit";
     if (MODULE_ICONS.has(leaf)) return leaf;
+  }
+  if (segs[1] === "comp") {
+    if (segs[2] === "tools") return TOOL_ICONS[segs[3]] || "wrench";
+    return segs[2] === "fuzz" ? "fuzz" : "compiler";
+  }
+  if (segs[1] === "verify") return "verify";
+  if (segs[1] === "math" && segs[2] === "physics") return "physics";
+  if (segs[1] === "math" && segs[2] === "nav") return "route";
+  if (segs[2] === "render") {
+    if (segs[3] === "viewer") return VIEWER_ICONS[segs[4]] || "rendering";
+    return segs[3] === "backend" ? "zap" : "rendering";
   }
   if (r.includes(".net.server") || r.includes(".http")) return "server";
   if (
@@ -1002,7 +1018,22 @@ function protectMath(src, escapeOnRestore) {
 }
 function markdownHtml(src) {
   const { text, restore } = protectMath(src, true);
-  return DOMPurify.sanitize(restore(marked.parse(text)));
+  const html = restore(marked.parse(text));
+  if (!html.includes("[!WARNING]")) return DOMPurify.sanitize(html);
+  const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
+  for (const quote of fragment.querySelectorAll("blockquote")) {
+    const first = quote.firstElementChild?.firstChild;
+    if (first?.nodeType !== Node.TEXT_NODE || !/^\[!WARNING\](?:\s|$)/.test(first.data)) continue;
+    first.data = first.data.slice(10).trimStart();
+    quote.classList.add("doc-warning");
+    quote.setAttribute("role", "note");
+    const title = document.createElement("strong");
+    title.textContent = "Warning";
+    quote.prepend(title);
+  }
+  const wrapper = document.createElement("div");
+  wrapper.append(fragment);
+  return wrapper.innerHTML;
 }
 
 function renderRichDocstring(text) {
@@ -1440,6 +1471,9 @@ function selectedSymbol(mod, symbolNameOrId) {
 function resolveRouteName(name) {
   const raw = String(name ?? "").trim();
   if (raw === "Overview") return raw;
+  // Old links to the duplicate HTTP/3 preamble.
+  if (["os", "os.net", "os.net.h3"].includes(raw) && moduleByName.has("core." + raw))
+    return "core." + raw;
   /* README is the compatibility route used by the repository badge and by
    * older links. The website's README is the overview page; the practical
    * root README is included there as an appendix, not a separate page. */
@@ -1531,11 +1565,18 @@ function docRouteFromHref(rawHref, baseRoute) {
 
 function rewriteMarkdownDocLinks() {
   document
-    .querySelectorAll(".markdown-content a[href], .html-content a[href]")
+    .querySelectorAll(".markdown-content a[href], .html-content a[href], .hero-guide a[href]")
     .forEach((link) => {
       const section = link.closest(".md-section");
       const baseRoute = (section && section.dataset.docRoute) || current || "";
       const rawHref = link.getAttribute("href") || "";
+      // The manual generator expands some Markdown links to repository
+      // URLs. Film assets exist only in the generated site.
+      const media = rawHref.match(/^(?:https:\/\/github\.com\/nytrix-lang\/nytrix\/blob\/main\/etc\/|\.\.\/\.\.\/)(assets\/website\/(?:overview|knot|rendering\/clips\/[\w-]+)\.webm)$/);
+      if (media) {
+        link.setAttribute("href", media[1].endsWith("/knot.webm") ? media[1] : filmSource(media[1]));
+        return;
+      }
       const { path } = splitDocHref(rawHref);
       const projectPath = path.replace(/^\.\//, "").replace(/^\//, "");
       if (projectPath.toLowerCase() === "license") {
@@ -1551,7 +1592,7 @@ function rewriteMarkdownDocLinks() {
       if (resolved && resolved.route) {
         link.dataset.docRoute = resolved.route;
         if (resolved.anchor) link.dataset.docAnchor = resolved.anchor;
-        link.setAttribute("href", routeHash(resolved.route));
+        link.setAttribute("href", routeHash(resolved.route, resolved.anchor));
         return;
       }
       if (rawHref.startsWith("#")) {
@@ -1563,6 +1604,10 @@ function rewriteMarkdownDocLinks() {
         link.setAttribute("rel", "noopener noreferrer");
       } else {
         const source = new URL(rawHref, `https://repo.invalid/etc/docs/${baseRoute}.md`);
+        if (source.pathname.startsWith("/etc/assets/website/")) {
+          link.setAttribute("href", source.pathname.slice(5) + source.hash);
+          return;
+        }
         if (/^\/(?:src|lib|etc|docs\/info)\//.test(source.pathname)) {
           const kind = source.pathname.endsWith("/") ? "tree" : "blob";
           link.setAttribute(
@@ -1579,10 +1624,13 @@ function rewriteMarkdownDocLinks() {
 function copyText(t, btn) {
   const text = String(t ?? "");
   const done = () => {
+    if (btn.dataset.copyPending) return;
+    btn.dataset.copyPending = "1";
     const old = btn.innerHTML;
     btn.innerHTML = `${icon("check", "ico ico-xs")}<span>OK</span>`;
     setTimeout(() => {
       btn.innerHTML = old;
+      delete btn.dataset.copyPending;
     }, 1000);
   };
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1635,13 +1683,17 @@ function clearMobileNavState() {
 }
 
 function setDesktopNav(open) {
+  const trigger = $("dock-trigger");
   if (!isDesktopNav()) {
     document.body.classList.remove("nav-open");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
     return;
   }
   clearDesktopNavTimer();
   clearMobileNavState();
-  document.body.classList.toggle("nav-open", Boolean(open));
+  const next = Boolean(open);
+  document.body.classList.toggle("nav-open", next);
+  if (trigger) trigger.setAttribute("aria-expanded", String(next));
 }
 
 function isDesktopNavHeld() {
@@ -1661,7 +1713,7 @@ function scheduleDesktopNavClose(delay = 360) {
   clearDesktopNavTimer();
   if (!isDesktopNav()) return;
   navHideTimer = setTimeout(() => {
-    if (!isDesktopNavHeld()) document.body.classList.remove("nav-open");
+    if (!isDesktopNavHeld()) setDesktopNav(false);
     navHideTimer = null;
   }, delay);
 }
@@ -1693,6 +1745,22 @@ function setupDesktopNav() {
   }
   if (main)
     main.addEventListener("mouseenter", () => scheduleDesktopNavClose(180));
+  // Clicking the player while the sidebar is open only dismisses the sidebar;
+  // it must not also toggle playback on the click that closes navigation.
+  document.addEventListener("click", (event) => {
+    const sidebar = $("aside");
+    const open = (isDesktopNav() && document.body.classList.contains("nav-open")) ||
+      Boolean(sidebar && sidebar.classList.contains("active"));
+    if (!open || (sidebar && sidebar.contains(event.target))) return;
+    const player = event.target && event.target.closest &&
+      event.target.closest(".tour-media video, .slideshow-stage video, .video-controls");
+    if (!player) return;
+    if (isDesktopNav()) setDesktopNav(false);
+    else if (sidebar && sidebar.classList.contains("active")) toggleSidebar();
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+  }, true);
   window.addEventListener("resize", () => {
     if (isDesktopNav())
       setDesktopNav(document.body.classList.contains("nav-open"));
@@ -1792,7 +1860,7 @@ function renderTagSection(depth = 0) {
   if (!tagEntries.length) return "";
   const tagId = "nav-tags";
   const active = current === "Tags" || (current && current.startsWith("tag::"));
-  const open = true;
+  const open = Boolean(active);
   const currentTag =
     current && current.startsWith("tag::") ? current.slice(5) : "";
   const visible = primaryTagEntries();
@@ -1887,8 +1955,7 @@ function renderNav() {
       const groupPath = entry.node.path;
       const groupId = `nav-doc-${groupPath.replace(/[^a-zA-Z0-9]/g, "_")}-${depth}`;
       const active =
-        current &&
-        (current === groupPath || current.startsWith(groupPath + "/"));
+        Boolean(current && (current === groupPath || current.startsWith(groupPath + "/")));
       html += `<button type="button" class="gtitle is-folder collapsible ${active ? "active" : ""}" style="--nav-depth: ${depth};" aria-controls="${groupId}" aria-expanded="${Boolean(active)}" onclick="toggleNavCategory('${groupId}')"><span class="nav-label">${icon("folder", "ico nav-ico")}<span>${docSegmentNavTitle(entry.key)}</span></span>${collapseIcon()}</button>`;
       html += `<div id="${groupId}" class="collapsible-content ${active ? "active" : ""}" style="--nav-depth: ${depth};">`;
       html += renderMarkdownDocTree(entry.node, depth + 1);
@@ -2134,7 +2201,7 @@ function renderHeroUpdates() {
     ([label, href]) =>
       `<a class="hero-action hero-action-${label.toLowerCase()}" href="${esc(href)}" target="_blank" rel="me noopener noreferrer" title="Open ${esc(label)}">${icon("external", "ico ico-xs")}<span>${esc(label)}</span></a>`,
   ).join("");
-  return `<div class="hero-updates" aria-label="Nytrix updates feed and social links"><a class="hero-action hero-action-rss" href="feed.xml" data-feed-copy rel="noopener noreferrer" title="Copy RSS feed URL" aria-label="Copy RSS feed URL">${icon("rss", "ico ico-xs")}<span>RSS</span></a>${socialLinks}</div>`;
+  return `<div class="hero-updates" aria-label="Nytrix updates feed and social links"><a class="hero-action hero-action-github" href="https://github.com/nytrix-lang/nytrix" target="_blank" rel="noopener noreferrer" title="Open GitHub">${icon("github", "ico ico-xs")}<span>GitHub</span></a><a class="hero-action hero-action-rss" href="feed.xml" data-feed-copy rel="noopener noreferrer" title="Copy RSS feed URL" aria-label="Copy RSS feed URL">${icon("rss", "ico ico-xs")}<span>RSS</span></a>${socialLinks}</div>`;
 }
 
 function renderReferenceSection(title, desc) {
@@ -2191,6 +2258,162 @@ function unwrapWebsiteOnlyBlock(source) {
   return match ? match[1] : text;
 }
 
+const games = [
+  { id: "breakout", title: "Breakout", detail: "Collisions · particle trails", keys: ["A", "D"], hint: "Launch with Space and clear the wall. R resets the board." },
+  { id: "pong", title: "Pong", detail: "Fixed timesteps · interpolation", keys: ["W", "S"], hint: "Move up or down to return the ball. R resets the score." },
+];
+
+const museum = {
+  id: "museum", title: "Museum", keys: ["W", "A", "S", "D"],
+  hint: "Click the view to look around. Move with WASD, jump with Space and press Z in the air to flip.",
+};
+
+// Pick the codec before assigning src. Starting both downloads can exhaust
+// the buffer on the fast terrain flight, especially during a chapter jump.
+function filmSource(path) {
+  const av1 = document.createElement("video").canPlayType('video/webm; codecs="av01.0.09M.08"');
+  return av1 ? path : path.replace(/\.webm$/, ".vp9.webm");
+}
+
+// Some browsers advertise AV1 but fail to initialise the decoder. Try the
+// matching VP9 file once, keeping the playhead and the user's pause state.
+function handleFilmErrors(video, unavailable) {
+  let playing = !video.paused;
+  video.addEventListener("play", () => { playing = true; });
+  video.addEventListener("pause", () => { if (!video.error) playing = false; });
+  const retry = () => {
+    if (!video.error) return;
+    const src = video.getAttribute("src") || "";
+    if (!src.endsWith(".webm") || src.endsWith(".vp9.webm")) {
+      unavailable();
+      return;
+    }
+    const position = video.currentTime;
+    video.src = src.replace(/\.webm$/, ".vp9.webm");
+    video.load();
+    if (position > 0) video.currentTime = position;
+    if (playing) video.play().catch(() => {});
+  };
+  video.addEventListener("error", retry);
+  if (video.error) retry();
+}
+
+function renderLanguageFilm() {
+  return `<section class="examples engine-tour" id="engine" aria-label="Nytrix film">
+    <div class="tour-media">
+      <video loop muted playsinline preload="metadata" width="2060" height="980"
+        poster="assets/website/rendering/clips/intro.png" aria-label="Nytrix. Typed functions, curves, compile-time evaluation and the standard library."
+        src="${filmSource("assets/website/overview.webm")}"></video>
+      <a class="tour-source" href="assets/website/rendering/source/signals.ny.txt" target="_blank" rel="noopener" aria-label="Read signals.ny">Source ↗</a>
+    </div>
+  </section>`;
+}
+
+function renderGames() {
+  const available = location.protocol === "file:" ? [] : (document.body.dataset.games || "").split(" ");
+  const tiles = games.map(({ id, title, detail }) => {
+    const source = available.includes(id) ? "games/" + id + "/source.ny.txt"
+      : "https://github.com/nytrix-lang/nytrix/blob/main/etc/labs/demo/" + id + ".ny";
+    const poster = `<img width="960" height="640" src="assets/website/${id}.png" alt="">`;
+    const launch = available.includes(id)
+      ? `<button class="game-cover" type="button" data-game="${id}" aria-label="Play ${title}">${poster}<span>${icon("play","ico ico-xs")}Play</span></button>`
+      : `<a class="game-cover" href="${source}" aria-label="Read ${title} source">${poster}</a>`;
+    return `<article>${launch}<div class="game-meta"><div><h3>${title}</h3><p>${detail}</p></div>
+      <a href="${source}" target="_blank" rel="noopener" aria-label="View ${id}.ny source">.ny ${icon("external","ico ico-xs")}</a></div></article>`;
+  });
+  return `<div class="game-grid">${tiles.join("")}</div>`;
+}
+
+// Only the locally compiled programs may create a frame. Markdown
+// remains sanitized and cannot supply an iframe URL or a permissions list.
+function playGame(button) {
+  const game = [museum, ...games].find(g => g.id === button.dataset.game);
+  if (!game) return;
+  const tour = document.querySelector(".tour-media video");
+  tour?.pause();
+  const dialog = document.createElement("dialog");
+  dialog.className = "game-player";
+  dialog.setAttribute("aria-label", game.title);
+  dialog.innerHTML = `<div class="game-bar"><strong>${game.title}</strong>
+    <a href="games/${game.id}/index.html" target="_blank" rel="noopener">New tab ↗</a>
+    <button type="button" data-close>Close</button></div>
+    <div class="game-screen"><p role="status" aria-label="Loading ${game.title}">Loading…</p></div>
+    <div class="game-controls"><p>${game.hint}</p>
+      ${[...game.keys, "Space"].map(key => `<button type="button" data-key="${key}">${key}</button>`).join("")}</div>`;
+  document.body.append(dialog);
+  const frame = document.createElement("iframe");
+  const status = dialog.querySelector("[role=status]");
+  frame.title = game.title;
+  if (game === museum) {
+    dialog.classList.add("museum-player");
+    frame.allowFullscreen = true;
+  }
+  frame.src = "games/" + game.id + "/index.html";
+  let observer;
+  const close = () => dialog.close();
+  dialog.addEventListener("cancel", close);
+  dialog.querySelector("[data-close]").onclick = close;
+  dialog.onclick = e => { if (e.target === dialog) close(); };
+  const failed = () => {
+    observer?.disconnect();
+    clearTimeout(timeout);
+    status.removeAttribute("aria-label");
+    status.textContent = "Could not start the game. Check WebGL2 support or open the standalone player.";
+    frame.remove();
+  };
+  const timeout = setTimeout(failed, game === museum ? 120000 : 30000);
+  dialog.onclose = () => {
+    observer?.disconnect();
+    clearTimeout(timeout);
+    window.removeEventListener("hashchange", close);
+    dialog.remove();
+    if (tour?.isConnected) tour.play().catch(() => {});
+    button.focus({ preventScroll: true });
+  };
+  window.addEventListener("hashchange", close);
+  frame.onload = () => {
+    const doc = frame.contentDocument;
+    const canvas = doc?.getElementById("glCanvas");
+    if (!canvas) return failed();
+    const ready = () => {
+      if (!doc.body.classList.contains("standalone")) return failed();
+      if (!Number(canvas.dataset.presented)) return;
+      clearTimeout(timeout);
+      observer.disconnect();
+      status.remove();
+      frame.classList.add("running");
+      canvas.focus();
+    };
+    observer = new MutationObserver(ready);
+    observer.observe(doc.body, { attributes: true, attributeFilter: ["class"] });
+    observer.observe(canvas, { attributes: true, attributeFilter: ["data-presented"] });
+    ready();
+    doc.addEventListener("keydown", e => {
+      if (e.key === "Escape") { e.stopPropagation(); close(); }
+    }, true);
+    for (const key of dialog.querySelectorAll("[data-key]")) {
+      const label = key.dataset.key;
+      const code = label === "Space" ? label : "Key" + label;
+      const send = type => canvas.dispatchEvent(new KeyboardEvent(type, {
+        code, key: code === "Space" ? " " : label, bubbles: true, cancelable: true,
+      }));
+      key.onpointerdown = e => {
+        e.preventDefault();
+        key.setPointerCapture(e.pointerId);
+        send("keydown");
+      };
+      key.onlostpointercapture = () => send("keyup");
+      key.onclick = e => {
+        if (e.detail !== 0) return;
+        send("keydown");
+        setTimeout(() => send("keyup"), 120);
+      };
+    }
+  };
+  dialog.querySelector(".game-screen").append(frame);
+  dialog.showModal();
+}
+
 function renderDocsHome(overviewMod) {
   setPageTitle("Home");
   const docs = sortMarkdownDocs(
@@ -2214,6 +2437,8 @@ function renderDocsHome(overviewMod) {
   let overviewLeadSource = overviewLeadParts.length
     ? String(overviewLeadParts[0])
     : "";
+  overviewLeadSource = overviewLeadSource.split("<!-- overview:intro -->").pop()
+    .split("<!-- overview:showcase -->")[0];
   const leadHeroEnd = overviewLeadSource.indexOf("</div>");
   if (leadHeroEnd >= 0)
     overviewLeadSource = overviewLeadSource.slice(
@@ -2242,9 +2467,26 @@ function renderDocsHome(overviewMod) {
   const overviewQuickStartHtml = quickStartBody.trim()
     ? markdownHtml(quickStartBody)
     : "";
-  const overviewBodySource = overviewParts.length > 1
-    ? overviewParts.slice(1).join("<!-- overview:body -->")
+  const showcaseTailSource = overviewLeadParts.length
+    ? (String(overviewLeadParts[0]).split("<!-- overview:showcase -->")[1] || "")
+        .replace(/<\/div>\s*/g, "")
+        .trim()
     : "";
+  // Keep the README as the single source of navigation labels and routes.
+  // Leave any subsequent prose in the body, even if it also contains links.
+  const [firstLine, ...rest] = showcaseTailSource.split("\n");
+  const linkRow = /^(?:\[[^\]]+\]\([^)]+\)\s*·\s*)+\[[^\]]+\]\([^)]+\)$/.test(firstLine.trim());
+  const heroGuide = linkRow
+    ? `<nav class="hero-guide" aria-label="Documentation">${markdownHtml(firstLine.replace(/\s*·\s*/g, " "))}</nav>`
+    : "";
+  const overviewBodySource = [
+    linkRow ? rest.join("\n") : showcaseTailSource,
+    overviewParts.length > 1
+      ? overviewParts.slice(1).join("<!-- overview:body -->")
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const overviewBodyHtml = renderOverviewBody(overviewBodySource, {
     learn: learnDocs,
     spec: specDocs,
@@ -2255,20 +2497,43 @@ function renderDocsHome(overviewMod) {
     .filter((line) => !line.startsWith("#!") && !line.startsWith(";;"))
     .join("\n")
     .trim();
-  const heroPanel = heroSource
-    ? `<div class="docs-hero-aside"><pre class="docs-example overview-hero-code"><code class="language-ny">${highlightNytrixCode(heroSource)}</code></pre></div>`
-    : "";
-  let html = header(
-    "Index",
-    "Language reference",
-    "Spec · Src · Docs",
-    "book",
-  );
-  html += `<div class="docs-home">`;
-  html += `<section class="docs-hero"><div class="docs-hero-copy overview-hero-lead"><div class="docs-eyebrow">${icon("zap", "ico ico-xs")}<span>Overview</span></div><div class="overview-source overview-lead markdown-content">${overviewLeadHtml}</div><div class="hero-actions"><a class="hero-action hero-action-github primary" href="https://github.com/nytrix-lang/nytrix" target="_blank" rel="noopener noreferrer">${icon("github", "ico ico-xs")}<span>GitHub</span></a>${renderHeroUpdates()}</div>${overviewQuickStartHtml}</div>${heroPanel}</section>`;
+  const heroPanel = heroSource ? `<div class="docs-hero-aside">
+    <div class="sample-bar"><span>herodoc.ny</span>
+      <button class="copy" type="button" data-copy="">${icon("copy","ico ico-xs")} Copy</button>
+    </div>
+    <pre class="docs-example overview-hero-code"><code class="language-ny">${highlightNytrixCode(heroSource)}</code></pre>
+    <div class="sample-run"><span aria-hidden="true">$</span> <code>ny herodoc.ny</code><samp>load → add → halt</samp></div></div>` : "";
+  let html = '<div class="docs-home">';
+  html += renderLanguageFilm();
+  html += `<section class="docs-hero"><div class="docs-hero-copy overview-hero-lead">
+    <div class="docs-eyebrow">Native</div>
+    <div class="overview-source overview-lead markdown-content">${overviewLeadHtml}</div>
+    ${overviewQuickStartHtml}
+    <div class="hero-footer">${heroGuide}${renderHeroUpdates()}</div>
+  </div>${heroPanel}</section>`;
   html += overviewBodyHtml;
   html += `</div>`;
   setHTML("content", html);
+  const copyHero = document.querySelector(".docs-hero-aside .copy");
+  if (copyHero) copyHero.dataset.copy = heroSource;
+  for (const item of document.querySelectorAll(".quick-start-list div")) {
+    const code = item.querySelector("code")?.textContent;
+    if (!code) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = "Copy " + code;
+    button.setAttribute("aria-label", button.title);
+    button.append(...item.childNodes);
+    button.onclick = () => copyText(code, button);
+    item.replaceWith(button);
+  }
+  for (const img of document.querySelectorAll(".quick-start-list img.ico")) {
+    const name = img.getAttribute("src")?.match(/\/([a-z_-]+)\.svg$/)?.[1];
+    if (name && ICON_MASKS) img.outerHTML = icon(name, "ico ico-xs");
+  }
+  for (const button of document.querySelectorAll(".examples [data-game]"))
+    button.onclick = () => playGame(button);
+  setupTourVideo();
   rewriteMarkdownDocLinks();
   highlightAllCodeBlocks(".markdown-content");
   highlightInlineCode(".markdown-content");
@@ -2604,8 +2869,445 @@ function renderOverviewPage(overviewMod, specificDocName = null) {
   highlightInlineCode(".markdown-content");
   highlightInlineCode(".html-content");
   buildDocOutlines();
+  const examples = document.querySelector('[data-doc-route="learn/rendering"] #playable-examples');
+  if (examples) {
+    examples.insertAdjacentHTML("afterend", renderGames());
+    for (const button of examples.nextElementSibling.querySelectorAll("[data-game]"))
+      button.onclick = () => playGame(button);
+  }
+  enhanceRenderSlideshows();
   if (window.MathJax && window.MathJax.typesetPromise)
     window.MathJax.typesetPromise();
+}
+
+function formatVideoTime(seconds) {
+  const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  return Math.floor(value / 60) + ":" + String(value % 60).padStart(2, "0");
+}
+
+function toggleVideo(video) {
+  if (!video) return;
+  if (video.paused) video.play().catch(() => {});
+  else video.pause();
+}
+
+function visibleVideo() {
+  const videos = [...document.querySelectorAll(".slideshow-stage video, .tour-media video")];
+  const height = window.innerHeight || document.documentElement.clientHeight || 0;
+  return videos.find((video) => {
+    const rect = video.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+    const style = getComputedStyle(video);
+    return style.display !== "none" && style.visibility !== "hidden" && rect.bottom > 0 && rect.top < height;
+  }) || null;
+}
+
+function createVideoControls(video, chapters = []) {
+  const bar = document.createElement("div");
+  bar.className = "video-controls";
+  bar.innerHTML = `<button type="button" class="vc-play" aria-label="Play">▶ Play</button>
+    <div class="vc-track">
+      <input class="vc-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek video">
+      <div class="vc-marks"></div>
+    </div>
+    <span class="vc-time">0:00 / 0:00</span>
+    <button type="button" class="vc-mute" aria-label="Unmute">Muted</button>
+    <button type="button" class="vc-full" aria-label="Fullscreen">Full</button>`;
+  const play = bar.querySelector(".vc-play");
+  const seek = bar.querySelector(".vc-seek");
+  const time = bar.querySelector(".vc-time");
+  const mute = bar.querySelector(".vc-mute");
+  const full = bar.querySelector(".vc-full");
+  let pointer = null;
+  const markWrap = bar.querySelector(".vc-marks");
+  // Keep the label outside the clipped control bar and its chamfered buttons.
+  const label = document.createElement("output");
+  label.className = "vc-shot";
+  label.hidden = true;
+  label.setAttribute("aria-live", "off");
+  markWrap.setAttribute("role", "group");
+  markWrap.setAttribute("aria-label", "Film shots");
+  bar.prepend(markWrap);
+  const showShot = (chapter, mark) => {
+    const host = bar.parentElement;
+    if (!host) return;
+    if (label.parentElement !== host) host.append(label);
+    label.textContent = chapter.id + "  ·  " + chapter.label + "  /  " + chapter.stamp;
+    label.hidden = false;
+    const rect = mark.getBoundingClientRect();
+    const bounds = host.getBoundingClientRect();
+    const half = label.offsetWidth / 2;
+    const x = rect.left - bounds.left + rect.width / 2;
+    label.style.left = Math.max(half + 6, Math.min(bounds.width - half - 6, x)) + "px";
+    const anchor = host.querySelector(".slideshow-bar") || mark;
+    label.style.top = (anchor.getBoundingClientRect().top - bounds.top - 9) + "px";
+  };
+  const hideShot = () => { label.hidden = true; };
+  // Touch has no pointer leave after tapping a marker. Retire the hint
+  // on the seek so it cannot cover the picture or name the previous shot.
+  video.addEventListener("seeking", hideShot);
+  video.addEventListener("play", hideShot);
+  function setShots(shots) {
+    chapters = shots;
+    hideShot();
+    markWrap.hidden = shots.length < 2;
+    markWrap.replaceChildren(...shots.map(chapter => {
+      const mark = document.createElement("button");
+      mark.type = "button";
+      mark.className = "vc-mark";
+      mark.setAttribute("aria-label", chapter.id + " " + chapter.label + ", " + chapter.stamp);
+      mark.onpointerenter = mark.onfocus = () => showShot(chapter, mark);
+      mark.onpointerleave = mark.onblur = hideShot;
+      mark.onclick = () => {
+        if (!Number.isFinite(video.duration)) return;
+        // Paused chapters otherwise show the black frame at a fade-in.
+        const preview = video.paused ? (chapter.preview || 0) : 0;
+        video.currentTime = Math.min(video.duration, chapter.time + preview);
+        hideShot();
+        syncTime();
+      };
+      return mark;
+    }));
+  }
+  bar.setShots = setShots;
+  setShots(chapters);
+  bar.jumpChapter = (direction) => {
+    if (!chapters.length || !Number.isFinite(video.duration)) return;
+    const now = video.currentTime;
+    const currentIndex = chapters.findLastIndex(c => now + 0.05 >= c.time);
+    let nextIndex;
+    if (direction > 0) nextIndex = Math.min(chapters.length - 1, currentIndex + 1);
+    else nextIndex = currentIndex < 0 ? 0 : Math.max(0, currentIndex - 1);
+    const chapter = chapters[nextIndex];
+    const preview = video.paused ? (chapter.preview || 0) : 0;
+    video.currentTime = Math.min(video.duration, chapter.time + preview);
+    syncTime();
+    const mark = markWrap.children[nextIndex];
+    if (mark) showShot(chapter, mark);
+  };
+  const syncPlay = () => {
+    play.textContent = video.paused ? "▶ Play" : "❚❚ Pause";
+    play.setAttribute("aria-label", video.paused ? "Play" : "Pause");
+  };
+  const syncMute = () => {
+    mute.textContent = video.muted ? "Muted" : "Sound";
+    mute.setAttribute("aria-label", video.muted ? "Unmute" : "Mute");
+  };
+  const syncTime = () => {
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    if (pointer === null) {
+      seek.value = duration ? String(Math.round((video.currentTime / duration) * 1000)) : "0";
+    }
+    seek.style.setProperty("--seek-p", (duration ? Math.min(1, Math.max(0, video.currentTime / duration)) * 100 : 0).toFixed(2) + "%");
+    const index = chapters.findLastIndex(c => video.currentTime + 0.001 >= c.time);
+    if (index >= 0) {
+      const current = markWrap.children[index];
+      if (!current.hasAttribute("aria-current")) {
+        markWrap.querySelector("[aria-current]")?.removeAttribute("aria-current");
+        current.setAttribute("aria-current", "true");
+      }
+    }
+    seek.setAttribute("aria-valuetext", formatVideoTime(video.currentTime) + " of " + formatVideoTime(duration));
+    time.textContent = formatVideoTime(video.currentTime) + " / " + formatVideoTime(duration);
+  };
+
+  // Clicking the picture stops or resumes the presentation; the controls
+  // stay separate so seeking and fullscreen do not toggle playback.
+  if (!video.dataset.clickToggle) {
+    video.dataset.clickToggle = "1";
+    video.addEventListener("click", () => toggleVideo(video));
+  }
+  play.onclick = () => toggleVideo(video);
+  // Capture beyond the ends of the rail, including touch and pen. Keep
+  // playback state intact and leave native range keys to the browser.
+  function scrub(event) {
+    const rect = seek.getBoundingClientRect();
+    if (!rect.width || !Number.isFinite(video.duration)) return;
+    const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    seek.value = String(Math.round(fraction * 1000));
+    video.currentTime = fraction * video.duration;
+    syncTime();
+  }
+  seek.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || !Number.isFinite(video.duration)) return;
+    event.preventDefault();
+    pointer = event.pointerId;
+    seek.setPointerCapture(pointer);
+    seek.focus({ preventScroll: true });
+    scrub(event);
+  });
+  seek.addEventListener("pointermove", event => {
+    if (event.pointerId === pointer) scrub(event);
+  });
+  function release(event) {
+    if (event.pointerId !== pointer) return;
+    if (event.type === "pointerup") scrub(event);
+    pointer = null;
+    syncTime();
+  }
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+    seek.addEventListener(event, release);
+  seek.addEventListener("input", () => {
+    if (pointer === null && Number.isFinite(video.duration)) {
+      video.currentTime = (Number(seek.value) / 1000) * video.duration;
+      syncTime();
+    }
+  });
+  mute.onclick = () => {
+    video.muted = !video.muted;
+    syncMute();
+  };
+  full.onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else (video.parentElement || video).requestFullscreen?.().catch(() => {});
+  };
+  for (const event of ["play", "pause", "ended", "loadedmetadata", "durationchange", "timeupdate", "seeked"])
+    video.addEventListener(event, event === "play" || event === "pause" ? syncPlay : syncTime);
+  video.addEventListener("volumechange", syncMute);
+  syncPlay();
+  syncMute();
+  syncTime();
+  return bar;
+}
+
+// Frame numbers in the 30 fps master. The gallery keeps these same IDs.
+const TOUR_CHAPTERS = [
+  [0, "Nytrix", 2.3],
+  [120, "From waves to curves", 5.4],
+  [1290, "Modular systems", 5.5],
+  [1590, "A rich standard library", 5.5],
+].map(([frame, label, preview = 0], index) => {
+  const time = frame / 30;
+  const stamp = formatVideoTime(time) + (frame % 30 ? "." + String(Math.round(frame % 30 * 100 / 30)).padStart(2, "0") : "");
+  return { time, label, stamp, preview, id: String(index + 1).padStart(2, "0") };
+});
+
+let tourScrollFrame = 0;
+function syncTourScroll() {
+  tourScrollFrame = 0;
+  const section = document.querySelector(".engine-tour");
+  const video = section?.querySelector(".tour-media video") ||
+    document.querySelector(".slideshow-stage video");
+  const bounds = video?.getBoundingClientRect();
+  const top = Math.max(0, $("content-area")?.getBoundingClientRect().top ?? 0);
+  // Hide throughout the opening film. In articles keep search available
+  // until the inline player actually enters the viewport.
+  const playingArea = bounds && bounds.bottom > top && (section || bounds.top < window.innerHeight);
+  document.body.classList.toggle("tour-past", !playingArea);
+}
+function setupTourScroll() {
+  syncTourScroll();
+  const main = document.getElementById("content-area") || document.querySelector("main");
+  const target = main || document.scrollingElement || document.documentElement;
+  if (target.dataset.tourScroll) return;
+  target.dataset.tourScroll = "1";
+  // The pane scrolls on desktop. Narrow layouts may scroll the document.
+  const schedule = () => {
+    if (!tourScrollFrame) tourScrollFrame = requestAnimationFrame(syncTourScroll);
+  };
+  target.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("resize", syncTourScroll, { passive: true });
+}
+
+// Burned-in titles scale with the frame. Repeat the active beat in
+// selectable text under the picture on small screens.
+const TOUR_BEATS = [
+  [0, "Nytrix", "A language for native software."],
+  [4, "Two waves", "One function samples two sine waves.", 2.4],
+  [7.6, "Static typing", "Catch type errors before your program runs.", 1.8],
+  [10.8, "From waves to points", "Pair the two signals to get a position.", 2.6],
+  [14, "One rule, 512 points", "Apply the function to a range with map.", 2.5],
+  [18.1, "Compute at build time", "The program starts with the curve already in memory.", 2],
+  [22, "A curve in space", "Each call returns a point in space.", 4.7],
+  [28, "A surface", "Join rings along the curve.", 2.8],
+  [33, "Direction", "Colour shows which way it faces.", 1],
+  [38, "Light", "Draw the knot in one call.", 1],
+  [43, "Modular systems", "Combine modules to fit the task.", 1.6],
+  [46.55, "Shared code", "Reuse the same terrain in the editor.", 1.95],
+  [49.9, "Studio", "Studio opens the same terrain data.", 1.5],
+  [53, "A rich standard library", "The core libraries are written in Nytrix."],
+];
+
+// The source link follows the example even when the viewer scrubs backwards.
+const TOUR_SOURCES = [
+  [0, "signals.ny"], [22, "knot.ny"], [28, "frame.ny"],
+  [43, "terrain.ny"], [53, "stack.ny"],
+];
+
+function setupTourVideo() {
+  document.querySelectorAll(".tour-media video").forEach((video) => {
+    if (video.dataset.controls) return;
+    video.dataset.controls = "1";
+    // Source-only checkouts can build the manual without a local film.
+    // Keep navigation and search usable if no playable file is available.
+    const unavailable = () => {
+      video.closest(".engine-tour")?.remove();
+      syncTourScroll();
+    };
+    handleFilmErrors(video, unavailable);
+    if (!video.isConnected) return;
+    const bar = createVideoControls(video, TOUR_CHAPTERS);
+    const caption = document.createElement("div");
+    caption.className = "tour-caption";
+    const title = document.createElement("strong");
+    const detail = document.createElement("span");
+    caption.append(title, detail);
+    video.after(caption);
+    const media = video.closest(".tour-media");
+    const source = media?.querySelector(".tour-source");
+    const syncCaption = () => {
+      const current = Math.round(video.duration * 30) === 1830;
+      const file = TOUR_SOURCES.findLast(([at]) => video.currentTime >= at)?.[1];
+      if (source && file && source.dataset.file !== file) {
+        source.dataset.file = file;
+        source.href = "assets/website/rendering/source/" + file + ".txt";
+        source.setAttribute("aria-label", "Read " + file);
+      }
+      const beat = current && TOUR_BEATS.findLast(([start]) => video.currentTime >= start);
+      caption.hidden = !beat;
+      if (!beat || title.textContent === beat[1]) return;
+      title.textContent = beat[1];
+      detail.textContent = beat[2];
+    };
+    for (const event of ["loadedmetadata", "timeupdate", "seeking"])
+      video.addEventListener(event, syncCaption);
+    syncCaption();
+    // The film is silent.
+    bar.querySelector(".vc-mute").hidden = true;
+    if (source) bar.append(source);
+    video.after(bar);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      video.autoplay = false;
+      video.pause();
+    } else video.play().catch(() => {});
+  });
+  setupTourScroll();
+}
+
+function enhanceRenderSlideshows() {
+  document.querySelectorAll(".render-slideshow[data-video]").forEach((gallery) => {
+    if (gallery.dataset.ready) return;
+    const figures = [...gallery.querySelectorAll("figure[data-start]")];
+    if (!figures.length) return;
+    const asset = path => (path || "").replace(/^\.\.\/\.\.\/assets\/website\//, "assets/website/");
+    const clips = figures.map((fig) => ({
+      src: filmSource(asset(fig.dataset.clip || gallery.dataset.video)),
+      start: Number(fig.dataset.start || 0),
+      end: Number(fig.dataset.end || 0),
+      title: fig.querySelector("b")?.textContent || "",
+      text: fig.querySelector("span")?.textContent || "",
+      poster: asset(fig.querySelector("img")?.getAttribute("src")),
+      href: fig.querySelector("a")?.getAttribute("href") || gallery.dataset.video,
+    }));
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let index = 0;
+    const stage = document.createElement("div");
+    stage.className = "slideshow-stage";
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.poster = clips[0].poster;
+    const bar = document.createElement("div");
+    bar.className = "slideshow-bar";
+    bar.innerHTML = `<div class="slideshow-copy"><b></b><span></span></div>
+      <div class="slideshow-nav">
+        <button type="button" data-step="-1" aria-label="Previous clip">‹</button>
+        <button type="button" data-step="1" aria-label="Next clip">›</button>
+      </div>`;
+    const controls = createVideoControls(video);
+    controls.querySelector(".vc-mute").hidden = true;
+    const tabs = document.createElement("ol");
+    tabs.className = "slideshow-tabs";
+    tabs.setAttribute("aria-label", "Film clips");
+    clips.forEach((clip, i) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.innerHTML = `<img src="${esc(clip.poster)}" alt=""><span>${esc(clip.title)}</span>
+        <small>${formatVideoTime(clip.end - clip.start)}</small>`;
+      button.onclick = () => {
+        show(i, true);
+        // A tab can be visible while the picture sits behind the header.
+        const bounds = stage.getBoundingClientRect();
+        if (bounds.top < 56 || bounds.bottom > window.innerHeight)
+          stage.scrollIntoView({ block: "start", behavior: "instant" });
+      };
+      item.append(button);
+      tabs.append(item);
+    });
+    stage.append(video, controls, bar);
+    gallery.replaceChildren(stage, tabs);
+    gallery.classList.add("is-live");
+    gallery.dataset.ready = "1";
+    const title = bar.querySelector(".slideshow-copy b");
+    const text = bar.querySelector(".slideshow-copy span");
+    let beats = [];
+    function syncBeat() {
+      const clip = clips[index];
+      const at = clip.start + video.currentTime;
+      const beat = beats.findLast(([start]) => at + 0.001 >= start);
+      if (!beat || title.textContent === beat[1]) return;
+      title.textContent = beat[1];
+      text.textContent = beat[2];
+    }
+    for (const event of ["loadedmetadata", "timeupdate", "seeking"])
+      video.addEventListener(event, syncBeat);
+    function show(next, play) {
+      index = (next + clips.length) % clips.length;
+      const clip = clips[index];
+      // Each clip has its own clock. Jump to the action in the open
+      // file without reloading it or starting a second player.
+      beats = TOUR_BEATS.filter(([at]) => at >= clip.start && at < clip.end);
+      controls.setShots(beats.map(([at, label, , hold], i) => {
+        const time = at - clip.start;
+        // A paused shot should land on its own art, even when the chapter
+        // thumbnail comes from a later pass of the same camera move.
+        const preview = hold ?? (i === 0 ? (TOUR_CHAPTERS[index]?.preview || 0) : 0);
+        return { time, label, preview, stamp: formatVideoTime(time), id: String(i + 1).padStart(2, "0") };
+      }));
+      video.setAttribute("aria-label", clip.title);
+      title.textContent = clip.title;
+      text.textContent = clip.text;
+      [...tabs.querySelectorAll("button")].forEach((button, i) =>
+        button.setAttribute("aria-current", String(i === index)),
+      );
+      video.pause();
+      if (video.dataset.clip !== clip.src) {
+        video.dataset.clip = clip.src;
+        video.poster = clip.poster;
+        video.src = clip.src;
+        video.load();
+      }
+      syncBeat();
+      if (play) video.play().catch(() => {});
+    }
+    // Each tab loads a separate file. Arrow keys should change files too.
+    controls.jumpChapter = direction => show(index + direction, !video.paused);
+    video.addEventListener("loadedmetadata", () => {
+      if (Number.isFinite(video.duration)) {
+        tabs.children[index].querySelector("small").textContent = formatVideoTime(video.duration);
+      }
+    });
+    handleFilmErrors(video, () => {
+      // Preserve the text of each chapter even in a manual-only build.
+      const list = document.createElement("ol");
+      for (const clip of clips) {
+        const item = document.createElement("li");
+        item.textContent = clip.title + " — " + clip.text;
+        list.append(item);
+      }
+      gallery.replaceWith(list);
+      syncTourScroll();
+    });
+    video.addEventListener("ended", () => { if (!reduced) show(index + 1, true); });
+    bar.querySelectorAll("[data-step]").forEach((button) => {
+      button.onclick = () => show(index + Number(button.dataset.step), true);
+    });
+    show(0, !reduced);
+    syncTourScroll();
+  });
 }
 
 function renderModuleContent(mod, selectedId = null) {
@@ -2944,18 +3646,6 @@ function scheduleSearch() {
 initDataIndexes();
 setupDesktopNav();
 
-const brandEl = document.querySelector(".brand");
-if (brandEl) {
-  brandEl.addEventListener("click", (e) => {
-    if (e.target.closest(".search")) return;
-    goHome(e);
-  });
-  brandEl.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    goHome(e);
-  });
-}
-
 const contentEl = $("content");
 if (contentEl) {
   contentEl.addEventListener("click", (e) => {
@@ -3021,8 +3711,9 @@ if (contentEl) {
       "a[data-doc-route], button[data-doc-route], [role='link'][data-doc-route]",
     );
     if (docRouteLink) {
-      selectModule(docRouteLink.dataset.docRoute || "Overview", null, {
-        scrollAnchor: docRouteLink.dataset.docAnchor || null,
+      const { docRoute, docAnchor } = docRouteLink.dataset;
+      selectModule(docRoute || "Overview", markdownDocByName.has(docRoute) ? docAnchor : null, {
+        scrollAnchor: docAnchor || null,
       });
       e.preventDefault();
       e.stopPropagation();
@@ -3070,6 +3761,10 @@ function routeFromHash() {
     selectModule("Overview", null, { preserveHash: true });
     return;
   }
+  if (h.trim() === "play") {
+    selectModule("learn/rendering", null, { preserveHash: true, scrollAnchor: "playable-examples" });
+    return;
+  }
   if (h.trim() === "tags" || h.trim() === "Tags") {
     selectTagIndex({ preserveHash: true });
     return;
@@ -3093,8 +3788,12 @@ function routeFromHash() {
   }
 }
 
+document.querySelector(".skip-main")?.addEventListener("click", e => {
+  e.preventDefault();
+  $("content-area").focus();
+});
 document.addEventListener("keydown", (e) => {
-  if (e.defaultPrevented) return;
+  if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") {
     const aside = $("aside");
     if (isDesktopNav()) {
@@ -3110,6 +3809,20 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const targetTag = e.target && e.target.tagName;
+  const typing = targetTag === "TEXTAREA" || targetTag === "SELECT" ||
+    targetTag === "INPUT" ||
+    (e.target && e.target.isContentEditable);
+  if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey &&
+      (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    const video = visibleVideo();
+    const controls = video && video.closest(".tour-media, .slideshow-stage")
+      ?.querySelector(".video-controls");
+    if (controls && controls.jumpChapter) {
+      controls.jumpChapter(e.key === "ArrowRight" ? 1 : -1);
+      e.preventDefault();
+      return;
+    }
+  }
   if (
     targetTag === "INPUT" ||
     targetTag === "TEXTAREA" ||
@@ -3121,10 +3834,20 @@ document.addEventListener("keydown", (e) => {
   )
     return;
   if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === " " || e.code === "Space") {
+    const video = visibleVideo();
+    if (video) {
+      toggleVideo(video);
+      e.preventDefault();
+      return;
+    }
+  }
   if (e.key.length === 1) {
     const searchInput = $("search");
     if (searchInput) {
-      searchInput.focus();
+      document.body.classList.add("tour-past");
+      searchInput.focus({ preventScroll: true });
+      syncTourScroll();
       searchInput.value += e.key;
       scheduleSearch();
       e.preventDefault();
@@ -3135,3 +3858,4 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("popstate", routeFromHash);
 window.addEventListener("hashchange", routeFromHash);
 routeFromHash();
+setupTourScroll();

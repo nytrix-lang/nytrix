@@ -16,10 +16,10 @@ use core.os.args as process_args
 use core.str (startswith, split, strip, lower, atof, atoi, find_last, chr, upper, to_hex)
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.theme as appearance
 use core.os.render.window as window
 use core.os.render.window.consts as keyc
-use core.os.render.viewer.assets.viewer as assets
+use core.os.render.viewer.graphics.assets.viewer as assets
 
 ;; Zoomer configuration, defaults, environment and diagnostics.
 

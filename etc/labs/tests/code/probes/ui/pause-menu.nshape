@@ -38,6 +38,15 @@ fn go_row(str id) {
    _=action(key.KEY_HOME)
    for _ in range(row_of(id)) { _=action(key.KEY_DOWN) }
 }
+menu.open(false,[["Terrain","museum:park"],["Voxel","museum:quarry"]])
+go_row("travel")
+assert(action(key.KEY_ENTER)=="" && menu.page_id()==4,"world picker")
+_=frame(320.0,200.0)
+assert(action(key.KEY_ESCAPE)=="" && menu.is_open() && menu.page_id()==0,"back without travel")
+_=action(key.KEY_ENTER)
+_=action(key.KEY_DOWN)
+def trip=menu.press(key.KEY_ENTER)
+assert(trip[0]=="travel" && trip[1]=="museum:quarry" && !menu.is_open(),"travel only after selecting a destination")
 menu.open()
 for wh in [[320.0,200.0],[720.0,460.0],[1440.0,920.0]] {
    _=frame(wh[0],wh[1])
@@ -62,7 +71,22 @@ def int opts=row_of("options")
 _=menu.pointer(720.0,460.0,line,x,y+float(opts)*l[5],key.EVENT_MOUSE_BUTTON_PRESSED)
 _=menu.pointer(720.0,460.0,line,x,y+float(opts)*l[5],key.EVENT_MOUSE_BUTTON_RELEASED)
 assert(menu.page_id()==3,"options page")
-menu.set_tab(2)
+;; `/` searches across tabs: typing narrows, Backspace edits, Enter jumps
+;; to the setting, and Esc restores the previous tab and row.
+_=action(key.KEY_SLASH)
+for k in [key.KEY_S,key.KEY_O,key.KEY_F,key.KEY_T,key.KEY_N,key.KEY_E,key.KEY_S,key.KEY_S,key.KEY_Z] { _=action(k) }
+assert(menu.option_id(0)=="","search miss is empty")
+_=action(key.KEY_BACKSPACE)
+assert(menu.option_id(0)=="shadow_soft","search finds shadow softness")
+_=action(key.KEY_ENTER)
+def sl=frame(720.0,460.0)
+assert(menu.current_tab()==1 && menu.option_id(sl[8])=="shadow_soft","search jumps to setting")
+_=action(key.KEY_SLASH)
+for k in [key.KEY_V,key.KEY_O,key.KEY_L] { _=action(k) }
+_=action(key.KEY_ESCAPE)
+def rl=frame(720.0,460.0)
+assert(menu.current_tab()==1 && menu.option_id(rl[8])=="shadow_soft","cancelled search restores tab and row")
+menu.set_tab(4)
 fn opt_row(str id) int {
    mut int i=0
    while menu.option_id(i)!="" { if menu.option_id(i)==id { return i } i+=1 }
@@ -81,7 +105,10 @@ for pos in [minus,plus] {
 _=menu.pointer(720.0,460.0,line,minus,option,key.EVENT_MOUSE_BUTTON_PRESSED)
 assert(menu.pointer(720.0,460.0,line,plus,option,key.EVENT_MOUSE_BUTTON_RELEASED)[0]=="","crossing arrows cancels")
 _=menu.pointer(720.0,460.0,line,ol[0]+28.0,option,key.EVENT_MOUSE_SCROLL,0,-1.0)
-assert(frame(720.0,460.0)[8]==look+1,"wheel moves one row")
+def scrolled=frame(720.0,460.0)
+assert(scrolled[8]==look+1,"wheel moves one row")
+_=action(key.KEY_HOME)
+_=frame(720.0,460.0)
 _=menu.pointer(720.0,460.0,line,ol[0]+28.0,oy+float(keys)*ol[5],key.EVENT_MOUSE_BUTTON_PRESSED)
 _=menu.pointer(720.0,460.0,line,ol[0]+28.0,oy+float(keys)*ol[5],key.EVENT_MOUSE_BUTTON_RELEASED)
 assert(menu.page_id()==1,"key bindings from the Controls tab")
@@ -101,7 +128,7 @@ _=action(key.KEY_ENTER)
 _=action(key.KEY_DOWN)
 assert(action(key.KEY_ENTER)=="unbind","confirm restoring defaults")
 _=action(key.KEY_ESCAPE)
-assert(menu.page_id()==3 && menu.current_tab()==2,"bindings return to the options tab")
+assert(menu.page_id()==3 && menu.current_tab()==4,"bindings return to the options tab")
 _=action(key.KEY_HOME)
 for _ in range(opt_row("look")) { _=action(key.KEY_DOWN) }
 assert(menu.press(key.KEY_LEFT)==["option","look",-1.0],"adjust after returning to the same row")

@@ -11,10 +11,10 @@ use core
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.builder as builder
 use core.math.physics.controller as controller
-use core.os.render.viewer.player.rig as rig
-use core.os.render.viewer.player.rig.gait as gait
-use core.os.render.viewer.player.locomotion as locom
-use core.os.render.viewer.geometry.quaternion (qrotate)
+use core.os.render.viewer.play.player.rig as rig
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.locomotion as locom
+use core.os.render.viewer.graphics.geometry.quaternion (qrotate)
 
 ;; Advance the pose one 60 Hz frame. Return [x,y,z] for the asked joints.
 fn tick(dict data,dict binding,dict body,f64 vz,list joints) list {

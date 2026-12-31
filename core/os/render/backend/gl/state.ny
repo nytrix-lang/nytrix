@@ -6,11 +6,11 @@
 ;; - core.os.ffi
 ;;
 ;; OpenGL renderer state: init, materials, scissor, raster and lighting.
-module core.os.render.backend.gl.state(_record_strip, _soft_free_pixels, _upload_compressed_level, _set_compressed_max_level, set_blend_mode, _apply_current_color, _apply_lighting, _apply_matrices, _base_uv_offset, _bind_buffer, _bound_tex, _call0, _call1, _call1f, _call1u, _call2, _call2f, _call3, _call3f, _call4, _call4f, _call7, _call9, _call_trace_enabled, _call_trace_mode, _cfg_gl_finish_each_draw, _cfg_gl_force_base_only, _cfg_gl_lit_textures, _cfg_gl_perf, _cfg_gl_preview_textures, _cfg_gl_vertex_colors, _clear_a, _clear_b, _clear_g, _clear_r, _color_chan, _current_alpha_u32, _current_base_color_u32, _current_base_tex_id, _current_base_uv_xf0, _current_base_uv_xf1, _current_material_u32, _current_unlit, _current_vc_mode, _decode_uv_offset16, _decode_uv_rot8, _decode_uv_scale11, _default_ortho, _default_tex, _delete_name, _depth_mask_enabled, _draw_immediate_vertices, _draw_mode, _dynamic_vbo, _enable_draw_state, _ensure_dynamic_vbo, _ensure_libgl, _ensure_light_buf, _ensure_matrix_buf, _ensure_name_ptr, _ensure_scratch, _filter_value, _format_external, _format_internal, _frame_draw_calls, _frame_dynamic_draw_calls, _frame_indexed_draw_calls, _frame_open, _frame_static_draw_calls, _frame_submitted_vertices, _gen_name, _gl_finish_each_draw, _gl_lit_textures, _gl_preview_textures, _gl_refresh_config, _gl_use_vertex_colors, _h, _has, _last_frame_draw_calls, _last_frame_dynamic_draw_calls, _last_frame_indexed_draw_calls, _last_frame_static_draw_calls, _last_submitted_vertices, _last_tex, _last_tex_env_mode, _last_texture_xf0, _last_texture_xf1, _libgl, _light_buf, _lighting_enabled, _load_base_uv_texture_matrix, _load_mat, _material_uses_vertex_color, _matrix_buf, _mesh_cull_enabled, _mesh_front_face, _model, _mvp, _name_ptr, _next_frame_load_color, _norm_i32, _ny_glBegin, _ny_glBindBuffer, _ny_glBlendFunc, _ny_glBufferData, _ny_glColor4d, _ny_glColor4ub, _ny_glColorMaterial, _ny_glColorPointer, _ny_glColorPointerOffset, _ny_glDepthFunc, _ny_glDisable, _ny_glDisableClientState, _ny_glDrawArrays, _ny_glDrawElements, _ny_glDrawElementsOffset, _ny_glEnable, _ny_glEnableClientState, _ny_glEnd, _ny_glFinish, _ny_glFrontFace, _ny_glLightfv, _ny_glNormal3d, _ny_glNormal3f, _ny_glNormalPointer, _ny_glNormalPointerOffset, _ny_glReadBuffer, _ny_glReadPixels, _ny_glRectd, _ny_glScissor, _ny_glTexCoord2d, _ny_glTexCoord2f, _ny_glTexCoordPointer, _ny_glTexCoordPointerOffset, _ny_glTexEnvi, _ny_glVertex3d, _ny_glVertex3f, _ny_glVertexPointer, _ny_glVertexPointerOffset, _proc, _procs, _publish_frame_stats, _record_draw, _reset_frame_stats, _reset_ui_draw_state, _scratch, _scratch_cap, _set_depth_mask, _set_tex_env_mode, _setup_arrays, _setup_arrays_vbo, _soft_active_tex, _soft_buf, _soft_clear, _soft_color_blend, _soft_color_chan, _soft_color_lerp2, _soft_color_lerp3, _soft_copy_texture_pixels, _soft_draw_indexed, _soft_draw_line_segment, _soft_draw_lines, _soft_draw_points, _soft_draw_tri, _soft_draw_vertices, _soft_enabled, _soft_ensure_surface, _soft_fill_rect_raw, _soft_h, _soft_index, _soft_mode, _soft_mul_color, _soft_pack, _soft_plot_line_sample, _soft_project, _soft_put, _soft_rect, _soft_sample_tex, _soft_scissor, _soft_sh, _soft_sw, _soft_sx, _soft_sy, _soft_tex_meta, _soft_update_texture_pixels, _soft_vertex_color, _soft_w, _store_light_vec, _store_vertex, _tex_formats, _tex_live, _tex_pixels, _upload_dynamic_vertices, _uv_xf_identity, _w, _win, _wireframe, a, active_tex, alpha, area, b, base_tex_id, begin_frame, bind_default_texture, bind_texture, bo, bytes, c, c0, c00, c01, c10, c11, capabilities, clear, clear_depth, col, cp, cr, cw, dr, dx, e0, e1, e2, end_frame, env_mode, face, fb, first_off, frame_stats, fx, fy, get_swapchain_height, get_swapchain_image_count, get_swapchain_width, glColor4d, glColor4ub, glRectd, glRecti, h, i, id, init, inv, ix, k, keys, last_x, m, mat, material_preview, max_x, max_y, meta, min_x, min_y, n, need, notify_window_resize, nx, o0, o1, off, off_x, off_y, old_sc, p, p0, p1, p2, pi, pix, pkeys, pp, pt, px, radius, renderer_vertex_offset, reset_scissor_rect, rot, rot_bits, rough, row_bytes, row_pixels, sa, scl_x, scl_y, set_clear_color, set_material, set_material_from_slab, set_material_from_slab_base, set_material_packed, set_mesh_raster_state, set_model_matrix, set_mvp, set_next_frame_load_color, set_ortho, set_perspective, set_scissor_rect, set_scissor_clip, set_ui_material, set_unlit, set_vertex_color_mode, set_wireframe, shade, shutdown, sr, steps, sx, sz, t, trace_mode, tu, tv, tw, tx, ty, u, u0, u1, u2, uu, uv_off, v, vi, want_cull, x, x0, x1, x2, xx, y, y0, y1, yy)
+module core.os.render.backend.gl.state(_ny_glDrawElementsBaseVertex, _dynamic_vbo_last_off, _set_tex_flags, _record_strip, _soft_free_pixels, _upload_compressed_level, _set_compressed_max_level, set_blend_mode, _apply_current_color, _apply_lighting, _apply_matrices, _base_uv_offset, _bind_buffer, _bound_tex, _call0, _call1, _call1f, _call1u, _call2, _call2f, _call3, _call3f, _call4, _call4f, _call7, _call9, _call_trace_enabled, _call_trace_mode, _cfg_gl_finish_each_draw, _cfg_gl_force_base_only, _cfg_gl_lit_textures, _cfg_gl_perf, _cfg_gl_preview_textures, _cfg_gl_vertex_colors, _clear_a, _clear_b, _clear_g, _clear_r, _color_chan, _current_alpha_u32, _current_base_color_u32, _current_base_tex_id, _current_base_uv_xf0, _current_base_uv_xf1, _current_material_u32, _current_unlit, _current_vc_mode, _decode_uv_offset16, _decode_uv_rot8, _decode_uv_scale11, _default_ortho, _default_tex, _delete_name, _depth_mask_enabled, _draw_immediate_vertices, _draw_mode, _dynamic_vbo, _enable_draw_state, _ensure_dynamic_vbo, _ensure_libgl, _ensure_light_buf, _ensure_matrix_buf, _ensure_name_ptr, _ensure_scratch, _filter_value, _format_external, _format_internal, _frame_draw_calls, _frame_dynamic_draw_calls, _frame_indexed_draw_calls, _frame_open, _frame_static_draw_calls, _frame_submitted_vertices, _gen_name, _gl_finish_each_draw, _gl_lit_textures, _gl_preview_textures, _gl_refresh_config, _gl_use_vertex_colors, _h, _has, _last_frame_draw_calls, _last_frame_dynamic_draw_calls, _last_frame_indexed_draw_calls, _last_frame_static_draw_calls, _last_submitted_vertices, _last_tex, _last_tex_env_mode, _last_texture_xf0, _last_texture_xf1, _libgl, _light_buf, _lighting_enabled, _load_base_uv_texture_matrix, _load_mat, _material_uses_vertex_color, _matrix_buf, _mesh_cull_enabled, _mesh_front_face, _model, _mvp, _name_ptr, _next_frame_load_color, _norm_i32, _ny_glBegin, _ny_glBindBuffer, _ny_glBlendFunc, _ny_glBufferData, _ny_glColor4d, _ny_glColor4ub, _ny_glColorMaterial, _ny_glColorPointer, _ny_glColorPointerOffset, _ny_glDepthFunc, _ny_glDisable, _ny_glDisableClientState, _ny_glDrawArrays, _ny_glDrawElements, _ny_glDrawElementsOffset, _ny_glEnable, _ny_glEnableClientState, _ny_glEnd, _ny_glFinish, _ny_glFrontFace, _ny_glLightfv, _ny_glNormal3d, _ny_glNormal3f, _ny_glNormalPointer, _ny_glNormalPointerOffset, _ny_glReadBuffer, _ny_glReadPixels, _ny_glRectd, _ny_glScissor, _ny_glTexCoord2d, _ny_glTexCoord2f, _ny_glTexCoordPointer, _ny_glTexCoordPointerOffset, _ny_glTexEnvi, _ny_glVertex3d, _ny_glVertex3f, _ny_glVertexPointer, _ny_glVertexPointerOffset, _proc, _procs, _publish_frame_stats, _record_draw, _reset_frame_stats, _reset_ui_draw_state, _scratch, _scratch_cap, _set_depth_mask, _set_tex_env_mode, _setup_arrays, _setup_arrays_vbo, _soft_active_tex, _soft_buf, _soft_clear, _soft_color_blend, _soft_color_chan, _soft_color_lerp2, _soft_color_lerp3, _soft_copy_texture_pixels, _soft_draw_indexed, _soft_draw_line_segment, _soft_draw_lines, _soft_draw_points, _soft_draw_tri, _soft_draw_vertices, _soft_enabled, _soft_ensure_surface, _soft_fill_rect_raw, _soft_h, _soft_index, _soft_mode, _soft_mul_color, _soft_pack, _soft_plot_line_sample, _soft_project, _soft_put, _soft_rect, _soft_sample_tex, _soft_scissor, _soft_sh, _soft_sw, _soft_sx, _soft_sy, _soft_tex_meta, _soft_update_texture_pixels, _soft_vertex_color, _soft_w, _store_light_vec, _store_vertex, _tex_formats, _tex_live, _tex_pixels, _upload_dynamic_vertices, _uv_xf_identity, _w, _win, _wireframe, a, active_tex, alpha, area, b, base_tex_id, begin_frame, bind_default_texture, bind_texture, bo, bytes, c, c0, c00, c01, c10, c11, capabilities, clear, clear_depth, col, cp, cr, cw, dr, dx, e0, e1, e2, end_frame, env_mode, face, fb, first_off, frame_stats, fx, fy, get_swapchain_height, get_swapchain_image_count, get_swapchain_width, glColor4d, glColor4ub, glRectd, glRecti, h, i, id, init, inv, ix, k, keys, last_x, m, mat, material_preview, max_x, max_y, meta, min_x, min_y, n, need, notify_window_resize, nx, o0, o1, off, off_x, off_y, old_sc, p, p0, p1, p2, pi, pix, pkeys, pp, pt, px, radius, renderer_vertex_offset, reset_scissor_rect, rot, rot_bits, rough, row_bytes, row_pixels, sa, scl_x, scl_y, set_clear_color, set_material, set_material_from_slab, set_material_from_slab_base, set_material_packed, set_mesh_raster_state, set_model_matrix, set_mvp, set_next_frame_load_color, set_ortho, set_perspective, set_scissor_rect, set_scissor_clip, set_ui_material, set_unlit, set_vertex_color_mode, set_wireframe, shade, shutdown, sr, steps, sx, sz, t, trace_mode, tu, tv, tw, tx, ty, u, u0, u1, u2, uu, uv_off, v, vi, want_cull, x, x0, x1, x2, xx, y, y0, y1, yy)
 use core.os.render.backend.gl.constants as gl_constants
 use core.os.render.backend.gl.inspect as inspection
 use core.os.render.backend.gl.lit as lit
-use core.os.render.viewer.texture as tex_info
+use core.os.render.viewer.graphics.texture as tex_info
 use core
 use core.os.render.backend.gl.resolve as color_resolve
 use core.str as core_str
@@ -20,9 +20,9 @@ use core.os.ffi as ffi
 use core.os.ffi as calls
 use core.os.render.window as lib_uiw
 use core.os.render.window.platform as ui_backend
-use core.os.render.viewer.diagnostics.dump as ui_profile
-use core.os.render.viewer.geometry.matrix as matrix
-use core.os.render.viewer.shared as render_shared
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
+use core.os.render.viewer.graphics.geometry.matrix as matrix
+use core.os.render.viewer.base.shared as render_shared
 
 ;; Keep the packed-vertex layout local to this module.  The underscored
 ;; constants are intentionally exported by gl.constants for compatibility,
@@ -84,6 +84,9 @@ fn _check_gl_error(str where) bool {
       fn _ny_glBlendFuncSeparate(u32 srcRGB, u32 dstRGB, u32 srcAlpha, u32 dstAlpha) as "glBlendFuncSeparate"
       fn _ny_glBindBuffer(u32 target, u32 buffer) as "glBindBuffer"
       fn _ny_glBufferData(u32 target, i64 size, ptr data, u32 usage) as "glBufferData"
+      fn _ny_glBufferSubData(u32 target, i64 offset, i64 size, ptr data) as "glBufferSubData"
+      fn _ny_glMapBufferRange(u32 target, i64 offset, i64 length, u32 access) ptr as "glMapBufferRange"
+      fn _ny_glUnmapBuffer(u32 target) u8 as "glUnmapBuffer"
       fn _ny_glClientActiveTexture(u32 unit) as "glClientActiveTexture"
       fn _ny_glColorMaterial(u32 face, u32 mode) as "glColorMaterial"
       fn _ny_glMaterialfv(u32 face, u32 pname, ptr params) as "glMaterialfv"
@@ -102,6 +105,7 @@ fn _check_gl_error(str where) bool {
       fn _ny_glTexCoordPointerOffset(i32 size, u32 typ, i32 stride, handle pointer) as "glTexCoordPointer"
       fn _ny_glNormalPointerOffset(u32 typ, i32 stride, handle pointer) as "glNormalPointer"
       fn _ny_glDrawElementsOffset(u32 mode, i32 count, u32 typ, handle indices) as "glDrawElements"
+      fn _ny_glDrawElementsBaseVertex(u32 mode, i32 count, u32 typ, handle indices, i32 basevertex) as "glDrawElementsBaseVertex"
       fn _ny_glBegin(u32 mode) as "glBegin"
       fn _ny_glEnd() as "glEnd"
       fn _ny_glColor4ub(u32 r, u32 g, u32 b, u32 a) as "glColor4ub"
@@ -143,6 +147,9 @@ fn _check_gl_error(str where) bool {
    fn _ny_glBlendFuncSeparate(int _srcRGB, int _dstRGB, int _srcAlpha, int _dstAlpha) any { nil }
    fn _ny_glBindBuffer(int _target, int _buffer) any { nil }
    fn _ny_glBufferData(int _target, int _size, any _data, int _usage) any { nil }
+   fn _ny_glBufferSubData(int _target, int _offset, int _size, any _data) any { nil }
+   fn _ny_glMapBufferRange(int _target, int _offset, int _length, int _access) ptr { nil }
+   fn _ny_glUnmapBuffer(int _target) int { 0 }
    fn _ny_glColorMaterial(int _face, int _mode) any { nil }
    fn _ny_glMaterialfv(int _face, int _pname, any _params) any { nil }
    fn _ny_glLightfv(int _light, int _pname, any _params) any { nil }
@@ -160,6 +167,7 @@ fn _check_gl_error(str where) bool {
    fn _ny_glTexCoordPointerOffset(int _size, int _type, int _stride, any _pointer) any { nil }
    fn _ny_glNormalPointerOffset(int _type, int _stride, any _pointer) any { nil }
    fn _ny_glDrawElementsOffset(int _mode, int _count, int _type, any _indices) any { nil }
+   fn _ny_glDrawElementsBaseVertex(int _mode, int _count, int _type, any _indices, int _basevertex) any { nil }
    fn _ny_glBegin(int _mode) any { nil }
    fn _ny_glEnd() any { nil }
    fn _ny_glColor4ub(int _r, int _g, int _b, int _a) any { nil }
@@ -202,6 +210,9 @@ mut _soft_sy = 0
 mut _soft_sw = 0
 mut _soft_sh = 0
 mut _dynamic_vbo = 0
+mut _dynamic_vbo_cap = 0
+mut int _dyn_ring_off = 0
+mut int _dynamic_vbo_last_off = 0
 mut _name_ptr = 0
 mut any _mvp = nil
 mut any _model = nil
@@ -215,6 +226,11 @@ mut _wireframe = false
 mut _lighting_enabled = false
 mut _depth_mask_enabled = true
 mut _blend_enabled = true
+mut _blend_op = -1
+mut _blend_fsrc = -1
+mut _blend_fdst = -1
+mut _alpha_test_enabled = -1
+mut f64 _alpha_test_cutoff = -1.0
 
 ;; Cached GL_TEXTURE_2D / GL_DEPTH_TEST enable state. The previous code issued
 ;; glEnable/glDisable unconditionally on every draw_vertices call, which on a
@@ -241,9 +257,11 @@ mut int _current_occlusion_tex = -1
 mut _current_base_tex_id = -1
 mut _current_alpha_u32 = 0
 mut _current_bsdf0_u32 = 0
+
 ;; The whole material as the lit push constant lays it out (gl/lit.ny).
 mut ptr _words=0
 mut int _emissive_tex= -1,_emissive_uv=0
+
 fn _words_reset(int base,int material,int alpha) {
    if !_words { _words=zalloc(lit.WORDS*4) }
    if !_words { return }
@@ -252,37 +270,68 @@ fn _words_reset(int base,int material,int alpha) {
    store32(_words,0xffffffff,120) store32(_words,0x80000000,124)
    _emissive_tex= -1 _emissive_uv=0
 }
-;; An sRGB texture that GL stores as plain bytes: the shader decodes it.
-fn _raw_srgb(int tex) bool {
-   if tex<=0 { return false }
+
+;; Per-texture fast flag cache indexed by GL texture id:
+;; bit 0 = raw_srgb (!decoded && is_srgb), bit 1 = linear_format (!is_srgb), bit 2 = BC5 normal (format==141)
+mut ptr _tex_flags = 0
+mut int _tex_flags_cap = 0
+
+fn _set_tex_flags(int tex, int flags) {
+   if tex <= 0 { return }
+   if tex >= _tex_flags_cap {
+      mut int next_cap = _tex_flags_cap > 0 ? _tex_flags_cap : 1024
+      while next_cap <= tex { next_cap = next_cap * 2 }
+      def ptr buf = zalloc(next_cap)
+      if !buf { return }
+      if _tex_flags && _tex_flags_cap > 0 {
+         memcpy(buf, _tex_flags, _tex_flags_cap)
+         free(_tex_flags)
+      }
+      _tex_flags = buf
+      _tex_flags_cap = next_cap
+   }
+   store8(_tex_flags, flags, tex)
+}
+
+fn _tex_flag(int tex) int {
+   if tex <= 0 { return 0 }
+   if _tex_flags && tex < _tex_flags_cap { return load8(_tex_flags, tex) }
    def meta=_tex_live.get(tex,0)
-   is_dict(meta) && !meta.get("decoded",false) && tex_info.texture_format_is_srgb(int(meta.get("format",37)))
+   if !is_dict(meta) { return 0 }
+   def int fmt = int(meta.get("format",37))
+   def bool is_srgb = tex_info.texture_format_is_srgb(fmt)
+   def int fl = ((!meta.get("decoded",false) && is_srgb) ? 1 : 0) | (!is_srgb ? 2 : 0) | (fmt == 141 ? 4 : 0)
+   _set_tex_flags(tex, fl)
+   fl
 }
-fn _linear_format(int tex) bool {
-   def meta=tex>0 ? _tex_live.get(tex,0) : 0
-   is_dict(meta) && !tex_info.texture_format_is_srgb(int(meta.get("format",37)))
-}
+
+;; An sRGB texture that GL stores as plain bytes: the shader decodes it.
+fn _raw_srgb(int tex) bool { (_tex_flag(tex) & 1) != 0 }
+
+fn _linear_format(int tex) bool { (_tex_flag(tex) & 2) != 0 }
+
 fn _lit_material(int base) {
    if !_words { _words_reset(_current_base_color_u32,_current_material_u32,_current_alpha_u32) }
    if !_words { return }
    def int ext=load32(_words,124)
    def int mr=(load32(_words,12)>>16)&0x7fff
-   mut int decode=0
-   if _raw_srgb(base) { decode=decode|1 }
-   if _raw_srgb(_emissive_tex) { decode=decode|2 }
-   if _raw_srgb(_current_occlusion_tex) { decode=decode|4 }
-   if (ext&0x80000000)==0 && _raw_srgb(ext&0xffff) { decode=decode|8 }
-   if mr>1 && _raw_srgb(mr-1) { decode=decode|32 }
+   def int bf=_tex_flag(base)
+   mut int decode=(bf&1)
+   if _emissive_tex>0 && (_tex_flag(_emissive_tex)&1)!=0 { decode=decode|2 }
+   if _current_occlusion_tex>0 && (_tex_flag(_current_occlusion_tex)&1)!=0 { decode=decode|4 }
+   if (ext&0x80000000)==0 && (_tex_flag(ext&0xffff)&1)!=0 { decode=decode|8 }
+   if mr>1 && (_tex_flag(mr-1)&1)!=0 { decode=decode|32 }
    def int nt=_relief&0xffff
    if nt>0 && nt<65535 {
-      def meta=_tex_live.get(nt,0)
-      if is_dict(meta) && int(meta.get("format",0))==141 { decode=decode|16 }
-      elif _raw_srgb(nt) { decode=decode|64 }
+      def int nf=_tex_flag(nt)
+      if (nf&4)!=0 { decode=decode|16 }
+      elif (nf&1)!=0 { decode=decode|64 }
    }
    store32(_words,_current_base_color_u32,8)
    lit.material(_words,base,_emissive_tex,_emissive_uv,_current_occlusion_tex,_ao_uv,
-      _current_vc_mode|(_linear_format(base) ? 32 : 0),_current_unlit,decode)
+      _current_vc_mode|((bf&2)!=0 ? 32 : 0),_current_unlit,decode)
 }
+
 mut _current_bsdf5_u32 = 0
 mut _current_base_uv_xf0 = 0
 mut _current_base_uv_xf1 = 0
@@ -899,6 +948,17 @@ fn _ensure_name_ptr() ptr {
    _name_ptr
 }
 
+mut f64 _gl_begin_cpu_ms = 0.0
+mut f64 _gl_end_cpu_ms = 0.0
+mut f64 _last_gl_begin_cpu_ms = 0.0
+mut f64 _last_gl_end_cpu_ms = 0.0
+mut int _frame_tex_binds = 0
+mut int _last_pipeline_binds = 0
+mut int _last_tex_binds = 0
+mut bool _lit_arrays_active = false
+mut int _lit_arrays_vbo = -1
+mut int _lit_arrays_off = -1
+
 fn _reset_frame_stats() bool {
    _frame_draw_calls = 0
    _frame_dynamic_draw_calls = 0
@@ -906,6 +966,13 @@ fn _reset_frame_stats() bool {
    _frame_indexed_draw_calls = 0
    _frame_submitted_vertices = 0
    _frame_triangles = 0
+   _frame_tex_binds = 0
+   _gl_begin_cpu_ms = 0.0
+   _gl_end_cpu_ms = 0.0
+   _lit_arrays_active = false
+   _lit_arrays_vbo = -1
+   _lit_arrays_off = -1
+   lit.reset_frame_counters()
    true
 }
 
@@ -916,6 +983,10 @@ fn _publish_frame_stats() bool {
    _last_frame_indexed_draw_calls = _frame_indexed_draw_calls
    _last_submitted_vertices = _frame_submitted_vertices
    _last_triangles = _frame_triangles
+   _last_pipeline_binds = lit.prog_binds()
+   _last_tex_binds = _frame_tex_binds + lit.tex_binds()
+   _last_gl_begin_cpu_ms = _gl_begin_cpu_ms
+   _last_gl_end_cpu_ms = _gl_end_cpu_ms
    true
 }
 
@@ -951,6 +1022,11 @@ fn _delete_name(str fn_name, int id) bool {
    _call2(fn_name, 1, p)
 }
 
+mut _last_mv_valid = false
+mut ptr _last_mv_buf = 0
+mut _last_lit_color = -1
+mut _last_lit_mat = -1
+
 fn _ensure_matrix_buf() ptr {
    if !_matrix_buf { _matrix_buf = zalloc(64) }
    _matrix_buf
@@ -972,10 +1048,15 @@ fn _store_light_vec(int off, f64 x, f64 y, f64 z, f64 w) bool {
 }
 
 fn _load_mat(int mode, any mat) bool {
-   _call1("glMatrixMode", mode)
+   _ny_glMatrixMode(mode)
+   if mode == GL_MODELVIEW { _last_mv_valid = false }
    def p = _ensure_matrix_buf()
    if p && is_list(mat) && render_shared.store_mat4_cm_raw(p, mat, true) {
       _ny_glLoadMatrixf(p)
+      if mode == GL_MODELVIEW {
+         if !_last_mv_buf { _last_mv_buf = zalloc(64) }
+         if _last_mv_buf { memcpy(_last_mv_buf, p, 64) _last_mv_valid = true }
+      }
       return true
    }
    _call0("glLoadIdentity")
@@ -1008,10 +1089,10 @@ fn _load_base_uv_texture_matrix(int xf0, int xf1) bool {
    if _last_texture_xf0 == xf0 && _last_texture_xf1 == xf1 { return true }
    _last_texture_xf0 = xf0
    _last_texture_xf1 = xf1
-   _call1("glMatrixMode", GL_TEXTURE)
+   _ny_glMatrixMode(GL_TEXTURE)
    if _uv_xf_identity(xf0, xf1) {
       _call0("glLoadIdentity")
-      _call1("glMatrixMode", GL_MODELVIEW)
+      _ny_glMatrixMode(GL_MODELVIEW)
       return true
    }
    def off_x = _decode_uv_offset16(xf0)
@@ -1038,7 +1119,7 @@ fn _load_base_uv_texture_matrix(int xf0, int xf1) bool {
    } else {
       _call0("glLoadIdentity")
    }
-   _call1("glMatrixMode", GL_MODELVIEW)
+   _ny_glMatrixMode(GL_MODELVIEW)
    true
 }
 
@@ -1149,7 +1230,47 @@ fn _upload_dynamic_vertices(any p, int count) bool {
    def id = _ensure_dynamic_vbo()
    if id <= 0 { return false }
    _bind_buffer(GL_ARRAY_BUFFER, id)
-   _ny_glBufferData(GL_ARRAY_BUFFER, count * _STRIDE, p, GL_DYNAMIC_DRAW)
+   def int bytes = count * _STRIDE
+   #linux {
+      ;; Unsynchronized streaming ring buffer avoids implicit GPU pipeline stalls
+      ;; when multiple skinned/dynamic meshes upload in the same frame.
+      def int min_ring = 16777216
+      def int want_cap = bytes > min_ring ? bytes : min_ring
+      if _dynamic_vbo_cap < want_cap {
+         _ny_glBufferData(GL_ARRAY_BUFFER, want_cap, 0, 0x88E0)
+         _dynamic_vbo_cap = want_cap
+         _dyn_ring_off = 0
+      }
+      def int aligned = (_dyn_ring_off + 63) & ~63
+      mut int off = aligned
+      if off + bytes > _dynamic_vbo_cap {
+         _ny_glBufferData(GL_ARRAY_BUFFER, _dynamic_vbo_cap, 0, 0x88E0)
+         off = 0
+      }
+      def ptr mapped = _ny_glMapBufferRange(GL_ARRAY_BUFFER, off, bytes, 0x0002 | 0x0020)
+      if mapped {
+         memcpy(mapped, p, bytes)
+         _ = _ny_glUnmapBuffer(GL_ARRAY_BUFFER)
+         _dynamic_vbo_last_off = off
+         _dyn_ring_off = off + bytes
+         return true
+      }
+      _ny_glBufferSubData(GL_ARRAY_BUFFER, off, bytes, p)
+      _dynamic_vbo_last_off = off
+      _dyn_ring_off = off + bytes
+      return true
+   }
+   _dynamic_vbo_last_off = 0
+   if _has("glBufferSubData") {
+      if bytes > _dynamic_vbo_cap {
+         def int cap = bytes > 65536 ? bytes : 65536
+         _ny_glBufferData(GL_ARRAY_BUFFER, cap, 0, GL_DYNAMIC_DRAW)
+         _dynamic_vbo_cap = cap
+      }
+      _ny_glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, p)
+   } else {
+      _ny_glBufferData(GL_ARRAY_BUFFER, bytes, p, GL_DYNAMIC_DRAW)
+   }
    true
 }
 
@@ -1208,6 +1329,8 @@ fn _gl_blend_factor(int code) int {
 
 fn set_blend_mode(int op, int fsrc=1, int fdst=3) bool {
    "Selects the Porter-Duff operator of later draws: premultiplied factors for operators 1..10, the straight-alpha UI blend for 0."
+   if _blend_op == op && _blend_fsrc == fsrc && _blend_fdst == fdst { return true }
+   _blend_op = op _blend_fsrc = fsrc _blend_fdst = fdst
    if op == 0 {
       if _has("glBlendFuncSeparate") { _ny_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA) }
       else { _ny_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) }
@@ -1224,8 +1347,8 @@ fn set_blend_mode(int op, int fsrc=1, int fdst=3) bool {
 
 fn _set_blend_enabled(bool enabled) bool {
    if enabled == _blend_enabled { return true }
-   if enabled { _call1("glEnable", GL_BLEND) }
-   else { _call1("glDisable", GL_BLEND) }
+   if enabled { _ny_glEnable(GL_BLEND) }
+   else { _ny_glDisable(GL_BLEND) }
    _blend_enabled = enabled
    true
 }
@@ -1249,45 +1372,46 @@ fn _enable_draw_state(int tex_id=-1, bool depth_write=false) bool {
    mut active_tex = tex_id
    if active_tex == -2 && _current_base_tex_id > 0 { active_tex = _current_base_tex_id }
    def bool full=inspection.mode!=0 && lit.ready()
-   if full { _lit_material(active_tex) }
-   elif inspection.mode!=0 {
-      if inspection.mode==3 { active_tex= -1 }
-      def meta=active_tex>0 ? _tex_live.get(active_tex,0) : 0
-      def int tint=_material_uses_vertex_color() ? _current_base_color_u32 : 0xffffffff
-      inspection.material(_current_material_u32,active_tex>0,_current_unlit,_current_glow,
-         max((_current_bsdf0_u32>>16)&255,_current_bsdf5_u32&255),_relief,tint,is_dict(meta) && meta.get("decoded",false),
-         _current_bsdf0_u32&255,_current_occlusion_tex,(_current_alpha_u32>>16)&255,depth_write && _current_alpha_u32==0xef00)
-   }
-   if active_tex > 0 {
-      if !_texture_2d_enabled {
-         _ny_glEnable(GL_TEXTURE_2D)
-         _texture_2d_enabled = true
-      }
-      ;; Default textured path is now a cheap albedo preview: no fixed-function
-      ;; lighting or vertex-color multiplication.  Use NY_GL_LIT_TEXTURES=1 to
-      ;; compare the legacy modulated path.
-      def env_mode = (depth_write && _gl_preview_textures()) ? GL_REPLACE : GL_MODULATE
-      _set_tex_env_mode(env_mode)
-      bind_texture(active_tex)
-      _load_base_uv_texture_matrix(_current_base_uv_xf0, _current_base_uv_xf1)
-      _check_gl_error("draw_state.texture")
+   if full {
+      _lit_material(active_tex)
+      _bound_tex = active_tex > 0 ? active_tex : -999999
    } else {
-      if _texture_2d_enabled {
-         _call1("glDisable", GL_TEXTURE_2D)
-         _texture_2d_enabled = false
+      if inspection.mode!=0 {
+         if inspection.mode==3 { active_tex= -1 }
+         def meta=active_tex>0 ? _tex_live.get(active_tex,0) : 0
+         def int tint=_material_uses_vertex_color() ? _current_base_color_u32 : 0xffffffff
+         inspection.material(_current_material_u32,active_tex>0,_current_unlit,_current_glow,
+            max((_current_bsdf0_u32>>16)&255,_current_bsdf5_u32&255),_relief,tint,is_dict(meta) && meta.get("decoded",false),
+            _current_bsdf0_u32&255,_current_occlusion_tex,(_current_alpha_u32>>16)&255,depth_write && _current_alpha_u32==0xef00)
       }
-      _check_gl_error("draw_state.texture_disable")
-      _bound_tex = -999999
-      _load_base_uv_texture_matrix(0, 0)
-      _check_gl_error("draw_state.texture_matrix")
+      if active_tex > 0 {
+         if !_texture_2d_enabled {
+            _ny_glEnable(GL_TEXTURE_2D)
+            _texture_2d_enabled = true
+         }
+         def env_mode = (depth_write && _gl_preview_textures()) ? GL_REPLACE : GL_MODULATE
+         _set_tex_env_mode(env_mode)
+         bind_texture(active_tex)
+         _load_base_uv_texture_matrix(_current_base_uv_xf0, _current_base_uv_xf1)
+         _check_gl_error("draw_state.texture")
+      } else {
+         if _texture_2d_enabled {
+            _ny_glDisable(GL_TEXTURE_2D)
+            _texture_2d_enabled = false
+         }
+         _check_gl_error("draw_state.texture_disable")
+         _bound_tex = -999999
+         _load_base_uv_texture_matrix(0, 0)
+         _check_gl_error("draw_state.texture_matrix")
+      }
    }
    ;; UI/text draw paths call with depth_write=false, so keep them out of the
    ;; scene depth buffer completely.  Mesh draw paths pass depth_write=true;
    ;; otherwise GL draws indexed triangles in index order without updating depth,
    ;; so backfaces and darker shell triangles bleed over the albedo texture.
    if depth_write != _depth_test_enabled {
-      if depth_write { _call1u("glEnable", GL_DEPTH_TEST) }
-      else { _call1u("glDisable", GL_DEPTH_TEST) }
+      if depth_write { _ny_glEnable(GL_DEPTH_TEST) }
+      else { _ny_glDisable(GL_DEPTH_TEST) }
       _depth_test_enabled = depth_write
    }
    ;; Never let 3D mesh face-culling leak into 2D/UI draws.
@@ -1300,10 +1424,19 @@ fn _enable_draw_state(int tex_id=-1, bool depth_write=false) bool {
    def int alpha_mode = depth_write && !full ? band(int(_current_alpha_u32), 3) : 0
    if alpha_mode == 1 {
       def f64 cutoff = float(band(bshr(int(_current_alpha_u32), 8), 255)) / 255.0
-      _call1u("glEnable", 0x0BC0)
-      #linux { _ny_glAlphaFunc(0x0206, cutoff) }
+      if _alpha_test_enabled != 1 {
+         _ny_glEnable(0x0BC0)
+         _alpha_test_enabled = 1
+      }
+      if _alpha_test_cutoff != cutoff {
+         #linux { _ny_glAlphaFunc(0x0206, cutoff) }
+         _alpha_test_cutoff = cutoff
+      }
    } else {
-      _call1u("glDisable", 0x0BC0)
+      if _alpha_test_enabled != 0 {
+         _ny_glDisable(0x0BC0)
+         _alpha_test_enabled = 0
+      }
    }
    ;; UI draws call with depth_write=false and still need normal alpha blending.
    ;; Mesh draws call with depth_write=true; switch GL_BLEND from the active
@@ -1359,6 +1492,9 @@ fn _apply_lighting(bool enabled) bool {
       _lighting_enabled = false
       return true
    }
+   if _lighting_enabled && _last_lit_color == _current_base_color_u32 && _last_lit_mat == _current_material_u32 {
+      return true
+   }
    def p = _ensure_light_buf()
    if !p { return false }
    ;; Compatibility lighting approximates the metallic / roughness factors.
@@ -1371,6 +1507,8 @@ fn _apply_lighting(bool enabled) bool {
    _ny_glMaterialfv(GL_FRONT_AND_BACK,GL_SPECULAR,p)
    _store_light_vec(0,min(128.0,2.0/max(0.01,rough*rough)-2.0),0.0,0.0,0.0)
    _ny_glMaterialfv(GL_FRONT_AND_BACK,0x1601,p)
+   _last_lit_color = _current_base_color_u32
+   _last_lit_mat = _current_material_u32
    ;; Only the specular response varies per mesh. Both lights are set in
    ;; identity space and stay fixed until an unlit draw disables them.
    if _lighting_enabled { return true }
@@ -1408,7 +1546,7 @@ fn _apply_lighting(bool enabled) bool {
 fn _set_depth_mask(bool enabled) bool {
    "Sets glDepthMask to control whether depth buffer writes are enabled."
    if _depth_mask_enabled == enabled { return true }
-   _call1("glDepthMask", enabled ? 1 : 0)
+   _ny_glDepthMask(enabled ? 1 : 0)
    _depth_mask_enabled = enabled
    true
 }
@@ -1441,6 +1579,7 @@ fn _map_coordinates(any base,bool vbo,int unit,bool enabled,bool previous,int of
 }
 
 mut bool _words_array=false
+
 fn _relief_coordinates(any base,bool vbo) {
    if _words_array { lit.tex_words(false,0,0,0) _words_array=false }
    def int tex=_relief&65535
@@ -1459,38 +1598,54 @@ fn _relief_coordinates(any base,bool vbo) {
 ;; Every attribute of the 64-byte vertex, untransformed, for the lit shader.
 fn _lit_arrays(any base,bool vbo) {
    #linux {
-      _apply_lighting(false)
-      _ny_glEnableClientState(GL_VERTEX_ARRAY)
-      _ny_glEnableClientState(GL_COLOR_ARRAY)
-      _ny_glEnableClientState(GL_NORMAL_ARRAY)
-      _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
-      for unit in range(1,3) {
-         _ny_glClientActiveTexture(GL_TEXTURE0+unit)
-         _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
-         def int size=unit==1 ? 2 : 4,at=unit==1 ? _OFF_U2 : render_shared.OFF_TX
-         if vbo { _ny_glTexCoordPointerOffset(size,GL_FLOAT,_STRIDE,int(base)+at) }
-         else { _ny_glTexCoordPointer(size,GL_FLOAT,_STRIDE,base+at) }
+      def int bo = vbo ? int(base) : to_int(base)
+      if vbo && _lit_arrays_active && _lit_arrays_vbo == _bound_array_buffer && _lit_arrays_off == bo {
+         return
       }
+      _apply_lighting(false)
+      if !_lit_arrays_active {
+         _ny_glEnableClientState(GL_VERTEX_ARRAY)
+         _ny_glEnableClientState(GL_COLOR_ARRAY)
+         _ny_glEnableClientState(GL_NORMAL_ARRAY)
+         _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+         _ny_glClientActiveTexture(GL_TEXTURE0+1)
+         _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+         _ny_glClientActiveTexture(GL_TEXTURE0+2)
+         _ny_glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+         _ny_glClientActiveTexture(GL_TEXTURE0)
+      }
+      _ny_glClientActiveTexture(GL_TEXTURE0+1)
+      if vbo { _ny_glTexCoordPointerOffset(2,GL_FLOAT,_STRIDE,bo+_OFF_U2) }
+      else { _ny_glTexCoordPointer(2,GL_FLOAT,_STRIDE,base+_OFF_U2) }
+      _ny_glClientActiveTexture(GL_TEXTURE0+2)
+      if vbo { _ny_glTexCoordPointerOffset(4,GL_FLOAT,_STRIDE,bo+render_shared.OFF_TX) }
+      else { _ny_glTexCoordPointer(4,GL_FLOAT,_STRIDE,base+render_shared.OFF_TX) }
       _ny_glClientActiveTexture(GL_TEXTURE0)
       _relief_array=true _ao_array=true _words_array=true
-      lit.tex_words(true,vbo ? int(base) : to_int(base),_STRIDE,render_shared.OFF_TEX)
+      lit.tex_words(true,bo,_STRIDE,render_shared.OFF_TEX)
       if vbo {
-         def int bo=int(base)
          _ny_glColorPointerOffset(4,GL_UNSIGNED_BYTE,_STRIDE,bo+_OFF_C)
          _ny_glNormalPointerOffset(GL_FLOAT,_STRIDE,bo+_OFF_NX)
          _ny_glVertexPointerOffset(3,GL_FLOAT,_STRIDE,bo+_OFF_X)
          _ny_glTexCoordPointerOffset(2,GL_FLOAT,_STRIDE,bo+_OFF_U)
+         _lit_arrays_active = true
+         _lit_arrays_vbo = _bound_array_buffer
+         _lit_arrays_off = bo
       } else {
          _ny_glColorPointer(4,GL_UNSIGNED_BYTE,_STRIDE,base+_OFF_C)
          _ny_glNormalPointer(GL_FLOAT,_STRIDE,base+_OFF_NX)
          _ny_glVertexPointer(3,GL_FLOAT,_STRIDE,base+_OFF_X)
          _ny_glTexCoordPointer(2,GL_FLOAT,_STRIDE,base+_OFF_U)
+         _lit_arrays_active = true
+         _lit_arrays_vbo = -1
+         _lit_arrays_off = -1
       }
    }
 }
 
 fn _setup_arrays(any base, bool use_vertex_color=true, bool lit_material=false) bool {
    if inspection.mode!=0 && lit.ready() { _lit_arrays(base,false) return true }
+   _lit_arrays_active = false _lit_arrays_vbo = -1 _lit_arrays_off = -1
    def material_preview = inspection.mode==0 && lit_material && _gl_preview_textures()
    _apply_lighting(inspection.mode==0 && lit_material && !material_preview)
    _ny_glEnableClientState(GL_VERTEX_ARRAY)
@@ -1516,6 +1671,7 @@ fn _setup_arrays(any base, bool use_vertex_color=true, bool lit_material=false) 
 
 fn _setup_arrays_vbo(any base, bool use_vertex_color=true, bool lit_material=false) bool {
    if inspection.mode!=0 && lit.ready() { _lit_arrays(base,true) return true }
+   _lit_arrays_active = false _lit_arrays_vbo = -1 _lit_arrays_off = -1
    def bo = int(base)
    def material_preview = inspection.mode==0 && lit_material && _gl_preview_textures()
    _apply_lighting(inspection.mode==0 && lit_material && !material_preview)
@@ -1619,7 +1775,7 @@ fn set_ui_material(int base_tex_id=-1, int alpha_u32=0, int vc_mode=12) any {
    _current_base_uv_xf0 = 0
    _current_base_uv_xf1 = 0
    _words_reset(0xffffffff,0x0000ff00,alpha_u32)
-   if _current_base_tex_id > 0 { bind_texture(_current_base_tex_id) }
+   if _current_base_tex_id > 0 && (inspection.mode==0 || !lit.ready()) { bind_texture(_current_base_tex_id) }
    0
 }
 
@@ -1671,7 +1827,7 @@ fn set_material_packed(
    _current_vc_mode = int(vc_mode)
    _current_base_uv_xf0 = base_uv_xf0
    _current_base_uv_xf1 = base_uv_xf1
-   if _current_base_tex_id > 0 { bind_texture(_current_base_tex_id) }
+   if _current_base_tex_id > 0 && (inspection.mode==0 || !lit.ready()) { bind_texture(_current_base_tex_id) }
    0
 }
 
@@ -1810,6 +1966,10 @@ fn init(any win) bool {
    _last_texture_xf0 = 0x7fffffff
    _last_texture_xf1 = 0x7fffffff
    _mesh_cull_enabled = false
+   _alpha_test_enabled = -1
+   _alpha_test_cutoff = -1.0
+   _blend_op = -1
+   _dynamic_vbo_cap = 0
    _apply_matrices()
    _call1("glDisable", GL_CULL_FACE)
    _call1("glEnable", GL_BLEND)
@@ -1864,7 +2024,9 @@ fn shutdown() bool {
    _lighting_enabled = false
    _multisample_enabled = false
    _last_tex_env_mode = -999999
-   if _dynamic_vbo > 0 { _delete_name("glDeleteBuffers", _dynamic_vbo) _dynamic_vbo = 0 }
+   if _dynamic_vbo > 0 { _delete_name("glDeleteBuffers", _dynamic_vbo) _dynamic_vbo = 0 _dynamic_vbo_cap = 0 }
+   _dyn_ring_off = 0 _dynamic_vbo_last_off = 0
+   if _tex_flags { free(_tex_flags) _tex_flags = 0 _tex_flags_cap = 0 }
    if _scratch { free(_scratch) _scratch = 0 _scratch_cap = 0 }
    if _soft_buf { free(_soft_buf) _soft_buf = 0 _soft_w = 0 _soft_h = 0 }
    def pkeys = dict_keys(_tex_pixels)
@@ -1911,6 +2073,7 @@ fn capabilities() dict {
 
 fn begin_frame(any win=0, int w=0, int h=0) bool {
    "Begins an OpenGL frame."
+   def int _t_begin = ticks()
    if win { _win = win }
    if !_win { return false }
    if !_soft_enabled() && !lib_uiw.make_current(_win) { return false }
@@ -1921,6 +2084,9 @@ fn begin_frame(any win=0, int w=0, int h=0) bool {
    if w > 0 { _w = w }
    if h > 0 { _h = h }
    _reset_frame_stats()
+   _last_mv_valid = false
+   _last_lit_color = -1
+   _last_lit_mat = -1
    if _soft_enabled() {
       _soft_scissor = false
       if !_mvp { _mvp = _default_ortho(_w, _h) }
@@ -1931,38 +2097,42 @@ fn begin_frame(any win=0, int w=0, int h=0) bool {
       }
       _next_frame_load_color = false
       _frame_open = true
+      _gl_begin_cpu_ms = float(ticks() - _t_begin) / 1000000.0
       return true
    }
    ;; UI clipping can be left enabled by a widget or interrupted draw. A frame
    ;; clear must always cover the entire framebuffer before new clips are set.
    _ny_glDisable(GL_SCISSOR_TEST)
-   _call4("glViewport", 0, 0, _w, _h)
-   _call1("glEnable", GL_MULTISAMPLE)
+   _ny_glViewport(0, 0, _w, _h)
+   _ny_glEnable(GL_MULTISAMPLE)
    _multisample_enabled = true
    if !_mvp { _mvp = _default_ortho(_w, _h) }
    if !_model { _model = mat4_identity() }
    _apply_matrices()
-   if _wireframe { _call2("glPolygonMode", GL_FRONT_AND_BACK, GL_LINE) }
-   else { _call2("glPolygonMode", GL_FRONT_AND_BACK, GL_FILL) }
+   if _wireframe { _ny_glPolygonMode(GL_FRONT_AND_BACK, GL_LINE) }
+   else { _ny_glPolygonMode(GL_FRONT_AND_BACK, GL_FILL) }
    _set_depth_mask(true)
    if _next_frame_load_color {
-      _call1("glClear", GL_DEPTH_BUFFER_BIT)
+      _ny_glClear(GL_DEPTH_BUFFER_BIT)
    } else {
-      _call4f("glClearColor", _clear_r, _clear_g, _clear_b, _clear_a)
-      _call1("glClear", GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+      _ny_glClearColor(_clear_r, _clear_g, _clear_b, _clear_a)
+      _ny_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
    }
    _next_frame_load_color = false
    _frame_open = true
+   _gl_begin_cpu_ms = float(ticks() - _t_begin) / 1000000.0
    true
 }
 
 fn end_frame() bool {
    "Presents the OpenGL backbuffer."
+   def int _t_end = ticks()
    if !_win { return false }
-   _publish_frame_stats()
    if _soft_enabled() {
       if _soft_buf { lib_uiw.blit_software(_win, _soft_buf, _soft_w, _soft_h) }
       _frame_open = false
+      _gl_end_cpu_ms = float(ticks() - _t_end) / 1000000.0
+      _publish_frame_stats()
       return true
    }
    ;; The EGL config carries an alpha channel, and fixed-function lighting /
@@ -1972,12 +2142,14 @@ fn end_frame() bool {
    ;; presenting, as the Vulkan swapchain does with its opaque alpha mode.
    reset_scissor_rect()
    _call4("glColorMask", 0, 0, 0, 1)
-   _call4f("glClearColor", 0.0, 0.0, 0.0, 1.0)
-   _call1("glClear", GL_COLOR_BUFFER_BIT)
+   _ny_glClearColor(0.0, 0.0, 0.0, 1.0)
+   _ny_glClear(GL_COLOR_BUFFER_BIT)
    _call4("glColorMask", 1, 1, 1, 1)
-   _call4f("glClearColor", _clear_r, _clear_g, _clear_b, _clear_a)
+   _ny_glClearColor(_clear_r, _clear_g, _clear_b, _clear_a)
    lib_uiw.swap_buffers(_win)
    _frame_open = false
+   _gl_end_cpu_ms = float(ticks() - _t_end) / 1000000.0
+   _publish_frame_stats()
    true
 }
 
@@ -2006,6 +2178,8 @@ fn renderer_vertex_offset() int { _frame_submitted_vertices * _STRIDE }
 fn frame_stats() dict {
    {
       "samples": color_resolve.samples(),
+      "extent_w": int(_w),
+      "extent_h": int(_h),
       "draws": _last_frame_draw_calls,
       "dynamic_draws": _last_frame_dynamic_draw_calls,
       "static_draws": _last_frame_static_draw_calls,
@@ -2015,15 +2189,16 @@ fn frame_stats() dict {
       "current_static_draws": _frame_static_draw_calls,
       "current_indexed_draws": _frame_indexed_draw_calls,
       "flushes": 0,
-      "pipeline_binds": 0,
-      "descriptor_binds": 0,
+      "pipeline_binds": _last_pipeline_binds,
+      "descriptor_binds": _last_tex_binds,
       "submitted_vertices": _last_submitted_vertices,
       "triangles": _last_triangles,
-      "begin_ms": 0.0,
+      "begin_ms": _last_gl_begin_cpu_ms,
       "syncpc_ms": 0.0,
       "flush_ms": 0.0,
-      "end_ms": 0.0,
-      "cpu_ms": 0.0,
+      "end_ms": _last_gl_end_cpu_ms,
+      "cpu_ms": _last_gl_begin_cpu_ms + _last_gl_end_cpu_ms,
+      "gpu_ms": 0.0,
       "prim_rect_quads": 0,
       "prim_outline_quads": 0,
       "prim_line_quads": 0,
@@ -2075,8 +2250,19 @@ fn set_model_matrix(any mat,ptr packed=0) bool {
    _model = mat
    if _frame_open && !_soft_enabled() {
       if packed {
+         if _last_mv_valid && _last_mv_buf {
+            mut bool same = true
+            mut int off = 0
+            while off < 64 {
+               if load64(packed, off) != load64(_last_mv_buf, off) { same = false break }
+               off += 8
+            }
+            if same { return true }
+         }
          _ny_glMatrixMode(GL_MODELVIEW)
          _ny_glLoadMatrixf(packed)
+         if !_last_mv_buf { _last_mv_buf = zalloc(64) }
+         if _last_mv_buf { memcpy(_last_mv_buf, packed, 64) _last_mv_valid = true }
       } else { _load_mat(GL_MODELVIEW,mat) }
    }
    true
@@ -2098,6 +2284,7 @@ fn set_perspective(f64 fovy, f64 aspect, f64 near, f64 far) bool {
 
 ;; A rectangle every later scissor stays inside, until cleared with w<0.
 mut int _clip_x=0,_clip_y=0,_clip_w= -1,_clip_h= -1
+
 fn set_scissor_clip(int x,int y,int w,int h) bool {
    _clip_x=x _clip_y=y _clip_w=w _clip_h=h
    if w<0 { return reset_scissor_rect() }
@@ -2171,9 +2358,11 @@ fn bind_texture(int tex_id) bool {
    }
    if tex_id <= 0 { return bind_default_texture() }
    if _bound_tex == tex_id { return true }
-   _call1("glActiveTexture", GL_TEXTURE0)
-   _call2("glBindTexture", GL_TEXTURE_2D, tex_id)
+   _ny_glActiveTexture(GL_TEXTURE0)
+   _ny_glBindTexture(GL_TEXTURE_2D, tex_id)
    _bound_tex = tex_id
+   _frame_tex_binds += 1
+   lit.invalidate_unit0()
    true
 }
 
@@ -2185,12 +2374,14 @@ fn bind_default_texture() bool {
    }
    if _default_tex > 0 {
       if _bound_tex == _default_tex { return true }
-      _call1("glActiveTexture", GL_TEXTURE0)
-      _call2("glBindTexture", GL_TEXTURE_2D, _default_tex)
+      _ny_glActiveTexture(GL_TEXTURE0)
+      _ny_glBindTexture(GL_TEXTURE_2D, _default_tex)
       _bound_tex = _default_tex
+      lit.invalidate_unit0()
       return true
    }
-   _call2("glBindTexture", GL_TEXTURE_2D, 0)
+   _ny_glBindTexture(GL_TEXTURE_2D, 0)
    _bound_tex = 0
+   lit.invalidate_unit0()
    true
 }

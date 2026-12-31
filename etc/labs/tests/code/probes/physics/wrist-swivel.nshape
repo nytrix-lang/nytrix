@@ -9,8 +9,8 @@ shape wrist_swivel {
   source ny <<'NY'
 use core
 use core.math (abs,cos,sin)
-use core.os.render.viewer.player.rig.arm as arm
-use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.play.player.rig.arm as arm
+use core.os.render.viewer.graphics.geometry.vector as vec
 
 def axis=[0.0,0.0,1.0]
 def fore=[1.0,0.0,0.0]

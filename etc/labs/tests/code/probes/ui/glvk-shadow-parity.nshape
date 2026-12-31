@@ -19,8 +19,8 @@ use core.math (abs,floor,sqrt)
 use core.str as text
 use core.os (file_read)
 use core.os.path as ospath
-use core.os.render.viewer.geometry.matrix as m
-use core.os.render.viewer.lighting.cascades as cascades
+use core.os.render.viewer.graphics.geometry.matrix as m
+use core.os.render.viewer.graphics.lighting.cascades as cascades
 use core.os.render.backend.gl.shadow as gl_shadow
 
 def int W=64

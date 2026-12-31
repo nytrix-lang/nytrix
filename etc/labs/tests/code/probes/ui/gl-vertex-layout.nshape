@@ -10,7 +10,8 @@ shape gl-vertex-layout {
 use core
 use core.os.render.backend.gl.state as state
 use core.os.render.backend.gl.draw as draw
-use core.os.render.viewer.shared as shared
+use core.os.render as gfx
+use core.os.render.viewer.base.shared as shared
 assert(state._base_uv_offset() == shared.OFF_U, "GL uses packed UV coordinates, not positions")
 def ptr vertices = zalloc(shared.VERTEX_STRIDE * 6)
 assert(draw._store_rect(vertices, 20.0, 30.0, 150.0, 80.0, 0xFF0000FF, 0.1, 0.2, 0.3, 0.4), "rectangle stored")
@@ -18,6 +19,12 @@ assert(load32_f32(vertices, 0) == 20.0 && load32_f32(vertices, 4) == 30.0, "firs
 assert(load32_f32(vertices, 128) == 170.0 && load32_f32(vertices, 132) == 110.0, "opposite position")
 assert(load32(vertices, shared.OFF_C) == 0xFF0000FF, "packed vertex color")
 assert(load32_f32(vertices, shared.OFF_U) > 0.09 && load32_f32(vertices, shared.OFF_U) < 0.11, "UV has its own field")
+;; Odd integer names are legal GL buffer IDs, even if a tagged native
+;; pointer would have its low bit removed during a slab round trip.
+def buffers={"backend":"gl","handle":153,"ibuf":155,"index_count":3,"index_type_u32":true}
+def mesh=gfx._mesh_static_result({},vertices,buffers,0,3,vertices,3)
+def source=gfx._mesh_unpack_draw_source(mesh,mesh["gpu_draw_slab"])
+assert(!mesh["gpu_draw_slab"] && source[0]==153 && source[2]==155 && source[7],"exact GL object names")
 free(vertices)
 print("GL-VERTEX-LAYOUT-OK")
 SOURCE

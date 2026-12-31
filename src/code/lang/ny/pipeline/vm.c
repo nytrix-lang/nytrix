@@ -153,8 +153,14 @@ static bool ny_native_write_eval_profile(const ny_options *opt,
     }
   }
   nyr_eval_result_dump(out, name, result);
-  if (out != stderr)
-    fclose(out);
+  if (out != stderr) {
+    bool failed = ferror(out);
+    if (fclose(out) != 0 || failed) {
+      nyr_set_error(err, err_len, "native NYIR VM profile: failed to write %s",
+                    opt->nyr_run_profile_path);
+      return false;
+    }
+  }
   return true;
 }
 

@@ -1,0 +1,201 @@
+shape parkour {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PARKOUR-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.os.path as path
+use core.math.parse.3d.gltf.load as gltf
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.rig.carry as carry
+use core.os.render.viewer.play.player.locomotion as bones
+use core.os.render.viewer.graphics.geometry.vector as geo
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+use core.os.render.viewer.play.player.rig.player as player
+use core.os.render.viewer.engine.world.exhibits.plan as plan
+
+def q=trace.query(),world=tri.create(10)
+fn deck(ptr tree,f64 x,f64 y,f64 z,f64 w,f64 d) {
+   tri.add(tree,x-w,y,z-d,x-w,y,z+d,x+w,y,z+d)
+   tri.add(tree,x-w,y,z-d,x+w,y,z+d,x+w,y,z-d)
+}
+deck(world,0.0,0.0,0.0,90.0,90.0)
+def beam=plan.beams()[0],rail=plan.bars()[0]
+def f64 x=float(beam[0]),y=float(beam[1]),z=float(beam[2]),span=float(beam[3]),bar=float(rail[2])
+deck(world,x,y,z,float(beam[4]),span)
+for at in [z+span+0.9,z-span-0.9,bar-2.95] { deck(world,x,y,at,1.15,0.9) }
+tri.build(world)
+def f64 dt=1.0/60.0
+for forward in [true,false] {
+   def rider=controller.spawn(20.0,4.0,20.0,0.0)
+   rider["ground"]=false
+   def grip={"ropes":[[20.0,9.0,20.0,1.0]],"key_space":true,"key_w":forward,"key_s":!forward}
+   controller.advance(rider,q,world,grip,dt)
+   assert(rider.get("on_rope",false),"grip")
+   def f64 length=float(rider["hang"])
+   for i in range(12) { controller.advance(rider,q,world,grip,dt) }
+   assert(abs(float(rider["hang"])-length)<0.001,"swing keeps grip height")
+   assert(float(rider["vz"])*(forward ? -1.0 : 1.0)>0.2,"pump either way")
+   grip["lean"]=1.0
+   for i in range(10) { controller.advance(rider,q,world,grip,dt) }
+   assert(float(rider["hang"])<length-0.15 && abs(float(rider["lean"]))<0.001,"E climbs without peeking")
+   grip["lean"]= -1.0
+   for i in range(10) { controller.advance(rider,q,world,grip,dt) }
+   assert(float(rider["hang"])>length+0.15,"Q descends")
+}
+for hz in [20,60,240] {
+   def rider=controller.spawn(20.0,4.0,20.0,0.0)
+   rider["ground"]=false
+   def grip={"ropes":[[20.0,9.0,20.0,1.0]],"key_space":true,"lean":1.0}
+   def step=1.0/float(hz)
+   for i in range(hz/4) { controller.advance(rider,q,world,grip,step) }
+   def length=float(rider["hang"])
+   grip["lean"]=0.0 grip["key_w"]=true
+   for i in range(hz/4) { controller.advance(rider,q,world,grip,step) }
+   assert(rider["on_rope"] && abs(float(rider["hang"])-length)<0.001 && float(rider["vz"])< -0.1,"climb to swing")
+   grip["key_space"]=false
+   controller.advance(rider,q,world,grip,step)
+   assert(!rider["on_rope"] && float(rider["rope_climb"])==0.0,"release")
+   grip["key_space"]=true
+   for i in range(hz/4) { controller.advance(rider,q,world,grip,step) }
+   assert(!rider["on_rope"] && abs(float(rider["rope_wait"])-0.20)<0.001,"regrab delay in seconds")
+}
+def input={"beams":plan.beams(),"bars":plan.bars(),"key_w":true}
+def b=controller.spawn(x+0.065,y+0.18,z+span+0.9,0.0)
+mut int steps=0
+for i in range(260) {
+   controller.advance(b,q,world,input,dt)
+   if b.get("on_beam",false) { steps+=1 }
+   if float(b["z"])<z-span-1.10 { break }
+}
+print("beam",steps,b["x"],b["y"],b["z"])
+assert(steps>110 && b["ground"] && abs(float(b["x"])-x)<0.02,"balanced walk stays on the narrow tread")
+input["key_space"]=true
+b["armed"]=true
+for i in range(55) {
+   controller.advance(b,q,world,input,dt)
+   if b.get("on_bar",false) { break }
+}
+print("catch",b["y"],b["z"],b.get("bar_rate",0.0))
+assert(b.get("on_bar",false),"jump from the deck to the bar with a weapon")
+input["key_w"]=false
+for i in range(60) { controller.advance(b,q,world,input,dt) }
+assert(b["on_bar"],"holding jump hangs on")
+for i in range(600) { controller.advance(b,q,world,input,dt) }
+assert(abs(float(b["vz"]))<0.05 && abs(float(b["z"])-bar)<0.025,"unpowered swing settles into free hang")
+input["key_w"]=true
+for i in range(36) { controller.advance(b,q,world,input,dt) }
+assert(float(b["z"])<bar-0.42 && float(b["vz"])< -0.5,"pump forward")
+b["wings"]=true
+input["key_space"]=false
+controller.advance(b,q,world,input,dt)
+assert(!b["on_bar"] && !b.get("gliding",false) && float(b["vy"])>3.0 && float(b["vz"])< -1.5,"letting go keeps the swing and does not open the wings")
+for i in range(8) { controller.advance(b,q,world,input,dt) }
+assert(!b["on_bar"],"release cooldown")
+for i in range(60) {
+   controller.advance(b,q,world,input,dt)
+   if b["ground"] { break }
+}
+print("landing",b["y"],b["z"])
+assert(b["ground"] && float(b["y"])>y,"release reaches the far deck")
+input["key_space"]=true
+def hang=controller.spawn(x,float(rail[1])-1.89,bar,0.0)
+hang["placed"]=true
+controller.advance(hang,q,world,input,dt)
+assert(hang.get("on_bar",false),"catch directly underneath")
+input["key_ctrl"]=true
+controller.advance(hang,q,world,input,dt)
+assert(!hang["on_bar"] && float(hang["vy"])<=0.0,"crouch drops without the jump impulse")
+def data=player.load()
+def binding=gait.player_binding(data["gltf"])
+def nodes=data["gltf"]["nodes"],ids=binding["ids"],arm=binding["arm"]
+def rider=controller.spawn(x,float(rail[1])-1.89,bar,0.0)
+rider["eye_height"]=binding["eye_height"] rider["hip_height"]=binding["hip_height"]
+rider["placed"]=true
+input["key_ctrl"]=false
+mut f64 worst=0.0
+for frame in range(120) {
+   if frame==50 { input["key_s"]=true input["key_w"]=false }
+   controller.advance(rider,q,world,input,dt)
+   def pose=gait.player_pose(binding,rider,data)
+   if frame<20 { continue }
+   for j in [5,9] {
+      def chain=bones.bone_chain(pose,nodes,ids,arm,[1,2,3,j-1,j,j+1,j+2])
+      def wrist=chain[0][6]
+      def target=[x+(j==9 ? 0.19 : -0.19),float(rail[1])-0.092,bar+0.055]
+      def delta=geo.vsub(wrist,target)
+      worst=tri.high(worst,sqrt(geo.vdot(delta,delta)))
+   }
+}
+print("bar wrist error",worst)
+assert(worst<0.01,"both wrists stay on the bar during a direction change")
+;; Keep holding. The support hand must stay planted through
+;; the transition to a relaxed hang and the first pump out of it.
+def still=controller.spawn(x,float(rail[1])-1.89,bar,0.0)
+still["placed"]=true
+def idle=gait.player_binding(data["gltf"])
+input["key_s"]=false input["key_w"]=false input["key_space"]=true
+for frame in range(148) {
+   if frame==120 { input["key_w"]=true }
+   controller.advance(still,q,world,input,dt)
+   def pose=gait.player_pose(idle,still,data)
+   if frame<20 { continue }
+   def right=bones.bone_chain(pose,nodes,ids,arm,[1,2,3,8,9,10,11])
+   def error=geo.vsub(right[0][6],[x+0.19,float(rail[1])-0.092,bar+0.055])
+   assert(geo.vdot(error,error)<0.0001,"load-bearing hand stays planted")
+   if frame==110 || frame==147 {
+      def left=bones.bone_chain(pose,nodes,ids,arm,[1,2,3,4,5,6,7])
+      def delta=geo.vsub(left[0][6],[x-0.19,float(rail[1])-0.092,bar+0.055])
+      if frame==110 { assert(float(delta[1])< -0.85,"free hand drops below the shoulder") }
+      else { assert(geo.vdot(delta,delta)<0.0001,"pumping restores two-handed grip") }
+   }
+}
+;; Test the pose on an actual beam as well as the dynamic controller.
+def walker=controller.spawn(x,y+0.18,z+span,0.0)
+walker["eye_height"]=binding["eye_height"] walker["hip_height"]=binding["hip_height"]
+def walk=gait.player_binding(data["gltf"])
+input["key_w"]=true input["key_s"]=false input["key_space"]=false
+mut f64 width=0.0
+for frame in range(105) {
+   controller.advance(walker,q,world,input,dt)
+   def pose=gait.player_pose(walk,walker,data)
+   if frame<24 { continue }
+   for j in [14,18] {
+      def leg=bones.bone_chain(pose,nodes,walk["ids"],walk["arm"],[1,j,j+1,j+2])
+      width=tri.high(width,abs(float(leg[0][3][0])-x))
+   }
+}
+print("beam ankle offset",width)
+assert(width<float(beam[4]),"feet track the beam")
+;; Both directions use the same path even after a mid-fold reversal.
+def hip=[[0.0,0.9,0.0],[0.0,0.0,0.0,1.0]]
+def chest=[[0.0,1.3,0.0],[0.0,0.0,0.0,1.0]]
+for slot in [0,2,4] {
+   def dict item={"slot":slot,"grip":[],"sling":0.0}
+   mut list samples=[]
+   for step in range(81) {
+      def int index=step<=40 ? step : 80-step
+      item["sling"]=float(index)/40.0
+      item["grip"]=[[0.0,1.25,0.36],[-1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]
+      def weights=carry.sling(item,hip,chest)
+      def g=item["grip"]
+      assert(abs(geo.vdot(g[1],g[3]))<0.00001 && abs(geo.vdot(g[3],g[3])-1.0)<0.00001,"orthonormal receiver axes")
+      if index==40 { assert(weights==[0.0,0.0],"both hands free at full stow") }
+      if index==0 { assert(weights==[1.0,1.0],"full contact at ready") }
+      if step<=40 { samples=samples.append([g,weights]) }
+      else { assert(samples[index]==[g,weights],"return follows the same fold path") }
+   }
+}
+gltf.gltf_free_data(data)
+tri.destroy(world)
+print("PARKOUR-OK")
+NY
+}

@@ -1,0 +1,151 @@
+shape inspector_pages {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "INSPECTOR-PAGES-OK"
+  source ny <<'NY'
+;; The Environment, Effects and Debug windows of the studio. Their pages draw
+;; every row of the tables they stand for, presets move the live knobs and
+;; Reset restores them, debug keys switch a view on and off again, and an
+;; older saved layout gains the new windows without losing its arrangement.
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.window.consts as key
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.engine.ui.options as options
+use core.os.render.viewer.engine.ui.sections as sections
+use core.os.render.viewer.engine.ui.environs as environs
+use core.os.render.viewer.engine.ui.looks as looks
+use core.os.render.viewer.engine.ui.debugviews as debugviews
+use core.os.render.viewer.graphics.effects.style as style
+use core.os.render.viewer.graphics.environment.weather as weather
+use core.os.render.viewer.graphics.environment.daylight as daylight
+use core.os.render.viewer.graphics.environment.moods as moods
+def f64 W=420.0,H=9000.0
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(420,9000,"Pages"),"mock")
+gui.set_headless_input(true)
+gui.set_dense(true)
+options.capture_defaults()
+fn page(int which,dict st) dict {
+   gui.prepare_input(0,W,H)
+   gui.begin_frame(0,0,W,H)
+   if gui.begin_window("p","Pages",0.0,0.0,320.0,H,{"titlebar":false}) {
+      match which { 0 -> { environs.draw(st) } 1 -> { looks.draw(st) } _ -> { debugviews.draw(st) } }
+   }
+   gui.end_window()
+   gui.end_frame()
+   st
+}
+fn has(str id) bool {
+   for win in gui.accessibility_tree().get("children",[]) {
+      for node in win.get("children",[]) { if to_str(node.get("id",""))=="p::"+id { return true } }
+   }
+   false
+}
+fn press(int which,str id) dict {
+   assert(gui.accessibility_action("p::"+id,"activate"),"press "+id)
+   page(which,{"scene":{}})
+}
+fn unfold(list ids) { for id in ids { gui._state_set_bool("p::"+to_str(id)+"#header",true) } }
+
+;; Environment: every mood and every weather is a button that moves the state.
+unfold(["env_moods","env_time","env_weather","env_air","env_sun","env_water","env_light"])
+_=page(0,{}) _=page(0,{})
+for id in ["env_hour","tweak_daylight","tweak_clouds","tweak_wind","tweak_fog","tweak_sun_height","tweak_waves","tweak_exposure","tweak_shadow_soft","tweak_gi"] { assert(has(id),"row "+id) }
+def f64 clouds=weather.coverage()
+for i in range(1,moods.MOODS().len) {
+   def st=press(0,"env_mood_"+to_str(i))
+   assert(st.get("options_changed",false) && int(options.value("mood"))==i,"mood "+to_str(i))
+}
+_=press(0,"env_mood_0")
+assert(int(options.value("mood"))==0 && !style.active(),"the first mood is the plain scene")
+assert(abs(weather.coverage()-clouds)<0.001 && weather.kind()==0,"weather back at rest")
+for i in range(1,weather.KINDS().len) {
+   _=press(0,"env_weather_"+to_str(i))
+   assert(weather.kind()==i && abs(weather.coverage()-float(weather.KINDS()[i][1]))<0.001,"weather "+to_str(i))
+}
+_=press(0,"env_weather_0")
+assert(options.change("wind",2.0),"wind moved") _=page(0,{})
+_=press(0,"reset_wind")
+assert(abs(options.value("wind")-options.default_of("wind"))<0.001,"a row returns to rest")
+daylight.configure(9.0,24.0) _=page(0,{})
+_=press(0,"env_still")
+assert(daylight.clock_minutes==0.0,"the sun can be held")
+daylight.configure(-1.0,-1.0)
+
+;; Effects: each knob in exactly one section, each look, search, comparison.
+mut int seen=0
+def list parts=looks.sections()
+for i in range(parts.len) {
+   unfold(["looks_part_"+to_str(i)])
+   seen+=parts[i][1].len
+}
+unfold(["looks_gallery"])
+assert(seen==style.rows().len,"every knob is in a section")
+_=page(1,{}) _=page(1,{})
+for r in style.rows() { assert(has("tweak_fx_"+to_str(r[0])),"knob "+to_str(r[0])) }
+for i in range(1,style.LOOKS().len-1) {
+   _=press(1,"look_"+to_str(i))
+   assert(style.look()==i && style.active(),"look "+to_str(i))
+}
+assert(options.change("fx_ink",0.5) && looks.recipe()!="","recipe of a mix")
+def str mixed=looks.recipe()
+assert(looks.compare(true) && !style.active() && looks.comparing(),"the original")
+assert(looks.compare(false) && looks.recipe()==mixed && !looks.comparing(),"the mix again")
+assert(press(1,"looks_copy").get("copy_text","")=="NY_STYLE="+mixed,"copied text")
+_=press(1,"looks_reset")
+assert(!style.active() && looks.recipe()=="","reset all")
+looks.mix(7)
+assert(style.active(),"a random mix shows something")
+_=options.change("fx_look",0.0)
+
+;; Debug: unique letters, each view on and off again, F4 twice for the picture.
+unfold(["debug_Everywhere","debug_The block world","debug_Surfaces","debug_Physics","debug_time","debug_health"])
+_=page(2,{"scene":{}}) _=page(2,{"scene":{}})
+mut dict letters={}
+for c in debugviews.cards() {
+   def str id=to_str(c[0]),letter=to_str(c[3])
+   assert(letter!="" && !letters.contains(letter),"own letter for "+id)
+   letters[letter]=true
+   assert(debugviews.by_key(key.KEY_A+str.ord(letter)-65)==id,"letter finds "+id)
+   if str.startswith(id,"view:") {
+      assert(press(2,"card_"+id).get("debug_view","")==id,"card "+id)
+      assert(debugviews.choose(id,{},false).len==0 && debugviews.active({},false)==id,"on "+id)
+      _=debugviews.choose(id,{},false)
+      assert(debugviews.active({},false)=="" && style.view()==0,"off "+id)
+   } else { assert(debugviews.choose(id,{},false).len==1,"one engine command for "+id) }
+}
+assert(debugviews.arm() && debugviews.armed() && !debugviews.arm() && !debugviews.armed(),"F4 twice")
+def body={"physics":{"time_scale":1.0,"drill":{"time_scale":1.0}}}
+debugviews.set_speed(0.25) debugviews.tick(body)
+assert(body["physics"]["time_scale"]==0.25 && body["physics"]["drill"]["time_scale"]==0.25,"slow motion")
+debugviews.step_time(1) debugviews.tick(body)
+assert(body["physics"]["time_scale"]==1.0,"one step runs")
+debugviews.tick(body)
+assert(body["physics"]["time_scale"]<0.001,"then stands still")
+debugviews.set_speed(1.0) debugviews.tick(body)
+assert(body["physics"]["time_scale"]==1.0 && weather.pace==1.0,"normal time again")
+
+;; An old layout: same splits, same front tab, new windows beside their hosts.
+def str old="dock1 [h 0.2300 [v 0.5450 {0 editor_main} {0 asset_browser}] [h 0.7100 {0 @viewport} {0 inspector}]] |editor_main 0 52 300 400 1 |asset_browser 0 452 300 360 1 |inspector 900 52 300 760 1"
+gui.begin_frame(0,0,W,H)
+assert(gui.dock_layout_load("t",old) && sections.adopt("t",old,true)==sections.rows().len,"adopted")
+def str now=gui.dock_layout_save("t")
+assert(str.find(now,"[h 0.2300 [v 0.5450 {0 editor_main ")>=0 && str.find(now,"[h 0.7100 {0 @viewport} {0 inspector environment effects debug_views")>=0,"arrangement kept")
+assert(sections.shown("environment") && sections.shown("studio_game") && !sections.shown("time_view"),"open at first")
+assert(sections.adopt("t",now,true)==0,"nothing to add twice")
+;; A window the user floated or closed stays that way.
+assert(gui.undock_window("effects"),"floated") sections.close("debug_views")
+def str moved=gui.dock_layout_save("t")
+assert(gui.dock_layout_load("t",moved) && sections.adopt("t",moved,true)==0 && !gui.window_docked("effects") && !sections.shown("debug_views"),"user's choice kept")
+sections.open("time_view")
+assert(sections.front("time_view") && sections.find("Time")=="time_view" && sections.page_window(10)=="render_view" && sections.page_window(6)=="","found by name and page")
+gui.end_frame()
+gfx.close_window()
+print("INSPECTOR-PAGES-OK")
+NY
+}

@@ -18,11 +18,11 @@ use core.os.sound.daw.engine as engine
 use core.os.sound.daw.device as device
 use core.os.sound.wav as wav
 use core.os.sound.source as source
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.arpeggiator as arp
-use core.os.render.viewer.daw.generate as gen
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.arpeggiator as arp
+use core.os.render.viewer.apps.daw.generate as gen
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 fn same(any a,any b) bool { to_str(a)==to_str(b) }
 
@@ -244,9 +244,9 @@ shape daw_clip_timeline_ui {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.clips as clips
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.clips as clips
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.timeline as tl
 use core.os.render.window.consts as key
@@ -433,9 +433,10 @@ shape daw_compact_shell {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.design as design
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.monitor as monitor
 use core.os.render.window.consts as key
@@ -517,6 +518,31 @@ for dense in [true,false] {
 }
 gui.reset_state()
 gui.set_dense(true)
+gui.set_scale(1.0)
+s["detail_open"]=true
+frame(s,1280.0,800.0)
+frame(s,1280.0,800.0)
+assert(design.beat(0.0,7)==1 && design.beat(0.5,6)==4 && design.beat(1.0,3)==3,"meter follows bar numerator")
+def dict held_meter={}
+assert(design.hold_peak(held_meter,33000,100)==33000 && design.hold_peak(held_meter,0,500000100)==33000,"clip remains visible")
+assert(design.hold_peak(held_meter,0,900000100)==0,"clip hold expires")
+def list docked=s["piano_rect"]
+assert(docked.len==8 && float(docked[3])>=6.0*float(docked[7])-0.01,"six usable pitch rows in the laptop dock")
+assert(s["arr_visible_tracks"]==tl.TRACKS,"the dock leaves all six song tracks visible")
+def list dock=gui.window_rect("detail")
+for id in ["poly_toolDraw","poly_listen","piano_oct_down","piano_zoom","poly_velocity"] {
+   assert(within(node("detail::"+id).get("bounds",[]),dock),"docked control fits "+id)
+}
+for lane in range(tl.TRACKS) {
+   for style in [design.track_style(lane,false,false),design.track_style(lane),design.track_style(lane,true)] {
+      assert(style.contains("active") && style.contains("hovered") && style.contains("pressed"),"complete track style "+to_str(lane))
+   }
+}
+s["tab"]=2
+frame(s,1280.0,800.0)
+assert(node("sequencer::row15").len>0,"all sixteen tracker rows fit on the same laptop screen")
+s["tab"]=4
+s["detail_open"]=false
 frame(s,1280.0,960.0)
 assert(node("transport::songMap1").len>0 && node("sequencer::pad36.1").len>0,"real song overview and pitch pads")
 assert(s["pad_pitches"].len==3 && node("sequencer::padKey3").len==0,"one drum row per distinct pitch")
@@ -563,6 +589,16 @@ assert(node("sequencer::mixPanel#tab1").len>0 && !s.contains("analyzer"),"mixer 
 assert(gui.accessibility_action("sequencer::mixPanel#tab1","activate"),"show analyzer")
 frame(s,1280.0,960.0)
 assert(s["mix_panel"]==1 && is_dict(s.get("analyzer")),"analysis is explicitly enabled")
+def ptr probe=zalloc(2048)
+for i in range(512) {
+   def raw=int(16000.0*__flt_sin(6.28318530718*float(i)*16.0/512.0))
+   store16(probe,raw,4*i) store16(probe,raw,4*i+2)
+}
+monitor.capture(meter,probe)
+free(probe)
+frame(s,1280.0,960.0)
+def hist=s["spectrogram"]
+assert(hist["last"]==0 && load8(hist["peak"],32)>160,"1.5 kHz signal in the first spectrogram column")
 s["driver"]={}
 monitor.release(meter)
 assert(gui.accessibility_action("sequencer::mixPanel#tab0","activate"),"return to channel")
@@ -726,11 +762,11 @@ use core.os (file_write,file_remove,ticks)
 use core.os.path as path
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.runtime as launcher
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.synth as synth
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.runtime as launcher
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.synth as synth
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.timeline as tl
 
@@ -974,10 +1010,10 @@ shape daw_effect_catalog {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.effects as fxui
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.effects as fxui
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.rack as rack
 use core.os.sound.daw.timeline as tl
 use core.os.render.window.consts as key
@@ -1121,8 +1157,8 @@ shape daw_generate {
   source ny <<'NY'
 use core
 use core.os.sound.daw.timeline as tl
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.generate as gen
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.generate as gen
 use core.os.sound.daw.engine as engine
 
 fn restored(dict s,str snapshot) bool {
@@ -1277,8 +1313,8 @@ use core
 use core.os as os
 use core.math (sin,cos)
 use core.os.render as gfx
-use core.os.render.viewer.host.batch as batch
-use core.os.render.viewer.daw.graph as graph
+use core.os.render.viewer.base.host.batch as batch
+use core.os.render.viewer.apps.daw.graph as graph
 use core.os.render.backend.vk.state as vk_state
 use core.math.parse.img as image
 
@@ -1498,9 +1534,9 @@ use core.os.path as path
 use core.os.sound.source as audio
 use core.os.sound.daw.plan as plan
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.presets as presets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.presets as presets
 use core.os.sound.daw.timeline as tl
 
 def s=session.create("Preset test.nydaw",true)
@@ -1691,12 +1727,12 @@ shape daw_instrument_workspace {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.synth as synth
-use core.os.render.viewer.daw.modular as graph
-use core.os.render.viewer.daw.presets as presets
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.synth as synth
+use core.os.render.viewer.apps.daw.modular as graph
+use core.os.render.viewer.apps.daw.presets as presets
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 use core.os.render.window.consts as key
 
@@ -1850,9 +1886,9 @@ shape daw_live_session_ui {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.clips as clips
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.clips as clips
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.timeline as tl
 
@@ -2037,7 +2073,7 @@ shape daw_mode_switch {
   expect_message "DAW-MODE-SWITCH-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.engine as engine
 def s=session.create("Untitled.nydaw",true)
@@ -2087,12 +2123,12 @@ shape daw_modular_editing {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.modular as graph
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.modular as graph
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.modulation as dsp
-use core.os.render.viewer.daw.modulation as preview
+use core.os.render.viewer.apps.daw.modulation as preview
 use core.os.render.window.consts as key
 
 fn frame(dict s,f64 w=920.0,f64 h=640.0,int lane=2) {
@@ -2273,13 +2309,13 @@ use core.os.sound.daw.engine as engine
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.rack as rack
 use core.os.sound.daw.keyboard as legacy
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.modular as graph
-use core.os.render.viewer.daw.synth as synth
-use core.os.render.viewer.daw.instrument_controls as controls
-use core.os.render.viewer.daw.runtime as launcher
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.modular as graph
+use core.os.render.viewer.apps.daw.synth as synth
+use core.os.render.viewer.apps.daw.instrument_controls as controls
+use core.os.render.viewer.apps.daw.runtime as launcher
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render as gfx
 use core.os.render.window.consts as key
 use core.str as str
@@ -2711,8 +2747,8 @@ shape daw_modulation_model {
 use core
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.modulation as modulator
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.presets as presets
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.presets as presets
 
 fn route(int source,int target,f64 depth=1.0,int polarity=0) dict {
    {"source":source,"target":target,"depth":depth,"polarity":polarity,"math":0,"lane":1,"rate":1.0}
@@ -2828,8 +2864,8 @@ use core.os.sound.midi as midi
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.voices as voices
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.performance as performance
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.performance as performance
 use core.tbuf (f64buf_load, i64buf_load)
 
 mut proj=tl.project(false)
@@ -3025,9 +3061,9 @@ shape daw_note_blocks {
   source ny <<'NY'
 use core
 use core.os.sound.daw.timeline as tl
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.noteblocks as blocks
-use core.os.render.viewer.daw.tracker as tracker
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.noteblocks as blocks
+use core.os.render.viewer.apps.daw.tracker as tracker
 use core.os.render.window.consts as key
 
 fn has_note(dict track,int clip,int at,int pitch,int length,int vel) bool {
@@ -3111,10 +3147,10 @@ shape daw_note_editors {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.piano as piano
-use core.os.render.viewer.daw.tracker as tracker
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.piano as piano
+use core.os.render.viewer.apps.daw.tracker as tracker
+use core.os.render.viewer.apps.daw.session as session
 use core.os.render.window.consts as key
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.engine as engine
@@ -3783,9 +3819,9 @@ shape daw_poly_piano {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.piano as piano
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.piano as piano
+use core.os.render.viewer.apps.daw.session as session
 use core.os.render.window.consts as key
 use core.os.sound.daw.timeline as tl
 
@@ -4000,8 +4036,8 @@ shape daw_poly_session {
   source ny <<'NY'
 use core
 use core.os (file_remove,ticks,getcwd)
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.presets as presets
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.presets as presets
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.patterns as patterns
 use core.os.sound.daw.engine as engine
@@ -4145,7 +4181,7 @@ use core.os.sound.daw.plan as plan
 use core.os.sound.daw.voices as voice
 use core.os.sound.daw.plugin.notes as capture
 use core.os.sound.daw.device as device
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.apps.daw.session as session
 use core.tbuf (i64buf_load,f64buf_load)
 
 fn score(list events,bool legacy=false) dict {
@@ -4734,11 +4770,11 @@ use core.os.sound.daw.startup as tone
 use core.os.sound.daw.device as device
 use core.os.sound.daw.timeline as tl
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.theme as appearance
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.daw.runtime as daw
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.apps.daw.runtime as daw
+use core.os.render.viewer.apps.daw.session as session
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 fn setting(str name,str value) { assert(setenv(cstr(name),cstr(value),1)==0,"set "+name) }
 fn signed16(ptr data,int offset) int {
@@ -4897,8 +4933,8 @@ shape daw_session_edit {
   expect_message "DAW-SESSION-EDIT-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.waveforms as waveforms
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.waveforms as waveforms
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.engine as engine
 use core.os (file_write,file_remove,ticks,getcwd)
@@ -5009,7 +5045,7 @@ shape daw_session_mode {
   expect_message "DAW-SESSION-MODE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.engine as engine
 
@@ -5147,11 +5183,11 @@ shape daw_session {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.session as session
 use core.os.render.window.consts
-use core.os.render.viewer.daw.performance as performance
+use core.os.render.viewer.apps.daw.performance as performance
 use core.os.sound.midi as midi
 use core.os.sound.daw.engine as engine
 use core.os.sound.daw.plan as plan
@@ -5436,12 +5472,12 @@ shape daw_soundfont_browser {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.soundfont as sfui
-use core.os.render.viewer.daw.performance as performance
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.soundfont as sfui
+use core.os.render.viewer.apps.daw.performance as performance
 use core.os.sound.midi as midi
 use core.os.sound.daw.timeline as tl
 use core.os.render.window.consts as key
@@ -5526,7 +5562,7 @@ use core.os.sound.daw.soundfont as sf
 use core.os.sound.daw.device as device
 use core.os.sound.daw.plugin.notes as capture
 use core.os.sound.res as res
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.apps.daw.session as session
 
 def folder="etc/labs/tests/code/probes/sound/fixtures/"
 def sf2=folder+"nytrix-tone.sf2"
@@ -5824,8 +5860,8 @@ use core
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.soundfont as sf
 use core.os.sound.daw.engine as engine
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.presets as presets
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.presets as presets
 
 def str file="etc/labs/tests/code/probes/sound/fixtures/nytrix-tone.sf2"
 fn linked(str file) dict {
@@ -6041,8 +6077,8 @@ use core.os.subprocess (run_capture)
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.soundfont as sf
 use core.os.sound.daw.engine as engine
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.presets as presets
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.presets as presets
 
 ;; Original synthesized waveform; generate the tiny SF2 here so the native
 ;; regression does not download an asset or depend on a build-only fixture.
@@ -6239,11 +6275,11 @@ use core.os (file_write,file_remove)
 use core.os.subprocess (run_capture)
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.synth as synth
-use core.os.render.viewer.daw.modular as graph
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.synth as synth
+use core.os.render.viewer.apps.daw.modular as graph
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.soundfont as sf
 use core.os.sound.daw.engine as engine
@@ -6569,10 +6605,10 @@ shape daw_devices {
 use core
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.devices as devices
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.devices as devices
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 
 fn node(str id) dict {
@@ -6710,10 +6746,10 @@ shape daw_studio_menus {
 use core
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.guide as guide
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.guide as guide
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.timeline as tl
 
 fn menu_fixture() dict {
@@ -6789,6 +6825,12 @@ frame(s) frame(s)
 def str initial=tl.encode(s["doc"])
 def int count=s["doc"]["bars"].len
 def str project_id="~transport~projectCommands"
+def before_docks=[s.get("browser_open",true),s.get("detail_open",true),s.get("inspector_open",false),s.get("devices",false)]
+choose(s,"studioNav::layout","~studioNav~studioLayout","focusLayout")
+assert(s.contains("saved_docks") && !s["browser_open"] && !s["detail_open"] && !s["inspector_open"] && !s["devices"] && !s["arr_launcher"],"focus hides docks")
+assert(daw.event(s,key.EVENT_KEY_PRESSED,{"key":key.KEY_I,"mods":key.MOD_CONTROL|key.MOD_SHIFT}),"restore shortcut")
+frame(s)
+assert([s["browser_open"],s["detail_open"],s["inspector_open"],s["devices"]]==before_docks && s["arr_launcher"] && tl.encode(s["doc"])==initial,"restore docks without editing")
 open(s,"transport::projectMenu",project_id)
 assert(node(project_id+"::undo").get("disabled",false) && node(project_id+"::redo").get("disabled",false),"empty history disabled")
 for item in ["library","save","saveAs","export","exportSettings","settings","midi","guide"] {
@@ -6991,10 +7033,10 @@ shape daw_studio_poly_piano {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.piano as piano
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.tracker as tracker
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.piano as piano
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.tracker as tracker
 use core.os.render.window.consts as key
 use core.os.sound.daw.timeline as tl
 
@@ -7424,7 +7466,7 @@ use core.os.sound.daw.engine as engine
 use core.os.sound.daw.timeline as tl
 use core.os.sound.daw.rack as rack
 use core.os.sound.daw.sculpt as sculpt
-use core.os.render.viewer.daw.effects as fxui
+use core.os.render.viewer.apps.daw.effects as fxui
 use core.tbuf (i64buf_load,i64buf_store)
 
 fn voice(dict t,int pitch) {
@@ -7627,10 +7669,10 @@ shape daw_sculpt_ui {
 use core
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.effects as fxui
-use core.os.render.viewer.daw.session as session
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.effects as fxui
+use core.os.render.viewer.apps.daw.session as session
 use core.os.sound.daw.rack as rack
 use core.os.sound.daw.sculpt as sculpt
 
@@ -7768,10 +7810,10 @@ shape daw_workspace_controls {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.instrument_controls as controls
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.instrument_controls as controls
 use core.os.sound.daw.timeline as tl
 use core.os.render.window.consts as key
 
@@ -7953,10 +7995,10 @@ shape daw_clip_selection {
 use core
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.daw.ui as daw
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.selection as selection
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.daw.ui as daw
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.selection as selection
 use core.os.sound.daw.timeline as tl
 
 fn node(str id) dict {

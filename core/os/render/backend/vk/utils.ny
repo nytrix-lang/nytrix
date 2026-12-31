@@ -3,18 +3,18 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
+;; - core.os.render.viewer.graphics.geometry.matrix
 module core.os.render.backend.vk.utils(__vkr_push_rect_tex_fast, __vkr_push_quad_xyuv_fast, __vkr_push_rect_outline_fast, _vkr_color_u32, __vkr_pack_color, _vkr_store_vertex, __vkr_push_vertex, __vkr_push_rect_tex, _init_quad_template, __vkr_push_rect, __vkr_push_line, __vkr_push_line_sdf, __vkr_push_rect_sdf, _check_debug_env, _dbg_handle, _get_vertex_offset, _get_local_vertex_map, _advance_vertex_offset, _vkr_bind_dynamic_vertex_buffer, _vkr_pipeline_known, _vkr_bind_pipeline_if_needed, _pack_color, _push_vertex, _vkr_safe_f32_limit, _vkr_bgra_to_rgba_if_needed, store_mat4_cm_raw, pack_emissive_u32, pack_normal_tex_word, pack_rgba_u32, pack_material_scalar_u32, pack_alpha_cutoff_u32, gltf_anim_apply_uv_pointer_override, gltf_anim_apply_material_pointer_overrides, gltf_expand_indexed_vertices, gltf_rewind_triangle_vertices, gltf_sync_drawable_part_from_raw, gltf_sync_drawable_parts_from_raw, pack_bsdf0_u32, pack_bsdf1_u32, pack_bsdf2_u32, pack_bsdf3_u32, pack_bsdf4_u32, pack_bsdf5_u32, pack_bsdf_ext_slab, pack_material_slab)
 use core
 use core.mem
 use core.math
-use core.os.render.viewer.diagnostics.dump as ui_profile
-use core.os.render.viewer.shared as render_shared
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.shared as render_shared
 use core.os.render.backend.vk.state
 use core.os.render.backend.vk.vulkan (cmd_bind_vertex_buffers, cmd_bind_pipeline)
 use core.common as common
 use core.str (to_hex)
-use core.os.render.viewer.shared.utils as render_utils
+use core.os.render.viewer.base.shared.utils as render_utils
 
 mut _cached_ubo_env = -1
 mut _cached_renderdoc_env = -1
@@ -450,6 +450,10 @@ fn _vkr_pipeline_known(?handle p) bool {
       _vkr_pipe_eq(p, _mesh_opaque_nocull_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_nocull_flip_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_unlit_pipeline) ||
+      _vkr_pipe_eq(p, _block_fade_pipeline) ||
+      _vkr_pipe_eq(p, _block_veil_pipeline) ||
+      _vkr_pipe_eq(p, _block_grass_pipeline) ||
+      _vkr_pipe_eq(p, _block_tree_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_unlit_nocull_pipeline) ||
       _vkr_pipe_eq(p, _mesh_opaque_unlit_nocull_flip_pipeline) ||
       _vkr_pipe_eq(p, _mesh_fast_opaque_pipeline) ||

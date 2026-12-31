@@ -10,7 +10,7 @@ shape prototype_image_pixels {
 use core
 use core.checksum as checksum
 use core.math.parse.img.png as png
-use core.os.render.viewer.texture.prototype as grid
+use core.os.render.viewer.graphics.texture.prototype as grid
 ;; Independent oracles from the original twelve decoded 512x512 RGBA exports,
 ;; recorded before removing the external PNG/SVG asset directory.
 def originals=[
@@ -50,8 +50,8 @@ shape prototype_image_materials {
 use core
 use core.math.parse.img.png as png
 use core.math.parse.3d.gltf.builder as gb
-use core.os.render.viewer.museum.prototype as prototype
-use core.os.render.viewer.texture.prototype as grid
+use core.os.render.viewer.play.museum.prototype as prototype
+use core.os.render.viewer.graphics.texture.prototype as grid
 def finishes=[
    ["Porcelain","light_dotted"],["Workshop","light_large"],["Promenade","dark_large"],
    ["Blueprint","dark_dotted"],["Traction","dark_small"],["Ochre","light_small"],["Sage","light_small"]

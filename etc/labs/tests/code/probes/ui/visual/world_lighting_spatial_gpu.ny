@@ -2,8 +2,8 @@
 ;; Run with NYTRIX_VK_ALLOW_HEADLESS=1 NY_UI_BACKEND=none NY_UI_HEADLESS=1.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.world.lighting as world
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.world.lighting as world
 use core.math.physics.bvh as tri
 
 def int W=320,H=240,R=16,T=4,AW=R*T,AH=R*T

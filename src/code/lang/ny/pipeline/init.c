@@ -3472,6 +3472,23 @@ static void ny_pipeline_run_incremental(program_t *prog, ny_options *opt) {
             res.recompile_files[i] ? res.recompile_files[i] : "?");
   fprintf(stderr, "[incremental] graph nodes=%zu recompile=%zu success=%d\n",
           count, res.recompile_count, (int)res.success);
+  /*
+   * A server needs the complete input set, including clean modules. Use
+   * NUL-separated paths so spaces and newlines survive the handoff.
+   */
+  const char *report = getenv("NYTRIX_INCREMENTAL_INPUTS");
+  if (report && *report && res.success) {
+    FILE *out = fopen(report, "wbx");
+    if (out) {
+      bool complete = true;
+      for (size_t i = 0; i < count && complete; ++i) {
+        size_t len = strlen(files[i]) + 1;
+        complete = fwrite(files[i], 1, len, out) == len;
+      }
+      if (fclose(out) != 0 || !complete)
+        remove(report);
+    }
+  }
   ny_incremental_free_result(&res);
 cleanup:
   for (size_t i = 0; i < count; i++)

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+  <title>Mouse wheel button</title>
+  <path d="M8 2.1V10H4V9A8 8 0 0 1 8 2.1Z" fill-opacity="0.42"/><path d="M16 2.1V10H20V9A8 8 0 0 0 16 2.1Z" fill-opacity="0.42"/><path d="M4 12H20V15A8 8 0 0 1 4 15Z" fill-opacity="0.42"/><rect x="10" y="1" width="4" height="9" rx="2"/>
+</svg>

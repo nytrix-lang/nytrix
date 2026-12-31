@@ -19,7 +19,7 @@
 ;; References:
 ;; - core.math.nav.heap
 ;; - core.math.nav.hpa
-;; - etc/docs/learn/navigation.md
+;; - etc/docs/learn/rendering.md
 module core.math.nav.grid(DIAG_NONE, DIAG_SAFE, DIAG_ONE, DIAG_ALWAYS, SQRT2, grid_new, grid_free, grid_width, grid_height, grid_index, grid_set, grid_get, grid_fill, grid_walkable, grid_set_diagonal, grid_diagonal, can_step, astar, astar_in, dijkstra_in, cost_to, last_cost, last_expanded, jps, line_of_sight, smooth, path_cost, path_length, path_valid, flow_new, flow_free, flow_build, flow_cost, flow_next, flow_dir)
 use core
 use core.math (sqrt, abs)
@@ -274,7 +274,7 @@ fn astar_in(ptr g, int sx, int sy, int gx, int gy, int x0, int y0, int x1, int y
 
 fn astar(ptr g, int sx, int sy, int gx, int gy, f64 hw=1.0) list {
    "Optimal A* from (sx,sy) to (gx,gy) with the octile heuristic. hw > 1 trades optimality for
-   speed (weighted A*; the cost is at most hw times the optimum); a huge hw is greedy best-first.
+   speed(weighted A* ; the cost is at most hw times the optimum); a huge hw is greedy best-first.
    Returns the cell indices from start to goal, or [] when the goal is unreachable or blocked."
    astar_in(g, sx, sy, gx, gy, 0, 0, load64_i(g, _W), load64_i(g, _H), hw)
 }
@@ -293,7 +293,6 @@ fn cost_to(ptr g, int idx) f64 {
 ;; ---------------------------------------------------------------------------------------
 ;; Jump Point Search (Harabor & Grastien 2011), variant without corner cutting.
 ;; Valid on uniform-cost grids under DIAG_SAFE: every walkable cell costs 1 here.
-
 @inline
 fn _jump_x(ptr cells, int w, int h, int x, int y, int dx, int goal) int {
    mut int cx = x
@@ -302,7 +301,7 @@ fn _jump_x(ptr cells, int w, int h, int x, int y, int dx, int goal) int {
       def int idx = y*w+cx
       if idx == goal { return idx }
       if (_walk(cells, w, h, cx, y-1) && !_walk(cells, w, h, cx-dx, y-1)) ||
-         (_walk(cells, w, h, cx, y+1) && !_walk(cells, w, h, cx-dx, y+1)) { return idx }
+      (_walk(cells, w, h, cx, y+1) && !_walk(cells, w, h, cx-dx, y+1)) { return idx }
       cx += dx
    }
    -1
@@ -316,7 +315,7 @@ fn _jump_y(ptr cells, int w, int h, int x, int y, int dy, int goal) int {
       def int idx = cy*w+x
       if idx == goal { return idx }
       if (_walk(cells, w, h, x-1, cy) && !_walk(cells, w, h, x-1, cy-dy)) ||
-         (_walk(cells, w, h, x+1, cy) && !_walk(cells, w, h, x+1, cy-dy)) { return idx }
+      (_walk(cells, w, h, x+1, cy) && !_walk(cells, w, h, x+1, cy-dy)) { return idx }
       cy += dy
    }
    -1
@@ -354,7 +353,7 @@ fn _jps_push(ptr g, ptr heap, int sid, int cur, f64 gc, int jp, int gx, int gy) 
 
 fn jps(ptr g, int sx, int sy, int gx, int gy) list {
    "Jump Point Search: the same optimal paths as astar on uniform-cost grids (weights are
-   treated as 1) with far fewer expansions. Needs DIAG_SAFE; other corner rules fall back to
+   treated as 1) with far fewer expansions. Needs DIAG_SAFE ; other corner rules fall back to
    astar. Returns every cell from start to goal, or []."
    if load64_i(g, _DIAG) != DIAG_SAFE { return astar(g, sx, sy, gx, gy) }
    def int w = load64_i(g, _W), h = load64_i(g, _H)
@@ -445,11 +444,10 @@ fn jps(ptr g, int sx, int sy, int gx, int gy) list {
 
 ;; ---------------------------------------------------------------------------------------
 ;; Line of sight and string pulling.
-
 fn line_of_sight(ptr g, int x0, int y0, int x1, int y1) bool {
    "Whether the segment between the centres of two cells crosses only walkable cells. A segment
    through a cell corner needs both cells beside the corner free, so agents never squeeze
-   between diagonal blockers (DIAG_ONE needs one of them, DIAG_ALWAYS neither)."
+   between diagonal blockers(DIAG_ONE needs one of them, DIAG_ALWAYS neither)."
    def int w = load64_i(g, _W), h = load64_i(g, _H)
    def int mode = load64_i(g, _DIAG)
    def ptr cells = load64(g, _CELLS)
@@ -554,7 +552,6 @@ fn path_valid(ptr g, list path) bool {
 ;; ---------------------------------------------------------------------------------------
 ;; Flow fields (Dijkstra maps): one search from the goals serves any number of agents.
 ;; Layout: [grid, cost f64*n, next i64*n].
-
 fn flow_new(ptr g) ptr {
    "A flow field over grid g. Fill it with flow_build; free with flow_free."
    def int n = load64_i(g, _W)*load64_i(g, _H)

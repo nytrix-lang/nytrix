@@ -1,0 +1,161 @@
+shape player_model {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PLAYER-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as trace
+use core.os.render.viewer.graphics.geometry.quaternion (qrotate,qinverse,bound)
+use core.os.render.viewer.graphics.geometry.vector as vec
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.grasp as grasp
+use core.math.parse.3d.gltf.geometry as geometry
+use core.tbuf (f64buf_load)
+use core.os.render.viewer.play.player.rig.player as player
+use core.os.render.viewer.play.player.rig as rig
+use core.os.render.viewer.play.player.rig.gait as gait
+
+def ctx=rig.create("motion")
+assert(ctx["doc"]["skins"][0]["joints"].len==52,"rig scene assembly")
+def model=player.load()
+def doc=model["gltf"]
+def binding=gait.player_binding(doc)
+assert(binding.contains("fingers_left") && binding.contains("fingers_right"),"both hands bound")
+def joints=doc["skins"][binding["skin"]]["joints"]
+assert(joints.len==52,"player joint layout")
+def rest=gltf.gltf_rebuild_animated_mats(model,{})
+def neutral=gltf.gltf_skin_joint_mats(model,0,rest,0)
+assert(neutral.len==joints.len,"inverse bind for every joint")
+for matrix in neutral {
+   for k in range(16) {
+      def expected=k%5==0 ? 1.0 : 0.0
+      assert(abs(float(matrix[k])-expected)<0.00001,"skin preserves the T-pose")
+   }
+}
+for base in [14,18] {
+   def hip=rest.get(int(joints[base]),[])
+   for j in [base+1,base+2,base+3] {
+      def pivot=rest.get(int(joints[j]),[])
+      assert(abs(float(pivot[12])-float(hip[12]))<0.0001,"hip, knee, ankle and toe track straight")
+   }
+   def hinge=rest.get(int(joints[base+3]),[])
+   assert(abs(float(hinge[13])-0.034)<0.0001,"toe rotates about the axle")
+}
+;; Test the bottom of the actual skinned heel and both halves of each toe.
+fn check_feet(dict data,dict world) {
+   def body=geometry.soup(data)
+   def ptr points=geometry.skin(data,body,world)
+   def ptr bones=body["joints"]
+   mut list soles=[1.0,1.0,1.0,1.0,1.0,1.0]
+   for i in range(int(body["count"])) {
+      def int joint=int(f64buf_load(bones,i*4))
+      if joint!=16 && joint!=17 && joint!=20 && joint!=21 { continue }
+      def int side=joint>=20 ? 3 : 0
+      def int pad=joint%2==0 ? 0 : (abs(f64buf_load(points,i*3))<0.11 ? 1 : 2)
+      soles[side+pad]=tri.low(float(soles[side+pad]),f64buf_load(points,i*3+1))
+   }
+   for y in soles { assert(abs(float(y)-0.008)<0.0001,"level heel and toe pads") }
+   free(points)
+   geometry.release(body)
+}
+check_feet(model,rest)
+for base in [5,9] {
+   def shoulder=rest.get(int(joints[base]),[])
+   def wrist=rest.get(int(joints[base+2]),[])
+   assert(abs(float(wrist[13])-float(shoulder[13]))<0.001 && abs(float(wrist[12])-float(shoulder[12]))>0.50,"arms extended at rest")
+}
+;; Elbows, wrists and knees sit square to the spine, front to back too.
+for pair in [[5,6],[6,7],[9,10],[10,11],[14,15],[15,16],[18,19],[19,20]] {
+   def a=rest.get(int(joints[int(pair[0])]),[]),c=rest.get(int(joints[int(pair[1])]),[])
+   assert(abs(float(a[14])-float(c[14]))<0.0001,"limbs lie in one upright plane")
+}
+;; Every clip folds the knees and elbows about the axles drawn on them.
+for i in range(9) {
+   for step in range(8) {
+      def pose=gltf.gltf_sample_animation(model,i,0.05+0.07*float(step))
+      def world=gltf.gltf_rebuild_animated_mats(model,pose)
+      for limb in [[5,8,1.0],[9,8,-1.0],[14,0,1.0],[18,0,1.0]] {
+         def int j=limb[0],column=limb[1]
+         def m=[world.get(int(joints[j]),[]),world.get(int(joints[j+1]),[]),world.get(int(joints[j+2]),[])]
+         def up=vec.vunit([float(m[1][12])-float(m[0][12]),float(m[1][13])-float(m[0][13]),float(m[1][14])-float(m[0][14])])
+         def down=vec.vunit([float(m[2][12])-float(m[1][12]),float(m[2][13])-float(m[1][13]),float(m[2][14])-float(m[1][14])])
+         def fold=vec.vcross(up,down)
+         def f64 bend=sqrt(vec.vdot(fold,fold))
+         if bend<0.02 { continue }
+         for k in range(2) {
+            def axle=[float(m[k][column]),float(m[k][column+1]),float(m[k][column+2])]
+            assert(vec.vdot(axle,fold)/bend*float(limb[2])>0.999,"limb folds about its axle")
+         }
+      }
+   }
+}
+assert(gltf.gltf_animation_count(model)==9,"player movement clips")
+for i in range(9) {
+   def pose=gltf.gltf_sample_animation(model,i,0.12)
+   def world=gltf.gltf_rebuild_animated_mats(model,pose)
+   def head=world.get(int(joints[13]),[])
+   assert(head.len>=16 && float(head[13])>0.3 && float(head[13])<3.0,"valid animated head")
+}
+def parts=gltf.gltf_to_mesh_group_indexed(model,0,0)["parts"]
+assert(parts.len==doc["materials"].len,"all armoured surfaces loaded")
+;; Closest point of each finger capsule to the X axis of the sleeve.
+;; Check the thumb on the underside as well as the four hooked fingers.
+fn contact(dict mats,list ids,list nodes,int first) f64 {
+   mut f64 distance=1.0
+   for i in range(3) {
+      def m=mats.get(int(ids[first+i]),[])
+      def p=[0.0,float(m[13])-3.0,float(m[14])]
+      mut list v=[]
+      if i<2 {
+         def next=mats.get(int(ids[first+i+1]),[])
+         v=[0.0,float(next[13])-float(m[13]),float(next[14])-float(m[14])]
+      } else {
+         def node=nodes[ids[first+i]]
+         def tip=vec.vscale(qrotate(qinverse(grasp.resting(node)),node["translation"]),0.82)
+         v=[0.0,float(m[1])*tip[0]+float(m[5])*tip[1]+float(m[9])*tip[2],
+            float(m[2])*tip[0]+float(m[6])*tip[1]+float(m[10])*tip[2]]
+         if first==0 { assert(float(p[1])<0.0,"thumb opposes the curled fingers") }
+         else { assert(float(p[1])>0.0,"finger curls over the top") }
+      }
+      def nearest=vec.vmad(p,v,bound(-vec.vdot(p,v)/vec.vdot(v,v),0.0,1.0))
+      distance=tri.low(distance,sqrt(vec.vdot(nearest,nearest)))
+   }
+   distance
+}
+def tree=tri.create(2),q=trace.query()
+tri.add(tree,-8.0,0.0,-8.0,0.0,0.0,8.0,8.0,0.0,-8.0)
+tri.build(tree)
+for yaw in [0.0,180.0] {
+   def rider=controller.spawn(0.0,1.11,0.0,yaw)
+   rider["placed"]=true
+   def input={"bars":[[0.0,3.0,0.0,1.0]],"key_space":true,"key_w":true,"yaw":yaw}
+   def active=gait.player_binding(doc)
+   for frame in range(54) {
+      controller.advance(rider,q,tree,input,1.0/60.0)
+      def pose=gait.player_pose(active,rider,model)
+      if frame!=25 && frame!=53 { continue }
+      assert(rider.get("on_bar",false),"caught bar")
+      def mats=gltf.gltf_rebuild_animated_mats(model,pose)
+      for hand in ["fingers_left","fingers_right"] {
+         for k in range(5) {
+            def f64 r=k==0 ? 0.01003 : (k==4 ? 0.00765 : 0.0085)
+            def f64 gap=contact(mats,active[hand]["ids"],doc["nodes"],3*k)-r-0.02325
+            assert(abs(gap)<0.002,"each digit touches the sleeve within 2 mm")
+         }
+      }
+   }
+}
+tri.destroy(tree)
+free(q)
+gltf.gltf_free_data(model)
+print("PLAYER-OK")
+NY
+}

@@ -9,7 +9,7 @@ shape midi_osc_toolkit {
   source ny <<'NY'
 use core
 use core.os.sound.midi as midi
-use core.os.render.viewer.toolkit.midi as tools
+use core.os.render.viewer.interface.toolkit.midi as tools
 
 fn bytes(str packet,list expected) bool {
    if packet.len!=expected.len { return false }

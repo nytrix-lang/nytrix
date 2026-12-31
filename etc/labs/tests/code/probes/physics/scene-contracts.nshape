@@ -1,0 +1,134 @@
+shape simulation_soft {
+  family "physics"
+  generator "embedded"
+  features [physics animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0;--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "XPBD-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.soft as s
+fn test() f64 {
+   def ptr p=s.create(4,6)
+   for i in range(4) { assert(s.node(p,i,float(i%2),2.0-float(i/2),0.0,i==0 ? 0.0 : 1.0),"node") }
+   for i in range(4) { for j in range(i+1,4) { assert(s.link(p,i,j,0.00001,j==3 ? 1.5 : 0.0),"link") } }
+   s.move(p,3,3.0,0.0,0.0)
+   for i in range(180) { assert(s.step(p,1.0/90.0,6,0.0,-9.81,0.0,0.0,0.0,1.0,0.0,0.3),"step") }
+   assert(s.torn(p)==3 && s.position(p,0,1)==2.0 && s.position(p,3,1)>=0.0,"tear, pin, ground")
+   def f64 y=s.skin(p,1,2,0.5,1)
+   assert(y==0.5*(s.position(p,1,1)+s.position(p,2,1)),"linear skin weights")
+   s.release(p)
+   y
+}
+def f64 a=test()
+assert(a==test(),"deterministic cloth")
+def ptr rope=s.create(9,8)
+for i in range(9) {
+   assert(s.node(rope,i,float(i)*0.25,2.0,0.0,i==0 ? 0.0 : 1.0),"rope node")
+   if i>0 { assert(s.link(rope,i-1,i,0.000001),"rope link") }
+}
+for frame in range(180) {
+   assert(s.step(rope,1.0/120.0,12,0.0,-9.81,0.0,0.0,0.6,1.2,0.0,0.4),"rope step")
+   for i in range(9) {
+      def f64 x=s.position(rope,i,0)-0.6,y=s.position(rope,i,1)-1.2
+      assert(x*x+y*y>=0.15999 && y>= -1.2,"sphere and floor contact")
+   }
+}
+s.release(rope)
+print("XPBD-OK",a)
+NY
+}
+
+shape simulation_kelp {
+  family "physics"
+  generator "embedded"
+  features [physics animation]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "KELP-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.play.player.rig as rig
+def a=rig.create("motion"),b=rig.create("kelp")
+assert(a["doc"]["nodes"].len==b["doc"]["nodes"].len,"same nodes")
+assert(b["doc"]["animations"].len==9 && b["doc"]["skins"][0]["joints"].len==52,"player rig")
+assert(b["doc"]["materials"][0]["name"]=="Reef enamel","equipment")
+print("KELP-OK",b["doc"]["animations"].len,b["doc"]["skins"][0]["joints"].len)
+NY
+}
+
+shape simulation_animation {
+  family "physics"
+  generator "embedded"
+  features [physics animation]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "BLEND-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.os.render.viewer.play.player.motion_graph as graph
+def doc=graph.decode(unwrap(file_read("etc/assets/models/kelp.json")))
+assert(doc.len>0 && graph.decode(graph.encode(doc))==doc,"roundtrip")
+def player=graph.create(doc)
+def pose={3:{"R":[0.0,0.0,0.0,1.0]}}
+graph.advance(player,{"swim":0.75},0.21)
+assert(player["index"]==1 && player["events"]==["left_kick"],"event")
+graph.apply(player,pose,[0,1,2,3],0)
+assert(float(pose[3]["R"][2])<0.0,"roll")
+graph.advance(player,{"swim":0.8},0.1)
+assert(player["events"].len==0,"one shot")
+assert(graph.sample([[0,0],[1,1]],0.5)==0.5,"sample")
+assert(graph.decode("{}").len==0,"malformed")
+print("POSE-OK",pose[3]["R"])
+
+def tree={"version":1,"clips":[
+   {"name":"travel","seconds":0.5,"tracks":[],"blend":["pace",[[0,1],[1,2]]]},
+   {"name":"slow","seconds":0.5,"tracks":[[-1,2,[[0,0],[1,1]]]]},
+   {"name":"fast","seconds":0.5,"tracks":[[-1,2,[[0,0],[1,3]]]]}]}
+def actor=graph.create(graph.decode(graph.encode(tree)))
+def frame={0:{"T":[0.0,0.0,0.0]}}
+graph.advance(actor,{"pace":0.5},0.25)
+graph.apply(actor,frame,[0],0)
+assert(frame[0]["T"][2]==1.0 && actor["delta"][2]==1.0,"blend midpoint")
+graph.advance(actor,{"pace":0.5},0.25)
+assert(actor["delta"][2]==1.0 && actor["phase"]==0.0,"root wrap")
+tree["clips"][0]["blend"][1][0][1]=0
+assert(!graph.valid(tree),"cycle")
+print("BLEND-OK")
+NY
+}
+
+shape simulation_trench {
+  family "physics"
+  generator "embedded"
+  features [physics animation]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "TRENCH-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.play.museum.trench as reef
+use core.os.render.viewer.engine.world.ground.island as island
+def state={}
+for i in range(3) {
+   def f64 x=reef.target(i,0),y=reef.target(i,1),z=reef.target(i,2)
+   assert(island.ground(x,z)<y-1.0 && y<island.sea,"survey site accessible")
+   def b={"x":x,"y":y-0.65,"z":z}
+   reef.update(state,b,0.1)
+   assert(reef.deflection(x+0.5,y,z,0)>0.0 && reef.animals(),"nudge and activation")
+   reef.update(state,b,0.1)
+   assert(state["trench_tags"]==(1<<(i+1))-1,"tag once")
+}
+reef.release()
+print("TRENCH-OK")
+NY
+}

@@ -13,15 +13,16 @@ use core
 use core.math (abs,sqrt)
 use core.os.path as path
 use core.math.parse.3d.gltf.load as gltf
-use core.os.render.viewer.player.rig.gait as gait
-use core.os.render.viewer.player.locomotion as bones
-use core.os.render.viewer.geometry.vector as geo
-use core.os.render.viewer.geometry.quaternion (qrotate)
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.locomotion as bones
+use core.os.render.viewer.graphics.geometry.vector as geo
+use core.os.render.viewer.graphics.geometry.quaternion (qrotate)
 use core.math.physics.controller as controller
 use core.math.physics.bvh as tri
+use core.os.render.viewer.play.player.rig.player as player
 use core.math.physics.trace as trace
 
-def data=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+def data=player.load()
 def binding=gait.player_binding(data["gltf"])
 assert(binding.contains("clips"),"real Player model with authored clips")
 assert(float(binding["eye_height"])>1.44 && float(binding["eye_height"])<1.53,"camera calibration follows the model's eye line")

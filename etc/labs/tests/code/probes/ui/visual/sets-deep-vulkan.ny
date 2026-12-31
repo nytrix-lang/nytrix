@@ -8,9 +8,9 @@ use core.os.render as gfx
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.state as vks
 use core.os.render.backend.vk.vulkan as vulkan
-use core.os.render.viewer.sets as sets
-use core.os.render.viewer.sets.deep_shader as deep
-use core.os.render.viewer.sets.image as png
+use core.os.render.viewer.graphics.sets as sets
+use core.os.render.viewer.graphics.sets.deep_shader as deep
+use core.os.render.viewer.graphics.sets.image as png
 
 def int W=129,H=97
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(W,H,"Sets double-double oracle",0,false,false,1),"real Vulkan")

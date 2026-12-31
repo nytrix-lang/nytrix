@@ -8,7 +8,7 @@ shape skin_selection {
   expect_stdout "SKIN-SELECTION-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.scene.skin as skin
+use core.os.render.viewer.graphics.scene.skin as skin
 use core.math.parse.3d.gltf as gltf
 
 def part={"node_idx":0,"skin_idx":0}

@@ -3956,6 +3956,9 @@ WASM_ASYNCIFY_IMPORTS = (
     "env.core.os.time.msleep,env.rt_msleep_ms"
 )
 
+_WEB_RUNTIME = ROOT / "src/cmd/tools/wasm/web"
+
+
 def _run_ny_wasm(
     build_root: Path,
     kind: str,
@@ -3974,11 +3977,18 @@ def _run_ny_wasm(
     if not source.exists():
         return {"ok": False, "stage": "source", "detail": f"missing source {source}"}
     env = os.environ.copy()
+    # Keep the plain Wasm ABI for standalone programs and small demos.
+    museum = source == ROOT / "core/os/render/viewer/play/museum/game.ny"
+    if env.get("NYTRIX_WEB_NYR", "1" if museum else "0") == "1":
+        env["NYTRIX_WASM_BROWSER_RUNTIME"] = str(_WEB_RUNTIME / "runtime.c")
+    else:
+        env.pop("NYTRIX_WASM_BROWSER_RUNTIME", None)
     env.setdefault("NYTRIX_CORE_PATH", str(cmake_build_dir(build_root, kind) / "core.ny"))
     wasm.parent.mkdir(parents=True, exist_ok=True)
     try:
         result = subprocess.run(
             [str(ny_bin), "--wasm", "--parallel=off", "-g", "-emit-only",
+             *(["--wasm-max-memory=2147483648"] if museum else []),
              f"--emit-wasm={wasm}", str(source)],
             cwd=str(ROOT),
             env=env,
@@ -4013,7 +4023,7 @@ def _instrument_wasm_asyncify(wasm: Path, step_timeout: int = 120) -> dict[str, 
              "--enable-sign-ext", "--enable-mutable-globals", "--enable-multivalue",
              "--enable-reference-types",
              "--pass-arg=asyncify-imports@" + WASM_ASYNCIFY_IMPORTS,
-             "--pass-arg=asyncify-removelist@ny_fn_core.math.*,ny_fn_core.str.*,ny_fn_core.mem.*,ny_fn_core.os.render.viewer.geometry.*",
+             "--pass-arg=asyncify-removelist@ny_fn_core.math.*,ny_fn_core.str.*,ny_fn_core.mem.*,ny_fn_core.os.render.viewer.graphics.geometry.*",
              "-O2", "--one-caller-inline-max-function-size", "1500",
              "--strip-debug",
              "-o", str(tmp)],
@@ -4478,9 +4488,9 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     ok("web-test: packaged Pong reached WebGL2 with loaded assets")
     if browser_kind == "chromium":
         # Play it: sustained frames, a non-blank picture, held keys move the
-        # paddle. play.py refuses any WebGL renderer but SwiftShader.
+        # paddle. play.ny refuses any WebGL renderer but SwiftShader.
         play = subprocess.run(
-            [sys.executable, str(ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "play.py"),
+            [str(resolve_tool_bin(build_root, kind, "ny")), str(ROOT / "etc" / "labs" / "tests" / "lang" / "interop" / "ny" / "web" / "play.ny"),
              str(app_dir), "--browser", browser, "--keys", "KeyW,KeyS", "--seconds", "2",
              "--json", str(build_root / "web" / "pong-play.json")],
             cwd=str(ROOT), text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240,
@@ -4663,8 +4673,8 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
             print(output)
         raise SystemExit(f"web-test: {target} 3D baseline did not reach the WebGL2 draw path")
     if browser_kind == "chromium":
-        probe = ROOT / "etc/labs/tests/lang/interop/ny/web/play.py"
-        subprocess.run([sys.executable, str(probe), str(renderer3d_dir), "--browser", browser, "--renderer-3d"],
+        probe = ROOT / "etc/labs/tests/lang/interop/ny/web/play.ny"
+        subprocess.run([str(resolve_tool_bin(build_root, kind, "ny")), str(probe), str(renderer3d_dir), "--browser", browser, "--renderer-3d"],
                        cwd=str(ROOT), check=True, timeout=120)
     ok(f"web-test: {target} 3D baseline reached the WebGL2 draw path")
     pointer = _materialize_web_fixture_source(
@@ -5124,7 +5134,7 @@ def _parse_web_args(args: list[str], build_root: Path) -> dict[str, object]:
     preload_all = False
     asyncify = True
     target = "wasm-bare"
-    timeout_sec = int((os.environ.get("NYTRIX_WASM_STEP_TIMEOUT") or "120").strip() or "120")
+    timeout_sec = int((os.environ.get("NYTRIX_WASM_STEP_TIMEOUT") or "900").strip() or "900")
     i = 0
     while i < len(args):
         a = args[i]
@@ -5223,6 +5233,7 @@ def print_web_help() -> None:
     print("  --assets DIR         package an asset root under assets/ (repeatable)")
     print("  --preload-all        package every regular file under each asset root")
     print("  --timeout SECONDS    ny --wasm and browser post-processing limit")
+    print("  NYTRIX_WEB_CACHE=0   rebuild Museum Wasm and Lab scene without local reuse")
 
 def _copy_web_asset(src: Path, dst: Path) -> None:
     if src.name != "wasm.js":
@@ -5234,6 +5245,11 @@ def _copy_web_asset(src: Path, dst: Path) -> None:
     shared = "\n".join((shaders / name).read_text(encoding="utf-8")
                        for name in ("sunfilter.glsl", "sunprojection.glsl"))
     runner = src.read_text(encoding="utf-8")
+    marker = "memoryRef.memory = instance.exports.memory || memoryRef.memory;"
+    if runner.count(marker) != 1:
+        raise SystemExit("web: cannot locate WebAssembly instance initialization in wasm.js")
+    runtime = (_WEB_RUNTIME / "index.js").read_text(encoding="utf-8")
+    runner = runner.replace(marker, marker + "\n" + runtime)
     dst.write_text(runner.replace("/* NY_SCENE_SHADERS */", "#define NY_SCENE 1\n" + shared), encoding="utf-8")
 
 
@@ -5254,6 +5270,292 @@ def _copy_web_runner_assets(out_dir: Path) -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
+# Bounded local cache for the two expensive stages of the bundled WebGL Lab.
+def _web_cache_identity(path):
+    stat = path.stat()
+    return (str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _web_cache_key(root, launcher, product):
+    # A user entry point may load code from anywhere. Only cache the built-in
+    # Museum, whose modules live in core. Track additions and deletions too.
+    inputs = [root / 'make', launcher,
+              root / 'src/cmd/tools/wasm/web/runtime.c']
+    inputs.extend((root / 'core').rglob('*.ny'))
+    for name in ('ny-full', 'ny_debug-full', 'ny-full.exe', 'core.ny', 'core.bc'):
+        path = launcher.with_name(name)
+        if path.is_file():
+            inputs.append(path)
+    if os.getenv('NYTRIX_CORE_PATH'):
+        inputs.append(Path(os.environ['NYTRIX_CORE_PATH']))
+    if product == 'lab.glb':
+        inputs.extend(p for p in (root / 'etc/assets/models').rglob('*') if p.is_file())
+    else:
+        for tool in ('clang', 'wasm-ld', 'wasm-opt'):
+            path = shutil.which(tool)
+            if path:
+                inputs.append(Path(path))
+    env = {k: v for k, v in os.environ.items()
+           if k.startswith(('NY_', 'NYTRIX_', 'BINARYEN_')) or
+           k in ('CC', 'CFLAGS', 'LDFLAGS', 'PATH', 'LD_LIBRARY_PATH')}
+    data = [product, env, sorted(map(_web_cache_identity, inputs))]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
+
+
+def museum_product(root, build, launcher, output, generate):
+    """Reuse only a complete, verified product. Always package the current host and assets."""
+    if os.getenv('NYTRIX_WEB_CACHE', '1') == '0':
+        generate()
+        return
+    cache = build / '.museum-web' / (output.name + '.cache')
+    try:
+        key = _web_cache_key(root, launcher, output.name)
+    except OSError:
+        generate()
+        return
+    try:
+        with cache.open('rb') as stream:
+            if stream.read(32) == key:
+                checksum = stream.read(32)
+                data = stream.read()
+                if data and hashlib.sha256(data).digest() == checksum:
+                    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+                        copy = Path(temp) / output.name
+                        copy.write_bytes(data)
+                        copy.replace(output)
+                    print(f'Web cache hit  {output.name}')
+                    return
+    except OSError:
+        pass
+    generate()
+    # Do not publish a mixed snapshot while the editor is writing sources.
+    # Cache I/O failures must never invalidate a successful export.
+    try:
+        if _web_cache_key(root, launcher, output.name) != key:
+            return
+        data = output.read_bytes()
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
+            path = Path(temp) / 'product'
+            with path.open('wb') as stream:
+                stream.write(key)
+                stream.write(hashlib.sha256(data).digest())
+                stream.write(data)
+            path.replace(cache)
+    except OSError:
+        return
+
+
+MANUAL_GAMES = ("breakout", "pong", "museum")
+
+
+def stage_showcase(build_root: Path, kind: str, output: str) -> int:
+    """Derive the site's chapters from one local export, never source assets."""
+    # The watcher and a manual docs build can race to encode the same film.
+    # Recheck freshness inside the lock. Never serve a lossless capture as
+    # a fallback for a missing delivery encode.
+    exports = build_root / "exports"
+    source = exports / "nytrix-overview.webm"
+    playback = exports / "nytrix-playback.webm"
+    encoder = ROOT / "core/comp/tools/film/showcase.ny"
+    if source.is_file():
+        with (exports / ".showcase.lock").open("a+b") as lock:
+            if os.name != "nt":
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            changed = max(source.stat().st_mtime_ns, encoder.stat().st_mtime_ns)
+            deliveries = [playback, playback.with_suffix(".vp9.webm"), playback.with_suffix(".mp4")]
+            if any(not f.is_file() or not f.stat().st_size or f.stat().st_mtime_ns < changed
+                   for f in deliveries):
+                rc = run_tool(build_root, kind, "ny", [str(encoder), "--encode-only", str(exports)],
+                              allow_exec=False)
+                if rc:
+                    return rc
+    script = ROOT / "core/comp/tools/doc/build_showcase.ny"
+    out = Path(output)
+    stage = out / "tmp/showcase"
+    web = out / "assets/website"
+    master = playback if playback.is_file() else stage / "overview.webm"
+    inputs = [script]
+    outputs = []
+    if master.is_file():
+        # Serve the exact examples that went into this local build.
+        for path in ("core/os/render/viewer/film/signals.ny",
+                     "core/os/render/viewer/film/knot.ny",
+                     "core/comp/tools/film/frame.ny",
+                     "core/os/render/viewer/graphics/voxel/terrain.ny",
+                     "core/os/render/viewer/film/stack.ny"):
+            inputs.append(ROOT / path)
+            outputs.append(web / "rendering/source" / (Path(path).name + ".txt"))
+        inputs.extend([master, master.with_suffix(".vp9.webm")])
+        outputs.extend(web / name for name in ("overview.webm", "overview.vp9.webm",
+                                               "studio.webm", "studio.jpg", "knot.webm"))
+        outputs.extend(web / "rendering/clips" / (name + ext)
+                       for name in ("intro", "functions", "world", "toolchain")
+                       for ext in (".webm", ".vp9.webm", ".png"))
+    for name in ("pong.png", "breakout.png"):
+        # A fresh manual has no tmp folder. Restore optional game stills
+        # from local exports or the demos' framebuffer dumps.
+        if not (stage / name).is_file():
+            for capture in (exports / name, build_root / "cache/fb/ui" / name):
+                if capture.is_file() and capture.stat().st_size:
+                    stage.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(capture, stage / name)
+                    break
+        if (stage / name).is_file():
+            inputs.append(stage / name)
+            outputs.append(web / name)
+    if not outputs:
+        return 0
+    stage.mkdir(parents=True, exist_ok=True)
+    stamp = stage / ".published"
+
+    def signature(files):
+        values = []
+        for f in files:
+            try:
+                st = f.stat()
+            except FileNotFoundError:
+                return None
+            if not st.st_size:
+                return None
+            values.append((str(f), st.st_mtime_ns, st.st_size))
+        return hashlib.sha256(repr(values).encode()).hexdigest()
+
+    # Include outputs so a deleted or interrupted chapter forces regeneration.
+    key = signature(inputs)
+    published = signature(outputs)
+    if key and published and stamp.is_file() and stamp.read_text() == key + published:
+        return 0
+    rc = run_tool(build_root, kind, "ny", [str(script), "--master", str(master), output],
+                  allow_exec=False)
+    if rc:
+        return rc
+    published = signature(outputs)
+    if not key or not published or signature(inputs) != key:
+        log("DOCS", "incomplete or changing film export, rerun ./make docs")
+        return 1
+    with tempfile.TemporaryDirectory(dir=stage) as tmp:
+        pending = Path(tmp) / "stamp"
+        pending.write_text(key + published)
+        pending.replace(stamp)
+    return 0
+
+
+def manual_ready(out: Path) -> list[str]:
+    """Only advertise complete games, including exports from older builds."""
+    ready = []
+    for name in MANUAL_GAMES:
+        folder = out / "games" / name
+        files = [*WEB_DEMO_STATIC_ASSETS, "app.wasm", "build-manifest.json",
+                 "demos-data.js", "source.ny.txt"]
+        if name == "museum":
+            files += ["assets.data", "assets.data.json"]
+        try:
+            if all((folder / f).is_file() and (folder / f).stat().st_size for f in files):
+                ready.append(name)
+        except FileNotFoundError:
+            # The export worker may replace the directory between checks.
+            continue
+    return ready
+
+
+def manual_index(out: Path, ready: list[str], snippet: str = "") -> None:
+    index = out / "index.html"
+    html = index.read_text(encoding="utf-8")
+    body = '<body data-games="' + ' '.join(ready) + '">'
+    html = re.sub(r'<body(?: data-games="[^"]*")?>', body, html, count=1)
+    if snippet and "__reload.txt" not in html:
+        html = html.replace("</body>", snippet + "</body>", 1)
+    with tempfile.TemporaryDirectory(dir=out) as stage:
+        page = Path(stage) / "index.html"
+        page.write_text(html, encoding="utf-8")
+        page.replace(index)
+
+
+def _manual_key(tool_dir: Path, source: Path, museum: bool) -> str:
+    # Ignore touches from a no-op compiler rebuild. A page edit never
+    # changes a game's inputs. The launcher loads its paired ny-full.
+    paths = [ROOT / "make", source, ROOT / "src/cmd/tools/wasm/web/runtime.c",
+             *(WEB_DEMO_ASSET_DIR / f for f in WEB_DEMO_STATIC_ASSETS),
+             *(p for p, _ in (*WEB_DEMO_SHARED_ASSETS, *WEB_DEMO_FONT_ASSETS)),
+             *(tool_dir / f for f in ("ny", "ny-full", "ny.exe", "ny-full.exe",
+                                       "ny_debug-full", "core.ny", "core.bc"))]
+    if os.getenv("NYTRIX_CORE_PATH"):
+        paths.append(Path(os.environ["NYTRIX_CORE_PATH"]))
+    if museum:
+        paths.extend((ROOT / "core").rglob("*.ny"))
+        for folder in ("models", "fonts", "themes"):
+            paths.extend((ROOT / "etc/assets" / folder).rglob("*"))
+    h = hashlib.sha256()
+    for path in sorted(set(paths)):
+        if path.is_file():
+            h.update(str(path).encode())
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+    for name in ("clang", "wasm-ld", "wasm-opt"):
+        tool = shutil.which(name)
+        if tool:
+            h.update(repr(_web_cache_identity(Path(tool))).encode())
+    for key, value in sorted(os.environ.items()):
+        if key.startswith(("NY_", "NYTRIX_", "BINARYEN_")) or key in ("CC", "CFLAGS", "LDFLAGS", "PATH", "LD_LIBRARY_PATH"):
+            h.update(repr((key, value)).encode())
+    return h.hexdigest()
+
+
+def package_manual_games(build_root: Path, kind: str, out: Path, required: bool = False,
+                         background: bool = False) -> None:
+    """Stage each export outside the web root and keep the last good copy on failure."""
+    if not which("wasm-opt"):
+        if required:
+            raise SystemExit("docs --games needs Binaryen (wasm-opt)")
+        log("DOCS", "Install Binaryen to refresh playable demos.")
+        return
+    tool_dir = cmake_build_dir(build_root, kind)
+    ready = []
+    for name in MANUAL_GAMES:
+        museum = name == "museum"
+        source = ROOT / ("core/os/render/viewer/play/museum/game.ny" if museum
+                         else f"etc/labs/demo/{name}.ny")
+        dest = out / "games" / name
+        stamp = dest / ".manual-key"
+        key = _manual_key(tool_dir, source, museum)
+        if (os.getenv("NYTRIX_WEB_CACHE", "1") != "0" and name in manual_ready(out)
+                and stamp.is_file() and stamp.read_text() == key):
+            ready.append(name)
+            log("DOCS", f"{name} cached")
+            continue
+        try:
+            log("DOCS", f"exporting {name}...")
+            with tempfile.TemporaryDirectory(dir=out.parent, prefix=".manual-") as temp:
+                stage = Path(temp) / name
+                args = [str(source), "--out", str(stage)]
+                if museum:
+                    args += ["--assets", "etc/assets/models", "--assets", "etc/assets/fonts",
+                             "--assets", "etc/assets/themes", "--preload-all"]
+                if run_web(build_root, kind, args):
+                    raise SystemExit("WebGL export failed")
+                shutil.copyfile(source, stage / "source.ny.txt")
+                if key != _manual_key(tool_dir, source, museum):
+                    raise SystemExit("inputs changed during export")
+                (stage / ".manual-key").write_text(key)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                previous = Path(temp) / "previous"
+                if dest.exists():
+                    dest.rename(previous)
+                try:
+                    stage.rename(dest)
+                except OSError:
+                    if previous.exists():
+                        previous.rename(dest)
+                    raise
+            ready.append(name)
+        except (SystemExit, OSError, subprocess.SubprocessError) as exc:
+            if required:
+                raise
+            log("DOCS", f"{name} export skipped ({exc})")
+    if not background:
+        manual_index(out, ready)
+
+
 def run_web(build_root: Path, kind: str, args: list[str]) -> int:
     """Build one portable Ny source into a deployable WebGL2 directory."""
     cfg = _parse_web_args(args, build_root)
@@ -5272,18 +5574,37 @@ def run_web(build_root: Path, kind: str, args: list[str]) -> int:
     wasm = out_dir / "app.wasm"
     target = cfg["target"]
     assert isinstance(target, dict)
-    result = _run_ny_wasm(
-        build_root,
-        kind,
-        compile_source,
-        wasm,
-        step_timeout=int(cfg["timeout"]),
-    )
-    if not bool(result.get("ok", False)):
-        output = _tail_text(result.get("output", ""), 1600)
-        if output:
-            print(output)
-        raise SystemExit("web: " + str(result.get("detail", "Wasm compilation failed")))
+    museum_game = source.resolve() == ROOT / "core/os/render/viewer/play/museum/game.ny"
+    if museum_game:
+        ny_bin = resolve_tool_bin(build_root, kind, "ny")
+        tool_dir = cmake_build_dir(build_root, kind)
+
+    def compile_browser_module():
+        result = _run_ny_wasm(
+            build_root,
+            kind,
+            compile_source,
+            wasm,
+            step_timeout=int(cfg["timeout"]),
+        )
+        if not bool(result.get("ok", False)):
+            output = _tail_text(result.get("output", ""), 1600)
+            if output:
+                print(output)
+            raise SystemExit("web: " + str(result.get("detail", "Wasm compilation failed")))
+        if bool(cfg["asyncify"]):
+            async_result = _instrument_wasm_asyncify(wasm, int(cfg["timeout"]))
+            if not bool(async_result.get("ok", False)):
+                output = _tail_text(async_result.get("output", ""), 1600)
+                if output:
+                    print(output)
+                raise SystemExit("web: " + str(async_result.get("detail", "asyncify failed")))
+
+    if museum_game and cfg["asyncify"]:
+        museum_product(ROOT, tool_dir, ny_bin, wasm, compile_browser_module)
+    else:
+        compile_browser_module()
+    # Validate the final module on both paths, including Asyncify imports.
     imports, exports, detail = _ny_wasm_info(build_root, kind, wasm)
     if imports is None or exports is None:
         raise SystemExit("web: " + detail)
@@ -5294,13 +5615,6 @@ def run_web(build_root: Path, kind: str, args: list[str]) -> int:
                 "web: --no-asyncify requires an exported ny_web_frame or ny_web_render callback; "
                 "ordinary main loops must keep Asyncify enabled"
             )
-    if bool(cfg["asyncify"]):
-        async_result = _instrument_wasm_asyncify(wasm, int(cfg["timeout"]))
-        if not bool(async_result.get("ok", False)):
-            output = _tail_text(async_result.get("output", ""), 1600)
-            if output:
-                print(output)
-            raise SystemExit("web: " + str(async_result.get("detail", "asyncify failed")))
     deferred_native = {
         name for name in imports
         if _is_deferred_native_web_import(name)
@@ -5368,6 +5682,23 @@ def run_web(build_root: Path, kind: str, args: list[str]) -> int:
             "path": rel.as_posix(), "offset": offset, "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest(), "preload": src in referenced_assets,
         })
+    if museum_game:
+        # Generate the Lab with the native compiler and ship it as an ordinary
+        # VFS asset. Never reuse an unrelated developer's scene cache.
+        author = source.with_name("pack.ny")
+        with tempfile.TemporaryDirectory(prefix="ny-museum-") as work:
+            lab = Path(work) / "lab.glb"
+            def bake_lab():
+                subprocess.run([str(ny_bin), "--warn=none", "-O2", str(author), "--export-lab", str(lab)],
+                               cwd=ROOT, timeout=int(cfg["timeout"]), check=True)
+            museum_product(ROOT, tool_dir, ny_bin, lab, bake_lab)
+            data = lab.read_bytes()
+        asset_blob.extend(bytes(-len(asset_blob) % 16))
+        packaged_assets.append({
+            "path": "assets/museum/lab.glb", "offset": len(asset_blob), "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "preload": True,
+        })
+        asset_blob.extend(data)
     asset_pack: dict[str, object] | None = None
     if packaged_assets:
         pack_path = out_dir / "assets.data"
@@ -5381,6 +5712,10 @@ def run_web(build_root: Path, kind: str, args: list[str]) -> int:
             "area": "APP", "mode": "webgl", "source": source_display,
             "wasm": "app.wasm", "wasmKind": "ny", "asyncify": bool(cfg["asyncify"]),
             "assets": packaged_assets, "assetPack": asset_pack}
+    if museum_game:
+        # The Lab camera uses 0.075 scene units per metre. Fit the single
+        # browser shadow map to the nearest 24 m on either side of the eye.
+        demo["render"] = {"shadowRadius": 1.8, "outdoorSky": True, "softwarePixels": 640 * 360}
     (out_dir / "demos-data.js").write_text("window.NYTRIX_WEB_DEMOS = " + json.dumps([demo], indent=2) + ";\n", encoding="utf-8")
     report = {"source": source_display, "target": target,
               "capabilities": WEB_WASM_BARE_CAPABILITIES,
@@ -5457,7 +5792,8 @@ def run_make_profile(build_root: Path, kind: str, jobs: int, args: list[str]) ->
     print(f"make profile: mode '{mode}' not yet delegated. Use the full profile pipeline.", file=sys.stderr)
     return 1
 
-def run_tool(build_root: Path, kind: str, name: str, args: list[str], timeout: float | None = None) -> int:
+def run_tool(build_root: Path, kind: str, name: str, args: list[str],
+             timeout: float | None = None, *, allow_exec: bool = True) -> int:
     binp = resolve_tool_bin(build_root, kind, name)
     launch = tool_launch_path(binp)
     env = _vendor_env(build_root)
@@ -5492,7 +5828,7 @@ def run_tool(build_root: Path, kind: str, name: str, args: list[str], timeout: f
         if std_ny.exists() and (not std_bc.exists() or
                                 std_ny.stat().st_mtime_ns > std_bc.stat().st_mtime_ns):
             env["NYTRIX_STD_BC_CACHE_AUTO"] = "0"
-        if host_os() != "windows" and not interactive_repl and _env_flag("NYTRIX_MAKE_EXEC_TOOL", True):
+        if allow_exec and host_os() != "windows" and not interactive_repl and _env_flag("NYTRIX_MAKE_EXEC_TOOL", True):
             try:
                 os.chdir(str(ROOT))
                 os.execvpe(launch, [launch, *args], env)
@@ -7262,8 +7598,8 @@ def render_measurement_charts(build_root: Path, quiet: bool = False) -> bool:
 
 
 def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool, bool, str | None, bool | None, str | None]:
-    known = {"bench-gcc", "bench-wasm", "all", "bin", "nyc", "bin-static", "tar", "vendor", "fmt", "std", "std_bc", "core", "core_bc", "test", "repl", "fuzz", "bench", "docs", "serve", "web", "web-demos", "web-check", "web-test", "wasm", "c2ny", "py2ny", "install", "uninstall", "clean", "debug", "tidy", "audit", "perf", "profile", "gprof", "asan", "ubsan", "coverage", "optcheck", "analyze", "check", "hooks", "fb", "ny", "run", "release", "static", "deps", "cross", "cross-run", "env", "targets", "doctor", "bench-compare", "stats", "prepare", "bare-payload", "unicode"}
-    _PASSTHROUGH = {"bench-gcc", "bench-wasm", "fmt", "analyze", "tidy", "audit", "test", "perf", "profile", "docs", "serve", "web", "web-demos", "web-check", "web-test", "wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", "env", "targets", "doctor", "stats"}
+    known = {"bench-gcc", "bench-wasm", "all", "bin", "nyc", "bin-static", "tar", "vendor", "fmt", "std", "std_bc", "core", "core_bc", "test", "repl", "fuzz", "bench", "docs", "serve", "web", "export-game", "web-demos", "web-check", "web-test", "wasm", "c2ny", "py2ny", "install", "uninstall", "clean", "debug", "tidy", "audit", "perf", "profile", "gprof", "asan", "ubsan", "coverage", "optcheck", "analyze", "check", "hooks", "fb", "ny", "run", "release", "static", "deps", "cross", "cross-run", "env", "targets", "doctor", "bench-compare", "stats", "prepare", "bare-payload", "unicode"}
+    _PASSTHROUGH = {"bench-gcc", "bench-wasm", "fmt", "analyze", "tidy", "audit", "test", "perf", "profile", "docs", "serve", "web", "export-game", "web-demos", "web-check", "web-test", "wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", "env", "targets", "doctor", "stats"}
 
     def looks_like_ny_source(arg: str) -> bool:
         if not arg or arg == "--" or arg.startswith("-"):
@@ -7273,8 +7609,8 @@ def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool,
 
     def implicit_ny_invocation(raw: list[str]) -> bool:
         # Allow fast direct usage:
-        #   ./make core/os/render/viewer/term/app.ny -h
-        #   ./make -trace core/os/render/viewer/term/app.ny -vk
+        #   ./make core/os/render/viewer/apps/term/app.ny -h
+        #   ./make -trace core/os/render/viewer/apps/term/app.ny -vk
         # without treating -h as make's own help or rejecting the source path as
         # an unknown make target. Stop as soon as an explicit make command appears.
         for item in raw:
@@ -7371,7 +7707,7 @@ def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool,
                 jobs = int(v)
             except Exception:
                 raise SystemExit(f"make: invalid jobs value: {v}")
-        elif a in ("static", "vendor", "cross", "cross-run", "doctor", "profile", "web", "web-demos", "web-check", "web-test", "wasm", "fuzz"):
+        elif a in ("static", "vendor", "cross", "cross-run", "doctor", "profile", "web", "export-game", "web-demos", "web-check", "web-test", "wasm", "fuzz"):
             cmds.append(a)
             last_cmd = a
             rest = argv[i + 1 :]
@@ -7385,6 +7721,10 @@ def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool,
             break
         elif a in known:
             mapped = "ny" if a == "run" else a
+            # "docs serve" is a single command. Running docs first would
+            # export every game synchronously before the server starts.
+            if mapped == "serve" and last_cmd == "docs":
+                cmds.pop()
             cmds.append(mapped)
             last_cmd = mapped
         else:
@@ -9266,7 +9606,7 @@ def run_make_tar(build_root: Path, kind: str, jobs: int, args: list[str]) -> int
 def main() -> int:
     global COLOR, QUIET_BOOTSTRAP
     (cmds, extra, requested_jobs, verbose, want_help, help_target, want_version,
-     debug_kind, cli_color_mode, cli_bootstrap_logs, cli_glyph_mode    ) = parse(sys.argv[1:])
+     debug_kind, cli_color_mode, cli_bootstrap_logs, cli_glyph_mode) = parse(sys.argv[1:])
     COLOR = apply_cli_color_mode(cli_color_mode)
     UI.color = COLOR
     UI.glyph_style = apply_cli_glyph_mode(cli_glyph_mode)
@@ -9326,7 +9666,7 @@ def main() -> int:
         "clean", "env", "targets", "doctor", "hooks",
         "fmt", "analyze", "audit", "c2ny", "py2ny",
         "wasm", "cross", "cross-run", "gprof", "perf",
-        "docs", "std", "std_bc",
+        "std", "std_bc",
     }
     if "docs" in cmds:
         # The portal shows the measurement dashboard; refresh it from the
@@ -9356,7 +9696,7 @@ def main() -> int:
         ensure_project_scripts_executable()
     first_repl_bootstrap = bootstrap_needed_for_repl(build_root, kind, cmds)
     inspect_cmds = {"env", "targets", "doctor", "hooks", "stats"}
-    tool_style_cmds = {"fmt", "analyze", "check", "tidy", "audit", "test", "perf", "profile", "docs", "web", "web-demos", "web-check", "web-test", "wasm", "bench-wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", *inspect_cmds}
+    tool_style_cmds = {"fmt", "analyze", "check", "tidy", "audit", "test", "perf", "profile", "docs", "web", "export-game", "web-demos", "web-check", "web-test", "wasm", "bench-wasm", "ny", "repl", "gprof", "asan", "ubsan", "fuzz", "bench", "cross", "cross-run", "static", "bin-static", "tar", "vendor", *inspect_cmds}
     all_tool_style = all(c in tool_style_cmds for c in cmds)
     if all_tool_style and not first_repl_bootstrap:
         # Keep tool invocations clean by default (./make fmt/test/ny...) even if env
@@ -9524,9 +9864,9 @@ def main() -> int:
             targets = ["ny"]
         elif cmd == "profile":
             targets = ["ny"]
-        elif cmd == "docs":
+        elif cmd in ("docs", "serve"):
             targets = ["ny", "core", "ny-doc"]
-        elif cmd in ("web", "web-demos", "web-check", "web-test", "wasm"):
+        elif cmd in ("web", "export-game", "web-demos", "web-check", "web-test", "wasm"):
             targets = ["ny", "core"]
         elif cmd in ("std", "core"):
             targets = ["core"]
@@ -9694,14 +10034,36 @@ def main() -> int:
             rc = bench_gcc_compare(build_root, active_kind, extra)
         elif cmd == "perf":
             rc = run_tool(build_root, active_kind, "ny-perf", extra)
-        elif cmd == "docs" and extra[:1] == ["serve"]:
-            # `./make docs serve [-p PORT]` is the same as `./make serve`.
-            rc = subprocess.run([sys.executable, str(ROOT / "make"), "serve", *extra[1:]],
-                                cwd=str(ROOT)).returncode
         elif cmd == "docs":
             std_file = str(cmake_build_dir(build_root, active_kind) / "core.ny")
             out_dir = str(build_root / "docs")
-            rc = run_tool(build_root, active_kind, "ny-doc", [std_file, "-o", out_dir, *extra])
+            docs_args = [a for a in extra if a not in ("--games", "--no-games")]
+            dest = Path(out_dir)
+            for pos, arg in enumerate(docs_args[:-1]):
+                if arg in ("-o", "--output"):
+                    dest = Path(docs_args[pos + 1])
+            if "--serve-only" in docs_args or (docs_args and docs_args[0] in
+                    ("search", "find", "get", "show", "meta", "-h", "--help")):
+                return run_tool(build_root, active_kind, "ny-doc", ["-o", out_dir, *docs_args]
+                                if "--serve-only" in docs_args else docs_args)
+            # ny-doc replaces the output tree on publication. Install the film
+            # in that tree, then start the server without a second rebuild.
+            serve = any(a in ("-s", "--serve") for a in docs_args)
+            build_args = [a for a in docs_args if a not in ("-s", "--serve")]
+            rc = run_tool(build_root, active_kind, "ny-doc",
+                          [std_file, "-o", out_dir, *build_args], allow_exec=False)
+            if not rc:
+                rc = stage_showcase(build_root, active_kind, str(dest))
+            if not rc and "--games" in extra and "--no-games" not in extra:
+                package_manual_games(build_root, active_kind, dest, True)
+            if not rc and serve:
+                rc = run_tool(build_root, active_kind, "ny-doc",
+                              ["--serve-only", "-o", out_dir, *build_args])
+        elif cmd == "export-game":
+            rc = run_tool(build_root, active_kind, "ny", [
+                str(ROOT / "core/comp/tools/project/pack.ny"),
+                "--compiler", str(resolve_tool_bin(build_root, active_kind, "ny-full")),
+                "--build", str(build_root), *(["--debug"] if debug_kind else []), *extra])
         elif cmd == "web":
             rc = run_web(build_root, active_kind, extra)
         elif cmd == "web-demos":
@@ -9721,101 +10083,139 @@ def main() -> int:
             out_dir = str(build_root / "docs")
             reload_stamp = Path(out_dir) / "__reload.txt"
 
-            def build_served_docs() -> int:
-                """Build the site, then let open pages poll a stamp file and
-                reload themselves when the next rebuild lands."""
-                code = run_tool(build_root, active_kind, "ny-doc", [std_file, "-o", out_dir])
-                if code != 0:
-                    return code
-                reload_stamp.write_text(str(time.time_ns()), encoding="utf-8")
-                index = Path(out_dir) / "index.html"
-                snippet = (
-                    "<script>(()=>{let s=null;setInterval(async()=>{try{"
-                    "const t=await (await fetch('__reload.txt',{cache:'no-store'})).text();"
-                    "if(s!==null&&t!==s)location.reload();s=t;}catch(e){}},1000);})();</script>"
-                )
-                try:
-                    html = index.read_text(encoding="utf-8")
-                    if "__reload.txt" not in html:
-                        index.write_text(html.replace("</body>", snippet + "</body>", 1),
-                                         encoding="utf-8")
-                except OSError:
-                    pass
-                return 0
+            out = Path(out_dir)
+            games_enabled = "--games" in extra
+            worker = None
+            pending = games_enabled
+            ready = []
+            snippet = (
+                "<script>(()=>{let s=null;setInterval(async()=>{try{"
+                "const t=await (await fetch('__reload.txt',{cache:'no-store'})).text();"
+                "if(s!==null&&t!==s)location.reload();s=t;}catch(e){}},1000);})();</script>"
+            )
 
-            rc = build_served_docs()
-            if rc != 0:
-                return rc
+            docs_dirs = [ROOT / "etc/docs", ROOT / "etc/assets/website",
+                         ROOT / "etc/assets/images/icons", ROOT / "src/cmd/tools/web"]
+            game_dirs = [ROOT / "core", WEB_DEMO_ASSET_DIR, ROOT / "etc/assets/models",
+                         ROOT / "etc/assets/fonts", ROOT / "etc/assets/themes"]
+            demos = [ROOT / f"etc/labs/demo/{n}.ny" for n in MANUAL_GAMES if n != "museum"]
+
+            def snapshot(dirs, files):
+                result = {}
+                for f in [*files, *(p for wd in dirs for p in wd.rglob("*") if not p.is_dir())]:
+                    try:
+                        result[f] = f.stat().st_mtime_ns
+                    except OSError:
+                        pass
+                return result
+
+            def watch():
+                media = out / "tmp/showcase"
+                assets = [f for f in media.glob("*") if not f.name.startswith(".") and f.is_file()]
+                pages = snapshot(docs_dirs, [*assets, build_root / "exports/nytrix-overview.webm",
+                                             build_root / "exports/nytrix-playback.webm",
+                                             build_root / "exports/nytrix-playback.vp9.webm",
+                                             ROOT / "core/comp/tools/film/showcase.ny",
+                                             ROOT / "README.md", Path(std_file),
+                                             resolve_tool_bin(build_root, active_kind, "ny-doc"),
+                                             ROOT / "core/comp/tools/doc/build_showcase.ny", ROOT / "make"])
+                games = snapshot(game_dirs, demos) if games_enabled else {}
+                return pages, games
+
+            pages, games = watch()
+            cache_stamp = out / ".serve-stamp"
+
+            def page_key():
+                inputs = sorted((str(path), stamp) for path, stamp in pages.items())
+                version = (inputs, games_enabled, ready, (out / "index.html").stat().st_mtime_ns)
+                return hashlib.sha256(repr(version).encode()).hexdigest()
+
+            def publish_manual():
+                nonlocal ready
+                ready = manual_ready(out) if games_enabled else []
+                manual_index(out, ready, snippet)
+                reload_stamp.write_text(str(time.time_ns()), encoding="utf-8")
+                cache_stamp.write_text(page_key(), encoding="ascii")
+
+            def build_served_docs() -> int:
+                code = run_tool(build_root, active_kind, "ny-doc", [std_file, "-o", out_dir])
+                if code == 0:
+                    code = stage_showcase(build_root, active_kind, out_dir)
+                if code == 0:
+                    publish_manual()
+                return code
+
+            ready = manual_ready(out) if games_enabled else []
+            if (cache_stamp.is_file() and reload_stamp.is_file() and
+                    all((out / f).is_file() for f in ("index.html", "api/modules.txt")) and
+                    cache_stamp.read_text() == page_key()):
+                rc = stage_showcase(build_root, active_kind, out_dir)
+                if rc:
+                    return rc
+                log("SERVE", "manual unchanged, reusing generated site")
+            else:
+                rc = build_served_docs()
+                if rc != 0:
+                    return rc
             # Start HTTP server in background
-            ny_bin = resolve_tool_bin(build_root, active_kind, "ny")
+            doc_bin = resolve_tool_bin(build_root, active_kind, "ny-doc")
             server = subprocess.Popen(
-                [str(ny_bin), "doc", "-s", "-p", str(port), out_dir],
+                [str(doc_bin), "--serve-only", "-p", str(port), "-o", out_dir],
                 cwd=str(ROOT),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                stdout=subprocess.DEVNULL,
             )
             log("SERVE", f"docs server on http://127.0.0.1:{port}/ (Ctrl+C to stop)")
-            # Watch documentation, demo sources, and website assets/tooling for changes.
-            watch_dirs = [
-                ROOT / "etc" / "docs",
-                ROOT / "etc" / "labs" / "demo",
-                ROOT / "core",
-                ROOT / "etc" / "assets" / "website",
-                ROOT / "etc" / "assets" / "images" / "icons",
-                ROOT / "src" / "cmd" / "tools" / "web",
-            ]
-            mtimes = {}
-            for wd in watch_dirs:
-                if wd.is_dir():
-                    for f in wd.rglob("*"):
-                        if f.is_file():
-                            try:
-                                mtimes[str(f)] = f.stat().st_mtime
-                            except OSError:
-                                pass
             try:
-                while True:
+                while server.poll() is None:
+                    if worker is not None and worker.poll() is not None:
+                        if worker.returncode and "--games" in extra:
+                            return worker.returncode
+                        if worker.returncode:
+                            log("SERVE", "game refresh failed, keeping previous exports")
+                        worker = None
+                    if pending and worker is None:
+                        log("SERVE", "checking game exports in background")
+                        worker = subprocess.Popen(
+                            [sys.executable, "-B", "-u", str(ROOT / "make"), "--_manual-games",
+                             str(build_root), active_kind, out_dir, str(int("--games" in extra))],
+                            cwd=ROOT, start_new_session=os.name != "nt")
+                        pending = False
                     time.sleep(1.0)
-                    changed = False
-                    for wd in watch_dirs:
-                        if not wd.is_dir():
-                            continue
-                        for f in wd.rglob("*"):
-                            if not f.is_file():
-                                continue
-                            try:
-                                mt = f.stat().st_mtime
-                                key = str(f)
-                                if key not in mtimes:
-                                    mtimes[key] = mt
-                                    changed = True
-                                elif mtimes[key] != mt:
-                                    mtimes[key] = mt
-                                    changed = True
-                            except OSError:
-                                pass
-                    if changed:
-                        log("SERVE", "file change detected, rebuilding docs...")
-                        rc = build_served_docs()
-                        if rc != 0:
-                            log("SERVE", "docs rebuild failed, keeping previous build")
-                        else:
-                            log("SERVE", "docs rebuilt successfully")
-                    # Check if server died
-                    if server.poll() is not None:
-                        log("SERVE", "server exited, stopping")
-                        return server.returncode
+                    new_pages, new_games = watch()
+                    if new_games != games:
+                        games = new_games
+                        pending = True
+                    if new_pages != pages:
+                        pages = new_pages
+                        log("SERVE", "refreshing manual")
+                        if build_served_docs():
+                            log("SERVE", "docs rebuild failed")
+                    elif games_enabled and manual_ready(out) != ready:
+                        publish_manual()
+                return server.returncode
             except KeyboardInterrupt:
-                log("SERVE", "shutting down server...")
-                server.terminate()
-                try:
-                    server.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    server.kill()
                 return 0
+            finally:
+                if worker is not None and worker.poll() is None:
+                    if os.name == "nt":
+                        worker.terminate()
+                    else:
+                        try:
+                            os.killpg(worker.pid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                    try:
+                        worker.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.wait()
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait()
         elif cmd == "c2ny":
             if not extra:
                 nyt_err("c2ny", "usage: ./make c2ny <file.c> [-o <out.ny>]")
@@ -10102,6 +10502,16 @@ def main() -> int:
                             f"-{os.getpid()}.json"
                         )).resolve()),
                     ])
+            baseline = os.environ.get("NYTRIX_BENCH_BASELINE")
+            if baseline:
+                report = None
+                for i, flag in enumerate(bench_extra):
+                    if flag == "--bench-out-json" and i + 1 < len(bench_extra):
+                        report = ROOT / bench_extra[i + 1]
+                    elif flag.startswith("--bench-out-json="):
+                        report = ROOT / flag.split("=", 1)[1]
+                if not report or report.exists() or report.is_symlink():
+                    raise SystemExit("bench gate requires a fresh JSON output path")
             # "auto" pins core.bc when the build tree already carries one: the
             # run then snapshots that artifact once and every sample compiles
             # against a frozen stdlib, so per-sample std stocking can not
@@ -10196,6 +10606,14 @@ def main() -> int:
                     or arg == "--list-bench"
                     for arg in bench_extra
                 )
+                if rc == 0 and baseline:
+                    rc = run_tool(build_root, active_kind, "ny", [
+                        str(ROOT / "core/comp/tools/gate.ny"), str(baseline), str(report),
+                        "--tolerance", os.environ.get("NYTRIX_BENCH_TOLERANCE", "5")])
+                    if rc == 0:
+                        ok("bench gate passed")
+                    else:
+                        err("bench gate failed")
                 if rc == 0 and full_run:
                     render_measurement_charts(build_root, quiet=True)
             finally:
@@ -10275,6 +10693,11 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) == 6 and sys.argv[1] == "--_manual-games":
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+            package_manual_games(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]),
+                                 bool(int(sys.argv[5])), background=True)
+            raise SystemExit(0)
         raise SystemExit(main())
     except KeyboardInterrupt:
         restore_tty_visuals()

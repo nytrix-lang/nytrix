@@ -3071,7 +3071,7 @@ static const dep_kw_t dep_keywords[] = {
     {"defer", 5, DEP_TK_OTHER},  {"embed", 5, DEP_TK_OTHER},
     {"false", 5, DEP_TK_OTHER},  {"match", 5, DEP_TK_OTHER},
     {"while", 5, DEP_TK_OTHER},  {"extern", 6, DEP_TK_OTHER},
-    {"layout", 6, DEP_TK_OTHER}, {"module", 6, DEP_TK_MODULE},
+    {"module", 6, DEP_TK_MODULE},
     {"return", 6, DEP_TK_OTHER}, {"sizeof", 6, DEP_TK_OTHER},
     {"struct", 6, DEP_TK_OTHER}, {"import", 6, DEP_TK_OTHER},
     {"pub", 3, DEP_TK_OTHER},    {"impl", 4, DEP_TK_OTHER},
@@ -3571,8 +3571,10 @@ static void dep_skip_brace_body(dep_scanner_t *s) {
   s->pos = pos;
 }
 
-/* A check must also diagnose missing imports in otherwise unused functions
- * and modules. Use the same path rules as source bundling. */
+/*
+ * A check must also diagnose missing imports in otherwise unused functions
+ * and modules. Use the same path rules as source bundling.
+ */
 bool ny_check_relative_import(const char *file, const char *name) {
   if (!file || !name || (strncmp(name, "./", 2) && strncmp(name, "../", 3)))
     return true;

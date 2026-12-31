@@ -2645,6 +2645,17 @@ int rt_probe_read_copy(uintptr_t p, void *out, size_t n) {
   if (!out || !n || n > sizeof(uint64_t))
     return 0;
   int saved_errno = errno;
+  /*
+   * Unmapped is the common failure; answer it without a pipe.
+   */
+  unsigned char vec[2];
+  uintptr_t first = p & ~(uintptr_t)4095u;
+  if (sysconf(_SC_PAGESIZE) == 4096 &&
+      mincore((void *)first, ((p + n - 1) & ~(uintptr_t)4095u) - first + 4096,
+              vec) != 0) {
+    errno = saved_errno;
+    return 0;
+  }
   int fds[2];
   int ok = 0;
   if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
@@ -7658,6 +7669,7 @@ static uint64_t fc_bg_pace = 10; /* idle time per scan time between cycles */
 #define FC_BG_MAX_HELPERS 16u
 #define FC_BG_STACK_BYTES ((size_t)8 << 20)
 #define FC_BG_PIECES 256u
+#define FC_BG_CUT_MAX 3072u /* most pieces fc_bg_cut_jobs makes */
 #define FC_BG_CHUNK 4096u
 #define FC_BG_SPILL 1024u
 
@@ -8169,7 +8181,7 @@ static size_t fc_bg_cut_jobs(uint32_t what) {
     }
     return fc_bg_piece_n < raw_cap ? fc_bg_piece_n : raw_cap;
   }
-  size_t cap = raw_cap > 3072u ? 3072u : (raw_cap > 1u ? raw_cap - 1u : 1u);
+  size_t cap = raw_cap > FC_BG_CUT_MAX ? FC_BG_CUT_MAX : (raw_cap > 1u ? raw_cap - 1u : 1u);
   const uintptr_t top = ((uintptr_t)1 << 47) - 4096u;
   const uintptr_t max_chunk = (uintptr_t)4 << 20;
   const char *p = (const char *)fc_bufs[FC_BUF_MAPS].data;
@@ -8384,7 +8396,12 @@ static void fc_bg_scan(void) {
        * everything that is not tracked.
        */
       const uintptr_t *w = (const uintptr_t *)fc_bufs[FC_BUF_WRITTEN].data;
-      size_t need = fc_bg_piece_n;
+      /*
+       * fc_bg_cut_jobs may cut up to FC_BG_CUT_MAX pieces, more than
+       * fc_bg_piece_n. Reserving only for the latter let a large written
+       * set run past the table into whatever was mapped behind it.
+       */
+      size_t need = FC_BG_CUT_MAX;
       for (size_t i = 0; i < fc_written_n; ++i)
         need += (w[2 * i + 1] - w[2 * i]) / ((size_t)4 << 20) + 1u;
       if (!fc_buf_reserve(FC_BUF_JOBS, need * sizeof(fc_bg_piece_t)))
@@ -8797,7 +8814,9 @@ static bool fc_env_falsey(const char *s) {
          strcmp(s, "false") == 0 || strcmp(s, "no") == 0;
 }
 
-/* Set by mode 4: the program itself asked for collection (see below). */
+/*
+ * Set by mode 4: the program itself asked for collection (see below).
+ */
 static bool fc_requested;
 
 static bool fc_start(void) {

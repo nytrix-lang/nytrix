@@ -2,9 +2,9 @@
 ;; selection and overlay state; menus return edits and one-shot requests.
 module core.os.render.viewer.engine.editor.viewport(draw,draw_view_rows,draw_inspector_rows,draw_tool_rows,preferred_width,compact_width,compact_body_width,preferred_body_width,menu_row,draw_row,frame_rows,projection_rows,direction_rows,helper_row,helper_reset_row,mode_rows,direct_rows,draw_direct_menu,direct_menu_hint,snap_row,stats_row,history_rows,selection_rows,property_row,property_count,pass_exit_row)
 use core
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.geometry.snapping as grid
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.graphics.geometry.snapping as grid
 
 ;; Shared, read-only descriptions. The toolbar applies local state edits,
 ;; while the context/legacy menus return the existing command strings.
@@ -122,7 +122,7 @@ fn draw_direct_menu(str id,list rows,str prefix="") str {
 }
 
 fn snap_row(dict st,bool require_scene=false) dict {
-   menu_row("snap","Snap to increments","snap","transform","Shift+Tab",
+   menu_row("snap","Snapping","snap","transform","Shift+Tab",
       !require_scene || bool(st.get("has_scene",false)),bool(st.get("snap",false)),"tool_snap")
 }
 
@@ -252,12 +252,12 @@ mut int _active_header_rev = -1
 mut any _active_header_style = nil
 
 fn _active_header(bool active) any {
-   ;; A persistent surface and accent edge communicate checked state even
+   ;; A persistent surface communicates checked state even
    ;; when a monochrome icon is not hovered. Keep normal hover/press styles.
    if !active { return nil }
    def int rev = gui.theme_revision()
    if rev != _active_header_rev || _active_header_style == nil {
-      _active_header_style = {"active":{"background":gui.theme_color("surface_hover"),"border":gui.theme_color("accent")}}
+      _active_header_style = {"active":{"background":gui.theme_color("surface_hover"),"border":gui.theme_color("surface_hover")}}
       _active_header_rev = rev
    }
    _active_header_style
@@ -327,7 +327,7 @@ fn _wide_body() f64 {
    def bool dn = gui.dense()
    def int rev = gui.theme_revision()
    if sc != _wide_body_scale || dn != _wide_body_dense || rev != _wide_body_rev {
-      _wide_body_val = max(gui.menu_label_width("","tool_move"),max(gui.menu_label_width("","tool_rotate"),gui.menu_label_width("","tool_scale")))+
+      _wide_body_val = gui.menu_label_width("","tool_transform")+
       gui.menu_label_width("","layers")+gui.menu_label_width("","tool_snap")
       _wide_body_scale = sc
       _wide_body_dense = dn
@@ -370,7 +370,7 @@ fn draw_tool_rows(dict st,bool wide=false) {
    def helper_style=_active_header(helpers)
    def snap_style=_active_header(snapping)
    def int safe_idx = (int(st.get("mode", 0)) >= 0 && int(st.get("mode", 0)) < 3) ? int(st.get("mode", 0)) : 0
-   if gui.begin_menu("viewport_transform_menu",wide ? "" : _mode_menu_names[safe_idx],true,_active_header(selected),to_str(_modes[safe_idx][3]),_mode_a11y_names[safe_idx]) {
+   if gui.begin_menu("viewport_transform_menu",wide ? "" : _mode_menu_names[safe_idx],true,_active_header(selected),"tool_transform",_mode_a11y_names[safe_idx]) {
       _transform(st)
       gui.end_menu()
    } else { gui.tooltip("W/E/T chooses gizmo mode. "+direct_menu_hint()) }

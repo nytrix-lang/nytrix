@@ -12,7 +12,7 @@
 ;; References:
 ;; - core.math.nav.heap
 ;; - core.math.nav.grid
-;; - etc/docs/learn/navigation.md
+;; - etc/docs/learn/rendering.md
 module core.math.nav.graph(graph_new, graph_free, graph_nodes, graph_edges, graph_edge, graph_link, graph_pos, graph_astar, graph_greedy, graph_dijkstra, graph_dist, graph_route, graph_bidirectional, graph_last_cost, graph_last_expanded, graph_search)
 use core
 use core.math (sqrt)
@@ -223,7 +223,7 @@ fn _chain(ptr par, int t) list {
 
 fn graph_astar(ptr g, int s, int t, f64 hw=1.0) list {
    "Nodes from s to t on a cheapest path ([] when unreachable). Without positions this is
-   Dijkstra stopped at t; with positions, A* with hw times the straight-line distance."
+   Dijkstra stopped at t ; with positions, A* with hw times the straight-line distance."
    if !_run(g, s, t, hw) { return [] }
    _chain(load64(g, _P), t)
 }
@@ -323,7 +323,7 @@ fn graph_bidirectional(ptr g, int s, int t) list {
 @effects(all)
 fn graph_search(int n, int s, int t, any neighbors, any heuristic=0, f64 hw=1.0) list {
    "A* over an implicit graph of nodes 0..n-1. neighbors(node) returns a flat list
-   [next, cost, next, cost, ...]; heuristic(node) returns an admissible estimate to t (omit
+   [next, cost, next, cost, ...] ; heuristic(node) returns an admissible estimate to t (omit
    for Dijkstra). Returns [path nodes..., cost] or [] when t is unreachable."
    if s < 0 || t < 0 || s >= n || t >= n { return [] }
    def ptr d = _zeros(n), par = _zeros(n), st = _zeros(n)

@@ -4,7 +4,7 @@ use core
 use core.os
 use core.common as common
 use core.os.render as gfx
-use core.os.render.viewer.texture as tex
+use core.os.render.viewer.graphics.texture as tex
 use core.os.render.backend.vk as vk
 use core.os.render.backend.gl as gl
 

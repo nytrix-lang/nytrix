@@ -63,7 +63,7 @@ fn _acc(ptr acc,int i,f64 v) {
    store32(acc,o+int(v),i*4)
 }
 
-fn mix(ptr acc,ptr src,int channels,int total,f64 cursor,int period,bool looping,f64 step,ptr s,f64 vol,int rate) f64 {
+fn mix(ptr acc,ptr src,int channels,int total,f64 cursor,int period,bool looping,f64 step,ptr s,f64 vol,int rate,f64 send_gain=1.0) f64 {
    "Mix one spatial voice (s16 source, mono or stereo) into the s32 stereo accumulator. Returns the new cursor."
    if !s || !src || total<=0 { return float(total) }
    def ptr send=_send_buffer(period)
@@ -76,7 +76,7 @@ fn mix(ptr acc,ptr src,int channels,int total,f64 cursor,int period,bool looping
    mut f64 g=load64_f64(s,(10)*8),gl=load64_f64(s,(11)*8),gm=load64_f64(s,(12)*8),gh=load64_f64(s,(13)*8),side=load64_f64(s,(14)*8),sn=load64_f64(s,(15)*8)
    if load64_f64(s,(16)*8)<0.0 {
       ;; First period: start at the targets.
-      g=load64_f64(s,(0)*8) gl=load64_f64(s,(1)*8) gm=load64_f64(s,(2)*8) gh=load64_f64(s,(3)*8) side=load64_f64(s,(4)*8) sn=load64_f64(s,(6)*8)
+      g=load64_f64(s,(0)*8)*vol gl=load64_f64(s,(1)*8) gm=load64_f64(s,(2)*8) gh=load64_f64(s,(3)*8) side=load64_f64(s,(4)*8) sn=load64_f64(s,(6)*8)
       store64_f64(s,1.0,(16)*8)
    }
    def f64 tg=load64_f64(s,(0)*8)*vol,tl=load64_f64(s,(1)*8),tm=load64_f64(s,(2)*8),th=load64_f64(s,(3)*8),ts=load64_f64(s,(4)*8),tn=load64_f64(s,(6)*8)
@@ -107,7 +107,7 @@ fn mix(ptr acc,ptr src,int channels,int total,f64 cursor,int period,bool looping
       b1+=kh*(x-b1) b2+=kh*(b1-b2)
       def f64 low=a2,high=x-b2,mid=x-a2-(x-b2)
       def f64 y=g*(gl*low+gm*mid+gh*high*rear)
-      store64_f64(send,load64_f64(send,(i)*8)+y*sn,(i)*8)
+      store64_f64(send,load64_f64(send,(i)*8)+y*sn*send_gain,(i)*8)
       ;; Interaural delay: the far ear hears the ring `lag` samples late.
       head=(head+1)&63
       store64_f64(s,y,(32+head)*8)
@@ -143,7 +143,7 @@ fn mix(ptr acc,ptr src,int channels,int total,f64 cursor,int period,bool looping
 ;; Environment reverb: 8 delay lines, a fast Hadamard mix, per-band decay.
 def int _rv_span=3392
 def int _ap_span=640
-def int _rv_tail=2628 ;; 24 gains + 16 states + 4*_ap_span allpass + 8 v + 6 memo + 2 pad + 12 cursors
+def int _rv_tail=6724 ;; 2628 FDN words followed by the early reflection ring
 
 ;; Line lengths 0..7 (prime-ish, under _rv_span) then the four allpass
 ;; lengths, as raw ints. The mixer thread must not touch Ny lists: a list
@@ -163,7 +163,12 @@ fn reverb_set(f64 low,f64 mid,f64 high,f64 wet) {
    _rv_wet=max(0.0,wet)
 }
 
-fn reverb_clear() { if _rv { memset(_rv,0,(8*_rv_span+_rv_tail)*8) } }
+mut bool _room_live=false
+
+fn reverb_clear() {
+   if _rv { memset(_rv,0,(8*_rv_span+_rv_tail)*8) }
+   _rv_pos=0 _room_live=false
+}
 
 fn reverb_process(ptr acc,int period,int rate) {
    "Run the period's send through the room and add it to the accumulator, then clear the send."
@@ -180,7 +185,16 @@ fn reverb_process(ptr acc,int period,int rate) {
    if !_rv { return }
    def ptr lens=_rv_len
    def f64 wet=_rv_wet
-   if wet<=0.0001 { memset(_send,0,period*8) return }
+   if wet<=0.0001 {
+      if _room_live { reverb_clear() }
+      memset(_send,0,period*8) return
+   }
+   _room_live=true
+   ;; Sparse stereo FIR before the long diffuse tail. Delays in seconds,
+   ;; with a separate first reflection for each ear.
+   def ptr early=ptr_add(_rv,(8*_rv_span+2628)*8)
+   def int a0=int(min(4095.0,float(rate)*0.0073)),a1=int(min(4095.0,float(rate)*0.0091))
+   def int a2=int(min(4095.0,float(rate)*0.0147)),a3=int(min(4095.0,float(rate)*0.0213))
    def f64 fr=float(rate)
    ;; Per line and band: g=exp(-6.91*delay/(T*rate)). The gains and the
    ;; band split only change with the room or the rate, so they are kept
@@ -277,8 +291,11 @@ fn reverb_process(ptr acc,int period,int rate) {
          if a<2 { l=o } else { r=o }
          a+=1
       }
-      _acc(acc,i*2,l*out_gain)
-      _acc(acc,i*2+1,r*out_gain)
+      store64_f64(early,x,(pos&4095)*8)
+      def f64 first=load64_f64(early,((pos-a0)&4095)*8),second=load64_f64(early,((pos-a1)&4095)*8)
+      def f64 third=load64_f64(early,((pos-a2)&4095)*8),fourth=load64_f64(early,((pos-a3)&4095)*8)
+      _acc(acc,i*2,(l+0.29*first-0.16*third+0.08*fourth)*out_gain)
+      _acc(acc,i*2+1,(r+0.27*second+0.11*third-0.10*fourth)*out_gain)
       pos+=1
       i+=1
    }

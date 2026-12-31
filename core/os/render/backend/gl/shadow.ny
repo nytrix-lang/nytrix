@@ -6,10 +6,10 @@ module core.os.render.backend.gl.shadow(configure,begin_depth,submit,end_depth,r
 use core
 use core.math (sqrt,abs)
 use core.mem
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.lighting.cascades as cascades
-use core.os.render.viewer.shared (VERTEX_STRIDE)
-use core.os.render.viewer.geometry.matrix as matrices
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.lighting.cascades as cascades
+use core.os.render.viewer.base.shared (VERTEX_STRIDE)
+use core.os.render.viewer.graphics.geometry.matrix as matrices
 use core.os.render.backend.gl.lit as lit
 
 fn gl_tile(list m) list {
@@ -46,6 +46,7 @@ fn gl_tile(list m) list {
       fn glPushClientAttrib(u32 mask)
       fn glPopClientAttrib()
       fn glViewport(i32 x,i32 y,i32 w,i32 h)
+      fn glScissor(i32 x,i32 y,i32 w,i32 h)
       fn glColorMask(u8 r,u8 g,u8 b,u8 a)
       fn glDepthMask(u8 enabled)
       fn glDepthFunc(u32 func)
@@ -71,6 +72,7 @@ fn gl_tile(list m) list {
       fn glUseProgram(u32 program)
       fn glGetUniformLocation(u32 program,ptr name) i32
       fn glUniform2f(i32 loc,f32 x,f32 y)
+      fn glUniform1f(i32 loc,f32 x)
       fn glUniform4f(i32 loc,f32 x,f32 y,f32 z,f32 w)
       fn glUniform1i(i32 loc,i32 value)
       fn glUniformMatrix4fv(i32 loc,i32 count,u8 transpose,ptr data)
@@ -83,6 +85,7 @@ fn gl_tile(list m) list {
       fn vertex_offset(i32 size,u32 typ,i32 stride,handle data) as "glVertexPointer"
       fn glDrawElements(u32 kind,i32 count,u32 typ,ptr indices)
       fn indexed_offset(u32 kind,i32 count,u32 typ,handle indices) as "glDrawElements"
+      fn indexed_base_vertex(u32 kind,i32 count,u32 typ,handle indices,i32 basevertex) as "glDrawElementsBaseVertex"
       fn glDrawArrays(u32 kind,i32 first,i32 count)
    }
    def texture2d=0x0DE1,framebuffer=0x8D40,projection=0x1701,modelview=0x1700
@@ -121,6 +124,8 @@ void main(){
    ;; matrices (Vulkan clip, for the shader), 384 names, 400 saved FBOs.
    mut ptr storage=0
    mut ptr models=0
+   mut ptr balls=0
+   mut ptr draw_recs=0
    mut int model_cap=0
    mut list queued=[]
    ;; Game casters (the player, portals): near and middle tiles only, as
@@ -131,12 +136,18 @@ void main(){
    mut bool gathering=false
    mut int depth_tex=0,atlas=0,depth_fbo=0,atlas_fbo=0,fill=0,fill_tile= -1
    mut int tile_w=0,tile_h=0,shader=0,light= -1
-   mut int map_slot= -1,sun_slot= -1,filter_slot= -1,atlas_slot= -1,splits_slot= -1
+   mut int map_slot= -1,sun_slot= -1,filter_slot= -1,atlas_slot= -1,splits_slot= -1,reach_slot= -1
+   mut f64 reach=0.0
+   mut int side=0
+   ;; The middle and far tiles take turns: `kept` stays as it was drawn this
+   ;; frame, matrix included. `owed`: matrices stored but not drawn yet.
+   mut int kept= -1,turn=0
+   mut bool owed=false
    mut int near_slot= -1,mid_slot= -1,far_slot= -1
    mut f64 split0=1e30,split1=1e30,blend0=0.0,blend1=0.0
    mut bool perspective=true,failed=false
    ;; What the atlas on the card was drawn with.
-   mut bool drawn=false,drawn_far=true
+   mut bool drawn=false,drawn_far=true,drawn_plan=false
    mut f64 drawn0=1e30,drawn1=1e30,drawn2=0.0,drawn3=0.0
    fn _free_targets() {
       if !storage { return }
@@ -144,7 +155,7 @@ void main(){
       if atlas { glDeleteTextures(1,storage+388) }
       if depth_fbo { glDeleteFramebuffers(1,storage+392) }
       if atlas_fbo { glDeleteFramebuffers(1,storage+396) }
-      depth_tex=0 atlas=0 depth_fbo=0 atlas_fbo=0 tile_w=0 tile_h=0
+      depth_tex=0 atlas=0 depth_fbo=0 atlas_fbo=0 tile_w=0 tile_h=0 drawn=false
    }
    fn _free_props() {
       for p in props { free(__ffi_untag_ptr(p[0])) }
@@ -158,6 +169,9 @@ void main(){
       solid=0
       if storage { free(storage) }
       if models { free(models) }
+      if balls { free(balls) }
+      if draw_recs { free(draw_recs) }
+      balls=0 draw_recs=0
       if extra_models { free(extra_models) }
       storage=0 models=0 model_cap=0 queued=[] fill=0 fill_tile= -1
       extra_models=0 extra_cap=0 extra=[] gathering=false
@@ -180,12 +194,13 @@ void main(){
          filter_slot=glGetUniformLocation(program,cstr("sunFilter"))
          atlas_slot=glGetUniformLocation(program,cstr("sunAtlas"))
          splits_slot=glGetUniformLocation(program,cstr("sunSplits"))
+         reach_slot=glGetUniformLocation(program,cstr("sunReach"))
          near_slot=glGetUniformLocation(program,cstr("sunNear"))
          mid_slot=glGetUniformLocation(program,cstr("sunMid"))
          far_slot=glGetUniformLocation(program,cstr("sunFar"))
          glUniform1i(map_slot,3)
       }
-      glUniform2f(filter_slot,0.0,lighting.sun_diameter)
+      glUniform2f(filter_slot,float(lighting.contact_rays),lighting.sun_diameter)
       glUniform4f(atlas_slot,0.0,0.0,0.0,0.0)
       light= -1
       glUniform1i(sun_slot,-1)
@@ -196,20 +211,32 @@ void main(){
       if sun_vp.len!=18 { return }
       if !storage { storage=zalloc(416) }
       if !storage { return }
-      def plan=cascades.plan(sun_vp,vp,low,high,width,height,first)
+      if side<=0 {
+         ;; Three tiles share one texture. The window's size gave a tile of
+         ;; 960x600 in a small window: blocks and crawling edges.
+         glGetIntegerv(0x0D33,storage+400)
+         side=int(clamp(load32(storage,400)/3,512,3072))
+      }
+      def plan=cascades.plan(sun_vp,vp,low,high,side,side,first)
       if is_dict(plan) {
+         turn=1-turn
+         kept=drawn && drawn_plan && !owed && side==tile_w && side==tile_h ? 1+turn : -1
          _store(plan["near"],0)
-         _store(plan["mid"],64)
-         _store(plan.get("far",sun_vp),128)
+         if kept!=1 { _store(plan["mid"],64) }
+         if kept!=2 { _store(plan.get("far",sun_vp),128) }
+         drawn_plan=true
          split0=float(plan["split0"]) split1=float(plan["split1"])
          blend0=float(plan["blend0"]) blend1=float(plan["blend1"])
          perspective=bool(plan["perspective"])
+         reach=float(plan.get("reach",0.0))
       } else {
          ;; One whole sun tile, as the single map fallback.
          for i in range(3) { _store(sun_vp,64*i) }
-         split0=1e30 split1=1e30 blend0=0.0 blend1=0.0 perspective=true
+         kept= -1 drawn_plan=false
+         split0=1e30 split1=1e30 blend0=0.0 blend1=0.0 perspective=true reach=0.0
       }
-      if width!=tile_w || height!=tile_h { _free_targets() tile_w=width tile_h=height }
+      if side!=tile_w || side!=tile_h { _free_targets() tile_w=side tile_h=side }
+      owed=true
       light=sun
    }
    fn _attach(int program,int kind,str source,ptr scratch) bool {
@@ -319,18 +346,73 @@ void main(){
       true
    }
    ;; Copy the model matrix: the caller reuses its buffer per part.
-   fn submit(dict m,ptr model) {
+   ;; low, high: the mesh's own box ([]: unknown, drawn in every tile).
+   fn submit(dict m,ptr model,any low=0,any high=0) {
       if !model || light<0 { return }
       def int n=queued.len
       if n>=model_cap {
          def int cap=model_cap<64 ? 64 : model_cap*2
          def ptr grown=zalloc(cap*64)
          if !grown { return }
+         def ptr wide=zalloc(cap*16)
+         if !wide { free(grown) return }
+         def ptr recs=zalloc(cap*32)
+         if !recs { free(grown) free(wide) return }
+         if balls { memcpy(wide,balls,model_cap*16) free(balls) }
+         balls=wide
          if models { memcpy(grown,models,model_cap*64) free(models) }
-         models=grown model_cap=cap
+         models=grown
+         if draw_recs { memcpy(recs,draw_recs,model_cap*32) free(draw_recs) }
+         draw_recs=recs model_cap=cap
       }
       memcpy(models+n*64,model,64)
+      _ball(n,model,low,high)
+      def int roff=n*32
+      def gpu=m.get("gpu_draw",0)
+      if is_list(gpu) && gpu.len>=8 && gpu[0] && gpu[2] && int(gpu[5])>0 && !m.get("dynamic_vertices",false) {
+         store32(draw_recs,int(gpu[0]),roff)
+         store32(draw_recs,int(gpu[1]),roff+4)
+         store32(draw_recs,int(gpu[2]),roff+8)
+         store32(draw_recs,int(gpu[3]),roff+12)
+         store32(draw_recs,int(gpu[5]),roff+16)
+         store32(draw_recs,gpu[7] ? 1 : 0,roff+20)
+         store32(draw_recs,1,roff+24)
+      } else {
+         store32(draw_recs,0,roff+24)
+      }
       queued=queued.append(m)
+   }
+   ;; World sphere of part n: center and radius, radius -1 without a box.
+   fn _ball(int n,ptr m,any low,any high) {
+      store32_f32(balls,-1.0,n*16+12)
+      if !is_list(low) || !is_list(high) || low.len<3 || high.len<3 { return }
+      def f64 x=0.5*(float(low[0])+float(high[0])),y=0.5*(float(low[1])+float(high[1])),z=0.5*(float(low[2])+float(high[2]))
+      def f64 a=float(high[0])-x,b=float(high[1])-y,c=float(high[2])-z
+      mut f64 grow=0.0
+      for col in range(3) {
+         def f64 u=load32_f32(m,16*col),v=load32_f32(m,16*col+4),w=load32_f32(m,16*col+8)
+         grow=float(max(grow,u*u+v*v+w*w))
+      }
+      def f64 r=sqrt((a*a+b*b+c*c)*grow)
+      if !(r>=0.0 && r<1e12) { return }
+      for row in range(3) {
+         store32_f32(balls,load32_f32(m,4*row)*x+load32_f32(m,16+4*row)*y+load32_f32(m,32+4*row)*z+load32_f32(m,48+4*row),n*16+4*row)
+      }
+      store32_f32(balls,r,n*16+12)
+   }
+   ;; Whether part n can mark tile's texels: inside its square, and wider
+   ;; than one texel. Its depth range holds the whole scene.
+   fn _in_tile(int n,int tile) bool {
+      def f64 r=load32_f32(balls,n*16+12)
+      if r<0.0 { return true }
+      def f64 x=load32_f32(balls,n*16),y=load32_f32(balls,n*16+4),z=load32_f32(balls,n*16+8)
+      def ptr m=storage+64*tile
+      for row in range(2) {
+         def f64 a=load32_f32(m,4*row),b=load32_f32(m,16+4*row),c=load32_f32(m,32+4*row)
+         def f64 span=r*sqrt(a*a+b*b+c*c)
+         if abs(a*x+b*y+c*z+load32_f32(m,48+4*row))>1.0+span || span*float(tile_w)<1.0 { return false }
+      }
+      true
    }
    fn collect_begin() bool {
       extra=[] _free_props()
@@ -407,7 +489,7 @@ void main(){
       glDisable(0x0BE2)
       glDisable(texture2d)
       glClearDepth(1.0)
-      glClear(0x0100)
+      glEnable(0x0C11)
       for i in range(3) {
          glClientActiveTexture(0x84C0+i)
          glDisableClientState(0x8078)
@@ -420,12 +502,48 @@ void main(){
       glMatrixMode(modelview)
       glPushMatrix()
       for tile in range(3) {
+         if tile==kept { continue }
          glViewport(0,tile*tile_h,tile_w,tile_h)
+         glScissor(0,tile*tile_h,tile_w,tile_h)
+         glClear(0x0100)
          glMatrixMode(projection)
          glLoadMatrixf(storage+64*tile)
          glMatrixMode(modelview)
-         for i in range(queued.len) { _draw(queued[i],models+i*64) }
-         if tile<2 { for item in extra { _draw(item[0],extra_models+int(item[1])*64) } }
+         mut int cur_vbo=-1,cur_ibo=-1,cur_voff=-1
+         mut ptr cur_mat=0
+         def int qn=queued.len
+         for i in range(qn) {
+            if !_in_tile(i,tile) { continue }
+            def int roff=i*32
+            if draw_recs && load32(draw_recs,roff+24)==1 {
+               def ptr mp=models+i*64
+               mut bool same_mat=cur_mat!=0
+               if same_mat {
+                  mut int mo=0
+                  while mo<64 {
+                     if load64(mp,mo)!=load64(cur_mat,mo) { same_mat=false break }
+                     mo+=8
+                  }
+               }
+               if !same_mat { glLoadMatrixf(mp) cur_mat=mp }
+               def int vbo=load32(draw_recs,roff),voff=load32(draw_recs,roff+4),ibo=load32(draw_recs,roff+8)
+               if vbo!=cur_vbo { glBindBuffer(0x8892,vbo) cur_vbo=vbo cur_voff=-1 }
+               if ibo!=cur_ibo { glBindBuffer(0x8893,ibo) cur_ibo=ibo }
+               if (voff&63)==0 {
+                  if cur_voff!=0 { vertex_offset(3,0x1406,VERTEX_STRIDE,0) cur_voff=0 }
+                  indexed_base_vertex(4,load32(draw_recs,roff+16),load32(draw_recs,roff+20)!=0 ? 0x1405 : 0x1403,load32(draw_recs,roff+12),voff>>6)
+               } else {
+                  if voff!=cur_voff { vertex_offset(3,0x1406,VERTEX_STRIDE,voff) cur_voff=voff }
+                  indexed_offset(4,load32(draw_recs,roff+16),load32(draw_recs,roff+20)!=0 ? 0x1405 : 0x1403,load32(draw_recs,roff+12))
+               }
+            } else {
+               _draw(queued[i],models+i*64)
+               cur_vbo=-1 cur_ibo=-1 cur_voff=-1 cur_mat=0
+            }
+         }
+         if tile<2 && extra.len>0 {
+            for item in extra { _draw(item[0],extra_models+int(item[1])*64) }
+         }
       }
       if props.len>0 && _solid_program() {
          glUseProgram(solid)
@@ -433,7 +551,9 @@ void main(){
          glClientActiveTexture(0x84C0)
          glEnableClientState(0x8078)
          for tile in range(2) {
+            if tile==kept { continue }
             glViewport(0,tile*tile_h,tile_w,tile_h)
+            glScissor(0,tile*tile_h,tile_w,tile_h)
             glMatrixMode(projection)
             glLoadMatrixf(storage+64*tile)
             glMatrixMode(modelview)
@@ -464,7 +584,11 @@ void main(){
       glUniform2f(fill_tile,float(tile_w),float(tile_h))
       glActiveTexture(0x84C3)
       glBindTexture(texture2d,depth_tex)
-      glRectf(-1.0,-1.0,1.0,1.0)
+      for tile in range(3) {
+         if tile==kept { continue }
+         glScissor(0,tile*tile_h,tile_w,tile_h)
+         glRectf(-1.0,-1.0,1.0,1.0)
+      }
       true
    }
    fn end_depth() {
@@ -479,6 +603,7 @@ void main(){
       glPopClientAttrib()
       glPopAttrib()
       queued=[]
+      owed=!ok
       glUseProgram(shader)
       if !ok {
          failed=true
@@ -493,6 +618,7 @@ void main(){
       glUniformMatrix4fv(mid_slot,1,0,storage+256)
       glUniformMatrix4fv(far_slot,1,0,storage+320)
       glUniform4f(splits_slot,split0,split1,blend0,blend1)
+      glUniform1f(reach_slot,reach)
       glUniform4f(atlas_slot,1.0,float(tile_w),float(tile_h),perspective ? 1.0 : -1.0)
       glUniform1i(sun_slot,light)
       drawn=true drawn_far=perspective drawn0=split0 drawn1=split1 drawn2=blend0 drawn3=blend1
@@ -502,7 +628,7 @@ void main(){
    fn configure(int program,int sun,list low,list high,any vp,int width,int height,f64 dx,f64 dy,f64 dz,bool first=false) {}
    fn begin_depth() bool { false }
    fn stage(ptr scene,int id) int { 0 }
-   fn submit(dict m,ptr model) {}
+   fn submit(dict m,ptr model,any low=0,any high=0) {}
    fn end_depth() {}
    fn release() {}
    fn collect_begin() bool { false }

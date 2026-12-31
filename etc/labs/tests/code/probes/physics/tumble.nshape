@@ -19,13 +19,28 @@ use core.math.physics.tumble as tumble
 use core.math.physics.bvh as tri
 use core.math.physics.bvh (read_f,write_f)
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 
 def bool dump=env("TUMBLE_DUMP")!=0
 def ptr floor=tri.create(2)
 tri.add(floor,-40.0,0.0,-40.0,-40.0,0.0,40.0,40.0,0.0,40.0)
 tri.add(floor,-40.0,0.0,-40.0,40.0,0.0,40.0,40.0,0.0,-40.0)
 assert(tri.build(floor),"floor")
+
+;; Net velocity is zero while opposite limbs are still moving.
+def ptr pair=st.create(2)
+for i in range(2) {
+   def a=st.resolve(pair,st.add_body(pair,st.DYNAMIC,st.SPHERE,float(i),1.0,0.0,0.1,0.1,0.1,1.0,0.65))
+   write_f(pair,a+3,i==0 ? 1.0 : -1.0)
+}
+assert(!tumble.settled(pair) && tumble.settled(pair,1.1),"rest checks link energy")
+for i in range(2) {
+   def a=st.body(i+1)
+   write_f(pair,a+3,0.0)
+   write_f(pair,a+20,i==0 ? 20.0 : -20.0)
+}
+assert(!tumble.settled(pair),"spinning links still carry kinetic energy")
+st.destroy(pair)
 
 ;; Linear momentum and spin about the origin, six values.
 fn totals(ptr w,ptr out) {
@@ -105,6 +120,7 @@ fn fall(dict data,str name,f64 height,f64 vx,f64 vy,f64 vz,f64 pitch) list {
    def int lhip=owner(w,owner(w,lfoot)),rhip=owner(w,owner(w,rfoot))
    mut f64 bent= -1.0
    mut bool braced=false,flailed=false
+   mut f64 rolled=0.0,apart=0.0
    for tick in range(420) {
       if dump && tick%6==0 && tick<240 { show(w,name,tick) }
       totals(w,before)
@@ -116,6 +132,10 @@ fn fall(dict data,str name,f64 height,f64 vx,f64 vy,f64 vz,f64 pitch) list {
       }
       tumble.ground(w,1.0/60.0)
       if tumble.phase(w)==2 { braced=true }
+      if read_f(w,71)>rolled { rolled=read_f(w,71) }
+      ;; Knee heights: legs that move as one look like a doll's.
+      def f64 split=abs(read_f(w,owner(w,lfoot)+1)-read_f(w,owner(w,rfoot)+1))
+      if split>apart { apart=split }
       if tumble.phase(w)==3 { flailed=true }
       assert(solver.step(w),"step")
       tumble.contain(w,floor)
@@ -133,21 +153,25 @@ fn fall(dict data,str name,f64 height,f64 vx,f64 vy,f64 vz,f64 pitch) list {
    def f64 still=speed(w)
    print(name+" head "+to_str(lowest)+" drift "+to_str(worst)+" hand "+to_str(first_hand)+
       " head_at "+to_str(first_head)+" still "+to_str(still)+" active "+to_str(st.active_count(w))+
-      " knee "+to_str(bent)+" braced "+to_str(braced)+" flailed "+to_str(flailed))
+      " knee "+to_str(bent)+" roll "+to_str(rolled)+" apart "+to_str(apart)+" braced "+to_str(braced)+" flailed "+to_str(flailed))
    assert(worst<0.0001,"muscles change neither momentum nor spin")
    assert(bent<0.35,"knees never fold forwards")
+   assert(read_f(w,70)==1.0 || read_f(w,70)== -1.0,"one side leads the fall")
+   assert(apart>0.05,"the legs work out of step")
    assert(still<0.25,"the body comes to rest")
    assert(tumble.phase(w)==0,"and goes limp there")
    free(before)
    free(after)
    st.destroy(w)
-   [first_hand,first_head,lowest,braced,flailed]
+   [first_hand,first_head,lowest,braced,flailed,rolled]
 }
 
 def data=session.load(museum.mannequin)
 def front=fall(data,"front",0.0,0.0,0.0,1.2,1.6)
 assert(front[3],"a forward fall is braced")
 assert(front[0]>=0.0 && (front[1]<0.0 || front[0]<front[1]),"hands land before the head")
+def run=fall(data,"run",0.0,0.0,0.0,4.5,0.9)
+assert(float(front[5])<0.2 && float(run[5])>0.4,"only a fast fall rolls its speed out")
 def back=fall(data,"back",0.0,0.0,0.0,-1.0,-1.5)
 def side=fall(data,"side",0.0,2.6,0.0,0.4,0.0)
 def drop=fall(data,"drop",5.0,1.5,0.0,2.5,0.6)

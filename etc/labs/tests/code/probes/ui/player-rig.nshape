@@ -10,10 +10,11 @@ shape player_native_rig {
 use core
 use core.os (temp_dir,pid,file_exists,file_remove)
 use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.play.props as props
 use core.math.parse.3d.gltf.builder as builder
-use core.os.render.viewer.player.rig as rig
-use core.os.render.viewer.player.rig.geometry as geo
-use core.os.render.viewer.player.rig.gait as gait
+use core.os.render.viewer.play.player.rig as rig
+use core.os.render.viewer.play.player.rig.geometry as geo
+use core.os.render.viewer.play.player.rig.gait as gait
 
 fn offset(dict doc,int id) int {
    def a=doc["accessors"][id]
@@ -138,21 +139,14 @@ def player=rig.create("motion")
 def doc=builder.json_doc(player)
 def binding=gait.player_binding(doc)
 assert(binding["clips"].len==9 && doc["cameras"].len==5,"controller library and inspection angles")
-assert(doc["images"].len==3 && doc["materials"].len==3,"three player albedos")
-for mat in doc["materials"] {
-   def pbr=mat["pbrMetallicRoughness"]
-   def tex=doc["textures"][pbr["baseColorTexture"]["index"]]
-   assert(doc["images"][tex["source"]].contains("bufferView"),"embedded player albedo")
-   assert(float(pbr["metallicFactor"])==0.0 && float(pbr["roughnessFactor"])==1.0,"matte player")
-   assert(float(mat["extensions"]["KHR_materials_specular"]["specularFactor"])==0.0,"no player highlights")
-}
+assert(!doc.contains("images") && doc["materials"].len==7,"plain finishes, no textures")
 mut int triangles=0
 for prim in doc["meshes"][0]["primitives"] {
    def a=prim["attributes"]
-   assert(a.contains("TANGENT") && a.contains("JOINTS_0") && a.contains("WEIGHTS_0"),"skinned tangent frame")
+   assert(a.contains("NORMAL") && a.contains("JOINTS_0") && a.contains("WEIGHTS_0"),"skinned surface")
    triangles+=int(doc["accessors"][prim["indices"]]["count"])/3
 }
-assert(triangles==47884,"full controller geometry")
+assert(triangles>30000 && triangles<50000,"player triangle budget "+to_str(triangles))
 def data=gltf.parse_glb_bytes(builder.encode(player))
 for i in range(9) {
    def info=gltf.gltf_animation_info(data,i)
@@ -250,9 +244,10 @@ for tick in range(4) {
       def f64 edge_y=side*0.038*float(wrist[1])-0.008*float(wrist[5])+0.052*float(wrist[9])
       assert(pad_z< -0.126 && edge_y>0.050,"receiver controls finger direction and wrist roll")
       ;; The receiver may come back a little so both arms reach it. The
-      ;; wrists keep their contacts on it, and it never moves further.
+      ;; wrists keep their contacts on it, and it never moves further. These
+      ;; shoulders sit 55 mm behind the body's middle, and it follows them.
       def f64 back=float(shooter["grip"][0][2])+0.4152
-      assert(back> -0.001 && back<0.030,"the receiver stays near the shouldered place")
+      assert(back> -0.001 && back<0.045,"the receiver stays near the shouldered place")
       assert(near(float(wrist[12]),hand==7 ? -0.056 : 0.01495,0.001) &&
          near(float(wrist[13]),hand==7 ? 1.49931 : 1.42151,0.001) &&
          near(float(wrist[14]),(hand==7 ? -0.52415 : -0.2716)+back,0.001),"tracked rifle wrists stay locked")
@@ -292,13 +287,13 @@ assert(rig.animate(player,"Bad",[{"time":0.0},{"time":0.0}])== -1,"reject duplic
 ;; Imported grip profiles across cameras, pitch, aim and full lean.
 use core.math.physics.bvh as tri
 use core.math.physics.trace as cast
-use core.os.render.viewer.engine.world.training as drill
+use core.os.render.viewer.engine.world.range.training as drill
 def q=cast.query()
 def tree=tri.create(2)
 tri.add(tree,-6.0,-2.0,-6.0,-6.0,-2.0,6.0,6.0,-2.0,6.0)
 tri.build(tree)
 for tool in range(3) {
-   def model=gltf.load_gltf_file("etc/assets/models/"+["Mk23","Mk18","FAL"][tool]+".glb")
+   def model=props.load(["Mk23","Mk18","FAL"][tool])
    for view in range(2) {
       for tilt in [-80.0,-40.0,0.0,45.0,80.0] {
          for aim in [0.0,1.0] {

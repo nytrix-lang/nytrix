@@ -8,7 +8,7 @@ shape frame_wrapper_flags {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 profile.set_bool("NY_UI_FRAME_LOG",false)
 profile.set_bool("NY_FRAME_INDEX_LOG",false)
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")

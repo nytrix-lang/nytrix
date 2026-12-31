@@ -12,10 +12,10 @@ use core
 use core.encoding (hex_decode_text)
 use core.os (ticks,msleep,file_read,file_write,file_remove,temp_dir,pid)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
-use core.os.render.viewer.files.preview.animation as anim
-use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.apps.files.preview.animation as anim
+use core.os.render.viewer.apps.files.preview.panel as panel
 use core.math.parse.img.gif as gif
 use core.math.parse.img.webp as webp
 use core.math.parse.img.apng as apng
@@ -201,10 +201,10 @@ use core
 use core.os (file_read, file_write, file_remove, uid, msleep, ticks)
 use core.os.fs as fs
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.preview as preview
-use core.os.render.viewer.files.preview.panel as panel
-use core.os.render.viewer.files.preview.turntable as orbit
-use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.apps.files.preview as preview
+use core.os.render.viewer.apps.files.preview.panel as panel
+use core.os.render.viewer.apps.files.preview.turntable as orbit
+use core.os.render.viewer.apps.files.ops as ops
 use core.str as str
 
 fn write(str file, str data) { assert(is_ok(file_write(file, data)), "write fixture " + file) }
@@ -396,8 +396,8 @@ use core.os.atomic as atom
 use core.os.sound.wav as wav
 use core.os.sound.source as source
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.preview.audio as audio
-use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.apps.files.preview.audio as audio
+use core.os.render.viewer.apps.files.preview as preview
 use core.str as str
 fn exercise() {
    def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
@@ -451,8 +451,8 @@ shape files_breadcrumbs {
   expect_message "FILES-PANES-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.path as path
 def trail = panes.crumbs("/tmp//one/../two/three/")
 assert(trail.len == 4 && trail[0][1] == "/" && trail[2][0] == "two" && trail[3][1] == "/tmp/two/three", "normalized paths")
@@ -487,9 +487,9 @@ use core.os (file_read, file_write, file_remove, file_exists, ticks, msleep)
 use core.os.fs as fs
 use core.os.atomic as atom
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.ops.changes as edits
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.desktop as desktop
+use core.os.render.viewer.apps.files.ops.changes as edits
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.desktop as desktop
 assert(edits.compact_name("café-abcdef-001.txt", 11) == "café-…1.txt", "UTF-8 head and extension")
 assert(edits.compact_name("a😀é", 3) == "a😀é", "already fits")
 assert(edits.compact_name("αβγ", 1) == "…", "single column")
@@ -579,12 +579,12 @@ use core.os.path as path
 use core.os.subprocess (run_capture)
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.runtime as files
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.runtime as files
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.ops as ops
 use core.os.render.window.consts as key
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 
@@ -696,8 +696,8 @@ use core
 use core.math (abs,max,min)
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.preview.effects as fx
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.preview.effects as fx
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
 
@@ -874,10 +874,10 @@ use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks, pid
 use core.os.fs as fs
 use core.os.proc as proc
 use core.str as str
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.ops.changes as edits
-use core.os.render.viewer.files.ops.staging as stage
-use core.os.render.viewer.files.ops.transfers as jobs
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.ops.changes as edits
+use core.os.render.viewer.apps.files.ops.staging as stage
+use core.os.render.viewer.apps.files.ops.transfers as jobs
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 fn settle(dict q) str {
    def deadline = ticks() + 20000000000
@@ -1067,11 +1067,11 @@ use core.os.fs as fs
 use core.os.atomic as atom
 use core.os.sys as sys
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.ops.staging as stage
-use core.os.render.viewer.files.preview as preview
-use core.os.render.viewer.files.preview.cache as disk
-use core.os.render.viewer.files.preview.thumbnail as thumb
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.ops.staging as stage
+use core.os.render.viewer.apps.files.preview as preview
+use core.os.render.viewer.apps.files.preview.cache as disk
+use core.os.render.viewer.apps.files.preview.thumbnail as thumb
 use core.math.parse.img.png as png
 use core.math.parse.img.ops as image_ops
 use core.str as str
@@ -1265,9 +1265,9 @@ use core
 use core.str as str
 use core.math.parse.img.jpeg as jpeg
 use core.os (file_read, msleep, ticks)
-use core.os.render.viewer.files.preview as preview
-use core.os.render.viewer.files.preview.ascii as terminal
-use core.os.render.viewer.files.preview.hexview as hexview
+use core.os.render.viewer.apps.files.preview as preview
+use core.os.render.viewer.apps.files.preview.ascii as terminal
+use core.os.render.viewer.apps.files.preview.hexview as hexview
 
 fn ready_item(dict p) dict {
    def deadline = ticks() + 20000000000
@@ -1330,14 +1330,14 @@ use core.os (ticks,file_write,file_read,file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.ui as files
-use core.os.render.viewer.files.ui.commands as commands
-use core.os.render.viewer.files.browser.clipboard as clip
-use core.os.render.viewer.files.browser.bookmarks as bookmarks
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.ui as files
+use core.os.render.viewer.apps.files.ui.commands as commands
+use core.os.render.viewer.apps.files.browser.clipboard as clip
+use core.os.render.viewer.apps.files.browser.bookmarks as bookmarks
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
 use core.os.render.window.consts as key
 
 fn frame(dict mgr,any win) {
@@ -1510,13 +1510,13 @@ use core
 use core.str as str
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.ui as files
-use core.os.render.viewer.files.routes as routes
-use core.os.render.viewer.files.system as tasks
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.ui as files
+use core.os.render.viewer.apps.files.routes as routes
+use core.os.render.viewer.apps.files.system as tasks
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"CPU-only backend")
@@ -1838,12 +1838,12 @@ use core
 use core.os (ticks,file_write,file_read,file_remove,msleep)
 use core.os.fs as fs
 use core.os.path as path
-use core.os.render.viewer.files.browser.locations as loc
+use core.os.render.viewer.apps.files.browser.locations as loc
 use core.os.render.window.fileuri as uri
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.browser.clipboard as clip
-use core.os.render.viewer.files.ops.transfers as transfers
-use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.clipboard as clip
+use core.os.render.viewer.apps.files.ops.transfers as transfers
+use core.os.render.viewer.apps.files.ops as ops
 
 fn main() {
    def root=path.temp_dir()+"/nytrix-location-"+to_str(ticks())
@@ -1908,10 +1908,10 @@ shape files_manager_pointer {
 use core
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.ui as files
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.ui as files
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.window.consts as key
 use core.os.render.window.platform.api (MOUSE_BUTTON_MIDDLE,MOUSE_BUTTON_4,MOUSE_BUTTON_5)
 
@@ -2024,18 +2024,30 @@ shape files_model {
   expect compile_and_run
   expect_message "FILES-MODEL-OK"
   source ny <<'NY'
+use core.os.render.viewer.play.props as props
+use core.math.parse.3d.gltf.builder as gb
 use core
 use core.os (file_read, msleep, ticks)
 use core.checksum as crc
 use core.os.atomic as atom
-use core.os.render.viewer.files.preview.geometry as geo
-use core.os.render.viewer.files.preview.turntable as orbit
+use core.os.render.viewer.apps.files.preview.geometry as geo
+use core.os.render.viewer.apps.files.preview.turntable as orbit
 
 def quad = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n"
 assert(geo.decode(quad, "quad.obj").get("triangles") == 2, "fan")
 assert(geo.decode(quad + "f 2 3 9\n", "broken.obj").len == 0, "indices")
 def stl = "solid s\nfacet normal 0 0 1\nouter loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\nendloop\nendfacet\nendsolid\n"
 assert(geo.decode(stl, "sample.stl").get("triangles") == 1, "ASCII STL")
+def ply_ascii="ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n"
+assert(geo.decode(ply_ascii,"triangle.ply").get("triangles")==1,"ASCII PLY preview")
+def ply_binary="ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n"
+def body=bytes_new_raw(49)
+mut int off=0
+for v in [0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0] { store32_f32(body,v,off) off+=4 }
+store8(body,3,off) off+=1
+for v in [0,1,2] { store32(body,v,off) off+=4 }
+def ply_data=ply_binary+init_str(body,49)
+assert(geo.decode(ply_data,"triangle.ply").get("triangles")==1,"binary little-endian PLY preview")
 def buf = bytes_new_raw(135)
 memset(buf, 0, 135)
 store32(buf, 1, 80)
@@ -2044,9 +2056,24 @@ store32_f32(buf, 1.0, 124)
 assert(geo.decode(init_str(buf, 134), "mesh.stl").get("triangles") == 1, "binary STL")
 def gltf = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"count\":3,\"componentType\":5126,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}]}"
 assert(geo.decode(gltf, "example.gltf").get("triangles") == 1, "embedded glTF")
-def cow = unwrap(file_read("etc/assets/models/Cow.glb"))
-def model = geo.decode(cow, "Cow.glb")
-assert(model.get("triangles") == 5804, "indexed GLB")
+use core.mem (memcpy)
+mut padded=gltf
+while padded.len%4!=0 { padded+=" " }
+def envelope=bytes_new_raw(21+padded.len)
+store32(envelope,0x46546c67,0)
+store32(envelope,2,4)
+store32(envelope,20+padded.len,8)
+store32(envelope,padded.len,12)
+store32(envelope,0x4e4f534a,16)
+memcpy(ptr_add(envelope,20),padded,padded.len)
+assert(geo.decode(init_str(envelope,20+padded.len),"embedded.glb").get("triangles")==1,"GLB without BIN chunk")
+use core.os (temp_dir,file_remove)
+def fixture=temp_dir()+"/ny-calf-"+to_str(ticks())+".glb"
+assert(gb.write_glb(props.create("Milky"),fixture),"generate indexed fixture")
+def glb_file=unwrap(file_read(fixture))
+assert(is_ok(file_remove(fixture)),"remove indexed fixture")
+def model = geo.decode(glb_file, "Milky.glb")
+assert(model.get("triangles") == 8112, "indexed GLB")
 def points = model.get("points")
 def a = orbit.render(points, 0.55, 0.22, 1.0)
 def b = orbit.render(points, 1.60, 0.78, 1.0)
@@ -2100,7 +2127,7 @@ use core.os.subprocess (run_capture)
 use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
 use core.os.fs as fs
 use core.str as str
-use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.apps.files.ops as ops
 fn wait_job(dict task) int {
    def deadline = ticks() + 5000000000
    while ops.poll(task) == 1 && ticks() < deadline { msleep(4) }
@@ -2148,9 +2175,9 @@ shape files_picker {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.browser.picker as picker
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.browser.picker as picker
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.window.consts
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1200,1600,"Picker"),"mock")
 gui.set_headless_input(true)
@@ -2235,8 +2262,8 @@ use core
 use core.math (abs,min,max)
 use core.os (ticks,msleep)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.preview.panel as panel
 use core.os.render.window.consts
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
@@ -2461,13 +2488,16 @@ shape files_preview_cache {
   expect compile_and_run
   expect_message "FILES-PREVIEW-CACHE-OK"
   source ny <<'NY'
+use core.os.render.viewer.play.props as props
+use core.math.parse.3d.gltf.builder as gb
+use core.os.render.viewer.apps.files.preview.thumbnails as thumbs
 use core
 use core.mem (memcmp)
 use core.os (file_read, file_write, file_remove, file_rename, uid, msleep, ticks)
 use core.os.fs as fs
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.preview as preview
 use core.str as str
 
 fn ready(dict state, str file, bool raw=false, int offset=0) dict {
@@ -2597,16 +2627,20 @@ fn exercise() {
    def external_saved = ready(gltf_state, gltf)
    assert(gltf_state.get("disk_hit") && memcmp(external.get("points"), external_saved.get("points"), 36) == 0,
       "external model disk hit")
+   def watch=gltf_state.get("watched",{})
+   assert(watch.len==2 && !thumbs.changed(watch),"watch descriptor and sibling")
    store32_f32(vertices, 2.0, 28)
    assert(is_ok(file_write(sibling, init_str(vertices, 36))), "rewrite sibling only")
+   assert(thumbs.changed(watch),"detect buffer rewrite")
    def changed = ready(gltf_state, gltf)
    assert(changed.get("triangles") == 1 && !gltf_state.get("hit") &&
       memcmp(external.get("points"), changed.get("points"), 36) != 0, "sibling invalidates both layers")
    preview.close(gltf_state)
    assert(memcmp(fresh(root, gltf, true).get("points"), changed.get("points"), 36) == 0, "new sibling identity persisted")
-   def glb = "etc/assets/models/Cow.glb"
-   assert(fresh(root, glb, false).get("triangles") == 5804, "GLB first decode")
-   assert(fresh(root, glb, true).get("triangles") == 5804, "GLB disk hit")
+   def glb = root + "/calf.glb"
+   assert(gb.write_glb(props.create("Milky"),glb),"generate cache fixture")
+   assert(fresh(root, glb, false).get("triangles") == 8112, "GLB first decode")
+   assert(fresh(root, glb, true).get("triangles") == 8112, "GLB disk hit")
 
    ;; Enough distinct keys to force collisions. No directory scan/eviction
    ;; race can exceed the sixteen fixed records or leave scratch files.
@@ -2644,8 +2678,8 @@ use core
 use core.str as str
 use core.os (msleep,ticks,file_write,file_remove,temp_dir,pid)
 use core.os.ui.font.freetype as ft
-use core.os.render.viewer.files.preview as preview
-use core.os.render.viewer.texture.prototype as grid
+use core.os.render.viewer.apps.files.preview as preview
+use core.os.render.viewer.graphics.texture.prototype as grid
 fn result(dict state) dict {
    def deadline = ticks() + 15000000000
    while ticks() < deadline {
@@ -2749,9 +2783,9 @@ use core.str as str
 use core.os (file_write, file_remove, ticks, msleep)
 use core.os.fs as fs
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.ui.properties as props
-use core.os.render.viewer.files.preview as preview
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.ui.properties as props
+use core.os.render.viewer.apps.files.preview as preview
 fn exercise() {
    def dir = str.strip(run_capture("mktemp", ["-d"], nil, false).get("stdout", ""))
    assert(dir.len > 1 && fs.is_dir(dir), "private folder")
@@ -2833,7 +2867,7 @@ use core.math.parse.img.svg as svg
 use core.math.parse.img.png as png
 use core.math.parse.img.jpeg as jpeg
 use core.checksum as checksum
-use core.os.render.viewer.texture.prototype as grid
+use core.os.render.viewer.graphics.texture.prototype as grid
 def icons = "etc/assets/images/icons/"
 for pair in [["alert",3957085823],["search",2539831763],["folder",2766873823],["refresh",3883567816]] {
    def img = svg.load_path(icons + pair[0] + ".svg", 32)
@@ -2875,7 +2909,7 @@ shape files_rows {
   expect_message "FILES-ROWS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.panes as panes
 mut items = []
 while items.len < 10003 { items = items.append(items.len) }
 for columns in [1, 3, 5] {
@@ -2909,10 +2943,10 @@ shape files_scans {
   source ny <<'NY'
 use core
 use core.os (ticks, msleep)
-use core.os.render.viewer.files.browser.finder as finder
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.scans as scans
-use core.os.render.viewer.files.browser.tree as tree
+use core.os.render.viewer.apps.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.scans as scans
+use core.os.render.viewer.apps.files.browser.tree as tree
 fn settle(dict s) {
    def deadline = ticks() + 20000000000
    scans.poll(s)
@@ -2985,9 +3019,9 @@ shape files_selection {
   expect_message "FILES-SELECTION-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.browser.tree as tree
-use core.os.render.viewer.files.browser.finder as finder
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.browser.tree as tree
+use core.os.render.viewer.apps.files.browser.finder as finder
 use core.os.render.window.consts as key
 use core.os.path as path
 def tab = finder.create("etc/assets/images/icons")
@@ -3062,14 +3096,14 @@ use core.os.subprocess (run_capture)
 use core.str as str
 use core.os.render as gfx
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.runtime as runtime
-use core.os.render.viewer.files.ui as files
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.preview.panel as panel
-use core.os.render.viewer.files.ui.commands as commands
-use core.os.render.viewer.files.preview.thumbnails as thumbnails
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.runtime as runtime
+use core.os.render.viewer.apps.files.ui as files
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.preview.panel as panel
+use core.os.render.viewer.apps.files.ui.commands as commands
+use core.os.render.viewer.apps.files.preview.thumbnails as thumbnails
 
 fn widget(str full) dict {
    def a=gui.accessibility_tree()
@@ -3216,14 +3250,14 @@ use core.os (ticks,msleep,file_write,file_read,file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.ui as files
-use core.os.render.viewer.files.runtime as host_runtime
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.editor as editor
-use core.os.render.viewer.editor.buffer.session as session
-use core.os.render.viewer.editor.project.files as disk
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.ui as files
+use core.os.render.viewer.apps.files.runtime as host_runtime
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.editor as editor
+use core.os.render.viewer.apps.editor.buffer.session as session
+use core.os.render.viewer.apps.editor.project.files as disk
 use core.os.subprocess (run_capture)
 use core.str as str
 
@@ -3304,11 +3338,11 @@ use core.os (file_read,file_write,file_remove,uid,msleep,ticks)
 use core.os.fs as fs
 use core.os.subprocess (run_capture)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.preview as preview
-use core.os.render.viewer.files.preview.panel as panel
-use core.os.render.viewer.files.preview.texture as texture_preview
-use core.os.render.viewer.files.ops as ops
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.preview as preview
+use core.os.render.viewer.apps.files.preview.panel as panel
+use core.os.render.viewer.apps.files.preview.texture as texture_preview
+use core.os.render.viewer.apps.files.ops as ops
 use core.str as str
 
 fn write(str file,str data) { assert(is_ok(file_write(file,data)),"write fixture "+file) }
@@ -3553,9 +3587,9 @@ shape files_tools {
   expect_message "FILES-TOOLS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.files.system as tasks
-use core.os.render.viewer.files.preview.effects as effects
-use core.os.render.viewer.effects.postfx as fx
+use core.os.render.viewer.apps.files.system as tasks
+use core.os.render.viewer.apps.files.preview.effects as effects
+use core.os.render.viewer.graphics.effects.postfx as fx
 use core.os.render.window.consts as key
 
 #linux {
@@ -3601,9 +3635,9 @@ use core.os.subprocess (run_capture)
 use core.os (file_write, file_read, file_exists, file_remove, msleep, ticks)
 use core.os.fs as fs
 use core.str as str
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.ops.transfers as jobs
-use core.os.render.viewer.files.ops.changes as edits
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.ops.transfers as jobs
+use core.os.render.viewer.apps.files.ops.changes as edits
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 fn settle(dict q, int limit=1000) str {
    def deadline = ticks() + 20000000000
@@ -3737,8 +3771,8 @@ use core.os (env, uid, file_write, file_read, file_exists, file_remove)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.ops.changes as edits
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.ops.changes as edits
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
 
 fn setting(str key, str value) {

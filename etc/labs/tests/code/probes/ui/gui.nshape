@@ -10,7 +10,7 @@ shape gui_button_style {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 mut style = {"active": {"background": [1.0, 0.0, 0.0, 1.0]}, "hovered": {"background": [0.0, 1.0, 0.0, 1.0]}, "pressed": {"background": [0.0, 0.0, 1.0, 1.0]}, "disabled": {"background": [1.0, 1.0, 0.0, 1.0]}}
 fn style_for_state(any state) any { style.get(to_str(state), dict(0)) }
@@ -346,7 +346,7 @@ shape gui_canvas_rotary {
 use core
 use core.math (abs,max,min)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 def W=640
 def H=420
@@ -456,8 +456,8 @@ shape gui_choice_marks {
 use core
 use core.math (abs,max,min,clamp)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.marks as marks
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.marks as marks
 
 fn snap(f64 v) int { int(v+0.5) }
 ;; Independent, unoptimized 4x4 reference. Check every pixel, including
@@ -670,9 +670,9 @@ shape gui_color_picker {
 use core
 use core.math.float (nan_val, inf)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.colors as geom
-use core.os.render.viewer.editor.ui.colorpicker as colors
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.colors as geom
+use core.os.render.viewer.apps.editor.ui.colorpicker as colors
 use core.os.render.window.consts
 
 def original = [0.2, 0.4, 0.6, 0.8]
@@ -923,9 +923,9 @@ shape gui_curve_sequencer {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.curve as curve
-use core.os.render.viewer.toolkit.sequencer as seq
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.curve as curve
+use core.os.render.viewer.interface.toolkit.sequencer as seq
 use core.os.render.window.consts as key
 
 ;; True time-space Bezier evaluation, not treating parametric u as time.
@@ -1087,9 +1087,9 @@ shape gui_data_plots {
 use core
 use core.math (abs)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.plot as plot
-use core.os.render.viewer.toolkit.plot3d as plot3d
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.plot as plot
+use core.os.render.viewer.interface.toolkit.plot3d as plot3d
 use core.os.render.window.consts as key
 
 fn close_to(f64 a,f64 b) bool { abs(a-b)<0.00001 }
@@ -1222,9 +1222,9 @@ shape gui_flex_controls {
   expect_stdout "GUI-FLEX-CONTROLS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.toolkit.flex as flex
+use core.os.render.viewer.interface.toolkit.flex as flex
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 @effects(all)
@@ -1305,9 +1305,9 @@ shape gui_flex_text_spacing {
   source ny <<'NY'
 use core
 use core.os.path as ospath
-use core.os.render.viewer.toolkit.flex as flex
+use core.os.render.viewer.interface.toolkit.flex as flex
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 fn red_bounds(ptr pixels, int top, int bottom) list {
    mut left, right = 240, -1
@@ -1390,9 +1390,9 @@ shape gui_focus_pixels {
   source ny <<'NY'
 use core
 use core.math (pow,min,max)
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.theme as appearance
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 fn linear(f64 c) f64 {
    c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4)
@@ -1496,8 +1496,8 @@ use core
 use core.math (abs)
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.texture as ins
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.texture as ins
 use core.os.render.window.consts
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }
@@ -1747,7 +1747,7 @@ shape gui_layout_route_parity {
 use core
 use core.common as common
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 if common.env_trim("NY_UI_RENDER_BACKEND").len > 0 {
    gfx.apply_backend_env()
 } else {
@@ -1782,8 +1782,8 @@ shape gui_menu_header_icons {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
 use core.os.render.window.consts
 
 def W=680.0
@@ -1966,9 +1966,9 @@ use core
 use core.str as str
 use core.math (abs,max,min)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.plot as plot
-use core.os.render.viewer.gallery as gallery
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.plot as plot
+use core.os.render.viewer.apps.gallery as gallery
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
@@ -2121,7 +2121,7 @@ shape gui_pointer_claims {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 mut selection=0
@@ -2224,7 +2224,7 @@ shape gui_popup_lifecycle {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 def W=520.0
@@ -2430,7 +2430,7 @@ shape gui_short_button_clip {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 gfx.set_backend_type(gfx.BACKEND_MOCK)
 gui.set_enabled(true)
@@ -2488,9 +2488,9 @@ shape gui_spinner_catalog {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.toolkit.spinners.paint as paint
-use core.os.render.viewer.toolkit.spinners.catalog as catalog
-use core.os.render.viewer.toolkit.spinners.model as model
+use core.os.render.viewer.interface.toolkit.spinners.paint as paint
+use core.os.render.viewer.interface.toolkit.spinners.catalog as catalog
+use core.os.render.viewer.interface.toolkit.spinners.model as model
 
 fn finite(f64 x) bool { x>= -1000000.0 && x<=1000000.0 }
 fn check_number(any value) {
@@ -2598,7 +2598,7 @@ use core.os (temp_dir, file_write)
 use core.os.fs as fs
 use core.os.path as ospath
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 def W = 480.0
@@ -2872,9 +2872,9 @@ use core.math (pow,abs)
 use core.os (ticks,file_remove,file_read)
 use core.os.path as path
 use core.str as str
-use core.os.render.viewer.toolkit.theme as appearance
-use core.os.render.viewer.toolkit.widgets as widgets
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.widgets as widgets
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 fn linear(f64 c) f64 {
    c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4)
@@ -2962,8 +2962,8 @@ shape gui_theme_catalog_aot {
   expect_stdout "AOT-THEME-PICKER-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.toolkit.theme as appearance
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 ;; Exercise the imported, lazy catalog names accessor through the
 ;; GUI module. A native in-process run alone does not test its AOT linkage.
@@ -2998,9 +2998,9 @@ use core.os (ticks, file_write, file_read, file_remove)
 use core.os.path as ospath
 use core.math.parse.data.json as json
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.theme as appearance
-use core.os.render.viewer.toolkit.widgets as widgets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.widgets as widgets
 
 def dark = appearance.syntax_palette(appearance.palette("Midnight Violet").get("bg_canvas"))
 def light = appearance.syntax_palette(appearance.palette("Daylight Studio").get("bg_canvas"))
@@ -3159,7 +3159,7 @@ use core.os (file_remove, file_write, file_read)
 use core.os.fs as fs
 use core.os.path as path
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.toolkit.theme as theme
+use core.os.render.viewer.interface.toolkit.theme as theme
 use core.str as str
 
 extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
@@ -3221,10 +3221,10 @@ shape gui-theme-state {
   expect_stdout "GUI-THEME-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 def initial = gui.accent()
 assert(is_list(initial) && initial.len == 4, "default palette exists")
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.theme as appearance
 def preferred=appearance.preferred()
 assert(gui.theme()==appearance.document(preferred).get("name"), "startup theme follows saved preference")
 ;; Test each semantic role, including cold cache misses. The wrong native
@@ -3312,7 +3312,7 @@ shape gui-toolkit-basics {
 ;; selectable rows, scroll areas, keyboard focus order, and window chrome.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 def W = 640.0
@@ -3694,7 +3694,7 @@ shape gui-toolkit-docking {
 ;; between floating and docked windows, and layout save / load.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 def W = 800.0
@@ -3896,8 +3896,8 @@ shape gui-toolkit-widgets {
 ;; fields, the disabled scope, tables, drag and drop, item status, themes.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.theme as appearance
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts
 
 mut any R = dict(64)
@@ -4279,7 +4279,7 @@ shape gui-touch-pointer {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.window.consts as ui_consts
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320, 240, "touch pointer"), "mock window")
@@ -4344,7 +4344,7 @@ use core.math (abs,max)
 use core.os.render as gfx
 use core.os.render.window as window
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 def f64 W=700.0,H=500.0
 def dict fixed={"pinned":true,"titlebar":false,"movable":false,"resizable":false,"closable":false,"scrollable":true}
@@ -4478,7 +4478,7 @@ shape gui-window-state {
   expect_stdout "GUI-WINDOW-STATE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 gui.apply_window_rect("first", [20.0, 30.0, 320.0, 240.0])
 def first = gui.window_rect("first")
 assert(float(first.get(0)) == 20.0 && float(first.get(1)) == 30.0, "cold window state retains position")
@@ -4505,7 +4505,7 @@ shape gui_windowless_frame {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 ;; No gfx.init_window: the toolkit lays a frame out without a surface. The
 ;; LLVM JIT routes used to crash here in the first font-atlas allocation.
 gui.set_enabled(true)

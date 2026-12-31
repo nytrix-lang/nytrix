@@ -10,12 +10,12 @@
 module core.os.render.backend.vk.lighting.irradiance(create,run,release,available)
 use core
 use core.os (ticks)
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state (_device,_graphics_queue,_frame_open)
 use core.os.render.backend.vk.buffers (mapped_commands,_ensure_upload_cb,_begin_upload_cb,_submit_upload_cb)
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source)
-use core.os.render.viewer.lighting.irradiance as cpu
+use core.os.render.viewer.graphics.lighting.irradiance as cpu
 
 def int METRIC_BYTES=40
 def int LIVE_BYTES=64

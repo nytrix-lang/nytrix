@@ -3,16 +3,22 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
-module core.os.render.backend.vk.buffers(mapped_readback, _copy_buffer_region, _upload_host_to_buffer, mapped_commands, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, buffer_device_address, static_buffer_address, create_gpu_storage_buffer, create_gpu_indirect_buffer, upload_submissions, _paired_staging_offset, _create_vertex_buffer, _create_staging_buffer, _create_uniform_buffer, _create_descriptor_pool, _find_memory_type, _copy_buffer, _destroy_bound_buffer, _ensure_upload_cb, _begin_upload_cb, _submit_upload_cb)
+;; - core.os.render.viewer.graphics.geometry.matrix
+module core.os.render.backend.vk.buffers(mapped_readback, _copy_buffer_region, _upload_host_to_buffer, mapped_commands, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, buffer_device_address, static_buffer_address, create_gpu_storage_buffer, create_gpu_indirect_buffer, upload_submissions, _paired_staging_offset, _create_vertex_buffer, _create_staging_buffer, _create_uniform_buffer, _create_descriptor_pool, _find_memory_type, _copy_buffer, _destroy_bound_buffer, _ensure_upload_cb, _begin_upload_cb, _submit_upload_cb, upload_begin, upload_end)
 use core
 use core.mem (__copy_mem)
 use core.os (exit)
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.backend.vk.state
 use core.os.render.backend.vk.vulkan
 
 mut int _upload_submissions = 0
+
+;; An open batch: many small meshes share one submission and one wait. The
+;; staging buffer fills from the front until it closes.
+mut bool _batch_wanted = false
+mut bool _batch_open = false
+mut int _batch_used = 0
 mut ptr _mem_props_cache = 0
 mut _mem_props_device = 0
 mut int _mem_props_valid = 0
@@ -406,7 +412,29 @@ fn _copy_buffer(?handle src, ?handle dst, int size, bool host_readback=false) bo
    _copy_buffer_region(src, dst, 0, 0, size, host_readback)
 }
 
+fn upload_begin() {
+   "Starts collecting mesh uploads into one submission, until upload_end."
+   _batch_wanted = true
+}
+
+fn _batch_close() bool {
+   if !_batch_open { return true }
+   _batch_open = false
+   _batch_used = 0
+   def cb = _upload_cb
+   ;; Every write is visible to the draws, tasks and copies that follow.
+   _record_transfer_barrier(cb, 0x10000, 0x8000) ;; ALL_COMMANDS / MEMORY_READ
+   _finish_buffer_copy(cb)
+}
+
+fn upload_end() bool {
+   "Submits the collected mesh uploads and waits for them."
+   _batch_wanted = false
+   _batch_close()
+}
+
 fn _ensure_upload_cb() any {
+   if _batch_open && !_batch_close() { return 0 }
    if !_upload_alloc || !_upload_cb_ptr { return 0 }
    if _upload_cb != 0 {
       if reset_command_buffer(_upload_cb, 0) != 0 { return 0 }
@@ -518,6 +546,7 @@ fn _copy_buffer_region(?handle src, ?handle dst, int src_off, int dst_off, int s
 fn _upload_host_to_buffer(?ptr src_ptr, ?handle dst_buf, int size, int dst_off=0) bool {
    def staging_cap = _staging_capacity_value()
    if !src_ptr || !dst_buf || size <= 0 || !_staging_map || staging_cap <= 0 { return false }
+   if _batch_open && !_batch_close() { return false }
    mut off = 0
    while off < size {
       def chunk = min(staging_cap, size - off)
@@ -544,6 +573,22 @@ fn _upload_indexed_pair(?ptr vert_ptr, ?handle vbuf, int vsize, ?ptr idx_ptr, ?h
    !_staging_buffer || !_staging_map || !_upload_bi || !_upload_region || !_upload_si ||
    !_upload_cb_arr || !_upload_fence_ptr || !_upload_fence { return false }
    if ioff < 0 || ioff != _paired_staging_offset(vsize, isize, _staging_capacity_value()) { return false }
+   if _batch_wanted {
+      def int whole = (ioff + isize + 15) & -16
+      if _batch_open && _batch_used + whole > _staging_capacity_value() && !_batch_close() { return false }
+      if !_batch_open {
+         def first = _ensure_upload_cb()
+         if !first || !_begin_upload_cb(first) { return false }
+         _batch_open = true
+         _batch_used = 0
+      }
+      __copy_mem(_staging_map + _batch_used, vert_ptr, vsize)
+      __copy_mem(_staging_map + _batch_used + ioff, idx_ptr, isize)
+      _record_buffer_copy(_upload_cb, _staging_buffer, vbuf, _batch_used, 0, vsize)
+      _record_buffer_copy(_upload_cb, _staging_buffer, ibuf, _batch_used + ioff, 0, isize)
+      _batch_used += whole
+      return true
+   }
    def cb = _ensure_upload_cb()
    if !cb || !_begin_upload_cb(cb) { return false }
    ;; Both copies must observe their own source bytes until the shared fence
@@ -711,9 +756,9 @@ fn create_gpu_indirect_buffer(int draw_count, bool indexed=true) any {
    out
 }
 
-fn mapped_commands(int size,int extra_usage=0) ?ptr {
+fn mapped_commands(int size,int extra_usage=0,bool host_reads=false) ?ptr {
    "Allocate a coherent storage and indirect buffer. Return [buffer,memory,map]."
-   _mapped_buffer(size, _vk_usage_storage() | _vk_usage_indirect() | extra_usage)
+   _mapped_buffer(size, _vk_usage_storage() | _vk_usage_indirect() | extra_usage,host_reads)
 }
 
 fn mapped_readback(int size) ?ptr {
@@ -721,8 +766,12 @@ fn mapped_readback(int size) ?ptr {
    _mapped_buffer(size, _vk_usage_transfer_dst())
 }
 
-fn _mapped_buffer(int size, int usage) ?ptr {
-   def b = _create_bound_buffer(size, usage, _vk_memory_host_visible_coherent())
+fn _mapped_buffer(int size, int usage,bool host_reads=false) ?ptr {
+   ;; Reading individual guide values from write-combined VRAM is slow.
+   ;; Prefer HOST_CACHED for read-heavy consumers only.
+   mut any b=0
+   if host_reads { b=_create_bound_buffer(size,usage,_vk_memory_host_visible_coherent()|8) }
+   if !b { b=_create_bound_buffer(size,usage,_vk_memory_host_visible_coherent()) }
    if !b { return 0 }
    def p = _map_memory_ptr(load64_h(b,8), load64_h(b,16))
    if !p {

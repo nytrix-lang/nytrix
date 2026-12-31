@@ -9,8 +9,8 @@ shape hotbox_interactions {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.hotbox as hot
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.hotbox as hot
 use core.os.render.window.consts
 
 def h=hot.create()

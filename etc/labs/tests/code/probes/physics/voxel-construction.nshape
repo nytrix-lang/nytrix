@@ -17,8 +17,8 @@ use core.math.physics.voxel as vox
 use core.math.physics.bvh as bvh
 use core.math.physics.bvh (read_f,write_f)
 use core.math.physics.trace as trace
-use core.os.render.viewer.voxel.diorama as diorama
-use core.os.render.viewer.voxel.construction as build
+use core.os.render.viewer.graphics.voxel.diorama as diorama
+use core.os.render.viewer.graphics.voxel.construction as build
 
 fn place(dict s,int x,int y,int z,int material=17,dict player={}) dict {
    build.edit(s,{"hit":true,"adjacent":[x,y,z]},true,material,player)

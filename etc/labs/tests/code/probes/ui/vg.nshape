@@ -12,7 +12,7 @@ shape vg-cache {
 ;; vertex streams; later frames replay them until the revision changes.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.vg as vg
+use core.os.render.viewer.graphics.geometry.vg as vg
 use core.os.render.window.consts
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(200, 100, "vg cache"), "offscreen surface")
@@ -79,7 +79,7 @@ shape vg-composite {
   timeout 420
   expect_stdout "VG-COMPOSITE-OK"
   source ny <<'NY'
-;; Porter-Duff operators of core.os.render.viewer.geometry.vg. Each operator gets a cell:
+;; Porter-Duff operators of core.os.render.viewer.graphics.geometry.vg. Each operator gets a cell:
 ;; an opaque red destination rectangle on an opaque grey canvas, then a blue
 ;; source rectangle with alpha 0.6 drawn with the operator, overlapping the
 ;; right half of it. The overlap (over red) and the source-only part (over
@@ -94,7 +94,7 @@ use core.math (abs)
 use core.os (temp_dir)
 use core.os.render.window.consts
 use core.os.render as gfx
-use core.os.render.viewer.geometry.vg as vg
+use core.os.render.viewer.graphics.geometry.vg as vg
 use core.math.parse.img as img
 
 def want_backend = common.env_trim("NY_VG_COMPOSITE_BACKEND")
@@ -210,7 +210,7 @@ shape vg-golden {
   timeout 420
   expect_stdout "VG-GOLDEN-OK"
   source ny <<'NY'
-;; Golden image for core.os.render.viewer.geometry.vg: a card of fills, holes, gradients,
+;; Golden image for core.os.render.viewer.graphics.geometry.vg: a card of fills, holes, gradients,
 ;; strokes with every join and cap, hairlines, beziers, transforms, scissor,
 ;; and arcs is rendered, snapshotted, reduced to a 16x12 grid of mean colors,
 ;; and compared with a stored reference.
@@ -220,7 +220,7 @@ use core.math (PI, sin, cos, abs)
 use core.os (temp_dir, ticks)
 use core.os.render.window.consts
 use core.os.render as gfx
-use core.os.render.viewer.geometry.vg as vg
+use core.os.render.viewer.graphics.geometry.vg as vg
 use core.math.parse.img as img
 
 ;; NY_VG_GOLDEN_BACKEND=vk|gl runs the same card on a real backend (needs a
@@ -453,7 +453,7 @@ use core
 use core.os (temp_dir)
 use core.os.render.window.consts
 use core.os.render as gfx
-use core.os.render.viewer.geometry.vg as vg
+use core.os.render.viewer.graphics.geometry.vg as vg
 use core.math.parse.img as img
 
 gfx.set_backend_type(gfx.BACKEND_MOCK)

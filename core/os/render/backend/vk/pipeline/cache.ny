@@ -7,7 +7,6 @@ use core.common as common
 use core.os (uid, file_read, file_write, file_remove, file_rename)
 use core.os.fs as fs
 use core.os.path as path
-use core.os.process as proc
 use core.os.subprocess (run_capture)
 use core.os.sys as sys
 use core.math.hash as digest
@@ -37,7 +36,7 @@ fn _valid_binary(str binary) bool {
    load32(binary,12)>0 && load32(binary,16)==0
 }
 
-fn _fresh(str source, str stage, str target) any {
+fn _fresh(str source, str stage, str target,any report) any {
    def temp=run_capture("mktemp",["-d",path.join(path.temp_dir(),".ny-shader-XXXXXX")],nil,false)
    if !temp.get("ok",false) { return 0 }
    def dir=str.strip(to_str(temp.get("stdout","")))
@@ -47,15 +46,12 @@ fn _fresh(str source, str stage, str target) any {
    defer { _=file_remove(src) _=file_remove(spv) _=fs.remove_dir(dir) }
    if !is_ok(file_write(src,source)) { return 0 }
    def flag="-fshader-stage="+stage
-   def rc=target.len>0
-   ? proc.run("glslc",["glslc",target,flag,src,"-o",spv])
-   : proc.run("glslc",["glslc",flag,src,"-o",spv])
-   if rc!=0 {
-      ;; Keep the failing source: the temp dir is removed, and glslc's line
-      ;; numbers refer to generated text no file on disk holds.
-      def keep=path.join(path.temp_dir(),"ny-shader-failed."+stage)
-      _=file_write(keep,source)
-      print("[vk:shader] glslc failed rc="+to_str(rc)+" stage="+stage+"; source kept at "+keep)
+   def args=target.len>0 ? [target,flag,src,"-o",spv] : [flag,src,"-o",spv]
+   def result=run_capture("glslc",args,nil,false)
+   if !result.get("ok",false) {
+      def message=str.strip(str.str_replace(to_str(result.get("stdout","")),src,"shader."+stage))
+      if is_dict(report) && message!="" { report["error"]=message }
+      print("[vk:shader] glslc failed",stage,message)
       return 0
    }
    match file_read(spv) {
@@ -211,21 +207,21 @@ fn _publish(str slot, str key, str binary) {
    _=file_remove(tmp)
 }
 
-fn compile_source(str source, str stage) any {
+fn compile_source(str source, str stage,any report=nil) any {
    "Compile GLSL to exact SPIR-V bytes; cache independent source strings."
    if !_valid_stage(stage) { return 0 }
    def target=_target(stage)
    def dir=_directory()
-   if dir<0 { return _fresh(source,stage,target) }
+   if dir<0 { return _fresh(source,stage,target,report) }
    defer { sys.sys_close_quiet(dir) }
    def key=_key(source,stage,target)
-   if key.len!=64 { return _fresh(source,stage,target) }
+   if key.len!=64 { return _fresh(source,stage,target,report) }
    def slot=_slot(dir,key)
    if !common.env_truthy("NY_UI_SHADER_RECOMPILE") {
       def hit=_lookup(slot,key)
       if hit { return hit }
    }
-   def binary=_fresh(source,stage,target)
+   def binary=_fresh(source,stage,target,report)
    if binary { _publish(slot,key,binary) }
    binary
 }

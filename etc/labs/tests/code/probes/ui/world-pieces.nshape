@@ -1,0 +1,41 @@
+shape world_pieces {
+  family "runtime-ui"
+  generator "embedded"
+  features [viewer]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "WORLD-PIECES-OK"
+  source ny <<'NY'
+;; Hooks of stand-alone pieces run in order, may be left out, and leave the
+;; state of play alone (a hook once shared its name with a built-in that
+;; empties a dictionary).
+use core
+use core.os.render.viewer.engine.world.pieces as pieces
+
+mut list heard=[]
+fn _wp_solid(any d) any { heard=heard.append("a solid") 0 }
+fn _wp_far(any d) any { heard=heard.append("a far") 0 }
+fn _wp_sheer(any d) any { heard=heard.append("b sheer") 0 }
+fn _wp_struck(any d,any at) any { def list p=at float(p[0])>1.0 }
+fn _wp_crisp(any step) any { int(step)==2 }
+fn _wp_release() any { heard=heard.append("a release") 0 }
+fn _wp_new(any d) any { heard=heard.append("new solid") 0 }
+
+pieces.install("a",{"solid":_wp_solid,"far":_wp_far,"release":_wp_release})
+pieces.install("b",{"sheer":_wp_sheer,"struck":_wp_struck,"crisp":_wp_crisp})
+def dict d={"tools":["one"],"held":0,"eye":[1.0,2.0,3.0]}
+pieces.solid(d)
+pieces.far(d)
+pieces.sheer(d)
+assert(pieces.struck(d,[2.0,0.0,0.0]) && !pieces.struck(d,[0.5,0.0,0.0]),"a piece decides whether it was hit")
+assert(pieces.crisp(2) && !pieces.crisp(1),"a piece decides whether it draws late")
+pieces.release()
+assert(d.len==3 && d["tools"].len==1,"the state of play is untouched")
+pieces.install("a",{"solid":_wp_new})
+pieces.solid(d)
+pieces.far(d)
+assert(to_str(heard)==to_str(["a solid","a far","b sheer","a release","new solid"]),"order and replacement "+to_str(heard))
+print("WORLD-PIECES-OK")
+NY
+}

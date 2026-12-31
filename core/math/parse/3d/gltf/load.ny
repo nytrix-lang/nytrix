@@ -43,6 +43,14 @@ fn _gltf_stage_binary_blob(any raw) any {
    return result
 }
 
+fn _gltf_stage_range(any data, int start, int count) any {
+   if count <= 0 { return 0 }
+   def buf = malloc(count)
+   if !buf { return 0 }
+   memcpy(buf, ptr_add(data, start), count)
+   return {"ptr": buf, "len": count, "kind": "buf"}
+}
+
 fn _gltf_data_uri_decode(any uri) any {
    if !is_str(uri) || uri.len == 0 { return 0 }
    def comma = str.find(uri, ",")
@@ -66,14 +74,18 @@ fn _gltf_parse_glb(any data, str base_path="") dict {
    if (!is_str(data) && !is_bytes(data)) || data.len < 20 { return {"error": "Invalid GLB payload"} }
    if u32le(data, 0) != _GLB_MAGIC { return {"error": "Invalid GLB magic"} }
    mut off = 12
-   mut json_chunk = 0
-   mut bin_chunk = 0
+   mut any json_chunk = 0
+   ;; Not an inferred int: it starts as 0 and receives a buffer dict.
+   mut any bin_chunk = 0
    while off + 8 <= data.len {
       def chunk_len = u32le(data, off)
       def chunk_type = u32le(data, off + 4)
       def chunk_data_off = off + 8
       if chunk_data_off + chunk_len > data.len { break }
-      if chunk_type == _GLB_CHUNK_JSON && !json_chunk { json_chunk = shr._gltf_copy_bytes(data, chunk_data_off, chunk_len) } elif chunk_type == _GLB_CHUNK_BIN && !bin_chunk { bin_chunk = shr._gltf_copy_bytes(data, chunk_data_off, chunk_len) }
+      if chunk_type == _GLB_CHUNK_JSON && !json_chunk { json_chunk = shr._gltf_copy_bytes(data, chunk_data_off, chunk_len) } elif chunk_type == _GLB_CHUNK_BIN && !bin_chunk && chunk_len > 0 {
+         ;; One owned copy, straight from the file: gltf_free_data releases it.
+         bin_chunk = _gltf_stage_range(data, chunk_data_off, chunk_len)
+      }
       off = chunk_data_off + chunk_len
    }
    if !is_str(json_chunk) || json_chunk.len == 0 { return {"error": "Missing GLB JSON chunk"} }
@@ -83,8 +95,11 @@ fn _gltf_parse_glb(any data, str base_path="") dict {
       else { break }
    }
    def json_clean = (json_len == json_chunk.len) ? json_chunk : shr._gltf_copy_bytes(json_chunk, 0, json_len)
-   mut bin_data = _gltf_stage_binary_blob(bin_chunk)
-   _gltf_parse_gltf_with_fallbacks(json_clean, base_path, bin_data)
+   def parsed = _gltf_parse_gltf_with_fallbacks(json_clean, base_path, bin_chunk)
+   ;; The decoder copies every string it keeps, so the text can go now.
+   if json_clean.len != json_chunk.len { free(json_clean) }
+   free(json_chunk)
+   parsed
 }
 
 fn _gltf_strip_top_level_key(any json_str, any key_name) any {

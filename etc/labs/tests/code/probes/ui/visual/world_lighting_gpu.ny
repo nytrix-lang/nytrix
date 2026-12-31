@@ -5,8 +5,8 @@
 use core
 use core.os (exit)
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.world.lighting as world
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.world.lighting as world
 use core.math.physics.bvh as tri
 
 def int W=320,H=240,R=8,T=3

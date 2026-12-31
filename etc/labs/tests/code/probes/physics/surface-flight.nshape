@@ -10,7 +10,7 @@ shape surface-flight {
   expect_message "SURFACE-FLIGHT-OK"
   source ny <<'NY'
 use core
-use core.math (abs,sin,cos)
+use core.math (abs,sin,cos,sqrt)
 use core.math.physics.controller as controller
 use core.math.physics.glider as glider
 use core.math.physics.bvh as tri
@@ -91,7 +91,7 @@ for i in range(55) { controller.advance(neutral,q,sea,{"water_level":0.0,"key_ct
 assert(float(neutral["water_depth"])>2.0 && float(neutral["breath"])<1.0,"diving submerges the eye")
 for i in range(90) { tick(neutral,q,sea,true,0.016) }
 assert(float(neutral["water_depth"])<1.5 && neutral["breath"]==1.0,"held jump still returns a diver to the surface")
-;; Free flight: no key held keeps any bank, upside down included, and a
+;; Free flight: hands off settles level, upright or upside down, and a
 ;; held S or a steady mouse pull goes over the top without a jump.
 fn high_flyer(f64 roll) dict {
    def b=controller.spawn(0.0,300.0,0.0,0.0)
@@ -104,7 +104,42 @@ fn high_flyer(f64 roll) dict {
 for roll in [0.0,0.6,-1.4,3.0] {
    def b=high_flyer(float(roll))
    for i in range(240) { glider.fly(b,q,sea,{"yaw":b["yaw"],"pitch":b["pitch"]},0.0166666667) }
-   assert(b.get("gliding",false) && abs(abs(float(b["glide_roll"]))-abs(float(roll)))<0.25,"wings hold their bank")
+   ;; Hands off, the wings settle level: upright, or on the back when
+   ;; that is nearer. Nothing turns an inverted flyer over.
+   def f64 rest=abs(float(roll))>1.5708 ? 3.14159265 : 0.0
+   assert(b.get("gliding",false) && abs(abs(float(b["glide_roll"]))-rest)<0.05,"wings settle to the nearest level")
+}
+;; The same with the nose steep: a roll let go anywhere comes to rest with
+;; the wings level, never hanging halfway.
+for tilt in [-86.0,-70.0,-40.0,40.0,70.0,86.0] {
+   for roll in [0.8,-1.2,1.9,-2.4,3.1] {
+      def b=controller.spawn(0.0,3000.0,0.0,0.0)
+      b["wings"]=true b["pitch"]=float(tilt)
+      glider.takeoff(b)
+      b["vz"]= -20.0
+      for i in range(300) {
+         def input={"yaw":b["yaw"],"pitch":b["pitch"]}
+         if i<int(abs(float(roll))*40.0) { input[float(roll)>0.0 ? "key_d" : "key_a"]=true }
+         glider.fly(b,q,sea,input,0.0166666667)
+      }
+      assert(abs(sin(float(b["glide_roll"])))<0.08,"steep wings settle "+to_str([tilt,roll,b["glide_roll"]]))
+   }
+}
+;; Held thrust builds speed well past a glide, faster the higher it is, and
+;; the path follows the nose.
+for tilt in [2.0,45.0] {
+   def b=controller.spawn(0.0,1500.0,0.0,0.0)
+   b["wings"]=true b["pitch"]=float(tilt)
+   glider.takeoff(b)
+   b["vz"]= -20.0
+   mut f64 before=0.0
+   for i in range(900) {
+      glider.fly(b,q,sea,{"yaw":b["yaw"],"pitch":b["pitch"],"key_shift":true},0.0166666667)
+      if i==60 { before=abs(float(b["vz"])) }
+   }
+   def f64 vy=float(b["vy"]),vz=float(b["vz"]),pace=sqrt(vy*vy+vz*vz)
+   assert(pace>300.0 && pace<=960.0 && pace>4.0*before,"thrust builds "+to_str([tilt,before,pace]))
+   assert(abs(vy-pace*sin(float(tilt)*0.0174532925))<0.08*pace,"the path follows the nose "+to_str([tilt,vy,pace]))
 }
 for keyed in [true,false] {
    def b=high_flyer(0.0)
@@ -124,6 +159,32 @@ for keyed in [true,false] {
    glider.land(b)
    assert(abs(float(b["pitch"]))<=85.0,"folding hands back a walking pitch")
 }
+;; One thin obstacle across a flight path longer than a frame's travel.
+def barrier=tri.create(2)
+tri.add(barrier,-40.0,1470.0,-12.0,40.0,1470.0,-12.0,40.0,1530.0,-12.0)
+tri.add(barrier,-40.0,1470.0,-12.0,40.0,1530.0,-12.0,-40.0,1530.0,-12.0)
+tri.build(barrier)
+for hz in [15,30,60,120,240] {
+   def step=1.0/float(hz)
+   def b=controller.spawn(0.0,1500.0,0.0,0.0)
+   b["wings"]=true
+   glider.takeoff(b)
+   def input={"key_space":true,"yaw":0.0,"pitch":0.0}
+   for i in range(hz*2) {
+      if i%(hz/5)==0 { glider.rocket(b) }
+      glider.fly(b,q,sea,input,step)
+   }
+   assert(float(b["rocket_speed"])==950.0 && float(b["vz"])< -850.0,"tap chain "+to_str(hz))
+   for i in range(hz*2) { glider.fly(b,q,sea,input,step) }
+   assert(float(b["rocket"])>1.0 && float(b["vz"])< -850.0,"hold")
+   input["key_space"]=false
+   for i in range(hz*2) { glider.fly(b,q,sea,input,step) }
+   assert(float(b["rocket"])==0.0 && abs(float(b["vz"]))<850.0,"release")
+   b["z"]=0.0 b["y"]=1500.0 b["vz"]= -950.0
+   for i in range(1+hz/30) { glider.fly(b,q,barrier,input,step) }
+   assert(float(b["z"])> -12.0 && float(b["z"])< -11.0,"swept wall "+to_str([hz,b["z"]]))
+}
+tri.destroy(barrier)
 tri.destroy(covered) tri.destroy(sea)
 print("SURFACE-FLIGHT-OK")
 NY

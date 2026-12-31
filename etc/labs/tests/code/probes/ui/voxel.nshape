@@ -13,7 +13,7 @@ use core.math.physics.storage as st
 use core.math.physics.voxel as vox
 use core.math.physics.solver as solver
 use core.math.physics.bvh (read_f,write_f)
-use core.os.render.viewer.voxel.scene as scene
+use core.os.render.viewer.graphics.voxel.scene as scene
 
 fn roots(ptr p,int chunk) int {
    mut int n=0
@@ -146,8 +146,8 @@ shape voxel_museum_recipes {
   expect_message "VOXEL-MUSEUM-RECIPES-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.voxel.diorama as diorama
-use core.os.render.viewer.voxel.meshing as surface
+use core.os.render.viewer.graphics.voxel.diorama as diorama
+use core.os.render.viewer.graphics.voxel.meshing as surface
 
 def ptr a=diorama.grid(diorama.SEED),b=diorama.grid(diorama.SEED),c=diorama.grid(diorama.SEED+1)
 assert(a && b && c,"owned deterministic River Crossing grids")
@@ -231,7 +231,7 @@ shape voxel_foliage {
   expect_message "VOXEL-FOLIAGE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.foliage as foliage
+use core.os.render.viewer.graphics.geometry.foliage as foliage
 
 ;; The former app's foliage contract belongs to the production generator,
 ;; independently of any window, orbit camera or mode-selection toolbar.
@@ -275,8 +275,8 @@ shape voxel_landscape {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.voxel.meshing as surface
-use core.os.render.viewer.voxel.landscape as land
+use core.os.render.viewer.graphics.voxel.meshing as surface
+use core.os.render.viewer.graphics.voxel.landscape as land
 
 fn surface_area(dict built) f64 {
    def ptr p=built["mesh"]["ptr"]

@@ -23,3 +23,7 @@ __pycache__
 *.dll
 *.dylib
 *.hotdeps
+# Generated documentation footage belongs under build/ only.
+/etc/assets/website/rendering/
+/etc/assets/website/*.webm
+/etc/assets/website/*.mp4

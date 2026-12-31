@@ -5,8 +5,8 @@
 ;; NY_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1 build/release/ny-full --run=jit --no-progress <this file>
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.effects.postfx as postfx
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.effects.postfx as postfx
 use core.os.render.backend.vk.lighting.prepass as lp
 use core.os.render.backend.vk.lighting.clusters as fp
 use core.os.render.backend.vk.state as vks

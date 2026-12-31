@@ -15,7 +15,7 @@
 ;; - core.math.nav.build
 ;; - core.math.nav.steer
 ;; - Mononen, "Simple Stupid Funnel Algorithm" (2010)
-;; - etc/docs/learn/navigation.md
+;; - etc/docs/learn/rendering.md
 module core.math.nav.mesh(mesh_from_polys, mesh_from_triangles, mesh_free, mesh_polys, mesh_links, mesh_poly_vertex_count, mesh_poly_vertex, mesh_poly_center, mesh_poly_links, mesh_link_target, mesh_locate, mesh_nearest, mesh_height, mesh_inside, mesh_find_path, mesh_path_polys, mesh_last_cost, mesh_last_expanded, mesh_raycast, mesh_block_circle, mesh_set_cost, mesh_blocked, mesh_attach, mesh_attachment, mesh_bounds, mesh_cell, mesh_path_length)
 use core
 use core.math (sqrt, abs, cos)
@@ -70,8 +70,10 @@ def int _PC = 11
 def int _PCOST = 12
 def int _PBLOCK = 13
 def int _PAREA = 14
+
 ;; Per-polygon i64 fields: vertex start, vertex count, link start, link count.
 def int PIS = 4
+
 ;; Per-link: i64 [target, edge], f64 [left xyz, right xyz] as seen leaving the source.
 def int LIS = 2
 def int LFS = 6
@@ -153,7 +155,6 @@ fn mesh_attachment(ptr m) ptr { load64(m, _ATT) }
 
 ;; ---------------------------------------------------------------------------------------
 ;; Building.
-
 fn _orient(ptr vx, int v0, int n) {
    ;; Make the polygon counter-clockwise in (x, z).
    mut f64 a = 0.0
@@ -496,7 +497,7 @@ fn mesh_from_polys(ptr verts, ptr polys, f64 step=0.4, f64 weld=0.01) ptr {
 
 fn mesh_from_triangles(list tris, f64 slope=45.0, f64 step=0.4, f64 weld=0.01) ptr {
    "A mesh with one polygon per walkable triangle. tris is a flat list [ax,ay,az, bx,by,bz,
-   cx,cy,cz, ...]. Triangles steeper than `slope` degrees, or facing down, are dropped (either
+   cx,cy,cz, ...]. Triangles steeper than `slope` degrees, or facing down, are dropped(either
    winding is accepted for upward faces)."
    def f64 lim = cos(slope*3.141592653589793/180.0)
    def ptr vb = vec_new(tris.len+8), pb = vec_new(tris.len/4+8)
@@ -525,7 +526,6 @@ fn mesh_from_triangles(list tris, f64 slope=45.0, f64 step=0.4, f64 weld=0.01) p
 
 ;; ---------------------------------------------------------------------------------------
 ;; Point queries.
-
 fn _inside(ptr m, int p, f64 x, f64 z, f64 eps) bool {
    def ptr vx = load64(m, _VX), pi = load64(m, _PI)
    def int v0 = _i(pi, PIS*p), n = _i(pi, PIS*p+1)
@@ -638,7 +638,6 @@ fn mesh_nearest(ptr m, f64 x, f64 y, f64 z, f64 radius=2.0) list {
 
 ;; ---------------------------------------------------------------------------------------
 ;; Dynamic obstacles and costs.
-
 fn mesh_block_circle(ptr m, f64 x, f64 z, f64 r, int delta=1, f64 y=0.0, f64 ytol=1e300) int {
    "Add `delta` (+1 to block, -1 to unblock) to every polygon whose footprint meets the circle
    (x, z, r) and whose floor lies within ytol of y. Paths avoid polygons with a positive count
@@ -693,7 +692,6 @@ fn mesh_blocked(ptr m, int p) bool { _f(load64(m, _PF), PFS*p+_PBLOCK) > 0.0 }
 
 ;; ---------------------------------------------------------------------------------------
 ;; Path search: A* over polygons, then the funnel.
-
 @inline
 fn _dist3(f64 ax, f64 ay, f64 az, f64 bx, f64 by, f64 bz) f64 {
    def f64 dx = bx-ax, dy = by-ay, dz = bz-az
@@ -808,8 +806,8 @@ fn mesh_path_polys(ptr m, f64 sx, f64 sy, f64 sz, f64 gx, f64 gy, f64 gz, f64 ra
 
 fn mesh_find_path(ptr m, f64 sx, f64 sy, f64 sz, f64 gx, f64 gy, f64 gz, f64 radius=0.0, f64 snap=2.0) list {
    "A string-pulled path [x,y,z, x,y,z, ...] from start to goal, or [] when unreachable.
-   Start and goal are snapped onto the mesh (within `snap`). radius keeps the path that far
-   from portal ends and skips portals narrower than 2*radius; meshes from
+   Start and goal are snapped onto the mesh(within `snap`). radius keeps the path that far
+   from portal ends and skips portals narrower than 2*radius ; meshes from
    core.math.nav.build are already eroded by their agent radius, so pass 0 for them."
    store64_f64(m, -1.0, _COST)
    def list a = _snap(m, sx, sy, sz, snap), b = _snap(m, gx, gy, gz, snap)
@@ -941,7 +939,6 @@ fn mesh_path_length(list path) f64 {
 
 ;; ---------------------------------------------------------------------------------------
 ;; Raycast along the mesh surface (in xz).
-
 fn _edge_t(ptr vx, int v0, int n, int k, f64 sx, f64 sz, f64 dx, f64 dz) f64 {
    ;; Parameter where the ray leaves through edge k of a CCW polygon (1e300 if it does not).
    def int i = v0+k, j = v0+(k+1)%n
@@ -954,8 +951,8 @@ fn _edge_t(ptr vx, int v0, int n, int k, f64 sx, f64 sz, f64 dx, f64 dz) f64 {
 
 fn mesh_raycast(ptr m, f64 sx, f64 sy, f64 sz, f64 ex, f64 ez, bool pass_blocked=false) list {
    "Walk the segment from (sx, sz) toward (ex, ez) across portals. Returns [hit, t, x, y, z,
-   nx, nz, poly]: hit is 1 when a wall (an edge without a portal there, or a blocked polygon)
-   stops it at fraction t with outward wall normal (nx, nz); otherwise hit is 0, t is 1 and the
+   nx, nz, poly]: hit is 1 when a wall(an edge without a portal there, or a blocked polygon)
+   stops it at fraction t with outward wall normal(nx, nz) ; otherwise hit is 0, t is 1 and the
    point is the end. Returns [] when the start is off the mesh."
    mut int cur = mesh_locate(m, sx, sy, sz, 2.0)
    if cur < 0 {

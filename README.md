@@ -1,24 +1,23 @@
 <!-- nytrix-doc: {"audience":"user","featured":false,"group":"overview","order":0,"summary":"A statically typed native language with explicit machine boundaries."} -->
 <div align="center">
 
-<img src="etc/assets/images/logo.svg" alt="Nytrix" width="150">
+<img src="etc/assets/images/logo.svg" alt="Nytrix" width="94">
 
 # Nytrix
 
-[![Version](https://img.shields.io/badge/version-0.14.0-2f6fed)](etc/docs/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.15.0-2f6fed)](etc/docs/CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Linux%20%7C%20macOS%20%7C%20Windows-x86__64%20%7C%20arm64-lightgrey)](#install)
 
-[Website](https://nytrix.org/) · [Changelog](etc/docs/CHANGELOG.md)
+<!-- overview:intro -->
+
+Statically typed multi-paradigm language built for speed.
+
+<!-- overview:showcase -->
+
+[Manual](https://nytrix.org/) · [Learn](etc/docs/learn/index.md) · [Specification](etc/docs/spec/index.md) · [Changelog](etc/docs/CHANGELOG.md)
 
 </div>
-
-Statically typed for native performance, comptime generation, and low-level control.
-
-> [!WARNING]
-> Nytrix is experimental and offers no stability guarantees.
-> Safety checks are incomplete. Cryptography and TLS are insufficiently audited.
-> Do not rely on Nytrix for production security.
 
 <!-- overview:quick-start -->
 
@@ -27,47 +26,44 @@ Statically typed for native performance, comptime generation, and low-level cont
 
 <div class="quick-start-list">
 <div><b><img class="ico ico-xs ico-wrench" src="assets/website/svg/wrench.svg" alt="">Build</b><code>./make</code></div>
-<div><b><img class="ico ico-xs ico-play" src="assets/website/svg/play.svg" alt="">Run</b><code>ny hello.ny</code></div>
 <div><b><img class="ico ico-xs ico-terminal" src="assets/website/svg/terminal.svg" alt="">REPL</b><code>ny</code></div>
 <div><b><img class="ico ico-xs ico-check" src="assets/website/svg/check.svg" alt="">Format</b><code>ny fmt file.ny</code></div>
 <div><b><img class="ico ico-xs ico-search" src="assets/website/svg/search.svg" alt="">Symbols</b><code>ny doc search --symbols print</code></div>
+<div><b><img class="ico ico-xs ico-play" src="assets/website/svg/play.svg" alt="">Run</b><code>ny etc/assets/website/herodoc.ny</code></div>
 </div>
 -->
 
 <!-- overview:body -->
 
-<!-- overview:cards {"kind":"learn","title":"Learn","summary":"Build and run a program, then choose a focused workflow."} -->
+<!-- overview:cards {"kind":"learn","title":"Learn","summary":"Start with a small program, then try drawing your first frame."} -->
 
 <!-- overview:cards {"kind":"spec","title":"Specification","summary":"Exact language behavior, grammar, and diagnostics."} -->
 
-<!-- overview:cards {"kind":"project","title":"Project","summary":"Contributing, open work, and release notes."} -->
+<!-- overview:cards {"kind":"project","title":"Project","summary":"Contributing and release notes."} -->
 
-<!-- overview:cards {"kind":"reference","title":"Reference","summary":"Source-linked standard-library entry points."} -->
+<!-- overview:cards {"kind":"reference","title":"Reference","summary":"Explore the standard library and jump straight to the source."} -->
 
 ## First program
 
 ```ny
 fn greet(str name) str {
-    "Hello, " + name + "!"
+    f"Hello, {name}!"
 }
-
 print(greet("Nytrix"))
 ```
 
-Run it:
+Save it as `hello.ny` and run it.
 
 ```bash
 ./make ny hello.ny
 ```
 
-Or build a native executable:
+Build a native executable with `-o`.
 
 ```bash
 ./make ny -o hello hello.ny
 ./hello
 ```
-
-Source can also be a URL
 
 ## Install
 
@@ -86,52 +82,11 @@ python3 ./make
 
 ## Language
 
-### Data
-
-```ny
-use core
-
-enum Shape {
-    Square(int side),
-    Rectangle(int width, int height),
-    Empty
-}
-
-fn area(Shape shape) int {
-    match shape {
-        Shape.Square(s)       -> s * s
-        Shape.Rectangle(w, h) -> w * h
-        Shape.Empty           -> 0
-    }
-}
-
-assert(area(Shape.Square(4)) == 16, "area")
-```
-
-ADT payloads use `Type name` declarations, positional constructors,
-and destructuring patterns. Matches are exhaustive expressions.
-
-### Compile-time
-
 ```ny
 assert(comptime{
   str(range(4).map(fn(i){ i + 2**5 }))
 } == "[32, 33, 34, 35]", "comptime list")
 ```
-
-`comptime` evaluates ordinary expressions during compilation,
-making their results available at runtime.
-
-### Native ABI
-
-```ny
-#include <time.h> as "c"
-
-assert(c.time(nil) > 0, "time")
-```
-
-Structs support native memory layouts with explicit packing.
-Fields use `Type name`; colons are accepted where unambiguous.
 
 ## Project layout
 
@@ -149,7 +104,11 @@ Start with the [Learn guide](etc/docs/learn/index.md), use the
 
 ## Status
 
-Nytrix is actively evolving. Check the [status and execution routes](etc/docs/learn/status.md) and [language quick reference](etc/docs/learn/quirks.md) for current backend support and capabilities.
+**Linux** is the most consistently tested path.
+
+Nytrix is actively evolving. Check [current status and execution routes](etc/docs/learn/status.md) and the [language quick reference](etc/docs/learn/quirks.md) for backend support and capabilities.
+
+> Nytrix is experimental and unaudited. Do not rely on it for security.
 
 Pin a commit for reproducible builds and check the [Changelog](etc/docs/CHANGELOG.md) before upgrading.
 
@@ -159,5 +118,3 @@ Ask questions on [Discord](https://discord.gg/XQDR6DZWb), report bugs through
 GitHub issues, or write to [nytrixlang@gmail.com](mailto:nytrixlang@gmail.com).
 
 Compiler contributors can start with the [contribution guide](etc/docs/CONTRIBUTE.md).
-
-Send security reports privately by email with the affected commit, platform, command, and a proof of concept.

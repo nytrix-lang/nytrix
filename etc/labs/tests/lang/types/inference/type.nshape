@@ -653,14 +653,14 @@ fn type_packed_write(ptr dst) ptr {
 }
 
 fn type_read_texture_info(any value) ptr {
-   layout guard TypeTextureInfo info = value else {
+   struct guard TypeTextureInfo info = value else {
       return TypeTextureInfo()
    }
    info
 }
 
 fn type_read_header_info(any value) *TypeHeaderInfo {
-   layout guard TypeHeaderInfo info = value else {
+   struct guard TypeHeaderInfo info = value else {
       return TypeHeaderInfo()
    }
    if TypeHeaderInfo_load_priority(info) < 0 {
@@ -670,7 +670,7 @@ fn type_read_header_info(any value) *TypeHeaderInfo {
 }
 
 fn type_header_result(any value) {
-   layout guard TypeHeaderInfo info = value else {
+   struct guard TypeHeaderInfo info = value else {
       return err("bad header")
    }
    if TypeHeaderInfo_load_priority(info) < 0 {
@@ -680,7 +680,7 @@ fn type_header_result(any value) {
 }
 
 fn type_header_result_annotated(any value) Result<*TypeHeaderInfo, str> {
-   layout guard TypeHeaderInfo info = value else {
+   struct guard TypeHeaderInfo info = value else {
       return err("bad header")
    }
    ok(info)
@@ -692,7 +692,7 @@ fn strict_result(bool ok_flag) Result<int, str> {
 }
 
 fn strict_inferred_header_result(any raw) {
-   layout guard StrictInferHeader h = raw else {
+   struct guard StrictInferHeader h = raw else {
       return err("bad header")
    }
    ok(h)
@@ -801,16 +801,16 @@ fn test_layout_examples() {
    assert(TypeTextureInfo_load_index(tex_info) == 9, "shape derive store")
    free(tex_info)
    def ptr tex_default = type_read_texture_info(123)
-   assert(TypeTextureInfo_load_index(tex_default) == -1, "layout guard fallback")
-   assert(TypeTextureInfo_load_enabled(tex_default), "layout guard fallback defaults")
+   assert(TypeTextureInfo_load_index(tex_default) == -1, "struct guard fallback")
+   assert(TypeTextureInfo_load_enabled(tex_default), "struct guard fallback defaults")
    free(tex_default)
    def ptr tex_zero = TypeTextureInfo_zero()
    assert(TypeTextureInfo_load_enabled(tex_zero) == false, "shape derive zero")
    free(tex_zero)
    def header_src = dict(2).set("sender", "Gemini").set("priority", 10)
    def *TypeHeaderInfo header = type_read_header_info(header_src)
-   assert(TypeHeaderInfo_load_sender(header) == "Gemini", "layout guard string field load")
-   assert(TypeHeaderInfo_load_priority(header) == 10, "layout guard int field load")
+   assert(TypeHeaderInfo_load_sender(header) == "Gemini", "struct guard string field load")
+   assert(TypeHeaderInfo_load_priority(header) == 10, "struct guard int field load")
    assert(TypeHeaderInfo_load_sender(header) == "Gemini", "shape load str")
    assert(TypeHeaderInfo_debug_str(header) != "", "shape debug str str")
    free(header)
@@ -871,11 +871,11 @@ fn test_strict_types() {
    assert(eq(type(explicit_any), "dict"), "explicit any keeps dict runtime type")
    def dict<str, any> explicit_dict = {"sender": "ny", "priority": 1}
    assert(eq(type(explicit_dict), "dict"), "explicit dict<str, any> keeps dict runtime type")
-   layout guard StrictHeader h = {"sender": "ny", "priority": 2} else {
-      assert(false, "layout guard should accept mixed boundary data")
+   struct guard StrictHeader h = {"sender": "ny", "priority": 2} else {
+      assert(false, "struct guard should accept mixed boundary data")
    }
-   assert(StrictHeader_load_sender(h) == "ny", "layout guard narrows sender")
-   assert(StrictHeader_load_priority(h) == 2, "layout guard narrows priority")
+   assert(StrictHeader_load_sender(h) == "ny", "struct guard narrows sender")
+   assert(StrictHeader_load_priority(h) == 2, "struct guard narrows priority")
    free(h)
    def *StrictHeader h2 = StrictHeader_from({"sender": "nx", "priority": 3})
    assert(StrictHeader_load_sender(h2) == "nx", "Layout_from narrows sender")

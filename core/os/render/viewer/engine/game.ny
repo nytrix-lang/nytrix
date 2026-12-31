@@ -40,12 +40,12 @@ module core.os.render.viewer.engine.game(register, registered, name, hook_has, a
    is_scene, title, prepare, scene_key, startup, info, previews, console,
    water, ground, outside, indoors, underground, surface,
    start, update, background, punch, resolve_shot, recall, cross, traversal, optic,
-   platforms, platforms_after, mine_context, frame, drift, keypad,
-   draw_world, draw_held, held_apart, set_held_apart, view_link, straddle, draw_shadow, apertures, subview, subview_done, in_subview, set_subview, hud, inspect_pick, inspect_step, wheel_pick,
-   backdrop_prepare, backdrop_ready, sky_frame, backdrop_draw, release_play, release_gpu,
+   vehicle, platforms, platforms_after, mine_context, frame, drift, keypad,
+   draw_ground, draw_water, draw_world, draw_crisp, draw_held, held_apart, set_held_apart, view_link, straddle, draw_shadow, apertures, subview, subview_done, in_subview, set_subview, hud, inspect_pick, inspect_step, wheel_pick,
+   backdrop_prepare, backdrop_ready, sky_frame, backdrop_draw, release_play, release_gpu, release_destination, communication,
    panel, NO_WATER)
 use core
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 ;; Water level when the game has no sea: far below any floor.
 def f64 NO_WATER = -1.0e9
@@ -245,6 +245,11 @@ fn optic(dict d,int slot) int {
 }
 
 @effects(all)
+fn vehicle(dict state,dict body,dict sim,ptr q,ptr tree,f64 dt) bool {
+   hook_has("vehicle") && bool(_c6("vehicle",state,body,sim,q,tree,dt))
+}
+
+@effects(all)
 fn platforms(dict state,dict body,list nodes,ptr q,f64 dt) {
    if hook_has("platforms") { _=_c5("platforms", state, body, nodes, q, dt) }
 }
@@ -279,6 +284,24 @@ fn keypad(dict d,str code) bool {
 }
 
 ;; ---- Draw -------------------------------------------------------------------
+@effects(all)
+fn draw_ground(dict state,list world) {
+   "Depth-writing terrain, before the deferred sky."
+   if hook_has("draw_ground") { _=_c2("draw_ground",state,world) }
+}
+
+@effects(all)
+fn draw_water(dict state,any world) bool {
+   "Water over the finished picture. Without a transform, true if any is in view."
+   hook_has("draw_water") && int(_c2("draw_water",state,world))>0
+}
+
+@effects(all)
+fn draw_crisp(int step) bool {
+   "Small moving particles after the antialiasing. 1: keep them back, 0: stop, 2: any waiting? 3: draw them."
+   hook_has("draw_crisp") && int(_c1("draw_crisp",step))>0
+}
+
 @effects(all)
 fn draw_world(dict state,list world) {
    "Unlit game pieces drawn after the scene (targets, platforms, effects)."
@@ -404,6 +427,14 @@ fn backdrop_draw(list args) bool {
 
 @effects(all)
 fn release_play() { if hook_has("release_play") { _=_c0("release_play") } }
+
+@effects(all)
+fn communication(any scene,bool held,f64 dt) {
+   if hook_has("communication") { _=_c3("communication",scene,held,dt) }
+}
+
+@effects(all)
+fn release_destination(str spec) { if hook_has("release_destination") { _=_c1("release_destination",spec) } }
 
 @effects(all)
 fn release_gpu() { if hook_has("release_gpu") { _=_c0("release_gpu") } }

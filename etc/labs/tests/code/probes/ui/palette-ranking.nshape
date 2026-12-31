@@ -10,8 +10,8 @@ shape palette-ranking {
   source ny <<'NY'
 use core
 use core.os.render.window.consts as key
-use core.os.render.viewer.editor.ui.palette as pal
-use core.os.render.viewer.editor.input.commands as commands
+use core.os.render.viewer.apps.editor.ui.palette as pal
+use core.os.render.viewer.apps.editor.input.commands as commands
 mut any state=pal.open(pal.state())
 state["query"]="save"
 def total=pal.state_matches(state).len

@@ -9,7 +9,7 @@ shape view-gizmo {
   source ny <<'NY'
 use core
 use core.math (PI,cos,sin,abs,sqrt)
-use core.os.render.viewer.toolkit.viewgizmo as vg
+use core.os.render.viewer.interface.toolkit.viewgizmo as vg
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.00001 }
 

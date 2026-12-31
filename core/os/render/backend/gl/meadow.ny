@@ -6,19 +6,22 @@
 ;; direct path, which the Vulkan backend also uses with NY_MEADOW_BLADE_CULL=0.
 module core.os.render.backend.gl.meadow(supported,warm_ready,warm_step,draw,draw_records,draw_culled,draw_voxels,voxel_trees,blades,release,gl_source,failed)
 use core
+use core.os.render.viewer.graphics.geometry.relief as relief
 use core.mem
 use core.str as text
 use core.math (sin,cos,sqrt,PI)
 use core.os (file_read)
 use core.os.path as path
-use core.os.render.viewer.shared as render_shared
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.base.shared as render_shared
+use core.os.render.viewer.graphics.lighting as lighting
 use core.os.render.backend.gl.shadow as sun_map
 use core.os.render.backend.gl.inspect as inspect
-use core.os.render.viewer.environment.daylight as daylight
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.graphics.environment.daylight as daylight
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 mut bool failed=false
+mut str _cached_src=""
+mut str _cached_body=""
 
 fn _ident_byte(int c) bool { (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==95 }
 
@@ -73,28 +76,20 @@ fn _expand(str source) str {
    t
 }
 
-fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=false) str {
-   "Rewrite meadow.glsl (includes not yet expanded) for one GL stage and pass group; compute is the NY_BLADES cull pass."
+fn _rewrite_body(str source) str {
+   if _cached_body.len>0 && _cached_src==source { return _cached_body }
    mut str t=_expand(source)
    if t.len==0 { return "" }
-   ;; `packed` is a reserved word in desktop GLSL, not in Vulkan's.
-   mut str head="#version 460 compatibility\n#define NY_GL 1\n#define packed nyPacked\n"
-   if compute { head=head+"#define NY_VERTEX 1\n#define NY_BLADES 1\n" }
-   else {
-      head=head+"#define "+(fragment ? "NY_FRAGMENT" : "NY_VERTEX")+" 1\n#define NY_PASS "+to_str(group)+"\n"
-      if early_z { head=head+"#define NY_EARLY_Z 1\nlayout(early_fragment_tests) in;\n" }
-      head=head+"#define gl_VertexIndex gl_VertexID\n#define gl_InstanceIndex gl_InstanceID\n"
-   }
-   ;; Vulkan rasterizes with a top-left origin and +y down: match both the
-   ;; dither pattern (gl_FragCoord) and the screen-space derivative normals.
-   if fragment { head=head+"layout(origin_upper_left) in vec4 gl_FragCoord;\n#define dFdy(v) (-dFdy(v))\n" }
-   t=replace(t,"#version 450",head)
+   t=replace(t,"#version 450","")
    t=replace(t,"layout(push_constant, std430) uniform PC {","layout(std140, binding=0) uniform PC {")
+   t=replace(t,"layout(push_constant, std430) uniform RawPC {","layout(std140, binding=0) uniform RawPC {")
    t=replace(t,"layout(set=0, binding=3, std140) uniform SceneBlock {","layout(std140, binding=1) uniform SceneBlock {")
    t=replace(t,"layout(set=1, binding=0, std140) uniform SceneBlock {","layout(std140, binding=1) uniform SceneBlock {")
-   t=replace(t,"layout(set=0, binding=0) uniform sampler2D texSamplers[1024];",
-      "uniform sampler2D nySamplers[4];\nuniform ivec4 nySlotIds;\nint nySlot(uint id){ int i=int(id); return i==nySlotIds.x ? 0 : i==nySlotIds.y ? 1 : i==nySlotIds.z ? 2 : 3; }")
+   def str ny_samplers="uniform sampler2D nySamplers[4];\nuniform ivec4 nySlotIds;\nint nySlot(uint id){ int i=int(id); return i==nySlotIds.x ? 0 : i==nySlotIds.y ? 1 : i==nySlotIds.z ? 2 : 3; }"
+   t=replace(t,"layout(set=0, binding=0) uniform sampler2D texSamplers[1024];",ny_samplers)
+   t=replace(t,"layout(set=0, binding=0) uniform sampler2D landTextures[1024];",ny_samplers)
    t=replace(t,"texSamplers[nonuniformEXT(uint(","nySamplers[nySlot(uint(")
+   t=replace(t,"landTextures[nonuniformEXT(uint(","nySamplers[nySlot(uint(")
    ;; The GL cascade atlas holds three full size tiles.
    t=replace(t,"bool quarter=planeHeight!=3*full.y;","bool quarter=false;")
    def str ref="layout(buffer_reference,std430,buffer_reference_align=16) buffer "
@@ -104,6 +99,10 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
    t=replace(t,ref+"ProbeGrid { vec4 v[]; };","layout(std430,binding=3) buffer ProbeGridB { vec4 v[]; } nyProbe;")
    t=replace(t,ref+"TreeDraws { uint d[]; };",
       "layout(std430,binding=4) buffer TreeDrawsB0 { uint d[]; } nyTreeDraws0;\nlayout(std430,binding=5) buffer TreeDrawsB1 { uint d[]; } nyTreeDraws1;\nlayout(std430,binding=6) buffer TreeDrawsB2 { uint d[]; } nyTreeDraws2;")
+   t=replace(t,"layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Sculpt { uint words[]; };",
+      "layout(std430,binding=7) readonly buffer ReliefBuffer { uint words[]; } nyRelief;")
+   t=replace(t,"Sculpt field=Sculpt(pc.relief);","")
+   t=replace(t,"field.words","nyRelief.words")
    if text.str_contains(t,"layout(buffer_reference") { print("[gl:meadow] unhandled buffer reference") return "" }
    def list types=["ProbeGrid ","CullDraws ","TreeDraws ","BladeRecords "]
    def list inline=["ProbeGrid(pc.probes)","cullDraws()","BladeRecords(pc.blades)","treeDraws()","voxFarDraw()","voxMergedDraw()"]
@@ -133,7 +132,9 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
                at=text.find(line,ty)
             }
          }
-         for r in inline { line=replace(line,r+".",_instance(r)+".") }
+         for r in inline {
+            if text.find(line,r+".")>=0 { line=replace(line,r+".",_instance(r)+".") }
+         }
          for i in range(names.len) { line=_swap_member(line,to_str(names[i]),to_str(insts[i])) }
       }
       if text.startswith(s,"#") { out.append(skip ? "" : line) continue }
@@ -141,7 +142,27 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       out.append(skip ? "" : line)
       if depth==0 { skip=false names=[] insts=[] }
    }
-   text.join(out,"\n")
+   def str body=text.join(out,"\n")
+   _cached_src=source _cached_body=body
+   body
+}
+
+fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=false) str {
+   "Rewrite meadow.glsl (includes not yet expanded) for one GL stage and pass group; compute is the NY_BLADES cull pass."
+   def str body=_rewrite_body(source)
+   if body.len==0 { return "" }
+   ;; `packed` is a reserved word in desktop GLSL, not in Vulkan's.
+   mut str head="#version 460 compatibility\n#define NY_GL 1\n#define packed nyPacked\n"
+   if compute { head=head+"#define NY_VERTEX 1\n#define NY_BLADES 1\n" }
+   else {
+      head=head+"#define "+(fragment ? "NY_FRAGMENT" : "NY_VERTEX")+" 1\n#define NY_PASS "+to_str(group)+"\n"
+      if early_z { head=head+"#define NY_EARLY_Z 1\nlayout(early_fragment_tests) in;\n" }
+      head=head+"#define gl_VertexIndex gl_VertexID\n#define gl_InstanceIndex gl_InstanceID\n"
+   }
+   ;; Vulkan rasterizes with a top-left origin and +y down: match both the
+   ;; dither pattern (gl_FragCoord) and the screen-space derivative normals.
+   if fragment { head=head+"layout(origin_upper_left) in vec4 gl_FragCoord;\n#define dFdy(v) (-dFdy(v))\n" }
+   head+body
 }
 
 #linux {
@@ -189,7 +210,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       fn glMemoryBarrier(u32 bits)
       fn glDrawArraysIndirect(u32 mode,i64 offset)
    }
-
    ;; Record and probe buffers: compute/blades.ny's layout, byte for byte
    ;; (keep these in step with it and with meadow.glsl's caps).
    def int NEAR_CAP=62500
@@ -207,8 +227,7 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
    def int VOX_FLAG_VEC4=GI_PROBES*4+884*2+CELL_RECORDS*2+1+32+32*1024*2+98304*3+TPL_CAPTURE*3+6
    def int VOX_FAR_CMDS_VEC4=VOX_FLAG_VEC4+1+15*VOX_VEC4
    def int VOX_MERGED_CMDS_VEC4=VOX_FAR_CMDS_VEC4+1
-   def int GI_BYTES=(VOX_MERGED_CMDS_VEC4+1+2048*2+2048*2+884*2)*16
-
+   def int GI_BYTES=(VOX_MERGED_CMDS_VEC4+1+2048*2+16384*2+884*2)*16
    ;; Program per pass group, as pipeline/mod.ny groups them (vertex group, fragment group).
    ;; Raw tables keyed by vertex group*32 + fragment group*2 + early z:
    ;; program name (0 unbuilt, -1 failed) and its nySlotIds location.
@@ -219,6 +238,7 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
    ;; Sun atlas (unit 9), and the slot number the shader knows it by.
    mut int _sun_tex=0
    def int SUN_ID=1000
+   mut int _sculpt_buffer=0,_uploaded= -1
    mut int _pc_ubo=0,_scene_ubo=0,_vao=0
    mut ptr _pc=0
    mut ptr _scene=0
@@ -230,7 +250,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
    mut f64 _cell_ex=0.0,_cell_ey=0.0,_cell_ez=0.0,_cell_fx=0.0,_cell_fy=0.0,_cell_fz=0.0
    mut f64 _gi_ex=0.0,_gi_ey=0.0,_gi_ez=0.0,_gi_sx=0.0,_gi_sy=0.0,_gi_sz=0.0
    mut ptr _band=0
-
    fn _compile(int kind,str source,ptr scratch) u32 {
       def u32 shader=glCreateShader(kind)
       if !shader { return 0 }
@@ -251,7 +270,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       }
       shader
    }
-
    fn _group(int mode) list {
       ;; [vertex group, fragment group, early z, alpha blend]
       def bool ez=!profile.env_present_cached("NY_MEADOW_EARLY_Z") || profile.env_truthy_cached("NY_MEADOW_EARLY_Z")
@@ -266,11 +284,8 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       if mode>=21 && mode<=24 { return [10,10,false,false] }
       [3,3,ez,false]
    }
-
    fn _ld(ptr p,int at) int { def int v=load32(p,at) v>=0x80000000 ? v-0x100000000 : v }
-
    fn _code(list g) int { int(g[0])*32+int(g[1])*2+(bool(g[2]) ? 1 : 0) }
-
    fn _program(list g) int {
       def str key=to_str(g[0])+"/"+to_str(g[1])+(g[2] ? "z" : "")
       if !_prog_tab { _prog_tab=zalloc(2048) _loc_tab=zalloc(2048) }
@@ -313,7 +328,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       if profile.env_truthy_cached("NY_GL_MEADOW_TRACE") { print("[gl:meadow] program",key,program) }
       int(program)
    }
-
    fn _buffers() bool {
       if _pc_ubo && _scene_ubo && _vao { return true }
       if !_pc { _pc=zalloc(256) }
@@ -322,7 +336,9 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       def ptr ids=zalloc(16)
       if !ids { return false }
       defer { free(ids) }
-      glGenBuffers(2,ids)
+      glGenBuffers(3,ids)
+      _sculpt_buffer=load32(ids,8)
+      relief.enable(_sculpt_buffer!=0)
       _pc_ubo=load32(ids,0) _scene_ubo=load32(ids,4)
       glBindBuffer(0x8A11,_pc_ubo) glBufferData(0x8A11,256,0,0x88E8)
       glBindBuffer(0x8A11,_scene_ubo) glBufferData(0x8A11,SCENE_BYTES,0,0x88E8)
@@ -331,7 +347,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       _vao=load32(ids,0)
       _pc_ubo!=0 && _scene_ubo!=0 && _vao!=0
    }
-
    ;; The scene block the Vulkan studio pass stages (postfx.prepare_scene +
    ;; configure_lighting) for the open-air island: the clock's sun, colour,
    ;; exposure lift, sky fill and the sun cascades of gl/shadow.ny.
@@ -370,12 +385,20 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       store32_f32(_scene,float(lighting.ao_mode),536)
       _sun_tex=lighting.shadows && !lighting.sun_blocked ? sun_map.stage(_scene,SUN_ID) : 0
    }
-
    fn supported() bool {
       "True until a meadow program failed to build on this context (NY_GL_MEADOW=0 opts out)."
       !failed && (!profile.env_present_cached("NY_GL_MEADOW") || profile.env_truthy_cached("NY_GL_MEADOW"))
    }
-
+   fn _sync_relief() {
+      if !_sculpt_buffer { return }
+      if _uploaded!=relief.revision {
+         glBindBuffer(0x90D2,_sculpt_buffer)
+         glBufferData(0x90D2,relief.bytes,relief.data(),0x88E8)
+         _uploaded=relief.revision
+         _cell_valid=false _gi_warm=0 _gi_built=false
+      }
+      glBindBufferBase(0x90D2,7,_sculpt_buffer)
+   }
    fn _bind_storage() {
       if _bl {
          glBindBufferRange(0x90D2,1,_bl,0,BYTES)
@@ -388,7 +411,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
          glBindBufferRange(0x90D2,6,_gi,VOX_MERGED_CMDS_VEC4*16,GI_BYTES-VOX_MERGED_CMDS_VEC4*16)
       }
    }
-
    ;; One pass: direct (vertices > 0) or indirect from buffer `source` at `offset`.
    fn _pass(int vertices,int source,int offset,any vp,any field) bool {
       if failed || !is_list(vp) || !is_list(field) { return false }
@@ -403,6 +425,8 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       memcpy(_pc+224,_scene+480,16)
       ;; The storage blocks stand in for the device addresses: any non-zero
       ;; value turns the shader's record and probe reads on.
+      _sync_relief()
+      if _sculpt_buffer && relief.data() { store32(_pc,1,144) }
       if _bl { store32(_pc,1,240) }
       if _gi && _gi_live { store32(_pc,1,248) }
       glBindBuffer(0x8A11,_pc_ubo) glBufferData(0x8A11,256,_pc,0x88E8)
@@ -451,29 +475,23 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       glPopAttrib()
       true
    }
-
    fn draw(int vertices,any vp,any field) bool {
       "Draw one meadow pass from vertex numbers. field is the 18-slot frame matrix (meadow.ny)."
       vertices>=3 && _pass(vertices,0,0,vp,field)
    }
-
    fn draw_records(int band,any vp,any field) bool {
       "Draw one culled grass band (0 near, 1 mid) from the records blades() wrote."
       band>=0 && band<=1 && _bl!=0 && _pass(0,_bl,band*16,vp,field)
    }
-
    fn draw_culled(int kind,any vp,any field) bool {
       "Draw culled trees (0), boulders (1), voxel trees (2) or voxel boulders (3)."
       kind>=0 && kind<=3 && _bl!=0 && _pass(0,_bl,CULL_INST_OFF+kind*16,vp,field)
    }
-
    fn voxel_trees() bool { _gi_live && _vox_baked && _vox_on }
-
    fn draw_voxels(int tier,any vp,any field) bool {
       "Draw far voxel trees (0) or merged hillside voxel clusters (1)."
       voxel_trees() && _pass(0,_gi,(tier==0 ? VOX_FAR_CMDS_VEC4 : VOX_MERGED_CMDS_VEC4)*16,vp,field)
    }
-
    fn _compute_ready() bool {
       if _cs_failed { return false }
       if _cs && _bl && _gi { return true }
@@ -510,7 +528,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       if profile.env_truthy_cached("NY_GL_MEADOW_TRACE") { print("[gl:meadow] cull program",_cs,"buffers",_bl,_gi) }
       _band!=0
    }
-
    ;; compute/blades.ny _stage: one band's constants, then the frame words.
    fn _stage(ptr dst,ptr band,f64 mode) {
       memcpy(dst,band,256)
@@ -519,17 +536,16 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       store32(dst,_rebuild,132)
       store32(dst,4,136)
       store32(dst,_vox_on ? 1 : 0,140)
+      store64(dst,_sculpt_buffer && relief.data() ? 1 : 0,144)
       store32(dst,1,240) store32(dst,1,248)
       if mode>0.0 { store32_f32(dst,mode,84) }
    }
-
    fn _dispatch(ptr pc,int groups) {
       glBufferData(0x8A11,256,pc,0x88E8)
       glDispatchCompute(groups,1,1)
       ;; Storage reads and the indirect commands see every write.
       glMemoryBarrier(0x2000|0x40|0x1)
    }
-
    fn blades(list near,list mid,any vp) int {
       "Cull both grass bands, place trees and boulders and update the probe GI (compute/blades.ny record). 1 when the culled draws are ready, 0 for the direct path."
       if failed || !is_list(vp) || near.len!=18 || mid.len!=18 || float(near[7])!=1.0 || float(mid[7])!=2.0 { return 0 }
@@ -542,6 +558,7 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       if !render_shared.store_mat4_cm_raw(bn,vp,true) || !render_shared.store_mat4_cm_raw(bn+64,near,true) { return 0 }
       if !render_shared.store_mat4_cm_raw(bm,vp,true) || !render_shared.store_mat4_cm_raw(bm+64,mid,true) { return 0 }
       _stage_scene()
+      _sync_relief()
       _frame+=1
       def f64 ex=float(near[2]),ey=float(near[3]),ez=float(near[4])
       def f64 fx=float(near[10]),fy=float(near[11]),fz=float(near[12])
@@ -615,9 +632,7 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       glUseProgram(load32(prev,0))
       1
    }
-
    fn warm_ready() bool { _warm_idx>=9 && _pc_ubo!=0 }
-
    fn warm_step() int {
       "Compile one GL meadow pass program per call so portal views never stall."
       if warm_ready() { return 1 }
@@ -630,7 +645,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       }
       _warm_idx>=9 ? 1 : 0
    }
-
    fn release() {
       "Drop the programs and buffers (the context is still current)."
       if _prog_tab {
@@ -641,12 +655,14 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       def ptr ids=zalloc(32)
       if ids {
          store32(ids,_pc_ubo,0) store32(ids,_scene_ubo,4) store32(ids,_bl,8) store32(ids,_gi,12)
-         glDeleteBuffers(4,ids)
+         store32(ids,_sculpt_buffer,16)
+         glDeleteBuffers(5,ids)
          store32(ids,_vao,0)
          if _vao { glDeleteVertexArrays(1,ids) }
          free(ids)
       }
       _cs=0 _bl=0 _gi=0 _cs_failed=false _gi_live=false _vox_baked=false _gi_built=false _cell_valid=false _gi_pos_valid=false _gi_warm=0
+      relief.enable(false) _sculpt_buffer=0 _uploaded= -1
       _pc_ubo=0 _scene_ubo=0 _vao=0 _warm_idx=0 _gl_meadow_src="" failed=false
    }
 } #else {
@@ -660,7 +676,6 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
    fn voxel_trees() bool { false }
    fn blades(list _near,list _mid,any _vp) int { 0 }
    fn warm_ready() bool { _warm_idx>=9 && _pc_ubo!=0 }
-
    fn warm_step() int {
       "Compile one GL meadow pass program per call so portal views never stall."
       if warm_ready() { return 1 }
@@ -673,6 +688,5 @@ fn gl_source(str source,bool fragment,int group,bool early_z=false,bool compute=
       }
       _warm_idx>=9 ? 1 : 0
    }
-
    fn release() {}
 }

@@ -52,6 +52,10 @@ void main() {
     // Classification excludes degenerate triangles in the snapped grid;
     // guard the unsnapped interpolation too.
     if(abs(area)<1e-12) return;
+    // Window depth is affine in screen coordinates. Solve for dz/dx, dz/dy
+    // on the same triangle used to reconstruct the material inputs.
+    vec2 dz=vec2(clip[1].z,clip[2].z)*iw.yz-clip[0].z*iw.x;
+    rasterDepthSlope=(dz.x*vec2(c.y-a.y,a.x-c.x)+dz.y*vec2(a.y-b.y,b.x-a.x))/area;
     vec3 weights=rasterWeights(a,b,c,p,iw);
     vWorldPos=rasterInterpolate(world[0].xyz,world[1].xyz,world[2].xyz,weights);
     vNormal=rasterInterpolate(normal[0],normal[1],normal[2],weights);

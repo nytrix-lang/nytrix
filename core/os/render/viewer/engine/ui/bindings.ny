@@ -24,7 +24,7 @@ fn _actions() list {
       ACTIONS=[["Forward",key.KEY_W],["Back",key.KEY_S],["Left",key.KEY_A],["Right",key.KEY_D],
          ["Jump",key.KEY_SPACE],["Sprint",key.KEY_LEFT_SHIFT],["Crouch / slide",key.KEY_LEFT_CONTROL],
          ["Prone",key.KEY_C],["Roll",key.KEY_Z],["Reload",key.KEY_R],["Use / pick up",key.KEY_F],
-         ["Quick melee",key.KEY_X],["Frag grenade",key.KEY_V],["Stun grenade",key.KEY_Y],
+         ["Quick melee",key.KEY_X],["Frag grenade",key.KEY_V],["Stun grenade",key.KEY_Y],["Smoke grenade",key.KEY_L],
          ["Lean left",key.KEY_Q],["Lean right",key.KEY_E],["Drop",key.KEY_G],["Weapon wheel",key.KEY_TAB]]
    }
    ACTIONS
@@ -33,7 +33,7 @@ fn _actions() list {
 ;; [label, pad button] in the standard mapping (A 0, B 1, X 2, Y 3, LB 4,
 ;; RB 5, L3 9, R3 10).
 def list PAD_ACTIONS=[["Pad: Jump",0],["Pad: Crouch / slide",1],["Pad: Use / throw",2],["Pad: Reload",3],
-   ["Pad: Hands / wheel",4],["Pad: Grapple",5],["Pad: Sprint / dash",9],["Pad: Roll / melee",10]]
+   ["Pad: Hands / wheel",4],["Pad: Frag / shift up",5],["Pad: Sprint / dash",9],["Pad: Roll / melee",10]]
 mut dict _pad={}
 
 fn pad_count() int { 8 }
@@ -44,8 +44,9 @@ fn pad_remappable(int b) bool { b==0 || b==1 || b==2 || b==3 || b==4 || b==5 || 
 
 fn pad_physical(int b) int { int(_pad.get(b,b)) }
 
-fn pad_label(int b) str {
-   "The button's name on an Xbox-style pad."
+fn pad_label(int b,bool sony=false) str {
+   "Physical button name, including the text fallback when icons are unavailable."
+   if sony { return ["Cross","Circle","Square","Triangle","L1","R1","Create","Options","PS","L3","R3","Up","Right","Down","Left"].get(b,"?") }
    ["A","B","X","Y","LB","RB","Back","Start","Guide","L3","R3","Up","Right","Down","Left"].get(b,"?")
 }
 

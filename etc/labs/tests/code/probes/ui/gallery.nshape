@@ -11,8 +11,8 @@ shape gallery_canvases {
 use core
 use core.math (abs,sqrt,max)
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery.canvases as demo
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery.canvases as demo
 use core.os.render.window.consts as key
 
 def W=800
@@ -254,8 +254,8 @@ use core.str as str
 use core.os.fs as fs
 use core.os.path as path
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery.controls as demo
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery.controls as demo
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Gallery controls"),"CPU mock")
@@ -556,8 +556,8 @@ shape gallery_diagnostics {
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery.diagnostics as diag
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery.diagnostics as diag
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Diagnostics fixture"),"explicit CPU mock")
@@ -797,12 +797,12 @@ shape gallery_layouts {
   source ny <<'NY'
 use core
 use core.str as str
-use core.os.render.viewer.toolkit.flex as flex
-use core.os.render.viewer.host.elm as elm
+use core.os.render.viewer.interface.toolkit.flex as flex
+use core.os.render.viewer.base.host.elm as elm
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.gallery.layouts as demo
-use core.os.render.viewer.toolkit.icons as icons
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.gallery.layouts as demo
+use core.os.render.viewer.interface.toolkit.icons as icons
 use core.os.render.window.consts as key
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Gallery layouts"),"CPU mock")
@@ -1029,10 +1029,10 @@ use core.math (abs,max,min)
 use core.math.parse.img as image
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.texture as texture
-use core.os.render.viewer.gallery as gallery
-use core.os.render.viewer.gallery.shell as shell
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.texture as texture
+use core.os.render.viewer.apps.gallery as gallery
+use core.os.render.viewer.apps.gallery.shell as shell
 use core.os.render.window.consts
 
 fn near(f64 a,f64 b) bool { abs(a-b)<0.001 }

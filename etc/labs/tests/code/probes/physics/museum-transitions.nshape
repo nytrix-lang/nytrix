@@ -1,0 +1,114 @@
+shape museum-transitions {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "TRANSITIONS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.engine.assets.museum as museum
+use core.os.render.viewer.play.museum.session as session
+def path = museum.lab
+mut data = session.load(path)
+data["scene_index"] = museum.embedded_scene
+def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
+def parts = group.get("parts",[])
+use core.math.physics.bvh as tri
+use core.math.physics.trace as t
+def q=t.query()
+use core.math (abs)
+use core.os.render.viewer.engine.world.parts.physics as physics
+use core.math.physics.world as world
+def scene={"gltf_data":data,"parts":parts}
+assert(physics.command(scene,"follow")=="Follow robot","find the one player rig in the composed scene")
+def sim={"yaw":0.0,"pitch":0.0,"key_w":false}
+physics.constrain(scene,sim,0.0,1.6,0.0,1.0/60.0)
+def state=scene["physics"]
+use core.os.render.viewer.engine.world.range.training as drill
+state["drill"]=drill.setup()
+use core.math.physics.controller as controller
+use core.math.physics.storage as st
+use core.os.render.viewer.play.player.rig.gait as gait
+def ptr original=state["tree"]
+def hips=state["binding"]["ids"][1]
+def f64 dt=1.0/60.0
+;; Rebuild the collision surface at a different elevation and slope after each edit.
+for k in range(6) {
+   def name=["mantle","ledge","grapple","zipline","water","bail"][k]
+   def f64 h=0.25*float(k),s=k%2==0 ? 1.0 : -1.0
+   def ptr tree=tri.create(2)
+   assert(tri.add(tree,-24.0,h-s,-24.0,-24.0,h-s,24.0,24.0,h+s,24.0),"slope A")
+   assert(tri.add(tree,-24.0,h-s,-24.0,24.0,h+s,24.0,24.0,h+s,-24.0),"slope B")
+   assert(tri.build(tree),"edit collider")
+   state["tree"]=tree
+   def b=controller.spawn(0.0,h+1.25,0.0,0.0)
+   state["player"]=b
+   b["placed"]=true b["clock"]=0.5 b["air"]=0.2
+   b["probe"]=[q,tree]
+   def binding=state["binding"]
+   binding["previous"]={} binding["reset_contacts"]=true
+   if k<2 {
+      b["ledge"]=[0.0,h+0.25,0.25,0.0,1.65,-0.81]
+      b["mantle"]=k==0 ? 0.53 : 0.21
+   } elif k==2 {
+      b["hook"]=true b["anchor"]=[0.0,h+5.0,-3.0] b["hook_weight"]=1.0
+   } elif k==3 {
+      b["on_zip"]=true b["zip_t"]=0.5 b["zip_index"]=0
+      b["zip_list"]=[[0.0,h+4.0,5.0,0.0,h+2.5,-5.0]]
+   } elif k==4 {
+      controller.advance(b,q,tree,{"water_level":h+2.6},dt)
+      assert(b["swimming"],"enter water")
+   } else {
+      ;; Start at the rally controller handoff, after it samples car.point_speed.
+      b["launched"]=true b["vx"]=6.5 b["vy"]=1.9
+   }
+   b["vz"]= -1.6
+   b["outgoing"]=gait.player_pose(binding,b,data)
+   b["clock"]=float(b["clock"])+dt b["sample_interval"]=dt
+   if k==2 { b["hook"]=false b["hook_weight"]=0.8 }
+   if k==3 { b["on_zip"]=false }
+   if k==4 {
+      controller.advance(b,q,tree,{"water_level":h+1.6},dt)
+      assert(!b["swimming"],"exit water")
+   }
+   state["player_pose"]=gait.player_pose(binding,b,data)
+   def before=gltf.gltf_rebuild_animated_mats(data,state["player_pose"]).get(hips)
+   state["action"]="fall"
+   physics.constrain(scene,sim,0.0,0.0,0.0,0.0)
+   def ptr w=state["fall"]["arena"]
+   assert(w && st.body_count(w)==21,name)
+   for axis in range(3) {
+      assert(abs(tri.read_f(w,st.body(1)+axis)-float(before[12+axis]))<0.001,"pose "+name)
+      mut f64 momentum=0.0,mass=0.0
+      for j in range(1,22) {
+         def a=st.body(j)
+         def f64 inv=tri.read_f(w,a+6)
+         if inv>0.0 { momentum+=tri.read_f(w,a+3+axis)/inv mass+=1.0/inv }
+      }
+      assert(abs(momentum/mass-float(b[["vx","vy","vz"][axis]]))<0.001,"velocity "+name)
+   }
+   for tick in range(60) { physics.constrain(scene,sim,0.0,0.0,0.0,dt) }
+   assert(state["fall"]["arena"],"settle "+name)
+   def f64 end_y=tri.read_f(w,st.body(1)+1)
+   state["action"]="fall"
+   physics.constrain(scene,sim,0.0,0.0,0.0,dt)
+   def rising=gltf.gltf_rebuild_animated_mats(data,state["player_pose"]).get(hips)
+   print(name,end_y,rising[13],state["fall"]["arena"],state["player"].get("rise_time",0.0))
+   assert(abs(float(rising[13])-end_y)<0.02,"continuous rise "+name)
+   for tick in range(65) { physics.constrain(scene,sim,0.0,0.0,0.0,dt) }
+   def after=state["player"]
+   assert(!state["fall"]["arena"] && !after.get("recovery",0) && after["ground"],"stand "+name)
+   assert(!after.get("on_zip",false) && !after.get("hook",false) && !after.get("swimming",false) && float(after["mantle"])==0.0,"release "+name)
+   state["tree"]=original
+   tri.destroy(tree)
+}
+world.release(state)
+free(q)
+print("TRANSITIONS-OK")
+NY
+}

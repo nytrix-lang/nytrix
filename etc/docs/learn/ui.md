@@ -179,7 +179,7 @@ The repository has focused programs under [`etc/labs/`](../../labs/):
   rendered window and shares the terminal emulator with the editor's dock.
 
 Run a project only on a host with its required display, graphics backend, and
-assets. For browser builds, use [Browser and WebAssembly](browser.md).
+assets. For browser builds, use [Browser and WebAssembly](rendering.md#browser-and-webassembly).
 
 ## Frame responsibilities
 
@@ -228,7 +228,7 @@ Use `./make web-test` for the browser runner. For route-specific support, see
 
 A successful compile or window creation does not prove drawing. Verify a real
 frame, input response, resize, and clean exit on the selected backend before
-profiling it. Browser execution has a separate [host contract](browser.md).
+profiling it. Browser execution has a separate [host contract](rendering.md#browser-and-webassembly).
 
 ### Select a backend and host
 
@@ -474,16 +474,16 @@ timings, or `NY_EDITOR_PERF_LOG=1` for a summary on exit.
 
 ## Terminal
 
-Launch the [terminal app](../../../core/os/render/viewer/term/app.ny) from the
+Launch the [terminal app](../../../core/os/render/viewer/apps/term/app.ny) from the
 repository root. With no command, it opens a window and starts an interactive
 shell. On Unix it uses `SHELL` when that executable exists, then falls back to
 `/bin/sh`. It starts in the invoking process's working directory.
 
 ```bash
-./make ny core/os/render/viewer/term/app.ny
-./make ny core/os/render/viewer/term/app.ny -- --help
-./make ny core/os/render/viewer/term/app.ny -- -vk --window id
-./make ny core/os/render/viewer/term/app.ny -- --direct id
+./make ny core/os/render/viewer/apps/term/app.ny
+./make ny core/os/render/viewer/apps/term/app.ny -- --help
+./make ny core/os/render/viewer/apps/term/app.ny -- -vk --window id
+./make ny core/os/render/viewer/apps/term/app.ny -- --direct id
 ```
 
 Use `-gl` for OpenGL, `-vk` for Vulkan or `-auto` for automatic renderer
@@ -505,7 +505,7 @@ In the editor, choose **Toggle terminal** from the command palette or use
 **Ctrl+Space**, then **T**, **T**. The dock has shell tabs alongside command
 output and a separate **Toggle REPL** action (**Ctrl+Space**, **T**, **R**).
 Both the dock and standalone app use
-[`term.vterm`](../../../core/os/render/viewer/term/vterm.ny) for terminal
+[`term.vterm`](../../../core/os/render/viewer/apps/term/vterm.ny) for terminal
 state, input and rendering; the standalone app owns its own window and child
 shell. Use the dock when commands belong to the current editor session and the
 standalone entrypoint for an independent terminal.
@@ -537,16 +537,16 @@ screen** (**Here** in a narrow window) lists the available controls from
 that view. Choose **Focus** to return to a control without activating it.
 The status bar also shows hints as you move the pointer over controls.
 
-The [standalone DAW](../../../core/os/render/viewer/daw/app.ny) also runs
+The [standalone DAW](../../../core/os/render/viewer/apps/daw/app.ny) also runs
 directly. The legacy Editor `--daw` option launches that application and
 forwards its arguments. `NY_DAW_EXECUTABLE` selects a compiled executable
 for this option. Render commands work without a window or an audio device.
 
 ```sh
-build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny
-build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- Song.nydaw
-build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --render demo.wav
-build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --stems mix.flac Song.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny
+build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny -- Song.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny -- --render demo.wav
+build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny -- --stems mix.flac Song.nydaw
 ```
 
 The DAW opens in Arrangement. Choose **Notes** for Piano, Steps, Tracker or Generate
@@ -595,9 +595,9 @@ Open **Instrument → Graph → Grid** to build a per-note patch. Start with **S
 The Atelier example writes a new eight-bar project with three audio patches. Open the second track to trace the reed through Fold, Ring and Blend.
 
 ```sh
-build/release/ny-full --run=jit core/os/render/viewer/daw/atelier.ny -- Atelier.nydaw
-NY_DAW_TRACK=2 NY_DAW_VIEW=synth NY_DAW_GRAPH=grid build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- Atelier.nydaw
-build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --render Atelier.wav Atelier.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/apps/daw/atelier.ny -- Atelier.nydaw
+NY_DAW_TRACK=2 NY_DAW_VIEW=synth NY_DAW_GRAPH=grid build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny -- Atelier.nydaw
+build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny -- --render Atelier.wav Atelier.nydaw
 ```
 
 Try **Fifth horizon**, **Glass mallet**, **Folded reed** or **Slow orbit** in **Presets** to hear layering, ring modulation, folding or grains. The 20 factory voices use built-in sources. A saved preset can include sample references. Older projects open with oscillator B off.
@@ -616,7 +616,7 @@ The 58 processors include granular pitch layers, a chord resonator, ensemble, di
 For a reproducible view, set `NY_DAW_TRACK=1` through `6` and start the demo with `NY_DAW_VIEW=guide`, `arrange`, `session`, `piano`, `tracker`, `steps`, `instrument`, `envelope`, `motion`, `fx`, `mixer` or `generate`.
 
 ```sh
-NY_DAW_VIEW=fx NY_DAW_TRACK=3 build/release/ny-full --run=jit core/os/render/viewer/daw/app.ny -- --demo --no-startup-sound
+NY_DAW_VIEW=fx NY_DAW_TRACK=3 build/release/ny-full --run=jit core/os/render/viewer/apps/daw/app.ny -- --demo --no-startup-sound
 ```
 
 Drag the generator preview onto the timeline or launcher to place the phrase. Press **Ctrl+K** to search the studio guide for controls and shortcuts. To choose the starting layout, set `NY_DAW_DETAIL` to `generate`, `devices`, `mixer` or `hidden` and `NY_DAW_BROWSER` to `effects`, `chains` or `hidden`.
@@ -639,11 +639,11 @@ Standalone application policy stays with its entrypoint. [`etc/labs/zoomer.ny`](
 
 ## Boot artwork
 
-The editor shows a short, skippable boot animation using the viewer boot library. Set `NY_EDITOR_BOOT=0` to disable it. Its logo is shared with the documentation portal: the canonical image assets are [`logo.svg`](../../assets/images/logo.svg) and [`logo.png`](../../assets/images/logo.png) under `etc/assets/images/`. Input is available in the sidebar and command palette.
+A game made with the editor opens on a short, skippable boot animation when it is played (its hook table sets `play`). The editor itself and its scenes start without one. `NY_EDITOR_BOOT=1` or `0` forces it on or off. Its logo is shared with the documentation portal: the canonical image assets are [`logo.svg`](../../assets/images/logo.svg) and [`logo.png`](../../assets/images/logo.png) under `etc/assets/images/`. Input is available in the sidebar and command palette.
 
 Next:
 
 - [Rendering](rendering.md) — edit scenes and use player, world and diagnostic APIs.
-- [Browser](browser.md) — use the browser rendering route.
+- [Browser and WebAssembly](rendering.md#browser-and-webassembly) — use the browser rendering route.
 - [Networking](networking.md) — inspect network and host APIs.
 - [Performance](performance.md) — measure frame cost.

@@ -9,9 +9,9 @@ use core.os.render.viewer.engine.editor.preview as preview
 use core.os.render.viewer.engine.editor.inspect.distance as detail
 use core.os.render.viewer.engine.editor.files as file_panel
 use core.os.render.viewer.engine.editor.preview.assets as asset_preview
-use core.os.render.viewer.files.browser.finder as asset_finder
-use core.os.render.viewer.scene.identity (active_scene, bind)
-use core.os.render.viewer.host.layers as layer_bus
+use core.os.render.viewer.apps.files.browser.finder as asset_finder
+use core.os.render.viewer.graphics.scene.identity (active_scene, bind)
+use core.os.render.viewer.base.host.layers as layer_bus
 use core.common as common
 use core.str as str
 use core.math
@@ -21,20 +21,20 @@ use core.os.args as process_args
 use core.os.subprocess (run_capture)
 use core.os.fs as osfs
 use core.os.path as ospath
-use core.os.render.viewer.host.app as ui_app
+use core.os.render.viewer.base.host.app as ui_app
 use core.os.render.viewer (set_font)
-use core.os.render.viewer.assets.catalog as asset_catalog
-use core.os.render.viewer.assets.viewer as ui_assets
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.assets.catalog as asset_catalog
+use core.os.render.viewer.graphics.assets.viewer as ui_assets
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.os.render.window.consts
-use core.os.render.viewer.diagnostics.probe as ui_diag
-use core.os.render.viewer.diagnostics.memguard as memguard
-use core.os.render.viewer.diagnostics.dump as ui_dump
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.host.idle as ui_idle
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.probe as ui_diag
+use core.os.render.viewer.base.diagnostics.memguard as memguard
+use core.os.render.viewer.base.diagnostics.dump as ui_dump
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.base.host.idle as ui_idle
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render as gfx
-use core.os.render.viewer.effects.postfx as postfx
+use core.os.render.viewer.graphics.effects.postfx as postfx
 use core.os.render.backend.vk.lighting.prepass as light_prepass
 use core.os.render.backend.gl.inspect as gl_inspect
 use core.os.render.backend.gl.lit as gl_lit
@@ -45,35 +45,37 @@ use core.os.render.backend.gl.post as gl_post
 use core.os.render.backend.gl.screen as gl_screen
 use core.os.render.backend.vk.compute.queues as gpu_timing
 use core.os.render.backend.vk.effects.fxaa as fxaa
+use core.os.render.backend.vk.effects.style as vk_style
+use core.os.render.viewer.graphics.effects.style as scene_style
 use core.os.render.backend.vk.effects.temporal as taa
 use core.os.render.backend.vk.effects.dof as dof
 use core.os.render.backend.vk.renderer as vk_frame
 use core.os.render.backend.vk.state as vk_tally
 use core.os.hot as hot
 use core.os.render.viewer.engine.live as live
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.geometry.matrix as rmat
-use core.os.render.viewer.term as terminal
-use core.os.render.viewer.host.runtime as ui_runtime
-use core.os.render.viewer.boot as boot_view
-use core.os.render.viewer.scene as scene_engine
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.graphics.geometry.matrix as rmat
+use core.os.render.viewer.apps.term as terminal
+use core.os.render.viewer.base.host.runtime as ui_runtime
+use core.os.render.viewer.base.boot as boot_view
+use core.os.render.viewer.graphics.scene as scene_engine
 use core.os.render.viewer.engine.ui.selection as ui_selection
-use core.os.render.viewer.assets.batch as asset_batch
-use core.os.render.viewer.host.bootstrap as ui_bootstrap
+use core.os.render.viewer.graphics.assets.batch as asset_batch
+use core.os.render.viewer.base.host.bootstrap as ui_bootstrap
 use core.os.render.viewer.engine.assets.catalog as viewer_catalog
 use core.math.parse.3d.gltf.source as model_source
 use core.os.render.viewer.engine.cli as viewer_cli
-use core.os.render.viewer.toolkit.dock as ui_editor
+use core.os.render.viewer.interface.toolkit.dock as ui_editor
 use core.os.render.viewer.engine.editor.chrome as demo_editor
 use core.os.render.viewer.engine.editor.viewport as viewport_tools
 use core.os.render.viewer.engine.editor.menus as context_menus
 use core.os.render.viewer.engine.editor.inspect.passes as passes
 use core.os.render.viewer.engine.ui.hierarchy as viewer_hierarchy
-use core.os.render.viewer.toolkit.icons as viewer_icons
+use core.os.render.viewer.interface.toolkit.icons as viewer_icons
 use core.os.render.viewer.engine.ui.inspector as viewer_inspector
-use core.os.render.viewer.events.keyboard as viewer_keyboard
+use core.os.render.viewer.interface.events.keyboard as viewer_keyboard
 use core.os.render.viewer.engine.assets.loading as viewer_loading
-use core.os.render.viewer.host.loop as ui_loop
+use core.os.render.viewer.base.host.loop as ui_loop
 use core.os.render.viewer.engine.ui.overlay as viewer_overlay
 use core.os.render.viewer.engine.ui.panels as viewer_panels
 use core.os.render.viewer.engine.shell as ui_shell
@@ -88,46 +90,62 @@ def int _KEY_EDITOR=uin.KEY_F1
 def int _KEY_GUIDE= -1
 use core.os.render.window.native as win_native
 use core.math.parse.3d.gltf as gltf
-use core.os.render.viewer.engine.world.env
+use core.math.parse.3d.model as model_loader
+use core.os.render.viewer.engine.world.light.env
 use core.os.render.viewer.engine.ui.gizmo
-use core.os.render.viewer.toolkit.gizmo as world_gizmo
+use core.os.render.viewer.interface.toolkit.gizmo as world_gizmo
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.engine.world.environment
+use core.os.render.viewer.engine.world.light.environment
 use core.os.render.viewer.engine.workspace
 use core.os.render.viewer.engine.shots as shots
 use core.os.render.viewer.engine.editor.commands as commands
-use core.os.render.viewer.geometry.snapping as grid
+use core.os.render.viewer.graphics.geometry.snapping as grid
 use core.os.render.viewer.engine.editor.timeline as timeline
-use core.os.render.viewer.geometry.pose as pose
+use core.os.render.viewer.graphics.geometry.pose as pose
 use core.os.render.viewer.engine.editor.inspect.bones as bones
 use core.os.render.viewer.engine.editor.inspect.mesh as mesh_tool
 use core.os.render.viewer.engine.editor.selection as mesh_selection
+use core.os.render.viewer.engine.editor.placements as placement
+use core.os.render.viewer.engine.editor.inspect.sourceview as codeview
+use core.os.render.viewer.apps.expo as expo
+use core.os.render.viewer.engine.editor.materials as materials
+use core.os.render.viewer.apps.editor.daw_link as studio_audio
 use core.os.render.viewer.engine.editor.inspect.visibility as part_visibility
 use core.os.render.viewer.engine.editor.navigation as navigation
 use core.os.render.viewer.engine.ui.performance as perf_hud
-use core.os.render.viewer.engine.world.physics as simulation
-use core.os.render.viewer.engine.world.suite as suite
+use core.os.render.viewer.engine.world.parts.physics as simulation
+use core.os.render.viewer.engine.world.exhibits.suite as suite
 use core.os.sound.game as game_audio
-use core.os.render.viewer.engine.world.surfaces as surfaces
+use core.os.render.viewer.engine.world.parts.surfaces as surfaces
 use core.os.render.viewer.engine.game as game
-use core.os.render.viewer.engine.world.aperture as aperture
-use core.os.render.viewer.engine.world.window as gate_stand_in
-use core.os.render.viewer.engine.world.gateview as gateview
-use core.os.render.viewer.geometry.vector as av
-use core.os.render.viewer.engine.world.pad as gamepad
-use core.os.render.viewer.engine.world.practice as tuning
-use core.os.render.viewer.engine.world.haptics as haptics
+use core.os.render.viewer.engine.world.parts.aperture as aperture
+use core.os.render.viewer.engine.pipeline as pipeline
+use core.os.render.viewer.engine.world.parts.window as gate_stand_in
+use core.os.render.viewer.graphics.environment.daylight as daylight
+use core.os.render.viewer.engine.world.parts.gateview as gateview
+use core.os.render.viewer.engine.world.parts.portals as portals
+use core.os.render.viewer.graphics.geometry.vector as av
+use core.os.render.viewer.engine.world.player.pad as gamepad
+use core.os.render.viewer.engine.world.car.drivepad as drivepad
+use core.os.render.viewer.engine.world.player.practice as tuning
+use core.os.render.viewer.engine.world.player.haptics as haptics
 use core.os.render.viewer.engine.ui.keyguide as keyguide
-use core.os.render.viewer.engine.world.attachments as mounts
+use core.os.render.viewer.engine.world.weapons.attachments as mounts
 use core.os.render.viewer.engine.ui.pausemenu as pausemenu
 use core.os.render.viewer.engine.ui.options as options
+use core.os.render.viewer.engine.ui.sections as sections
+use core.os.render.viewer.engine.ui.environs as environs
+use core.os.render.viewer.engine.ui.looks as looks
+use core.os.render.viewer.engine.ui.debugviews as debugviews
+use core.os.render.viewer.graphics.environment.moods as moods
 use core.os.render.viewer.engine.ui.relaunch as relaunch
 use core.os.render.viewer.engine.ui.keypad as keypad
 use core.os.render.viewer.engine.ui.bindings as bindings
 use core.os.render.viewer.engine.editor.voxel as voxel_edit
-use core.os.render.viewer.engine.world.foliage as procedural_foliage
-use core.os.render.viewer.engine.world.terrain as procedural_terrain
-use core.os.render.viewer.engine.world.colliders as collision_view
+use core.os.render.viewer.engine.world.ground.foliage as procedural_foliage
+use core.os.render.viewer.engine.world.ground.terrain as procedural_terrain
+use core.os.render.viewer.graphics.voxel.terrain as terrain
+use core.os.render.viewer.engine.world.parts.colliders as collision_view
 
 mut dict _preferences = {}
 mut bool _hosted=false
@@ -236,8 +254,8 @@ fn _render_draw_skybox(any tex_id) bool {
    frame[2]= -1.0
    frame[17]= -1.0
    if is_dict(active_scene) && show_scene &&
-   !APP_WIRE && game.backdrop_ready(active_scene) {
-      ;; The optional island depth shares the exact meadow wave clock.
+   !APP_WIRE && (game.backdrop_ready(active_scene) || active_scene.get("draw_ground",false)) {
+      ;; The optional eye depth shares the exact meadow wave clock.
       def world=_source_to_world()
       def f64 scale=high(0.000001,float(world[2]))
       def f64 vx=M_V[14],vy=M_V[15],vz=M_V[16]
@@ -245,7 +263,12 @@ fn _render_draw_skybox(any tex_id) bool {
       def f64 y=-(float(M_V[6])*vx+float(M_V[7])*vy+float(M_V[8])*vz)
       def f64 z=-(float(M_V[10])*vx+float(M_V[11])*vy+float(M_V[12])*vz)
       def list sky=game.sky_frame((x-float(world[14]))/scale,(y-float(world[15]))/scale,(z-float(world[16]))/scale)
-      if sky.len>0 { frame=sky }
+      if sky.len>0 {
+         environs.fallen(sky)
+         frame=sky
+         ;; Clouds are placed in view metres, as the land's shader sees them.
+         if float(sky[4])>0.5 { sky[6]=float(sky[6])+float(world[14])/scale sky[8]=float(sky[8])+float(world[16])/scale }
+      }
    }
    ;; All procedural skies share the lunar material; other scenes stay dry.
    frame[3]=float(lunar_albedo_texture())
@@ -759,6 +782,7 @@ fn _enter_play(str arrival="") {
    ;; Bind the player and start the game in the loaded scene.
    active_scene["play_view"]=true
    active_scene["practice"]=true
+   active_scene["draw_ground"]=game.info(to_str(active_scene.get("procedural_spec",""))).get("draw_ground",false)
    ;; Snapshot the exhibits before binding the independent player.
    def int entry=ticks()
    _=game.traversal(to_str(active_scene.get("procedural_spec","")))
@@ -776,7 +800,6 @@ fn _enter_play(str arrival="") {
    ;; The Starting camera option: first person, or behind the player.
    _pause_load_once()
    _physics_command(tuning.third_person ? "follow" : "walk")
-   _warm_peer()
    def int walking=ticks()
    ;; Finish reclaiming the temporary importer graphs during
    ;; loading, before the player takes control of the camera.
@@ -808,45 +831,68 @@ fn _travel_rss_mb() int {
    int(str.atoi(str.strip(text[at+6:at+end])))/1024
 }
 
-;; Keep the linked world, its colliders and its live props resident for
-;; the lifetime of this play session. Never import or wait on the GPU at
-;; a plane crossing.
+;; Retain the Lab while visiting a streamed world. No scene is loaded
+;; until selected in the pause menu.
 mut any _peer=0
+
+;; A temporary destination borrows the active peer slot until the return trip.
+mut any _parked_peer=0
 mut list _windows=[]
-mut list _portal_veils=[0,0]
+mut list _portal_veils=[0,0,0]
+
+;; When a veil was last drawn, and when the view behind it began to show.
+mut int _portal_veiled=0
+mut int _portal_opened=0
 
 fn _release_peer(bool shutdown=false) {
-   if shutdown || is_dict(_peer) || _windows.len>0 || _portal_veils[0] || _portal_veils[1] {
+   ;; Direct starts have no resident peer, but still own streamed collision tiles.
+   def bool playing=is_dict(active_scene) && game.is_scene(to_str(active_scene.get("procedural_spec","")))
+   if shutdown || playing || is_dict(_peer) || _windows.len>0 || _portal_veils[0] || _portal_veils[1] || _portal_veils[2] {
       gfx.renderer_wait_idle()
       ;; The streaming hook unlinks tiles from the resident world's BVH.
       ;; Both roots must still exist while it runs.
       game.release_play()
+      if is_dict(_parked_peer) { _=scene_engine.unload_scene(_parked_peer) _parked_peer=0 }
       if is_dict(_peer) { _=scene_engine.unload_scene(_peer) _peer=0 }
       for win in _windows { if win.len>0 { free(win[2]) } }
       _windows=[]
-      for k in range(2) { if _portal_veils[k] { free(_portal_veils[k]) } }
-      _portal_veils=[0,0]
+      for k in range(3) { if _portal_veils[k] { free(_portal_veils[k]) } }
+      _portal_veils=[0,0,0]
       if gfx.get_active_backend()==gfx.BACKEND_VK { vk_frame.portal_release() }
    }
 }
 
 fn _portal_backdrop_ready(any dest) bool {
    if !is_dict(dest) || !game.backdrop_ready(dest) { return true }
+   if !dest.get("portal_tree_table_checked",false) { return false }
    gfx.vk_available() ? vk_frame.meadow_ready() : gl_meadow.warm_ready()
 }
 
 fn _warm_portal_backdrop_step(any dest) bool {
    if !is_dict(dest) || !game.backdrop_ready(dest) { return true }
-   if _portal_backdrop_ready(dest) { _=game.backdrop_prepare() return true }
+   ;; The pipelines can already be warm from another world. Schedule the
+   ;; tree table independently, before the first aperture capture, and
+   ;; keep the procedural fallback available on devices without a slot.
+   if !dest.get("portal_tree_table_checked",false) {
+      _=game.backdrop_prepare()
+      dest["portal_tree_table_checked"]=true
+      return _portal_backdrop_ready(dest)
+   }
+   if _portal_backdrop_ready(dest) { return true }
    def int st=gfx.vk_available() ? vk_frame.warm_meadow_step() : gl_meadow.warm_step()
-   if st>0 { _=game.backdrop_prepare() return true }
-   false
+   st>0
 }
 
-fn _portal_veil_buffer(int dest_idx) ptr {
-   def int idx=dest_idx==1 ? 1 : 0
-   if !_portal_veils[idx] { _portal_veils[idx]=gateview.create(idx) }
-   _portal_veils[idx]
+fn _square_gates() bool { bool(game.info(to_str(active_scene.get("procedural_spec",""))).get("square_gate",false)) }
+
+fn _portal_veil(str spec,f64 fade) ptr {
+   "The moving surface of a gate whose world is not shown yet, `fade` of it dissolved."
+   def int kind=bool(game.info(spec).get("backdrop",false)) ? 0 : 1
+   def int idx=_square_gates() ? 2 : kind
+   if !_portal_veils[idx] { _portal_veils[idx]=gateview.create(kind,idx==2) }
+   def ptr veil=_portal_veils[idx]
+   if veil { gateview.animate(veil,float((ticks()/1000000)%4096000)*0.001,fade) }
+   veil
 }
 
 fn _mat4_nearly_eq(list a,list b) bool {
@@ -876,10 +922,10 @@ fn _resident_avatar(dict scene,bool live) {
    for slot in scene["resident_avatar"] { parts[slot[0]]["visible"]=live && slot[1] }
 }
 
-fn _warm_peer() {
+fn _warm_peer(str requested) {
    def str here=to_str(active_scene.get("procedural_spec",""))
    if is_dict(_peer) || !game.is_scene(here) { return }
-   def str spec=to_str(game.info(here).get("peer",""))
+   def str spec=requested
    if spec=="" || spec==here || !game.is_scene(spec) { return }
    def ready=game.prepare(spec,gfx.meadow_supported())
    def str file=to_str(ready.get("path",""))
@@ -887,6 +933,7 @@ fn _warm_peer() {
       def dest=scene_engine.load_scene_path(file,game.title(spec),camthreed.clone(),rmat.mat4_identity(),rmat.mat4_identity(),rmat.mat4_identity())
       if is_dict(dest) {
          dest["procedural_spec"]=spec dest["play_view"]=true dest["practice"]=true
+         dest["draw_ground"]=game.info(spec).get("draw_ground",false)
          _=game.traversal(spec)
          _=simulation.command(dest,"play")
          if is_dict(dest.get("physics",0)) {
@@ -900,21 +947,44 @@ fn _warm_peer() {
       } elif model_source.is_memory(file) { _=model_source.forget_memory(file) }
    }
    _=game.traversal(here)
-   if !is_dict(_peer) { terminal.log("Could not preload "+game.title(spec)) }
+   if !is_dict(_peer) {
+      def str message="Could not load "+game.title(spec)+" ("+to_str(ready.get("error","invalid player or scene"))+")"
+      terminal.log(message)
+      if common.env_truthy("NY_PORTAL_TRACE") { print("[portal]",message) }
+   }
    if common.env_truthy("NY_PORTAL_TRACE") { print("[portal] resident",spec,is_dict(_peer),"rss_mb",_travel_rss_mb()) }
 }
 
 fn _poll_travel() bool {
    if !is_dict(active_scene) || _scene_load_async_active() { return false }
    def phys=active_scene.get("physics",0)
-   if !is_dict(phys) || !is_dict(phys.get("travel",0)) { return false }
+   if !is_dict(phys) { return false }
+   if !is_dict(phys.get("travel",0)) { return false }
    def dict req=phys["travel"]
-   _=phys.remove("travel")
    def str spec=to_str(req.get("spec",""))
-   if !is_dict(_peer) || _peer.get("procedural_spec","")!=spec { return false }
    def parts=to_str(req.get("arrive","")).split(",")
-   if parts.len!=4 { return false }
+   if parts.len!=4 || !game.is_scene(spec) { _=phys.remove("travel") return false }
+   if !is_dict(_peer) || _peer.get("procedural_spec","")!=spec {
+      ;; A world still being let go: ask again next frame, do not forget it.
+      if is_dict(_parked_peer) { return false }
+      ;; Building a world holds up this thread for seconds and the last
+      ;; picture stays. Let the menu go first and the loading card be seen.
+      if pausemenu.is_open() || pausemenu.fading() { _=_invalidate_chrome_frame(2) return false }
+      def int seen=int(req.get("seen",0))+1
+      req["seen"]=seen
+      if seen<4 { _=_invalidate_chrome_frame(2) return false }
+   }
+   _=phys.remove("travel")
    def int t0=ticks()
+   if !is_dict(_peer) || _peer.get("procedural_spec","")!=spec {
+      _=gfx.track_transient_load()
+      _parked_peer=_peer _peer=0
+      _warm_peer(spec)
+      if !is_dict(_peer) {
+         _peer=_parked_peer _parked_peer=0
+         return false
+      }
+   }
    def dict target=_peer["physics"],b=target["player"],old=phys["player"]
    for key in ["shoulder","wings"] { if phys.contains(key) { _=dict_set(target,key,phys.get(key,0)) } }
    for key in ["aim","phase","stride","crouch","prone","lens","ground","fly","fly_w"] {
@@ -933,18 +1003,20 @@ fn _poll_travel() bool {
    b["vx"]=velocity[0] b["vy"]=velocity[1] b["vz"]=velocity[2]
    b["yaw"]=req.get("yaw",to_str(parts[3]).atof()) b["pitch"]=req.get("pitch",0.0)
    b["feet"]=float(b["yaw"])+float(old["feet"])-float(old["yaw"])
-   for key in ["spawn_yaw","gate_x","gate_y","gate_z","travel"] { if target.contains(key) { _=target.remove(key) } }
-   target["gate_x"]=p[0] target["gate_y"]=p[1] target["gate_z"]=p[2]
-   target["portal_ticks"]=0
+   for key in ["spawn_yaw","spawn_pitch","travel"] { if target.contains(key) { _=target.remove(key) } }
    if target.contains("binding") { target["binding"]["reset_contacts"]=true }
    if phys.contains("drill") && target.contains("drill") {
       def src=phys["drill"],dst=target["drill"]
-      for key in ["held","fit","draw","tuck","lag_yaw","lag_pitch","air_weight","land_ease","vy_ease","ready","wait","view_pitch","pickup","travel"] { if src.contains(key) { _=dict_set(dst,key,src.get(key,0)) } }
+      for key in ["held","fit","draw","tuck","lag_yaw","lag_pitch","lag_yaw_v","lag_pitch_v",
+         "step_side","step_side_v","step_up","step_up_v","carry_dash","carry_dash_v",
+         "hot","carry_hot","carry_hot_v","blade_bob","blade_bob_v","air_weight","land_ease","vy_ease","ready","wait","view_pitch","pickup","travel"] { if src.contains(key) { _=dict_set(dst,key,src.get(key,0)) } }
+      aperture.handoff(src,dst,float(b["yaw"])-float(old["yaw"]))
       for i in range(min(src["tools"].len,dst["tools"].len)) {
+         dst["tools"][i]["bare"]=src["tools"][i].get("bare",false)
          for key in ["owned","rounds","profile","hold","seated","anatomy"] { if src["tools"][i].contains(key) { _=dict_set(dst["tools"][i],key,src["tools"][i].get(key,0)) } }
       }
    }
-   ;; The gate turns the whole player: that is no swing of the view.
+   ;; Rotate the held pose with the new spawn heading.
    def f64 turned=float(b["yaw"])-float(old["yaw"])
    if target.contains("drill") && phys.get("drill",{}).contains("view_yaw") {
       target["drill"]["view_yaw"]=float(phys["drill"]["view_yaw"])+turned*0.017453292519943295
@@ -957,14 +1029,19 @@ fn _poll_travel() bool {
       if mass.contains("view_yaw") { mass["view_yaw"]=float(mass["view_yaw"])+turned }
       target["binding"]["mass"]=mass
    }
-   if target.contains("gate_in") { _=target.remove("gate_in") }
-   if phys.contains("gate_in") { _=phys.remove("gate_in") }
    ;; The weapon travels with the body: none stays behind in the hands of the
    ;; dormant copy.
    if phys.contains("drill") { phys["drill"]["held"]= -1 }
    def previous=active_scene
    active_scene=_peer _peer=previous
    _resident_avatar(previous,false) _resident_avatar(active_scene,true)
+   def str leaving=to_str(previous.get("procedural_spec",""))
+   if game.info(leaving).get("lazy",false) {
+      gfx.renderer_wait_idle()
+      game.release_destination(leaving)
+      _=scene_engine.unload_scene(previous)
+      _peer=_parked_peer _parked_peer=0
+   }
    _=game.traversal(spec)
    def world=_source_to_world()
    for k in range(2,18) { M_SP[k]=world[k] }
@@ -976,8 +1053,12 @@ fn _poll_travel() bool {
    simulation.constrain(active_scene,pose,_cam_px,_cam_py,_cam_pz,0.0)
    _commit_fit_camera_state(pose.get("cam_x",_cam_px),pose.get("cam_y",_cam_py),pose.get("cam_z",_cam_pz),pose["yaw"],pose["pitch"],_cam_fov)
    _publish_physics_pose()
+   if taa.requested() { taa.invalidate() }
    _static_world_redraw(3)
-   if common.env_truthy("NY_PORTAL_TRACE") { print("[portal] arrived",spec,"ms",float(ticks()-t0)/1e6,"rss_mb",_travel_rss_mb()) }
+   if common.env_truthy("NY_PORTAL_TRACE") {
+      print("[portal] arrived",spec,"ms",float(ticks()-t0)/1e6,"rss_mb",_travel_rss_mb(),"shared_mb",int(__heap_collect(25))/1024,
+         "young_mb",int(__heap_collect(17))/1048576,"old_mb",int(__heap_collect(18))/1048576,"cycles",int(__heap_collect(10)))
+   }
    true
 }
 
@@ -989,6 +1070,7 @@ fn _scene_runtime_finish_loaded(new_scene, old_scene, old_name, auto_frame=true)
       _release_peer()
       scene_engine.unload_scene(old_scene, old_name)
    }
+   materials.close()
    active_scene = new_scene
    _trace_scene_presentation=common.env_truthy("NY_SCENE_STAGE_TRACE")
    _init_scene_cameras(active_scene)
@@ -1198,7 +1280,7 @@ fn _scene_load_async_worker() {
    def ready=generated ? game.prepare(_scene_load_async_spec,gfx.meadow_supported()) : {"path":_scene_load_async_path}
    def file=to_str(ready.get("path",""))
    def built=ticks()
-   def data=file!="" ? gltf.load_gltf_file(file) : 0
+   def data=file!="" ? model_loader.load_model_file(file) : 0
    def ok=is_dict(data) && !data.contains("error")
    if common.env_truthy("NY_SCENE_STAGE_TRACE") {
       print("[scene:stage] worker",_scene_load_async_spec,"generate_ms",float(built-t)/1e6,"parse_ms",float(ticks()-built)/1e6,file=="" ? to_str(ready.get("error","")) : "")
@@ -1502,8 +1584,14 @@ fn _static_world_color_reuse_reset() bool {
    true
 }
 
+fn _drop_history() {
+   ;; Play edits the scene on most frames; its history is held to the colors
+   ;; around each pixel and survives that.
+   if taa.requested() && !_range_visible() { taa.invalidate() }
+}
+
 fn _scene_edit_redraw(any frames=3) bool {
-   if taa.requested() { taa.invalidate() }
+   _drop_history()
    _render_set_next_frame_load_color(false)
    _static_world_color_reuse_reset()
    if is_dict(active_scene) {
@@ -1514,7 +1602,7 @@ fn _scene_edit_redraw(any frames=3) bool {
 }
 
 fn _scene_transform_redraw(any frames=2) bool {
-   if taa.requested() { taa.invalidate() }
+   _drop_history()
    ;; Transform-only changes should not rebuild/reupload static scene GPU data.
    ;; Dragging the gizmo changes the model matrix, not the mesh/material buffers.
    ;; The old path called scene_fast_reset() on every mouse move, which made F1
@@ -1649,7 +1737,7 @@ fn _ui_static_update_clean() bool {
 }
 
 fn _ui_static_has_dirty_projection_or_input() bool {
-   _proj_dirty || _ui_view_input_active()
+   _proj_dirty || _lens_revision!=pipeline.revision() || pipeline.active("projection") || _ui_view_input_active()
 }
 
 fn _ui_static_has_active_terminal_gui_or_async_load() bool {
@@ -1681,7 +1769,8 @@ fn _anim_frame_trace_enabled() bool {
 }
 
 fn _static_world_present_reuse_allowed(any load_color=false) bool {
-   !_visibility_locked() && bool(load_color) &&
+   !_visibility_locked() && !pipeline.active("opaque") && !pipeline.active("portal") &&
+   !pipeline.active("before_post") && !pipeline.active("after_post") && bool(load_color) &&
    _static_world_color_reuse_frames > 0 &&
    _static_world_color_reuse_w == int(_win_w) &&
    _static_world_color_reuse_h == int(_win_h)
@@ -1804,6 +1893,10 @@ fn _invalidate_chrome_frame(frames=4) {
    true
 }
 
+;; F1 and the capture route share a single, time-based workspace reveal.
+mut f64 _studio_age=1.0
+mut f64 _studio_reveal=1.0
+
 fn _hotkey_toggle_editor() {
    if _mesh_active() { mesh_tool.finish(mesh_tool.session(active_scene),true) }
    def now = ticks()
@@ -1812,6 +1905,8 @@ fn _hotkey_toggle_editor() {
    }
    _hotkey_f1_last_ns = now
    def opening = !_gui_visible
+   _studio_age=opening && !_batch_dump_enabled() && !_gui_probe_mode_enabled() ? 0.0 : 1.0
+   _studio_reveal=_studio_age
    _gui_layout_dirty = true
    _gui_layout_warm_frames = 2
    _invalidate_chrome_frame(4)
@@ -2647,6 +2742,10 @@ fn _apply_startup_render_env() bool {
          gfx.set_backend_type(gfx.BACKEND_MOCK)
       }
    }
+   def str saved_msaa=pausemenu.saved_option("msaa")
+   if saved_msaa.len>0 { APP_MSAA=ui_app.app_msaa_samples(int(str.atof(saved_msaa))) }
+   def str saved_filter=pausemenu.saved_option("tex_filter")
+   if saved_filter.len>0 { APP_FILTER_LINEAR=str.atof(saved_filter)>0.5 }
    def cfg = ui_app.app_startup_render_config(APP_MSAA, APP_VSYNC, APP_FILTER_LINEAR)
    APP_MSAA = int(cfg.get("msaa", APP_MSAA))
    ;; FXAA/TAA and depth of field use the single-sample scene path. Opt-in depth peeling also
@@ -2692,7 +2791,7 @@ fn _setup_window() {
       open_handle = ui_runtime.open_fullscreen("Nytrix", APP_MSAA, APP_VSYNC, APP_FILTER_LINEAR)
    } else {
       def headless = ui_profile.headless_enabled()
-      def extent = ui_app.app_window_extent_from_env(headless)
+      def extent = os()=="web" && game.autoplay() ? ui_app.app_window_extent_from_env(headless,960,540) : ui_app.app_window_extent_from_env(headless)
       mut open_w = int(extent.get(0, 1280))
       mut open_h = int(extent.get(1, 720))
       if ui_profile.replay_enabled() {
@@ -2931,7 +3030,7 @@ fn _authoring_matrix(list view) list {
    rmat.mat4_mul_into(view,M_Ptmp,M_PW)
 }
 
-def list _source_edit_matrix=rmat.mat4_identity()
+mut list _source_edit_matrix=[]
 
 fn _source_to_world() list {
    if !is_dict(active_scene) { return M_ID }
@@ -2943,6 +3042,7 @@ fn _source_to_world() list {
    M_PW[15]=float(active_scene.get("fit_ty",0.0))
    M_PW[16]=float(active_scene.get("fit_tz",0.0))
    if !scene_engine.scene_has_edit_transform(active_scene) { return M_PW }
+   if _source_edit_matrix.len==0 { _source_edit_matrix=rmat.mat4_identity() }
    _=scene_engine.scene_edit_transform_matrix_into(active_scene,M_PT,M_PR,M_PS,_source_edit_matrix,M_Ptmp)
    rmat.mat4_mul_into(_source_edit_matrix,M_PW,M_Ptmp)
 }
@@ -2984,9 +3084,11 @@ fn _scene_drag_begin(x, y, any pick=0) bool {
       _gizmo_mode = int(clamp(float(pick.get("mode", _gizmo_mode)), 0.0, 2.0))
       _gizmo_axis = int(clamp(float(pick.get("axis", _gizmo_axis)), 0.0, 3.0))
    }
-   _scene_selected = true
+   def int idx=_gui_show_editor && !_scene_selected ? placement.target(active_scene,viewer_hierarchy.selected_part()) : -1
+   _scene_selected = idx<0
    _scene_selection_rect = true
-   def drag_bounds = _scene_selection_bounds()
+   def drag_bounds = idx<0 ? _scene_selection_bounds() : mesh_selection.group_bounds(active_scene,_active_scene_model_matrix(),viewer_hierarchy.selected_parts())
+   if idx>=0 && drag_bounds.len!=6 { return false }
    def gizmo_bounds=_scene_world_gizmo_drag_bounds()
    def drag_basis = scene_engine.scene_drag_camera_basis(_h_yaw, _h_pch)
    def drag_wpp = scene_engine.scene_drag_pixel_scale(drag_bounds, _cam_px, _cam_py, _cam_pz, _cam_fov)
@@ -3023,8 +3125,18 @@ fn _scene_drag_begin(x, y, any pick=0) bool {
    drag_opts["ray_world_dz"] = 0.0
    def history_before=active_scene.get("undo",[])
    def redo_before=active_scene.get("redo",[])
-   commands.remember(active_scene)
-   _scene_drag_state = scene_engine.scene_drag_begin_state(active_scene, x, y, _gizmo_mode, drag_opts)
+   if idx<0 { commands.remember(active_scene) }
+   def source=placement.values(active_scene,idx)
+   _scene_drag_state = scene_engine.scene_drag_begin_state(source, x, y, _gizmo_mode, drag_opts)
+   _scene_drag_state["part_index"]=idx
+   if idx>=0 {
+      def stage={}
+      for key in dict_keys(source) { stage[key]=source.get(key) }
+      _scene_drag_state["part_stage"]=stage
+      _scene_drag_state["part_group"]=viewer_hierarchy.selected_parts()
+      _scene_drag_state["part_start"]=active_scene.get("placements",{})
+      _scene_drag_state["to_local"]=rmat.mat4_inverse(_active_scene_model_matrix())
+   }
    _scene_drag_state["undo_before"]=history_before
    _scene_drag_state["redo_before"]=redo_before
    _scene_drag_state["bounds"] = drag_bounds
@@ -3103,7 +3215,9 @@ fn _scene_drag_update(x, y) bool {
          }
       }
    }
-   _scene_drag_state = scene_engine.scene_drag_apply(active_scene, _scene_drag_state, x, y, _h_yaw, drag_bounds, _cam_px, _cam_py, _cam_pz, _cam_fov, _h_pch)
+   def int idx=int(_scene_drag_state.get("part_index",-1))
+   def stage=idx>=0 ? _scene_drag_state["part_stage"] : active_scene
+   _scene_drag_state = scene_engine.scene_drag_apply(stage, _scene_drag_state, x, y, _h_yaw, drag_bounds, _cam_px, _cam_py, _cam_pz, _cam_fov, _h_pch)
    def _discard_drag_update_trace = _app_input_trace(
       "drag update x=" + to_str(x) + " y=" + to_str(y) +
       " axis=" + to_str(drag_axis) +
@@ -3124,6 +3238,25 @@ fn _scene_drag_update(x, y) bool {
    )
    if !bool(_scene_drag_state.get("ok", false)) { return false }
    if bool(_scene_drag_state.get("changed", false)) {
+      if idx>=0 {
+         if int(_scene_drag_state["mode"])==0 {
+            ;; Drag rays give world-space deltas. Undo the parent rotation
+            ;; and scale before saving offsets in the part's scene frame.
+            def inverse=_scene_drag_state["to_local"]
+            if is_list(inverse) && inverse.len==18 {
+               def st=_scene_drag_state
+               def delta=rmat.mat4_mul_vec4(inverse,[float(stage.get("edit_tx",0.0))-float(st["start_tx"]),
+                     float(stage.get("edit_ty",0.0))-float(st["start_ty"]),float(stage.get("edit_tz",0.0))-float(st["start_tz"]),0.0])
+               stage["edit_tx"]=float(st["start_tx"])+float(delta[0])
+               stage["edit_ty"]=float(st["start_ty"])+float(delta[1])
+               stage["edit_tz"]=float(st["start_tz"])+float(delta[2])
+            }
+         }
+         if !commands.edit_group(active_scene,idx,_scene_drag_state["part_group"],stage,
+            !_scene_drag_state.get("part_applied",false),_scene_drag_state["part_start"]) { return false }
+         _scene_drag_state["part_applied"]=true
+      }
+      active_scene["placement_status"]=""
       _scene_selection_bounds_cache_clear()
       _scene_transform_redraw(2)
    }
@@ -3146,7 +3279,9 @@ fn _scene_drag_cancel() bool {
    if !_scene_drag_active || !is_dict(active_scene) { return false }
    def undo_before=_scene_drag_state.get("undo_before",[])
    def redo_before=_scene_drag_state.get("redo_before",[])
+   def changed=int(_scene_drag_state.get("part_index",-1))<0 || _scene_drag_state.get("part_applied",false)
    _scene_drag_end()
+   if !changed { return true }
    _=commands.restore(active_scene,false)
    ;; A canceled preview is not a committed edit or an undo step.
    active_scene["undo"]=undo_before
@@ -3383,7 +3518,7 @@ fn _frame_viewport_selection(bool root=false) bool {
    mut b=_scene_selection_bounds()
    def idx=viewer_hierarchy.selected_part()
    if !root && idx>=0 && !_scene_selected {
-      def part=mesh_selection.selected_bounds(active_scene,_active_scene_model_matrix(),idx)
+      def part=mesh_selection.group_bounds(active_scene,_active_scene_model_matrix(),viewer_hierarchy.selected_parts())
       if part.len==6 { b=part }
    }
    if b.len!=6 { return _cmd_lookat(true) }
@@ -3474,12 +3609,15 @@ fn _batch_fit_panel_view() bool {
 }
 
 fn _startup_exec_post_load_cmds() {
+   ;; Nothing has been shown yet, so a debug view starts without its sweep.
+   _sweep_turn=true
    _startup_exec_env_var("NY_UI_POST_LOAD_CMD", "post")
    mut i = 0
    while i < _cli_post_load_cmds.len {
       _startup_exec_line(_cli_post_load_cmds.get(i, ""), "post")
       i += 1
    }
+   _sweep_turn=false
 }
 
 fn _sync_window_size_from_live() {
@@ -3925,6 +4063,8 @@ fn _exec_projection_camera_cmd(cmd, parts) bool {
    false
 }
 
+mut bool _sweep_turn=false
+
 fn _exec_selection_cmd(cmd, parts) bool {
    if cmd=="transform" {
       def op=to_str(parts.get(1,""))
@@ -3967,6 +4107,17 @@ fn _exec_selection_cmd(cmd, parts) bool {
       return true
    }
    if cmd == "undo" || cmd == "redo" {
+      if _scene_drag_active { _scene_drag_end() }
+      _inspector_editing=false
+      if _mesh_active() {
+         ;; While modelling, the buttons walk the mesh's edits like Ctrl+Z.
+         if mesh_tool.history(mesh_tool.session(active_scene),cmd=="redo") {
+            detail.invalidate_irradiance()
+            preview.invalidate_geometry()
+            _static_world_redraw(2)
+         }
+         return true
+      }
       if is_dict(active_scene) && commands.restore(active_scene, cmd == "redo") {
          _scene_selection_bounds_cache_clear()
          _scene_edit_redraw(3)
@@ -3976,9 +4127,7 @@ fn _exec_selection_cmd(cmd, parts) bool {
    if cmd=="bucket" || cmd == "map" || cmd == "mesh" {
       if cmd!="map" && _visibility_reject(cmd=="bucket" ? "CPU preview" : "Mesh editor") { return true }
       if !_gui_show_editor { _gui_open_default_editor() }
-      _gui_show_inspector = true
-      _gui_inspector_tab = cmd=="bucket" ? 2 : cmd == "mesh" ? 6 : 3
-      _viewport_focus_property=true
+      _open_page(cmd=="bucket" ? 2 : cmd == "mesh" ? 6 : 3)
       if cmd=="bucket" { preview.request() }
       _start_pose = false
       _stop_rmb_look(cmd)
@@ -3989,15 +4138,34 @@ fn _exec_selection_cmd(cmd, parts) bool {
       return true
    }
    if cmd=="files" || cmd=="assets" { _gui_focus_asset_search() return true }
-   if cmd=="properties" || cmd=="inspector" {
-      _stop_rmb_look("focus inspector")
+   if cmd=="studio_audio" {
+      if _hosted { _editor_return={"view":"studio"} }
+      elif !studio_audio.launch() { terminal.log("Cannot launch the DAW") }
+      return true
+   }
+   if cmd=="codeview" {
       if !_gui_show_editor { _gui_open_default_editor() }
       _gui_show_inspector=true
-      _gui_inspector_tab=int(clamp(float(str.atoi(to_str(parts.get(1,"0")))),0.0,7.0))
-      _viewport_focus_property=true
-      _start_pose=false
-      gui.show_window("inspector",true)
-      gui.focus_window("inspector")
+      codeview.toggle()
+      _invalidate_chrome_frame(3)
+      return true
+   }
+   if cmd=="properties" || cmd=="inspector" {
+      _open_page(int(clamp(float(str.atoi(to_str(parts.get(1,"0")))),0.0,12.0)))
+      return true
+   }
+   if cmd=="window" {
+      def bool off=parts.len>2 && to_str(parts[parts.len-1])=="off"
+      def str words=str.join_words(off ? parts[0:parts.len-1] : parts," ",1),id=sections.find(words)
+      if words=="reset" { _gui_request_dock_reset() _invalidate_chrome_frame(4) return true }
+      if id=="" {
+         mut list names=[]
+         for w in sections.rows() { names=names.append(str.lower(to_str(w[1]))) }
+         terminal.log("window "+str.join_words(names," | ",0)+" [off]")
+         return true
+      }
+      if !_gui_show_editor { _gui_open_default_editor() }
+      if off { sections.close(id) } else { sections.open(id) }
       _invalidate_chrome_frame(3)
       return true
    }
@@ -4024,8 +4192,10 @@ fn _exec_selection_cmd(cmd, parts) bool {
    }
    if cmd == "shading" {
       def mode = to_str(parts.get(1, "lit"))
-      if lighting.set_view(mode == "wireframe" ? "lit" : mode) {
+      if !_sweep_turn && scene_style.sweep("shading "+mode) { _static_world_redraw(2) return true }
+      if lighting.set_view((mode == "wireframe" || mode=="meshlets") ? "lit" : mode) {
          passes.clear_target()
+         passes.set_meshlets(mode=="meshlets")
          APP_WIRE = mode == "wireframe"
          set_wireframe(APP_WIRE)
          _static_world_color_reuse_reset()
@@ -4077,7 +4247,8 @@ fn _exec_selection_cmd(cmd, parts) bool {
          terminal.log("Gizmo: editor closed")
          return true
       }
-      if _gui_show_editor && !_scene_selected && _active_scene_valid() && !ui_profile.replay_enabled() { exec_cmd("select") }
+      if _gui_show_editor && !_scene_selected && viewer_hierarchy.selected_part()<0 && _active_scene_valid() && !ui_profile.replay_enabled() { exec_cmd("select") }
+      if _scene_drag_active { _scene_drag_end() }
       def mode = str.lower(parts.get(1, ""))
       if eq(mode, "rotate") || eq(mode, "rot") || eq(mode, "r") || eq(mode, "1") {
          _gizmo_mode = 1
@@ -4102,8 +4273,27 @@ fn _exec_selection_cmd(cmd, parts) bool {
 }
 
 fn _exec_render_cmd(cmd, parts) bool {
+   if eq(cmd,"quality") {
+      def id=to_str(parts.get(1,""))
+      def raw=to_str(parts.get(2,""))
+      def int index=str.atoi(raw)
+      if raw!=to_str(index) || !options.render_available(id,index) {
+         terminal.log("Choose a supported quality setting in Tools > Render")
+      } elif options.change(id,float(index)) {
+         _refresh_graphics()
+         terminal.log(options.label(id)+" · "+options.shown(id))
+      }
+      return true
+   }
+   if _exec_tune_cmd(cmd,parts) { return true }
    if eq(cmd, "bg") { if parts.len >= 4 { _=_engine_set_background([str.atof(parts.get(1)), str.atof(parts.get(2)), str.atof(parts.get(3)), 1.0]) } return true }
    if eq(cmd, "wireframe") {
+      if !_sweep_turn {
+         def bool on=common.parse_toggle_arg(parts,APP_WIRE,!APP_WIRE)
+         if scene_style.sweep(on ? "wireframe on" : "wireframe off") { _scene_edit_redraw(2) return true }
+      }
+      passes.clear_target()
+      _scene_edit_redraw(2)
       APP_WIRE = common.parse_toggle_arg(parts, APP_WIRE, !APP_WIRE)
       set_wireframe(APP_WIRE)
       return true
@@ -4449,6 +4639,96 @@ fn _exec_anim_cmd(cmd, parts) bool {
    true
 }
 
+;; Looks, weather and debug views by name: `effects mix`, `effects comic book`,
+;; `weather storm`, `mood golden hour`, `debug facing`, `debug off`,
+;; `pace 0.25`, `pace step`, `set fx_ink 0.5`.
+fn _exec_tune_cmd(any cmd0,list parts) bool {
+   def str cmd=to_str(cmd0),rest=str.lower(str.join_words(parts," ",1))
+   if cmd=="debug" {
+      if rest=="off" { _debug_show("") return true }
+      for c in debugviews.cards() {
+         def str id=to_str(c[0])
+         if id==rest || str.endswith(id,":"+rest) { _debug_show(id) return true }
+      }
+      terminal.log("Debug views are listed on the Debug page of the inspector")
+      return true
+   }
+   if cmd=="pace" {
+      if rest=="step" { debugviews.step_time(2) } else { debugviews.set_speed(rest=="" ? 1.0 : str.atof(rest)) }
+      return true
+   }
+   if cmd=="set" && parts.len>2 {
+      if !options.change(to_str(parts[1]),str.atof(to_str(parts[2]))) { return true }
+      _refresh_graphics()
+      return true
+   }
+   if cmd=="effects" && rest=="mix" { looks.mix() _refresh_graphics() return true }
+   if cmd!="effects" && cmd!="weather" && cmd!="mood" { return false }
+   def str id=cmd=="effects" ? "fx_look" : cmd
+   def list names=options.item_names(id)
+   for i in range(names.len) {
+      if str.lower(to_str(names[i]))==rest || (i==0 && rest=="off") {
+         if options.change(id,float(i)) { _refresh_graphics() terminal.log(options.label(id)+" · "+options.shown(id)) }
+         return true
+      }
+   }
+   terminal.log(options.label(id)+": "+str.join_words(names,", ",0))
+   true
+}
+
+;; Settings changed in the inspector are written once the mouse lets go,
+;; not on every frame of a drag.
+mut bool _tuned=false
+
+fn _store_tuned() {
+   ;; Before play has read the saved file a write would replace it.
+   if !_tuned || gui.mouse_down() || !_pause_opts_loaded || looks.comparing() { return }
+   _tuned=false
+   _=pausemenu.store(_pause_values())
+}
+
+fn _debug_show(str id) {
+   ;; Shading changes behind a transition, so name what was asked for, not
+   ;; what is still on screen.
+   def bool back=id==debugviews.active(active_scene,APP_WIRE)
+   for c in debugviews.choose(id,active_scene,APP_WIRE) { exec_cmd(to_str(c)) }
+   debugviews.said(back ? "" : id)
+   _render_set_next_frame_load_color(false)
+   _static_world_color_reuse_reset()
+   _static_world_redraw(3)
+   _invalidate_chrome_frame(3)
+}
+
+;; A letter taken by a debug key stays unseen by the walker until it is up.
+mut int _debug_mute=0
+
+fn _open_source() bool {
+   "Leave the studio for the code editor, at the source of the control on show."
+   if !_hosted || !_gui_show_editor { return false }
+   def hit=codeview.target()
+   if hit.len==0 { return false }
+   _editor_return={"view":"tab","file":hit["file"],"line":hit["line"]}
+   true
+}
+
+fn _debug_key(any typ,any data,int k) bool {
+   if typ!=EVENT_KEY_PRESSED || data.get("pad",false) || _term_open || gui.editing_text() { return false }
+   if (int(data.get("mods",data.get("mod",0))) & (MOD_ALT | MOD_CONTROL))!=0 { return false }
+   def bool again=int(data.get("action",1))==2
+   if k==uin.KEY_F4 {
+      if !again && !debugviews.arm() { _debug_show("") }
+      _invalidate_chrome_frame(3)
+      return true
+   }
+   def bool waiting=debugviews.armed()
+   if waiting && k==uin.KEY_ESCAPE { debugviews.disarm() _invalidate_chrome_frame(3) return true }
+   if !waiting && !(_gui_show_editor && sections.front("debug_views") && gui._focused_window=="debug_views") { return false }
+   def str id=debugviews.by_key(k)
+   if id=="" { return false }
+   if !again { _debug_mute=k _debug_show(id) }
+   true
+}
+
 fn exec_cmd(line) {
    "Execute one command line from the UI terminal."
    def line_l = str.lower(str.strip(line))
@@ -4562,11 +4842,18 @@ fn _studio_group_rule() {
 }
 
 mut bool _viewport_focus_material=false
-def list _studio_view_labels=["Lit","Normals","Roughness / metallic","AO","Indirect light","Wireframe"]
-def list _studio_view_commands=["lit","normals","mr","ao","gi","wireframe"]
+def list _studio_view_labels=["Lit","Normals","Roughness / metallic","AO","Indirect light","Wireframe","Meshlets"]
+def list _studio_view_commands=["lit","normals","mr","ao","gi","wireframe","meshlets"]
 
 fn _studio_view_index(bool wire,int display) int {
-   wire ? 5 : int(clamp(display,0,4))
+   passes.meshlets_on() ? 6 : wire ? 5 : int(clamp(display,0,4))
+}
+
+fn _can_step(bool redo) bool {
+   "Whether Undo or Redo has something to do: mesh edits while modelling, else object transforms."
+   if !is_dict(active_scene) { return false }
+   if _mesh_active() { return mesh_tool.can(mesh_tool.session(active_scene),redo) }
+   active_scene.get(redo ? "redo" : "undo",[]).len>0
 }
 
 fn _viewport_options() dict {
@@ -4579,9 +4866,9 @@ fn _viewport_options() dict {
       "asset_preview":asset_preview.active(),
       "direct_transform":_direct_transform_available(),
       "ruler":_gizmo_ruler,"view_direction":_view_direction,"pass":passes.selected_id(),
-      "undo":is_dict(active_scene) && active_scene.get("undo",[]).len>0,"redo":is_dict(active_scene) && active_scene.get("redo",[]).len>0,
+      "undo":_can_step(false),"redo":_can_step(true),
       "fly":_viewport_fly,
-      "shading":APP_WIRE ? "wireframe" : ["lit","normals","mr","ao","gi"].get(lighting.display,"lit"),"action":""}
+      "shading":passes.meshlets_on() ? "meshlets" : APP_WIRE ? "wireframe" : lighting.VIEW_IDS.get(lighting.display,"lit"),"action":""}
 }
 
 fn _reset_root_transform() bool {
@@ -4598,7 +4885,9 @@ fn _apply_gizmo_options(dict st) bool {
    ;; Both compact viewport tools and the legacy/pose inspector use the
    ;; same canonical values and bounds. Neither stores its own tool mode.
    def old=[_gizmo_mode,_gizmo_axis,_gizmo_snap,_gizmo_precise,_gizmo_ruler,_move_grid,_angle_grid,_scale_grid]
-   _gizmo_mode=int(clamp(float(st.get("mode",_gizmo_mode)),0.0,2.0))
+   def int requested_mode=int(clamp(float(st.get("mode",_gizmo_mode)),0.0,2.0))
+   if _scene_drag_active && requested_mode!=_gizmo_mode { _scene_drag_end() }
+   _gizmo_mode=requested_mode
    _gizmo_axis=int(clamp(float(st.get("axis",_gizmo_axis)),0.0,3.0))
    _gizmo_snap=bool(st.get("snap",_gizmo_snap))
    _gizmo_precise=bool(st.get("precise",_gizmo_precise))
@@ -4655,7 +4944,7 @@ fn _apply_viewport_options(dict st) bool {
    elif action=="transform_reset" { _reset_root_transform() }
    elif action=="transform grab" || action=="transform rotate" || action=="transform scale" { exec_cmd(action) }
    elif action=="transform_move" || action=="transform_rotate" || action=="transform_scale" {
-      if !_scene_selected { exec_cmd("select") }
+      if !_scene_selected && viewer_hierarchy.selected_part()<0 { exec_cmd("select") }
       exec_cmd("gizmo "+str.str_slice(action,10,action.len))
    }
    elif action=="view_fly" { _toggle_viewport_fly() }
@@ -4704,7 +4993,7 @@ fn _studio_bar_plan(f64 room,f64 z,bool loaded,bool cameras,bool stats=false,boo
       }
    }
    if !asset_view && rest>=gap+cw {
-      open_w=rest>=gap+116.0*z+cw+gap ? 116.0*z : cw
+      open_w=cw
       rest-=gap+open_w
    }
    if rest>=gap+cw {
@@ -4712,24 +5001,46 @@ fn _studio_bar_plan(f64 room,f64 z,bool loaded,bool cameras,bool stats=false,boo
       rest-=gap+output_w
    }
    if loaded {
-      ;; Direct action buttons stay available before sacrificing console/open.
+      ;; Transform, framing and history first; the rest as room allows.
+      ;; Shading has its own selector and panels their Window menu, so
+      ;; neither takes a button here.
       mut int want=0
-      while want<6 {
+      while want<15 {
          if rest<gap+action_w { break }
          actions+=1
          rest-=gap+action_w
          want+=1
       }
    }
+   def f64 scrub=loaded && rest>=gap+174.0*z && (_anim_duration>0.0 || daylight.live()) ? min(340.0*z,rest-gap) : 0.0
+   if scrub>0.0 { rest-=scrub+gap }
    if (!loaded || stats) && rest>=gap+124.0*z { status_w=rest-gap }
    {"global":menu_cell,"tools":tools,"camera":0.0,"pass":pass_w,
       "open":open_w,"output":output_w,"status":status_w,"gap":gap,
-      "actions":actions,"action_w":action_w}
+      "actions":actions,"action_w":action_w,"scrub":scrub}
+}
+
+fn _studio_extra(int i,f64 w,dict scene,dict view) {
+   def bool normal=!_visibility_locked()
+   def bool animation=_anim_count>0 && _anim_duration>0.0
+   def bool sim=scene.contains("gltf_data") && !voxel_edit.active()
+   def bool playing=animation ? _anim_enabled : bool(scene.get("physics",{}).get("playing",false))
+   match i {
+      6 -> { if _studio_tool("bar_grid","asset_grid","Show grid",w,true,_gizmo_ruler) { exec_cmd("viewport grid") } }
+      7 -> { if _studio_tool("bar_projection",is_ortho ? "projection_ortho" : "projection_perspective","Toggle perspective and orthographic projection",w,true,is_ortho) { exec_cmd(is_ortho ? "persp on" : "ortho on") } }
+      8 -> { if _studio_tool("bar_bounds","box","Selection bounds",w,true,bool(view.get("bounds",false))) { exec_cmd("viewport bounds") } }
+      9 -> { if _studio_tool("bar_stats","gauge","Frame statistics   F3",w,true,APP_STATS) { exec_cmd("stats") } }
+      10 -> { if _studio_tool("bar_code","code","Code View · hover a control to see its source   F12 opens the file",w,true,codeview.active()) { exec_cmd("codeview") } }
+      11 -> { if _studio_tool("bar_mesh","asset_model","Mesh editing   Alt+7",w,normal,_mesh_active()) { exec_cmd("properties 6") } }
+      12 -> { if _studio_tool("bar_play",playing ? "pause" : "play",(playing ? "Pause " : "Play ")+(animation ? "animation" : "physics"),w,normal && (animation || sim),playing) { exec_cmd(animation ? (_anim_enabled ? "anim pause" : "anim play") : "physics toggle") } }
+      13 -> { if _studio_tool("bar_step","sim_step",animation ? "Next animation frame" : "Step physics",w,normal && (animation || sim)) { exec_cmd(animation ? "anim step 1" : "physics step") } }
+      14 -> { if _studio_tool("bar_stop","clip_stop",animation ? "Return clip to start" : "Reset simulation",w,normal && (animation || sim)) { exec_cmd(animation ? "anim stop" : "physics reset") } }
+   }
 }
 
 fn _studio_bar(f64 height) {
    def w=float(_win_w)
-   if gui.begin_window("studio_bar","Studio",0.0,0.0,w,height,_bar_options) {
+   if gui.begin_window("studio_bar","Studio",0.0,height*(_studio_reveal-1.0),w,height,_bar_options) {
       if _viewport_context_request.len==2 {
          _=context_menus.open("viewport_context",float(_viewport_context_request[0]),float(_viewport_context_request[1]))
          _viewport_context_request=[]
@@ -4760,7 +5071,7 @@ fn _studio_bar(f64 height) {
       }
       mut int a=0
       while a<action_count { cells=cells.append(action_w) a+=1 }
-      for key in ["pass","open","output","status"] {
+      for key in ["scrub","pass","open","output","status"] {
          def cell=float(plan[key])
          if cell>1.0 { cells=cells.append(cell) }
       }
@@ -4786,19 +5097,31 @@ fn _studio_bar(f64 height) {
          mut int ai=0
          while ai<action_count {
             if ai==0 {
-               if _studio_tool("bar_move","tool_move","Move gizmo (W) · G grabs scene root",action_w,true,mode_now==0) { exec_cmd("gizmo move") }
+               if _studio_tool("bar_move","tool_move","Move gizmo (W) · G moves selection",action_w,true,mode_now==0) { exec_cmd("gizmo move") }
             } elif ai==1 {
-               if _studio_tool("bar_rotate","tool_rotate","Rotate gizmo (E) · R rotates scene root",action_w,true,mode_now==1) { exec_cmd("gizmo rotate") }
+               if _studio_tool("bar_rotate","tool_rotate","Rotate gizmo (E) · R rotates selection",action_w,true,mode_now==1) { exec_cmd("gizmo rotate") }
             } elif ai==2 {
-               if _studio_tool("bar_scale","tool_scale","Scale gizmo (T) · S scales scene root",action_w,true,mode_now==2) { exec_cmd("gizmo scale") }
+               if _studio_tool("bar_scale","tool_scale","Scale gizmo (T) · S scales selection",action_w,true,mode_now==2) { exec_cmd("gizmo scale") }
             } elif ai==3 {
                if _studio_tool("bar_frame","frame_selection","Frame selection   F",action_w,true,false) { exec_cmd("focus") }
             } elif ai==4 {
-               if _studio_tool("bar_undo","undo","Undo transform   Ctrl+Z",action_w,bool(view_state.get("undo",false)),false) { exec_cmd("undo") }
-            } else {
-               if _studio_tool("bar_redo","redo","Redo transform   Ctrl+Y",action_w,bool(view_state.get("redo",false)),false) { exec_cmd("redo") }
-            }
+               if _studio_tool("bar_undo","undo",_mesh_active() ? "Undo mesh edit   Ctrl+Z" : "Undo transform   Ctrl+Z",action_w,bool(view_state.get("undo",false)),false) { exec_cmd("undo") }
+            } elif ai==5 {
+               if _studio_tool("bar_redo","redo",_mesh_active() ? "Redo mesh edit   Ctrl+Y" : "Redo transform   Ctrl+Y",action_w,bool(view_state.get("redo",false)),false) { exec_cmd("redo") }
+            } else { _studio_extra(ai,action_w,scene,view_state) }
+            if ai+1<action_count && (ai==3 || ai==5 || ai==9 || ai==11) { _studio_group_rule() }
             ai+=1
+         }
+      }
+      def f64 scrub=float(plan.get("scrub",0.0))
+      if scrub>0.0 {
+         def rect=gui._layout_rect(scrub,24.0*z)
+         if _anim_duration>0.0 {
+            def at=gui._slider_float_at("bar_scrub","Clip · s",_anim_time,0.0,_anim_duration,rect,nil)
+            if abs(at-_anim_time)>0.0005 && !_visibility_locked() { _seek_clip(at) }
+         } else {
+            def hour=gui._slider_float_at("bar_daytime","Hour",daylight.clock_hour,0.0,23.983333,rect,nil)
+            if abs(hour-daylight.clock_hour)>0.0005 { daylight.configure(hour,daylight.clock_minutes) _static_world_redraw(3) }
          }
       }
       if pass_w>0.0 {
@@ -4812,7 +5135,7 @@ fn _studio_bar(f64 height) {
          gui.tooltip("Shading and render pass inspection")
       }
       if open_w>0.0 {
-         if _studio_tool("studio_open_asset","folder","Open asset browser   Ctrl+O",open_w,!_scene_loading_input_guard_active(),false,open_w>50.0*z ? "Open asset" : "") { exec_cmd("files") }
+         if _studio_tool("studio_open_asset","folder","Open asset browser   Ctrl+O",open_w,!_scene_loading_input_guard_active()) { exec_cmd("files") }
       }
       if output_w>0.0 && _studio_tool("drawer_terminal","console","Output log and commands",output_w,true,_drawer==1) { exec_cmd("drawer console") }
       if status_w>0.0 {
@@ -4862,21 +5185,17 @@ fn _editor_draw_header(rs, editor_w) {
       gui.tooltip("Return to editor   Ctrl+Shift+G")
    }
    if _gui_studio_split() {
-      if (_gui_editor_tab==2 || _gui_editor_tab==3) && gui.button("editor_back_scene","← Hierarchy",0.0,24.0*gui.scale()) { return 1 }
-      ;; Scene and Game side by side: the level's hierarchy, or the play
-      ;; state running in it.
-      if _gui_editor_tab<=1 || _gui_editor_tab==4 {
-         if gui.button("editor_scene_section","Scene",0.0,24.0*gui.scale()) { return 1 }
-         gui.same_line()
-         if gui.button("editor_game_section","Game",0.0,24.0*gui.scale()) { return 4 }
-      }
-      return _gui_editor_tab
+      ;; Style and Layout are dock windows of their own.
+      return 1
    }
    if !_gui_dock_enabled() {
       def chosen=commands.draw(is_dict(active_scene) ? active_scene : {},_shots.get("labels",[]),_shot,gui.remaining_w()/gui.scale(),_mesh_active(),_gizmo_mode,_gizmo_snap)
       if chosen.len>0 { exec_cmd(chosen) }
    }
-   gui.combo_box("engine_editor_section","",["Asset Browser","Hierarchy","Appearance","Workspace","Game"],_gui_editor_tab,0.0,5)
+   if gui.remaining_w()>=340.0*gui.scale() {
+      return gui.tab_strip("editor_sections",["Assets","Scene"],_gui_editor_tab,0.0,28.0*gui.scale())
+   }
+   gui.combo_box("engine_editor_section","",["Assets","Scene"],_gui_editor_tab,0.0,2)
 }
 
 fn _route_asset_browser_result(str file) {
@@ -5104,19 +5423,28 @@ fn _editor_layout_tab(bool dense, bool compact_header, bool compact, str layout_
    }
 }
 
-fn _editor_tab_body(bool dense, bool compact_header, bool compact, str layout_now, str active_shot) int {
+fn _editor_render_passes() {
+   def rows=pipeline.inspect()
+   if rows.len==0 || !gui.collapsing_header("game_render_passes","Render callbacks",true) { return }
+   for row in rows {
+      def str stage=row[0],name=row[1]
+      def str timing=to_str(int(row[3])/1000)+" us"
+      def bool on=gui.checkbox("pass_"+stage+"_"+name,stage+" / "+name+"   "+timing,row[2])
+      if on!=row[2] {
+         _=pipeline.enable(stage,name,on)
+         _proj_dirty=true
+         _static_world_redraw(3)
+      }
+   }
+}
+
+fn _editor_tab_body(bool dense) int {
    if _gui_studio_split() && _gui_editor_tab<=1 {
       _editor_hierarchy_tab(true)
       return 0
    }
    if !_gui_studio_split() && _gui_editor_tab!=0 { file_panel.close() }
-   match _gui_editor_tab {
-      0 -> { _editor_catalog_tab(dense) }
-      1 -> { _editor_hierarchy_tab(dense) }
-      2 -> { _editor_style_tab() }
-      4 -> { game.panel(active_scene) }
-      _ -> { _editor_layout_tab(dense, compact_header, compact, layout_now, active_shot) }
-   }
+   if _gui_editor_tab==0 { _editor_catalog_tab(dense) } else { _editor_hierarchy_tab(dense) }
    0
 }
 
@@ -5125,12 +5453,12 @@ fn _draw_gui_editor() {
    def prof = ui_profile.enabled()
    mut t_prof = prof ? ui_profile.now() : 0
    mut editor_opts = _gui_has_tiled_peer() ? _gui_pinned_tool_opts(false) : dict(2)
-   editor_opts["scrollable"] = _gui_editor_tab>=2
+   editor_opts["scrollable"] = false
    _main_loop_trace_once("[ui:gui-editor] fit.before")
    _gui_fit_standalone_editor()
    _main_loop_trace_once("[ui:gui-editor] begin_tool.before")
    def er = _gui_editor_rect
-   def title=_gui_studio_split() ? (_gui_editor_tab==2 ? "Appearance" : _gui_editor_tab==3 ? "Workspace" : _gui_editor_tab==4 ? "Game" : "Hierarchy") : "Editor"
+   def title=_gui_studio_split() ? "Hierarchy" : "Editor"
    def tool = ui_editor.begin_tool("editor_main", _gui_show_editor, title,
       float(er.get(0, 20.0)), float(er.get(1, 20.0)),
       float(er.get(2, 520.0)), float(er.get(3, 700.0)), editor_opts)
@@ -5172,11 +5500,11 @@ fn _draw_gui_editor() {
       _gui_editor_tab = _editor_draw_header(rs, editor_w)
       _main_loop_trace_once("[ui:gui-editor] header.after")
       t_prof = ui_profile.mark_next(prof, "editor_header", t_prof)
-      if !_gui_studio_split() || _gui_editor_tab>=2 { gui.separator() }
+      if !_gui_studio_split() { gui.separator() }
       if ui_profile.gui_trace_enabled() { ui_profile.print_text("[ui:gui-editor] body") }
       t_prof = ui_profile.mark_next(prof, "editor_tabs", t_prof)
       _main_loop_trace_once("[ui:gui-editor] tab-body.before")
-      _editor_tab_body(dense, compact_header, compact, layout_now, active_shot)
+      _editor_tab_body(dense)
       _main_loop_trace_once("[ui:gui-editor] tab-body.after")
       t_prof = ui_profile.mark_next(prof, "editor_tab_body", t_prof)
       _gui_sync_workspace_visibility()
@@ -5274,6 +5602,8 @@ fn _inspector_state(any rs, int part_count, int mat_mask) any {
    mut dict st = dict(64)
    st["appearance_panel"] = _gui_show_editor
    st["compact_studio"] = _gui_show_editor
+   st["studio_page"] = -1
+   st["own_windows"] = _gui_show_editor
    st["focus_material"] = _viewport_focus_material
    st["focus_property"] = _viewport_focus_property
    st["orbit_gain"] = _orbit_gain
@@ -5314,15 +5644,28 @@ fn _inspector_state(any rs, int part_count, int mat_mask) any {
    st["gizmo_ruler"] = _gizmo_ruler
    st["scene_selected"] = _scene_selected
    st["selection_rect"] = _gui_show_editor ? _viewport_bounds : _scene_selection_rect
-   st["edit_tx"] = is_dict(active_scene) ? float(active_scene.get("edit_tx", 0.0)) : 0.0
-   st["edit_ty"] = is_dict(active_scene) ? float(active_scene.get("edit_ty", 0.0)) : 0.0
-   st["edit_tz"] = is_dict(active_scene) ? float(active_scene.get("edit_tz", 0.0)) : 0.0
-   st["edit_rx"] = is_dict(active_scene) ? float(active_scene.get("edit_rx", 0.0)) : 0.0
-   st["edit_ry"] = is_dict(active_scene) ? float(active_scene.get("edit_ry", 0.0)) : 0.0
-   st["edit_rz"] = is_dict(active_scene) ? float(active_scene.get("edit_rz", 0.0)) : 0.0
-   st["edit_sx"] = is_dict(active_scene) ? float(active_scene.get("edit_sx", edit_scale)) : 1.0
-   st["edit_sy"] = is_dict(active_scene) ? float(active_scene.get("edit_sy", edit_scale)) : 1.0
-   st["edit_sz"] = is_dict(active_scene) ? float(active_scene.get("edit_sz", edit_scale)) : 1.0
+   def int idx=is_dict(active_scene) && !_scene_selected ? placement.target(active_scene,selected_part_idx) : -1
+   def placed=is_dict(active_scene) ? placement.values(active_scene,idx) : {}
+   if _gui_show_editor && is_dict(active_scene) && active_scene.contains("layout_saved") {
+      st["placement_index"]=idx
+      def ids=viewer_hierarchy.selected_parts()
+      st["placement_count"]=idx<0 ? 1 : ids.len
+      mut bool dirty=placement.dirty(active_scene,idx)
+      if idx>=0 && ids.len>1 {
+         for i in ids { if !dirty && placement.dirty(active_scene,i) { dirty=true break } }
+      }
+      st["placement_dirty"]=dirty
+      st["placement_path"]=placement.path_for(active_scene)
+   }
+   st["edit_tx"] = is_dict(placed) ? float(placed.get("edit_tx", 0.0)) : 0.0
+   st["edit_ty"] = is_dict(placed) ? float(placed.get("edit_ty", 0.0)) : 0.0
+   st["edit_tz"] = is_dict(placed) ? float(placed.get("edit_tz", 0.0)) : 0.0
+   st["edit_rx"] = is_dict(placed) ? float(placed.get("edit_rx", 0.0)) : 0.0
+   st["edit_ry"] = is_dict(placed) ? float(placed.get("edit_ry", 0.0)) : 0.0
+   st["edit_rz"] = is_dict(placed) ? float(placed.get("edit_rz", 0.0)) : 0.0
+   st["edit_sx"] = is_dict(placed) ? float(placed.get("edit_sx", idx<0 ? edit_scale : 1.0)) : 1.0
+   st["edit_sy"] = is_dict(placed) ? float(placed.get("edit_sy", idx<0 ? edit_scale : 1.0)) : 1.0
+   st["edit_sz"] = is_dict(placed) ? float(placed.get("edit_sz", idx<0 ? edit_scale : 1.0)) : 1.0
    st["cam_x"] = _cam_px
    st["cam_y"] = _cam_py
    st["cam_z"] = _cam_pz
@@ -5410,6 +5753,13 @@ fn _apply_inspector_result(st) any {
       if taa.requested() { taa.invalidate() }
       _static_world_redraw(3)
    }
+   if st.get("options_changed",false) { _tuned=true _refresh_graphics() }
+   _store_tuned()
+   if st.contains("debug_view") { _debug_show(to_str(st["debug_view"])) }
+   if st.contains("copy_text") {
+      def bool copied=_app_win && bool(window.set_clipboard(_app_win,to_str(st["copy_text"])))
+      terminal.log((copied ? "Copied · " : "")+to_str(st["copy_text"]))
+   }
    if st.get("fxaa_changed", false) || st.get("taa_changed", false) {
       _render_set_next_frame_load_color(false)
       _static_world_color_reuse_reset()
@@ -5440,19 +5790,26 @@ fn _apply_inspector_result(st) any {
       _scene_edit_redraw(2)
    }
    if !gui.mouse_down() { _inspector_editing = false }
+   if st.contains("geometry_view") { exec_cmd("shading "+st["geometry_view"]) }
+   if st.contains("placement_action") && is_dict(active_scene) {
+      def int idx=int(st.get("placement_index",-1))
+      def action=st["placement_action"]
+      if action=="save" {
+         def ok=placement.save(active_scene,idx,viewer_hierarchy.selected_parts())
+         active_scene["placement_status"]=ok ? "Layout saved" : "Cannot save layout"
+         terminal.log(active_scene["placement_status"]+"  "+placement.path_for(active_scene))
+      } else {
+         def changed=commands.edit_group(active_scene,idx,viewer_hierarchy.selected_parts(),{},true,0,action)
+         active_scene["placement_status"]=changed ? "" : "Cannot reset selection"
+      }
+      _scene_selection_bounds_cache_clear()
+      _scene_edit_redraw(3)
+   }
    if bool(st.get("transform_changed", false)) && is_dict(active_scene) {
-      if !_inspector_editing { commands.remember(active_scene) }
-      _inspector_editing = gui.mouse_down()
-      active_scene["edit_tx"] = float(st.get("edit_tx", active_scene.get("edit_tx", 0.0)))
-      active_scene["edit_ty"] = float(st.get("edit_ty", active_scene.get("edit_ty", 0.0)))
-      active_scene["edit_tz"] = float(st.get("edit_tz", active_scene.get("edit_tz", 0.0)))
-      active_scene["edit_rx"] = float(st.get("edit_rx", active_scene.get("edit_rx", 0.0)))
-      active_scene["edit_ry"] = float(st.get("edit_ry", active_scene.get("edit_ry", 0.0)))
-      active_scene["edit_rz"] = float(st.get("edit_rz", active_scene.get("edit_rz", 0.0)))
-      active_scene["edit_sx"] = clamp(float(st.get("edit_sx", active_scene.get("edit_sx", 1.0))), 0.02, 50.0)
-      active_scene["edit_sy"] = clamp(float(st.get("edit_sy", active_scene.get("edit_sy", 1.0))), 0.02, 50.0)
-      active_scene["edit_sz"] = clamp(float(st.get("edit_sz", active_scene.get("edit_sz", 1.0))), 0.02, 50.0)
-      active_scene["edit_scale"] = (float(active_scene.get("edit_sx", 1.0)) + float(active_scene.get("edit_sy", 1.0)) + float(active_scene.get("edit_sz", 1.0))) / 3.0
+      active_scene["placement_status"]=""
+      def applied=commands.edit_group(active_scene,int(st.get("placement_index",-1)),viewer_hierarchy.selected_parts(),st,!_inspector_editing)
+      _inspector_editing = gui.mouse_down() && (applied || _inspector_editing)
+      if !applied { active_scene["placement_status"]="Invalid transform for selection" }
       _scene_selection_bounds_cache_clear()
       _scene_edit_redraw(3)
    }
@@ -5481,7 +5838,7 @@ fn _apply_inspector_result(st) any {
    if bool(st.get("projection_changed", false)) { _set_projection_mode(bool(st.get("is_ortho", is_ortho))) }
    if bool(st.get("camera_changed", false)) { _leave_saved_view() _gui_apply_camera_state() }
    if bool(st.get("stats", APP_STATS)) != APP_STATS { exec_cmd("stats") }
-   if bool(st.get("wire_changed", false)) { APP_WIRE = bool(st.get("wire", APP_WIRE)) set_wireframe(APP_WIRE) }
+   if bool(st.get("wire_changed", false)) { _=scene_style.sweep("") passes.clear_target() APP_WIRE = bool(st.get("wire", APP_WIRE)) set_wireframe(APP_WIRE) }
    show_scene = bool(st.get("show_scene", show_scene))
    if bool(st.get("cursor_changed", false)) {
       _cursor_lock_enabled = bool(st.get("cursor_lock", _cursor_lock_enabled))
@@ -5587,9 +5944,126 @@ fn _apply_inspector_result(st) any {
    }
 }
 
+fn _open_page(int page) {
+   "Bring up the window that holds an inspector page, or the group of the selected object."
+   _stop_rmb_look("focus inspector")
+   if !_gui_show_editor { _gui_open_default_editor() }
+   _start_pose=false
+   def str id=sections.page_window(page)
+   if id!="" { sections.open(id) _section_jump=page }
+   else {
+      _gui_show_inspector=true
+      _gui_inspector_tab=page==5 || page==6 ? page : 0
+      if page==9 { _viewport_focus_material=true } else { _viewport_focus_property=true }
+      gui.show_window("inspector",true)
+      gui.focus_window("inspector")
+   }
+   _invalidate_chrome_frame(4)
+}
+
+;; The page whose first group a shortcut wants unfolded.
+mut int _section_jump= -1
+
+fn _draw_gui_workspace_tools() {
+   ;; Style and Layout share the hierarchy's dock as tabs.
+   for id in ["studio_style","studio_layout"] {
+      if !sections.shown(id) { continue }
+      def bool docked=gui.window_docked(id)
+      def tool=ui_editor.begin_tool(id,true,id=="studio_style" ? "Style" : "Layout",80.0,70.0,320.0,480.0,
+         {"scrollable":true,"closable":true,"collapsible":false,"titlebar":!docked,"movable":!docked,"resizable":!docked})
+      if bool(tool.get(1,false)) { continue }
+      if bool(tool.get(0,false)) {
+         if id=="studio_style" { _editor_style_tab() }
+         else { _editor_layout_tab(gui.dense(),true,true,_gui_layout_preset_env(),_gui_shot_name.len>0 ? _gui_shot_name : "full_editor") }
+      }
+      ui_editor.end_tool()
+   }
+}
+
+fn _inspector_pad(list sample=[]) {
+   def str window=to_str(gui._focused_window)
+   if window!="inspector" {
+      mut bool found=false
+      for row in sections.rows() {
+         if row[0]==window && int(row[2])>=0 && sections.shown(window) { found=true break }
+      }
+      if !found { return }
+   }
+   if !gamepad.poll(true,sample) { return }
+   gamepad.mapped(false)
+   mut int key=0,mods=0
+   if gamepad.pressed(gamepad.B) { key=uin.KEY_ESCAPE }
+   elif gamepad.pressed(gamepad.A) { key=uin.KEY_ENTER }
+   elif gamepad.pressed(gamepad.LEFT) { key=uin.KEY_LEFT }
+   elif gamepad.pressed(gamepad.RIGHT) { key=uin.KEY_RIGHT }
+   elif gamepad.pressed(gamepad.UP) {
+      key=gui.any_popup_open() ? uin.KEY_UP : uin.KEY_TAB
+      if key==uin.KEY_TAB { mods=MOD_SHIFT }
+   } elif gamepad.pressed(gamepad.DOWN) { key=gui.any_popup_open() ? uin.KEY_DOWN : uin.KEY_TAB }
+   if key!=0 {
+      _=gui.feed_event(EVENT_KEY_PRESSED,{"key":key,"mods":mods})
+      _invalidate_chrome_frame(2)
+   }
+}
+
+fn _draw_gui_sections() {
+   _draw_gui_workspace_tools()
+   if is_dict(active_scene) && active_scene.get("preview_material",-1)>=0 && !sections.shown("materials") {
+      _=scene_engine.scene_material_preview(active_scene,-1)
+      materials.close()
+      _scene_edit_redraw(3)
+   }
+   for r in sections.rows() {
+      def str id=to_str(r[0])
+      def int page=int(r[2])
+      def bool game_page=id=="studio_game"
+      if (page== -1 && !game_page) || !sections.shown(id) { continue }
+      if game_page && !game.registered() { sections.close(id) continue }
+      def bool docked=gui.window_docked(id)
+      def opts={"scrollable":true,"closable":true,"collapsible":false,"titlebar":!docked,"movable":!docked,"resizable":!docked}
+      def tool=ui_editor.begin_tool(id,true,to_str(r[1]),float(_win_w)-400.0,60.0,340.0,520.0,opts)
+      if bool(tool.get(1,false)) { continue }
+      if bool(tool.get(0,false)) {
+         if page== -2 {
+            mut dict change={}
+            mut str action=""
+            if id=="materials" {
+               def records=is_dict(active_scene) ? active_scene.get("mat_records",[]) : []
+               materials.draw(change,_gui_material_selected_idx<records.len ? _gui_material_selected_idx : -1)
+               if is_dict(active_scene) && (change.contains("shader_pixels") || change.get("clear_shader",false)) {
+                  if !scene_engine.scene_material_preview(active_scene,change.get("shader_material",-1),change.get("shader_pixels",nil)) {
+                     gui.text("Could not bind the preview texture.")
+                  }
+                  _scene_edit_redraw(3)
+               }
+               if change.get("material_changed",false) { _scene_edit_redraw(3) }
+            }
+            else { action=expo.draw(is_dict(active_scene) ? active_scene : {},_gui_frame_stats_cache,commands.catalog(),change,_gui_frame_stats_refresh_frame) }
+            if change.len>0 { _apply_inspector_result(change) }
+            if action!="" { exec_cmd(action) }
+         } elif game_page {
+            _editor_render_passes()
+            game.panel(active_scene)
+         } else {
+            def mat_mask=is_dict(active_scene) ? int(active_scene.get("material_feature_mask",0)) : 0
+            mut st=_inspector_state(_gui_frame_stats_cache,_gui_scene_parts_cache,mat_mask)
+            st["studio_page"]=page
+            st["focus_material"]=false
+            st["focus_property"]=_section_jump>=0 && sections.page_window(_section_jump)==id
+            if st["focus_property"] { _section_jump= -1 }
+            _apply_inspector_result(viewer_inspector.draw_body(st))
+         }
+      }
+      ui_editor.end_tool()
+   }
+}
+
 fn _draw_gui_inspector() {
    _visibility_sync_representation_guard()
-   if _start_pose && is_dict(active_scene) { _gui_inspector_tab = 5 _start_pose = false }
+   if _start_pose && is_dict(active_scene) { _gui_inspector_tab = 5 _start_pose = false _viewport_focus_property=true }
+   if _gui_show_editor && (_viewport_focus_material || _viewport_focus_property) {
+      _=gui.reset_window_scroll("inspector")
+   }
    def inspector_opts = _gui_show_editor ? _gui_pinned_tool_opts(true) : dict(0)
    def ir = _gui_inspector_rect
    def tool = ui_editor.begin_tool("inspector", _gui_show_inspector, asset_preview.active() ? "Inspector · Scene" : "Inspector",
@@ -5616,6 +6090,10 @@ fn _draw_gui_inspector() {
       _viewport_focus_property=false
    }
    ui_editor.end_tool()
+   if _gui_show_editor {
+      codeview.draw(float(ir.get(0,_win_w)),float(_win_w),float(_win_h))
+      if codeview.take_open() { _=_open_source() }
+   }
 }
 
 fn _draw_gui_probe() {
@@ -5711,9 +6189,11 @@ fn _profiler_viewport() list {
 }
 
 fn _draw_runtime_stats_overlay_fast(reuse_color=false) {
-   if !APP_STATS || _proof_dump_active() || _batch_dump_enabled() || _term_open { return }
+   if _clean_take() || (is_dict(active_scene) && suite.held(active_scene.get("physics",{}))) { return }
+   if !APP_STATS || _proof_dump_active() || _batch_dump_enabled() || _term_open || (_gui_show_editor && codeview.active() && _gui_show_inspector) { return }
    ;; Nothing over the loading screen: the readout appears with the scene.
    if _scene_load_async_active() || _scene_load_finalizing || !_active_scene_valid() { return }
+   if is_dict(active_scene) && is_dict(active_scene.get("physics",nil)) && active_scene["physics"].get("inspect",{}).get("open",false) { return }
    def viewport=_profiler_viewport()
    mut int gpu_p, dyn_p, cull_p = 0, 0, 0
    if is_dict(active_scene) {
@@ -5750,16 +6230,15 @@ fn _draw_path_traced_view() {
 }
 
 fn _publish_player(dict physics) {
-   ;; Super worn: the player's silhouette glows (lit shader rim emission),
-   ;; soft gold on foot and bright cyan while gliding. Repacked only when
-   ;; the look changes.
+   ;; In flight a faint sky-coloured light runs along the player's edges
+   ;; (lit shader rim emission). Trails and boot jets carry the rest of the
+   ;; look, see player/slipstream.ny. Repacked only when it changes.
    def b=physics.get("player",{})
-   def int rim=!physics.get("wings",false) || b.get("first_person",false) ? 0 : (b.get("gliding",false) ? 2 : 1)
+   def int rim=!physics.get("wings",false) || b.get("first_person",false) || !b.get("gliding",false) ? 0 : 2
    if rim!=int(physics.get("rim_shown",0)) {
       mut bool done=false
       if rim==0 { done=scene_engine.scene_player_rim(active_scene,[0.0,0.0,0.0],0.0) }
-      elif rim==2 { done=scene_engine.scene_player_rim(active_scene,[0.35,0.85,1.0],7.0) }
-      else { done=scene_engine.scene_player_rim(active_scene,[1.0,0.72,0.25],4.0) }
+      else { done=scene_engine.scene_player_rim(active_scene,[0.45,0.74,1.0],0.5) }
       if done { physics["rim_shown"]=rim physics["pose_changed"]=true }
    }
    if !physics.get("pose_changed",false) { return }
@@ -5820,15 +6299,71 @@ fn _keypad_press(int k) {
 }
 
 mut bool _pause_opts_loaded=false
+mut bool _asked_world=false
+
+fn _ask_world() {
+   ;; The first time the Terrain opens it asks what world to make. Scripted
+   ;; runs and tests (NY_SAVE=0) and co-op guests go straight in.
+   if _asked_world || !is_dict(active_scene) || to_str(active_scene.get("procedural_spec",""))!="museum:quarry" || !active_scene.get("play_view",false) { return }
+   _asked_world=true
+   if (common.env_falsey("NY_SAVE") && !common.env_truthy("NY_WORLD_SETUP")) || common.env_falsey("NY_WORLD_SETUP") { return }
+   if _pause_try_open() { pausemenu.setup("") }
+}
+
+fn _model_folder(str dir) bool {
+   if osfs.is_dir(dir) { return true }
+   if !osfs.is_dir(ospath.dirname(dir)) { _=osfs.make_dir(ospath.dirname(dir)) }
+   is_ok(osfs.make_dir(dir))
+}
+
+fn _go_to(str spec) {
+   ;; The menu asked for the settings already: arriving does not ask again.
+   if spec=="museum:quarry" { _asked_world=true terrain.land_hurry() }
+   pausemenu.close(true)
+   _=pausemenu.store(_pause_values())
+   _=portals.request(active_scene["physics"],to_str(active_scene.get("procedural_spec","")),spec)
+}
+
+;; The world a menu row sent for, while it is being built.
+fn _travel_title() str {
+   if !is_dict(active_scene) || !is_dict(active_scene.get("physics",0)) { return "" }
+   def req=active_scene["physics"].get("travel",0)
+   if !is_dict(req) || int(req.get("seen",0))<1 { return "" }
+   game.title(to_str(req.get("spec","")))
+}
+
+fn _world_action(str id) {
+   if id=="w_undo" { _=options.land_command(id) return }
+   if id=="w_sculpt" {
+      ;; A model studio is the flat world with blocks, a mirror and the build tool.
+      _=options.land_command(id)
+      terminal.log("Model studio: hold the block tool, T opens the palette. Ctrl+Z undoes, Options > World > Export model saves a GLB.")
+      _=pausemenu.store(_pause_values())
+      def str bound=pausemenu.bound_for()
+      pausemenu.close()
+      if bound!="" { _go_to(bound) }
+      return
+   }
+   if id=="w_export" {
+      mut str dir=common.env_trim("NY_EXPORT_DIR")
+      if dir=="" && common.env_falsey("NY_SAVE") { terminal.log("Saving is off in this session") return }
+      if dir=="" { dir=ospath.join(ospath.data_dir(),"nytrix/models") }
+      _=_model_folder(dir)
+      mut int n=1
+      while n<10000 && file_exists(dir+"/model-"+to_str(n)+".glb") { n+=1 }
+      def str file=dir+"/model-"+to_str(n)+".glb"
+      terminal.log(options.land_command(id,file) ? "Model saved: "+file : "Nothing to export: place some blocks first")
+   }
+}
 
 fn _pause_try_open() bool {
    "Esc or Start in practice play opens the pause menu (and gives the pointer back)."
    if pausemenu.is_open() || keyguide.is_open() || !_practice() || !active_scene.get("play_view",false) { return false }
    _pause_load_once()
    pausemenu.set_quit(!_hosted)
-   pausemenu.use_pad(false)
+   pausemenu.use_pad(gamepad.hints())
    _pause_nav_dir=0
-   pausemenu.open(_hosted)
+   pausemenu.open(_hosted,portals.destinations(to_str(active_scene.get("procedural_spec",""))))
    _release_scene_focus()
    _invalidate_chrome_frame(2)
    if ui_profile.env_truthy_cached("NY_UI_HOTKEY_TRACE") { print("[pause] open") }
@@ -5855,16 +6390,18 @@ mut int _opt_rev= -1
 mut int _opt_grev=0
 
 fn _options_seed() {
-   options.seed("fov",_cam_fov_user)
+   options.seed("fov",ui_profile.env_trim_cached("NY_UI_DUMP_FOV").len>0 ? _cam_fov_user : 120.0)
    options.seed("vsync",APP_VSYNC ? 1.0 : 0.0)
    options.seed("window",_app_win && is_window_fullscreen(_app_win) ? 1.0 : 0.0)
    options.seed("perf",APP_STATS ? float(perf_hud.mode()+1) : 0.0)
+   options.seed("msaa",float(ui_app.app_msaa_index(APP_MSAA)))
+   options.seed("tex_filter",APP_FILTER_LINEAR ? 1.0 : 0.0)
 }
 
 fn _options_apply() {
    if options.revision()==_opt_rev { return }
    _opt_rev=options.revision()
-   def f64 fov=clamp(options.value("fov"),50.0,110.0)
+   def f64 fov=clamp(options.value("fov"),50.0,120.0)
    if abs(fov-_cam_fov_user)>0.01 { _cam_fov_user=fov _cam_fov=fov if camthreed { camera.set_fov(camthreed,fov,false) } _proj_dirty=true }
    def bool sync=options.value("vsync")>0.5
    if sync!=APP_VSYNC {
@@ -5879,6 +6416,16 @@ fn _options_apply() {
       if !APP_STATS { perf_hud.reset() APP_STATS=true }
       _=perf_hud.set_mode(perf-1)
    }
+   def int msaa=ui_app.app_msaa_samples(int(options.value("msaa")))
+   if msaa!=APP_MSAA { APP_MSAA=msaa }
+   def bool linear=options.value("tex_filter")>0.5
+   if linear!=APP_FILTER_LINEAR { APP_FILTER_LINEAR=linear }
+   _refresh_graphics()
+}
+
+;; Changing a render control in Studio must leave its camera, profiler
+;; and window settings alone.
+fn _refresh_graphics() {
    if options.graphics_revision()!=_opt_grev {
       _opt_grev=options.graphics_revision()
       if taa.requested() { taa.invalidate() }
@@ -5894,13 +6441,26 @@ fn _pause_load_once() {
    ;; own defaults (captured first).
    if _pause_opts_loaded { return }
    _pause_opts_loaded=true
-   ;; Evaluate after device creation. Explicit AA choices, a disabled game
-   ;; look and saved settings take precedence over this play default.
-   if !ui_profile.env_present_cached("NY_UI_FXAA") && !ui_profile.env_present_cached("NY_UI_TAA") &&
-   (!ui_profile.env_present_cached("NY_GAME_LOOK") || common.env_truthy("NY_GAME_LOOK")) && options.aa_available() {
+   ;; Evaluate after device creation: the best preset the device carries.
+   ;; Explicit AA choices, a disabled game look and saved settings win.
+   if !ui_profile.env_present_cached("NY_GAME_LOOK") || common.env_truthy("NY_GAME_LOOK") {
       def int kind=int(renderer_frame_stats().get("device_type",0))
-      ;; A CPU rasterizer keeps the plain look unless it is asked for.
-      if (kind>=1 && kind<=3) || common.env_truthy("NY_GAME_LOOK") || gfx.get_active_backend()==gfx.BACKEND_GL { _=fxaa.set_enabled(true) }
+      def bool forced=common.env_truthy("NY_GAME_LOOK"),gl=gfx.get_active_backend()==gfx.BACKEND_GL
+      def bool own_aa=ui_profile.env_present_cached("NY_UI_FXAA") || ui_profile.env_present_cached("NY_UI_TAA")
+      def bool best=!gl && kind==2 && !own_aa && !ui_profile.env_present_cached("NY_GAME_AO") && !ui_profile.env_present_cached("NY_GAME_GI")
+      if best {
+         _=options.change("preset",3.0)
+      } elif gl ? !gl_state._soft_enabled() : kind==2 {
+         ;; The game look ran before the device was known. That left OpenGL,
+         ;; and any run with its own AA choice, without sun shadows.
+         _=options.change("shadows",2.0)
+         _=options.change("shadow_soft",1.0)
+      }
+      if !best && !own_aa && options.aa_available() && ((kind>=1 && kind<=3) || forced || gl) {
+         ;; Shared memory and CPU rasterizers: steady edges where the device
+         ;; can, without the large maps.
+         _=fxaa.set_enabled(true)
+      }
    }
    _options_seed()
    options.capture_defaults()
@@ -5954,16 +6514,33 @@ fn _pause_result(int k,list r) {
    if act=="option" {
       ;; The options page already set the value; apply the runtime's own
       ;; and save.
+      def str opt=to_str(r[1])
+      if opt=="world" { terrain.land_hurry() }
       _options_apply()
       _=pausemenu.store(_pause_values())
+      ;; MSAA and texture filtering are renderer startup resources: save,
+      ;; then reopen on the same backend so they take effect live.
+      if opt=="msaa" || opt=="tex_filter" {
+         def bool changed_msaa=opt=="msaa" && int(renderer_frame_stats().get("samples",APP_MSAA))!=APP_MSAA
+         if (opt=="tex_filter" || changed_msaa) && _app_win && !ui_profile.headless_enabled() {
+            def str same=gfx.get_active_backend()==gfx.BACKEND_GL ? "gl" : "vk"
+            if !relaunch.with_backend(same) { terminal.log("Renderer restart failed; the setting applies next launch.") }
+         }
+      }
       ;; Renderer option: reopen on the other backend (settings were just saved).
       def str backend_switch=options.renderer_switch()
       if backend_switch.len>0 && !relaunch.with_backend(backend_switch) {
+         options.clear_renderer_switch()
          terminal.log("Renderer switch failed: restart with -"+backend_switch)
       }
+   } elif act=="copy_json" {
+      def str text=options.json()
+      def bool copied=_app_win && bool(window.set_clipboard(_app_win,text))
+      terminal.log(copied ? "Settings JSON copied to clipboard" : "Could not copy settings JSON")
+   } elif act=="world" {
+      _world_action(to_str(r[1]))
    } elif act=="travel" {
-      ;; The game picks the destination (museum: lab <-> terrain).
-      active_scene["physics"]["pause_travel"]=true
+      _go_to(to_str(r[1]))
    } elif act=="checkpoint" {
       active_scene["physics"]["pause_recall"]=true
    } elif act=="bind" {
@@ -6000,7 +6577,12 @@ fn _practice() bool {
 }
 
 fn _draw_ui(phase, term_open) {
+   debugviews.tick(active_scene)
    _draw_ui_content(phase,term_open)
+   if debugviews.showing() && _ui_scene_visible() && !_overlay_open() {
+      _prepare_gui_overlay_pass()
+      if debugviews.overlay(_ui_font(),float(_win_w),float(_win_h)) { _=_invalidate_chrome_frame(2) }
+   }
    if keyguide.is_open() {
       _prepare_gui_overlay_pass()
       keyguide.draw(_ui_font(),_ui_title_font(),float(_win_w),float(_win_h))
@@ -6009,17 +6591,38 @@ fn _draw_ui(phase, term_open) {
       pausemenu.draw(_ui_font(),_ui_title_font(),float(_win_w),float(_win_h),_pause_values())
       ;; Keep presenting while the card fades in or out.
       if pausemenu.animating() { _=_invalidate_chrome_frame(2) }
+   } elif _travel_title()!="" {
+      _prepare_gui_overlay_pass()
+      _=viewer_loading.draw_status(_loading_viewport(_win_w,_win_h),_ui_loading_font(),"Building the world",_travel_title(),1.0,-1.0,_ui_display_font())
    } elif keypad.is_open() {
       _prepare_gui_overlay_pass()
       keypad.draw(_ui_font(),_ui_title_font(),float(_win_w),float(_win_h))
    }
 }
 
+fn _clean_take() bool {
+   _practice() && !_overlay_open() && !suite.held(active_scene["physics"]) && ui_profile.env_truthy_cached("NY_TAS_CLEAN")
+}
+
 fn _draw_ui_content(phase,term_open) {
+   if _clean_take() { return }
    if _practice() {
       _prepare_gui_overlay_pass()
       if !is_list(_hud_vp_buf) || _hud_vp_buf.len!=18 { _hud_vp_buf=rmat.mat4_identity() }
       game.hud(active_scene["physics"],_ui_loading_font(),_ui_display_font(),float(_win_w),float(_win_h),false,rmat.mat4_mul_into(M_VP,_source_to_world(),_hud_vp_buf))
+      if suite.held(active_scene["physics"]) {
+         def tl=active_scene["physics"]["timeline"]
+         def f64 cx=0.5*float(_win_w),y=0.18*float(_win_h),width=min(520.0,float(_win_w)-24.0)
+         def int font=int(_ui_loading_font())
+         def f64 line=gfx.font_line_height(font)
+         def f64 fraction=float(tl["at"])/max(1.0,float(int(tl["count"])-1))
+         def str hint=gamepad.hints() ? "D-pad  seek     A / Cross  resume     B / Circle  live" : ",  /  .   seek      Enter  resume      Backspace  live"
+         gfx.draw_rect_sharp(cx-width*0.5,y-line,width,line*3.4,gui.theme_color_alpha("popup",0.96),8.0)
+         gfx.draw_text_centered(font,suite.timeline_text(active_scene["physics"]),cx,y-0.18*line,gui.theme_color("text"))
+         gfx.draw_rect_sharp(cx-width*0.45,y+0.52*line,width*0.90,4.0,gui.theme_color("text_dim"),2.0)
+         gfx.draw_rect_sharp(cx-width*0.45+fraction*(width*0.90-10.0),y+0.52*line-3.0,10.0,10.0,gui.accent(),5.0)
+         gfx.draw_text_centered(font,hint,cx,y+1.6*line,gui.theme_color("text"))
+      }
    } elif _range_visible() && active_scene["physics"].get("ghost",false) && !term_open && !_gui_enabled_now() {
       _prepare_gui_overlay_pass()
       game.hud(active_scene["physics"],_ui_loading_font(),_ui_display_font(),float(_win_w),float(_win_h),true,[])
@@ -6177,6 +6780,7 @@ fn _draw_active_scene_fast_or_fallback(bool deform_checked=false) bool {
    if !is_dict(active_scene) || !show_scene {
       return false
    }
+   if !active_scene.contains("layout_saved") { placement.load(active_scene) }
    if active_scene.get("procedural_kind","")=="terrain" {
       ;; Select using the actual world-space view eye, transformed back to
       ;; the local field. Reuse scratch even under authoring transforms.
@@ -6217,7 +6821,7 @@ fn _draw_active_scene_fast_or_fallback(bool deform_checked=false) bool {
    def bool inspect_gl=gfx.get_active_backend()==gfx.BACKEND_GL && !gl_state._soft_enabled()
    if inspect_gl {
       if APP_WIRE { set_wireframe(true) }
-      elif !gl_state._gl_preview_textures() || lighting.display!=0 {
+      elif !passes.meshlets_on() && (!gl_state._gl_preview_textures() || lighting.display!=0) {
          def f64 unit=float(active_scene.get("fit_scale",1.0))
          def f64 distance=max(_orbit_radius,unit)
          def focus=camera.target_from_angles(0.0,0.0,0.0,_h_yaw,_h_pch)
@@ -6252,7 +6856,7 @@ fn _draw_active_scene_fast_or_fallback(bool deform_checked=false) bool {
          if APP_WIRE { set_wireframe(false) }
       }
    }
-   if !debug && (deform_checked || !_scene_deform_blocks_static()) && scene_engine.scene_fast_draw(active_scene, _active_scene_model_matrix(), draw_trace) {
+   if !active_scene.get("parts_moved",false) && !passes.meshlets_on() && !debug && (deform_checked || !_scene_deform_blocks_static()) && scene_engine.scene_fast_draw(active_scene, _active_scene_model_matrix(), draw_trace) {
       if _workspace_boot_time>=0.0 { _workspace_boot_scene_drawn=true }
       return true
    }
@@ -6261,7 +6865,7 @@ fn _draw_active_scene_fast_or_fallback(bool deform_checked=false) bool {
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
    if inspect_gl && APP_WIRE { set_wireframe(true) }
-   def bool scene_drawn=draw_mesh_group(active_scene)
+   def bool scene_drawn=draw_mesh_group(active_scene,passes.meshlets_on())
    _workspace_boot_note_scene_draw(scene_drawn)
    if debug {
       gfx.set_model_matrix(M_SP)
@@ -6292,7 +6896,8 @@ fn _viewport_selection_caption() str {
       def name=to_str(n.get("name",""))
       def label=name.len>0 ? name : "Part "+to_str(part+1)
       def hit=_viewport_pick_method=="bounds" ? " (bounds)" : ""
-      return "Selected: "+label+hit
+      def int count=viewer_hierarchy.selected_parts().len
+      return count>1 ? to_str(count)+" parts  ·  Active: "+label : "Selected: "+label+hit
    }
    if node>=0 {
       def name=to_str(n.get("name","Node "+to_str(node+1)))
@@ -6313,12 +6918,16 @@ fn _draw_viewport_selection_caption(list area) bool {
    if available<70.0*z || float(area[3])<64.0*z { return false }
    def font=_ui_small_font()
    def measure=fn(str v) f64 { max(float(gfx.measure_text_fast(font,v).get(0,0.0)),float(v.len)*4.0*z) }
-   def tool=_scene_drag_mode==0 ? "Moving scene" : _scene_drag_mode==1 ? "Rotating scene" : "Scaling scene"
+   def tool=["Move","Rotate","Scale"].get(_scene_drag_mode,"Move")+(_scene_selected ? " root" : " part")
+   def locked=_scene_drag_active && _gizmo_axis>0
+   def d=_scene_drag_state.get("part_stage",active_scene)
+   def key=["edit_t","edit_r","edit_s"].get(_scene_drag_mode,"edit_t")+["","x","y","z"].get(_gizmo_axis,"")
+   def reading=locked ? "  "+gui._fmt_fixed(float(d.get(key,0.0))*(_scene_drag_mode==1 ? 57.29578 : 1.0),3)+["","°","×"].get(_scene_drag_mode,"") : ""
    def axis=["Free","X axis","Y axis","Z axis"].get(_gizmo_axis,"Free")
-   def title=modal ? tool+" · "+axis+(_gizmo_snap ? " · Snap" : "") : name!="" ? name : "Scene viewport"
-   def detail=modal ? "Move mouse · X/Y/Z axis · Click/Enter confirm · Esc/RMB cancel" :
+   def title=_scene_drag_active ? tool+" · "+axis+reading+(_scene_drag_state.get("snap",false) ? " · Snap" : "") : name!="" ? name : "Scene viewport"
+   def detail=_scene_drag_active && !modal ? "Shift fine · Ctrl snap · Release to apply · Esc cancel" : modal ? "Move mouse · X/Y/Z axis · Click/Enter confirm · Esc/RMB cancel" :
    _rmb_look_active ? "" : _mesh_active() || _pose_active() ? "" :
-   _direct_transform_available() ? "G move scene · R rotate · S scale · F frame" :
+   _direct_transform_available() ? "G move · R rotate · S scale · F frame" :
    "Click to select · RMB look · MMB pan · Wheel zoom"
    def fitted=viewer_loading.fit_text(title,available-14.0*z,measure)
    def hint=viewer_loading.fit_text(detail,available-14.0*z,measure)
@@ -6369,12 +6978,12 @@ fn _draw_editor_gui(phase) {
    def output_overlay=float(_win_w)<1040.0*gui.scale() || float(_win_h)<720.0*gui.scale() || !_gui_dock_enabled()
    if _gui_dock_enabled() {
       def inset=_gui_show_editor ? _studio_bar_height(gui.scale()) : 0.0
-      _gui_dock_begin_frame(inset,_drawer>0 && _gui_show_editor && !output_overlay,file_panel.active && file_panel.focus_pending)
+      _gui_dock_begin_frame(inset,_drawer>0 && _gui_show_editor && !output_overlay,file_panel.active && file_panel.focus_pending,_studio_reveal)
       if inset>0.0 {
          _studio_bar(inset)
          _=_draw_viewport_selection_caption(gui.dock_spacer_rect("engine","@viewport"))
          def orientation_rect=_orientation_viewport()
-         if orientation_rect.len==4 {
+         if orientation_rect.len==4 && _studio_reveal>=1.0 {
             _=viewer_overlay.draw_orientation(M_V,orientation_rect,_ui_small_font(),gui.scale(),_orientation_hover,
                is_ortho ? "orthographic" : "perspective",true)
          }
@@ -6401,6 +7010,10 @@ fn _draw_editor_gui(phase) {
    if _gui_show_inspector {
       _gui_frame_trace(gui_trace, "inspector")
       _draw_gui_inspector()
+   }
+   if _gui_show_editor {
+      _gui_frame_trace(gui_trace, "sections")
+      _draw_gui_sections()
    }
    if _gui_show_gallery {
       _gui_frame_trace(gui_trace, "gallery")
@@ -6749,18 +7362,16 @@ fn _pad_key(int k,bool press) {
 
 ;; Play on a gamepad. Every binding reuses the keyboard path, so a button
 ;; and its key can never drift apart:
-;;   LS move, L3 sprint (held until the stick rests; click twice to dash
+;;   LS move, L3 sprint (kept until the stick rests; click twice to dash
 ;;   toward the stick), RS look, A jump,
 ;;   B crouch or slide, d-pad down prone, R3 roll, flip or stunt (quick
 ;;   melee with a gun and the stick at rest, round swap while aiming), LT aim,
-;;   RT fire, RB grapple, Y reload, X use (hold to throw), LB tap hands,
+;;   RT fire (the grapple too, from its muzzle), Y reload, X use (hold to throw), LB tap hands,
 ;;   LB hold weapon wheel as in GTA V (pick with RS, LS still moves), d-pad left and
 ;;   right lean,
-;;   d-pad up frag (LT + d-pad up stun grenade), LT + d-pad down sticky
+;;   D-pad up fittings, RB frag (with LT a stun grenade), LT + d-pad down sticky
 ;;   charge, LT + X resupply, LT + B fall, Back tap camera, Back hold
 ;;   attachment cards (d-pad or RS pick, A fit, B close), Start menu.
-mut bool _pad_sprint=false
-
 fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
    if !is_dict(physics) { return }
    _pause_load_once()
@@ -6809,6 +7420,25 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
    }
    ;; Remapped play buttons apply from here on, but not on the cards below.
    gamepad.mapped(practice)
+   if practice && !physics.get("garage",false) && !physics.get("rally_debug",false) &&
+   !physics.get("wheel",{}).get("open",false) && !physics.get("inspect",{}).get("open",false) {
+      if suite.held(physics) || gamepad.down(gamepad.L3) && (gamepad.down(gamepad.LEFT) || gamepad.down(gamepad.RIGHT)) {
+         _pad_rt=gamepad.trigger(1)>0.25
+         if gamepad.pressed(gamepad.A) || gamepad.pressed(gamepad.B) {
+            suite.resume(physics,gamepad.pressed(gamepad.B))
+         } elif gamepad.pressed(gamepad.START) { _app_handle_escape_key(uin.KEY_ESCAPE) }
+         else {
+            def int dir=(gamepad.down(gamepad.RIGHT) ? 1 : 0)-(gamepad.down(gamepad.LEFT) ? 1 : 0)
+            if suite.repeat_step(physics,dir,dt) { _time_seek(physics,dir) }
+         }
+         return
+      }
+      physics["time_direction"]=0
+   }
+   if drivepad.read(physics,sim,options.value("wheel_curve"),options.value("pedal_dead"),tuning.pad_invert) {
+      if gamepad.pressed(gamepad.START) { _app_handle_escape_key(uin.KEY_ESCAPE) }
+      return
+   }
    def wheel=physics.get("wheel",{})
    def bool picking=wheel.get("open",false)
    if picking {
@@ -6831,14 +7461,17 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
    ;; the mouse aim slowdown is set, so neither that slowdown nor the
    ;; look multiplier scales the stick a second time.
    def f64 lx=float(look[0]),ly=float(look[1])
-   _pad_rim=abs(lx)>=0.9 ? _pad_rim+dt : 0.0
+   ;; Reset the turn boost on reversal. A flick across centre should
+   ;; start with the same precision as a fresh turn.
+   _pad_rim=abs(lx)>=0.9 && lx*_pad_last_x>0.0 ? _pad_rim+dt : 0.0
+   _pad_last_x=lx
    def f64 ramp=max(0.0,min(1.0,(_pad_rim-0.12)/0.35))
    def f64 boost=1.0+tuning.pad_boost*ramp*ramp*(3.0-2.0*ramp)
    def f64 sight=max(0.0,min(1.0,(lt-0.2)/0.5))
    def f64 slow=1.0+(tuning.pad_ads-1.0)*sight
    def f64 deg=tuning.pad_look*slow*dt
    sim["pad_yaw"]=lx*deg*boost
-   sim["pad_pitch"]=ly*deg*0.72*(tuning.pad_invert ? -1.0 : 1.0)
+   sim["pad_pitch"]=ly*deg*options.value("pad_vertical")*(tuning.pad_invert ? -1.0 : 1.0)
    if ui_profile.env_truthy_cached("NY_PAD_TRACE") && lx!=0.0 { print("[pad] look",lx,"yaw deg/s",lx*tuning.pad_look*slow*boost,"boost",boost) }
    def move=gamepad.stick(0)
    def f64 tilt=float(move[0])*float(move[0])+float(move[1])*float(move[1])
@@ -6846,22 +7479,25 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
    _pad_l3+=dt
    if gamepad.pressed(gamepad.L3) {
       if _pad_l3<0.3 { sim["dash"]=true }
-      _pad_sprint=true _pad_l3=0.0
+      _pad_l3=0.0
    }
-   if tilt<0.04 { _pad_sprint=false }
-   if _pad_sprint { sim["key_shift"]=true }
+   if gamepad.run(gamepad.pressed(gamepad.L3),tilt,dt) {
+      ;; A sprint is full pace: a stick short of its rim only steers it.
+      def f64 full=1.0/sqrt(tilt)
+      sim["key_shift"]=true
+      sim["move_x"]=float(move[0])*full sim["move_y"]= -float(move[1])*full
+   }
    ;; Back: a tap steps the camera (F5), holding it 0.4 s opens the
    ;; attachment cards (T) in practice.
    if gamepad.pressed(gamepad.BACK) { _pad_back=0.0 }
    if gamepad.down(gamepad.BACK) && _pad_back>=0.0 {
       _pad_back+=dt
-      if _pad_back>=0.4 && practice { _pad_back= -1.0 _pad_inspect_toggle(physics) }
+      if _pad_back>=0.4 && practice { _pad_back= -1.0 _inspect_toggle(physics) }
    }
    if gamepad.released(gamepad.BACK) {
       if _pad_back>=0.0 { _pad_key(uin.KEY_F5,true) _pad_key(uin.KEY_F5,false) }
       _pad_back= -1.0
    }
-   if _mine_active(physics) && gamepad.down(gamepad.BACK) && _pad_back<0.0 { sim["mine_cycle"]=true }
    if !gamepad.down(gamepad.B) { _pad_eat_b=false }
    def ins=physics.get("inspect",{})
    if practice && is_dict(ins) && ins.get("open",false) {
@@ -6871,7 +7507,7 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
       gamepad.mapped(false)
       if gamepad.pressed(gamepad.A) {
          def pick=game.inspect_pick(physics)
-         if pick.len==2 { physics["fit_mount"]=pick[0] physics["fit_name"]=pick[1] physics["action"]="fit" }
+         _apply_inspection(physics,pick)
       }
       mut int sx=0
       mut int sy=0
@@ -6883,7 +7519,7 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
          def at=game.inspect_step(physics,sx,sy)
          if at.len==2 { ins["x"]=float(at[0]) ins["y"]=float(at[1]) }
       }
-      if gamepad.pressed(gamepad.B) || gamepad.pressed(gamepad.START) { _pad_eat_b=true _pad_inspect_toggle(physics) }
+      if gamepad.pressed(gamepad.B) || gamepad.pressed(gamepad.START) { _pad_eat_b=true _inspect_toggle(physics) }
       _pad_rt=rt>0.35
       return
    }
@@ -6912,14 +7548,21 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
       if gamepad.released(gamepad.LB) { _pad_key(uin.KEY_TAB,false) }
       return
    }
+   ;; Open before consuming trigger edges. Once open, Up navigates the cards.
+   if gamepad.down(gamepad.UP) && lt>0.35 { sim["key_l"]=true }
+   elif gamepad.pressed(gamepad.UP) {
+      _inspect_toggle(physics)
+      _pad_rt=rt>0.35
+      return
+   }
    if lt>0.35 { sim["secondary"]=true _aim_held=true }
-   if rt>0.35 {
+   def bool fire=rt>haptics.breakpoint(slot,int(physics.get("drill",{}).get("mode",slot)),bool(_pad_rt))
+   if fire {
       sim["fire"]=true
       if slot==12 { sim["grapple"]=true }
    }
-   if rt>0.35 && !bool(_pad_rt) { physics["trigger"]=true }
-   _pad_rt=rt>0.35
-   if gamepad.down(gamepad.RB) { sim["grapple"]=true }
+   if fire && !bool(_pad_rt) { physics["trigger"]=true }
+   _pad_rt=fire
    if lt>0.35 && slot==12 { sim["reel"]=true }
    if gamepad.pressed(gamepad.Y) { _pad_key(uin.KEY_R,true) _pad_y=0.0 }
    if gamepad.released(gamepad.Y) { _pad_key(uin.KEY_R,false) }
@@ -6931,8 +7574,8 @@ fn _pad_play(dict sim,any physics,int slot,bool practice,f64 dt) {
    if gamepad.released(gamepad.X) { _pad_key(uin.KEY_F,false) }
    if gamepad.pressed(gamepad.LB) { _pad_key(uin.KEY_TAB,true) }
    if gamepad.released(gamepad.LB) { _pad_key(uin.KEY_TAB,false) }
-   ;; D-pad up throws a frag; with LT held, a stun grenade.
-   if gamepad.down(gamepad.UP) { if lt>0.35 { sim["key_y"]=true } else { sim["key_v"]=true } }
+   ;; RB throws a frag, or a stun grenade with LT held.
+   if gamepad.down(gamepad.RB) { if lt>0.35 { sim["key_y"]=true } else { sim["key_v"]=true } }
    if gamepad.pressed(gamepad.START) { _app_handle_escape_key(uin.KEY_ESCAPE) }
 }
 
@@ -6942,13 +7585,17 @@ mut dict _flash_light={}
 
 fn _flashlight(dict physics) {
    def fl=physics.get("drill",{}).get("flashlight",[])
-   if is_list(fl) && fl.len==2 {
+   def beams=physics.get("drive_lights",nil)
+   if is_list(beams) && beams.len>0 {
+      active_scene["runtime_lights"]=beams
+      if ui_profile.env_truthy_cached("NY_FLASH_TRACE") { print("[headlamps]",beams.len,beams[0]["position"],beams[0]["direction"]) }
+   } elif is_list(fl) && fl.len==2 {
       if _flash_light.len==0 {
          _flash_light={"name":"Flashlight","type":"spot","color":[1.0,0.95,0.86],"intensity":110.0,"range":30.0,"outer_cone_cos":0.95}
       }
       _flash_light["position"]=fl[0]
       _flash_light["direction"]=fl[1]
-      if !active_scene.contains("runtime_lights") { active_scene["runtime_lights"]=[_flash_light] }
+      active_scene["runtime_lights"]=[_flash_light]
       if ui_profile.env_truthy_cached("NY_FLASH_TRACE") { print("[flash] at",fl[0],"dir",fl[1],"lights",active_scene.get("scene_lights_count",-1)) }
    } elif active_scene.contains("runtime_lights") { _=dict_remove(active_scene,"runtime_lights") }
    _=scene_engine.scene_runtime_lights_sync(active_scene)
@@ -6967,16 +7614,58 @@ fn _sun_blocked(any physics) bool {
 mut f64 _pad_back= -1.0
 mut bool _pad_eat_b=false
 
-fn _pad_inspect_toggle(dict physics) {
-   if _mine_active(physics) { return }
+fn _apply_inspection(dict physics,list pick) {
+   if pick.len!=2 { return }
+   def ins=physics.get("inspect",{})
+   if ins.get("blocks",false) {
+      ;; Only a card from this palette can change the held sample.
+      if pick[0]=="guide" && ins.get("world",false) {
+         physics["drill"]["brush_guide"]=int(pick[1])
+         return
+      }
+      if pick[0]=="size" && ins.get("world",false) {
+         physics["drill"]["brush_radius"]=int(pick[1])
+         return
+      }
+      if pick[0]=="brush" { physics["drill"]["brush"]=to_str(pick[1]) }
+      elif pick[0]=="block" { physics["drill"]["mine_material"]=int(pick[1]) }
+      else { return }
+      _inspect_toggle(physics)
+      _block_mine_input(physics)
+      return
+   }
+   if pick[0]=="block" || pick[0]=="brush" || pick[0]=="size" || pick[0]=="guide" { return }
+   physics["fit_mount"]=pick[0] physics["fit_name"]=pick[1] physics["action"]="fit"
+}
+
+fn _inspect_toggle(dict physics) {
    def bool open=!physics.get("inspect",{}).get("open",false)
+   if open && _mine_active(physics) {
+      if physics["drill"].get("mine_aim",{}).get("sculpt",false) {
+         def f64 r=float(physics["drill"].get("brush_radius",4.0))
+         physics["drill"]["brush_radius"]=r==4.0 ? 6.0 : (r==6.0 ? 2.5 : 4.0)
+         return
+      }
+      def bool world=physics["drill"].get("mine_aim",{}).get("world",false)
+      physics["inspect"]={"open":true,"blocks":true,"world":world,"x":0.0,"y":0.0,"t":0.0}
+      _block_mine_input(physics)
+      _aim_held=false _inspect_hold=[]
+      return
+   }
+   if open && !mounts.can_inspect(physics.get("drill",{})) { return }
+   if open {
+      _aim_held=false physics["trigger"]=false
+      physics["drill"]["buffer"]=0.0 physics["drill"]["queued_shot"]=false
+   }
    physics["inspect"]={"open":open,"x":0.0,"y":0.0,"t":0.0}
    _inspect_hold=[]
 }
 
 mut bool _pad_rt=false
 mut f64 _pad_l3=9.0
+mut bool _pick_pending=false
 mut f64 _pad_y=0.0
+mut f64 _pad_last_x=0.0
 mut f64 _pad_rim=0.0
 
 fn _wheel_capture(dict sim,f64 dt) {
@@ -7007,6 +7696,11 @@ fn _inspect_capture(dict sim,f64 dt) {
    if !is_dict(active_scene) || !is_dict(active_scene.get("physics",nil)) { return }
    def ins=active_scene["physics"].get("inspect",{})
    if !ins.get("open",false) { _inspect_hold=[] return }
+   if !ins.get("blocks",false) && !mounts.can_inspect(active_scene["physics"].get("drill",{})) {
+      ins["open"]=false
+      _inspect_hold=[]
+      return
+   }
    def list now=[float(sim.get("yaw",0.0)),float(sim.get("pitch",0.0)),float(sim.get("target_yaw",0.0)),float(sim.get("target_pitch",0.0))]
    if _inspect_hold.len==4 {
       def f64 lim_x=float(_win_w)*0.5,lim_y=float(_win_h)*0.5
@@ -7028,7 +7722,21 @@ fn _perf_hud_mode_hotkey(int k) bool {
    false
 }
 
+fn _time_seek(dict state,int dir) {
+   def str msg=suite.scrub(state,dir)
+   if suite.held(state) {
+      _=gamepad.triggers([],[])
+      _=gamepad.rumble(0.035,0.14,12,"checkpoint")
+      _drop_history()
+   } elif state.contains("drill") {
+      state["drill"]["notice"]=msg state["drill"]["notice_time"]=1.6
+   }
+   if ui_profile.env_truthy_cached("NY_UI_HOTKEY_TRACE") { print("[suite]",msg) }
+}
+
 fn _ui_handle_menu_hotkey(typ, data, fast=false) bool {
+   if typ==EVENT_MOUSE_BUTTON_PRESSED || typ==EVENT_MOUSE_SCROLL ||
+   (typ==EVENT_KEY_PRESSED && !data.get("pad",false) && int(data.get("action",1))!=2) { gamepad.keyboard() }
    if _overlay_open() {
       if typ==EVENT_KEY_CHAR || typ==EVENT_KEY_CHAR_MODS { return true }
       if typ==EVENT_MOUSE_BUTTON_PRESSED || typ==EVENT_MOUSE_BUTTON_RELEASED ||
@@ -7085,8 +7793,38 @@ fn _ui_handle_menu_hotkey(typ, data, fast=false) bool {
       if typ==EVENT_KEY_PRESSED && (int(data.get("action",1))!=2 || k==uin.KEY_BACKSPACE) { _keypad_press(k) }
       return true
    }
+   if _practice() && active_scene.get("play_view",false) {
+      def state=active_scene["physics"]
+      if suite.held(state) {
+         if typ==EVENT_KEY_PRESSED && (k==uin.KEY_ENTER || k==uin.KEY_BACKSPACE) {
+            suite.resume(state,k==uin.KEY_BACKSPACE)
+            return true
+         }
+         if typ==EVENT_KEY_PRESSED && k!=uin.KEY_COMMA && k!=uin.KEY_PERIOD && k!=uin.KEY_ESCAPE { return true }
+      }
+      if (k==uin.KEY_COMMA || k==uin.KEY_PERIOD) && !state.get("garage",false) &&
+      !state.get("wheel",{}).get("open",false) && !state.get("inspect",{}).get("open",false) &&
+      (int(data.get("mods",data.get("mod",0))) & (MOD_ALT | MOD_CONTROL))==0 {
+         if typ==EVENT_KEY_PRESSED { _time_seek(state,k==uin.KEY_COMMA ? -1 : 1) }
+         return true
+      }
+   }
+   if _debug_key(typ,data,k) { return true }
+   if k==uin.KEY_F12 && typ==EVENT_KEY_PRESSED && int(data.get("action",1))!=2 && _open_source() { return true }
    ;; Rebound play keys (ui/bindings.ny); the pad's own key events are not.
    if bindings.is_bound() && !data.get("pad",false) && _practice() { k=bindings.from_key(k) }
+   if _practice() && active_scene.get("play_view",false) {
+      def driving_state=active_scene["physics"]
+      if driving_state.get("lab_scene",false) && (((k==uin.KEY_F || k==uin.KEY_O) && driving_state.get("rally_near",false)) ||
+         (driving_state.get("driving",false) && (k==uin.KEY_F || k==uin.KEY_R || k==uin.KEY_C || k==uin.KEY_H ||
+               k==uin.KEY_Z || k==uin.KEY_X || k==uin.KEY_M || k==uin.KEY_L || k==uin.KEY_Q || k==uin.KEY_E ||
+               k==uin.KEY_J || k==uin.KEY_U || k==uin.KEY_O || k==uin.KEY_P || k==uin.KEY_T || ((driving_state.get("rally_debug",false) || driving_state.get("garage",false)) && (k==uin.KEY_UP || k==uin.KEY_DOWN || k==uin.KEY_LEFT || k==uin.KEY_RIGHT || k==uin.KEY_PAGE_UP || k==uin.KEY_PAGE_DOWN || k==uin.KEY_BACKSPACE || k==uin.KEY_DELETE))))) {
+         ;; Held arrows run through the settings; every other key acts once.
+         def bool runs=k==uin.KEY_UP || k==uin.KEY_DOWN || k==uin.KEY_LEFT || k==uin.KEY_RIGHT
+         if typ==EVENT_KEY_PRESSED && (runs || int(data.get("action",1))!=2) { driving_state["rally_action"]=k driving_state["drive_pad"]=false }
+         return true
+      }
+   }
    def is_f1 = k == _KEY_EDITOR
    def is_f3 = k == uin.KEY_F3
    _ui_set_update_stage("hotkey.menu.range")
@@ -7094,6 +7832,7 @@ fn _ui_handle_menu_hotkey(typ, data, fast=false) bool {
    ;; Use wall time so slow motion and variable frame rates do not stretch a tap.
    ;; Shift is sprint: the wheel must open and close while running, and a
    ;; release always closes it whatever the modifiers.
+   if k==uin.KEY_TAB && _practice() && active_scene.get("physics",{}).get("inspect",{}).get("open",false) { return true }
    if k==uin.KEY_TAB && _practice() && !_hotkey_f3_down && active_scene.get("play_view",false) &&
    (typ==EVENT_KEY_RELEASED || (int(data.get("mods",data.get("mod",0))) & (MOD_ALT | MOD_CONTROL))==0) {
       def physics=active_scene["physics"]
@@ -7116,29 +7855,25 @@ fn _ui_handle_menu_hotkey(typ, data, fast=false) bool {
       }
       return true
    }
+   if (k==uin.KEY_Z || k==uin.KEY_Y) && int(data.get("mods",data.get("mod",0)))==MOD_CONTROL && _practice() && active_scene.get("play_view",false) &&
+   to_str(active_scene.get("procedural_spec",""))=="museum:quarry" {
+      if typ==EVENT_KEY_PRESSED { _=options.land_command(k==uin.KEY_Z ? "w_undo" : "w_redo") }
+      return true
+   }
    if k==uin.KEY_T && _practice() && active_scene.get("play_view",false) &&
    (int(data.get("mods",data.get("mod",0))) & (MOD_ALT | MOD_CONTROL))==0 {
-      ;; A miniature consumes T as material selection while it owns input.
-      if _mine_active(active_scene["physics"]) { return true }
+      ;; T inspects the active building palette or the held weapon.
       if typ==EVENT_KEY_PRESSED && int(data.get("action",1))!=2 {
-         def physics=active_scene["physics"]
-         def bool open=!physics.get("inspect",{}).get("open",false)
-         physics["inspect"]={"open":open,"x":0.0,"y":0.0,"t":0.0}
-         _inspect_hold=[]
+         _inspect_toggle(active_scene["physics"])
       }
       return true
    }
-   ;; Lab bench keys (suite.ny): , and . scrub the physics timeline back
-   ;; and forward, P shows the contact probe.
-   if (k==uin.KEY_COMMA || k==uin.KEY_PERIOD || k==uin.KEY_P) && _practice() &&
-   active_scene["physics"].get("lab_scene",false) && (int(data.get("mods",data.get("mod",0))) & (MOD_ALT | MOD_CONTROL))==0 {
-      if typ==EVENT_KEY_PRESSED {
-         def physics=active_scene["physics"]
-         mut str msg=""
-         if k==uin.KEY_P { msg=suite.toggle_probe() ? "Probe on" : "Probe off" }
-         else { msg=suite.scrub(physics,k==uin.KEY_COMMA ? -1 : 1) }
-         physics["drill"]["notice"]=msg physics["drill"]["notice_time"]=1.6
-         if ui_profile.env_truthy_cached("NY_UI_HOTKEY_TRACE") { print("[suite]",msg) }
+   if k==uin.KEY_P && _practice() && active_scene["physics"].get("lab_scene",false) &&
+   (int(data.get("mods",data.get("mod",0))) & (MOD_ALT | MOD_CONTROL))==0 {
+      if typ==EVENT_KEY_PRESSED && int(data.get("action",1))!=2 {
+         def drill=active_scene["physics"]["drill"]
+         drill["notice"]=suite.toggle_probe() ? "Probe on" : "Probe off"
+         drill["notice_time"]=1.6
       }
       return true
    }
@@ -7290,7 +8025,7 @@ fn _startup_config_env() {
    _ui_apply_cli_options()
    _engine_startup_theme(_preferences)
    _ui_debug_enabled = (ui_profile.env_truthy_cached("NY_UI_DEBUG") || _startup_trace_enabled()) ? 1 : 0
-   APP_STATS = ui_profile.env_toggle_cached("NY_UI_STATS", APP_STATS)
+   APP_STATS = ui_profile.env_toggle_cached("NY_UI_STATS", os()=="web" && game.autoplay() ? false : APP_STATS)
    ;; Captures compare pixels. Keep live numbers out of them.
    if !ui_profile.env_present_cached("NY_UI_STATS") &&
    (ui_profile.frame_hash_lock_enabled() || ui_profile.env_truthy_cached("NYTRIX_AUTO_DUMP") || ui_profile.headless_enabled()) {
@@ -7567,6 +8302,8 @@ fn _startup_exec_commands_and_scene() {
       _gui_model_selected_name=_loaded_scene_name
       show_scene=_loaded_scene_name!=""
    }
+   ;; Resolve explicit play after the fallback scene name is known.
+   if (common.env_truthy("NY_PLAY") || (game.autoplay() && !_cli_scene_requested && !process_args.flag("--empty"))) && game.is_scene(_loaded_scene_name) && !_batch_dump_enabled() { _start_walk=true }
    if _batch_dump_enabled() {
       stage_t0 = ticks()
       if !_batch_dump_begin_current() {
@@ -7656,7 +8393,7 @@ fn startup(any app=0) {
    if is_dict(app) { _preferences = app.get("config", {}) }
    def startup_t0 = ticks()
    memguard.arm()
-   gfx.set_collect_growth(max(1024,memguard.limit_mb()/3))
+   gfx.set_collect_growth(min(512,max(128,memguard.limit_mb()/3)))
    def drawer=int(clamp(_preferences.get("drawer",0),0,2))
    _drawer=drawer==1 ? 1 : 0
    _orbit_gain = clamp(float(_preferences.get("orbit",0.24)),0.03,0.8)
@@ -7777,14 +8514,39 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
    mut live_mods = 0
    if is_dict(live_win) {
       def raw_keys = live_win.get("key_states", 0)
-      if is_dict(raw_keys) { live_keys = raw_keys }
+      if is_dict(raw_keys) {
+         live_keys = raw_keys
+         ;; A tap that began and ended inside one slow frame still counts.
+         def tapped=live_win.get("pressed_keys",0)
+         if is_dict(tapped) && tapped.len>0 {
+            mut bool own=false
+            for k in dict_keys(tapped) {
+               if tapped.get(k,false) && !live_keys.get(k,false) {
+                  if !own { live_keys=clone(raw_keys) own=true }
+                  live_keys[k]=true
+               }
+            }
+         }
+      }
       live_mods = int(live_win.get("modifiers", 0))
+   }
+   if _debug_mute>0 {
+      if live_keys.get(_debug_mute,false) { live_keys=clone(live_keys) live_keys[_debug_mute]=false }
+      else { _debug_mute=0 }
    }
    def bool practice_scene=is_dict(active_scene) && active_scene.get("practice",false)
    if practice_scene && !_pause_opts_loaded { _pause_load_once() }
+   if practice_scene { _ask_world() }
    ;; Rebound play keys: the game reads each action's own key from a view
    ;; of the key states, and ignores the raw move flags and modifier bits.
    def bool bound_keys = bindings.is_bound() && _practice()
+   ;; The browser supplies held keys by polling, outside the desktop event map.
+   if comptime { os()=="web" } {
+      for action in [uin.KEY_W,uin.KEY_A,uin.KEY_S,uin.KEY_D,uin.KEY_SPACE,uin.KEY_LEFT_CONTROL,uin.KEY_LEFT_SHIFT] {
+         def int physical=bound_keys ? bindings.physical(action) : int(action)
+         live_keys[physical]=key_down(_app_win,physical)
+      }
+   }
    if bound_keys { live_keys = bindings.key_view(live_keys) }
    def skip_look = skip_mouse_frames > 0
    if skip_look { skip_mouse_frames -= 1 }
@@ -7848,10 +8610,12 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
    ;; so neither an edit nor a shot can leak across the input handoff.
    sim_state["mine_controls"]=false
    sim_state["mine_sampled"]=false
+   sim_state["mine_pick"]=_pick_pending || mouse_down(_app_win,_MOUSE_MIDDLE)
+   _pick_pending=false
    sim_state["mine_primary"]=mouse_down(_app_win,_MOUSE_LEFT)
    sim_state["mine_secondary"]=mouse_down(_app_win,_MOUSE_RIGHT)
    sim_state["mine_reset"]=bool(live_keys.get(uin.KEY_R,false))
-   sim_state["mine_cycle"]=bool(live_keys.get(uin.KEY_T,false))
+   sim_state["mine_cycle"]=false
    sim_state["mine_cycle_held"]=bool(live_keys.get(uin.KEY_T,false))
    sim_state["mine_reset_allowed"]=(live_mods & MOD_ALT)==0
    sim_state["mine_cycle_allowed"]=(live_mods & (MOD_ALT | MOD_CONTROL))==0
@@ -7867,8 +8631,11 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
    sim_state["rmb_look_active"] = _rmb_look_active
    sim_state["cursor_lock"] = _cursor_lock_enabled
    sim_state["focus_mouse_look"] = focus_mouse_look
-   sim_state["yaw"] = _h_yaw
-   sim_state["pitch"] = _h_pch
+   ;; The presentation lens is independent of the controller. Never feed
+   ;; the previous reverse shot back into player steering on the next tick.
+   def bool separate_look=_lift_start>0 && _take_dir!="" && _lift_look.len==2
+   sim_state["yaw"] = separate_look ? float(_lift_look[0]) : _h_yaw
+   sim_state["pitch"] = separate_look ? float(_lift_look[1]) : _h_pch
    sim_state["target_yaw"] = _target_yaw
    sim_state["target_pitch"] = _target_pch
    def f64 look_gain=practice_scene && active_scene.get("play_view",false) ? _play_sensitivity(_sens) : _sens
@@ -7908,6 +8675,9 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       sim_state["speed_mul"]=2.4
       sim_state["speed"]=2.4*float(active_scene.get("fit_scale",1.0))*_drag
    }
+   if !walking && _gui_show_editor && !_term_open && !_overlay_open() && !_cursor_lock_enabled {
+      _inspector_pad()
+   }
    if walking {
       ;; The controller owns displacement. Keep the low latency mouse path.
       sim_state["speed"]=0.0
@@ -7924,12 +8694,29 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       }
       def bool pad=gamepad.poll((nav_keys || _overlay_open()) && !prep_gui && !_term_open,_pad_fake(live_keys))
       if pad {
+         ;; The fake pad's stick is WASD: do not also walk on those keys.
+         if _pad_fake_on==1 { for k in ["key_w","key_a","key_s","key_d"] { sim_state[k]=false } }
          sim_state["mine_primary"]=bool(sim_state["mine_primary"]) || gamepad.trigger(1)>0.35
          sim_state["mine_secondary"]=bool(sim_state["mine_secondary"]) || gamepad.trigger(0)>0.35
          sim_state["mine_reset"]=bool(sim_state["mine_reset"]) || gamepad.down(gamepad.Y)
          sim_state["mine_cycle_held"]=bool(sim_state["mine_cycle_held"]) || gamepad.down(gamepad.BACK)
       }
       def move=gamepad.stick(0)
+      ;; Read both steering directions before free-camera integration.
+      ;; Remapped keys stay authoritative, arrows double as driving controls
+      ;; while the tuning overlay is closed.
+      if physics.get("driving",false) {
+         def bool arrows=nav_keys && !physics.get("rally_debug",false) && !physics.get("garage",false)
+         mut f64 demand=0.0
+         if key_d || (nav_keys && !bound_keys && key_down(_app_win,uin.KEY_D)) || (arrows && key_down(_app_win,uin.KEY_RIGHT)) { demand+=1.0 }
+         if key_a || (nav_keys && !bound_keys && key_down(_app_win,uin.KEY_A)) || (arrows && key_down(_app_win,uin.KEY_LEFT)) { demand-=1.0 }
+         ;; Apply stick shaping once in drivepad. A held key wins over drift.
+         sim_state["drive_steer"]=demand
+         if arrows && key_down(_app_win,uin.KEY_UP) { sim_state["key_w"]=true }
+         if arrows && key_down(_app_win,uin.KEY_DOWN) { sim_state["key_s"]=true }
+      }
+      sim_state["drive_gas"]=pad && nav_keys ? gamepad.trigger(1) : 0.0
+      sim_state["drive_brake"]=pad && nav_keys ? gamepad.trigger(0) : 0.0
       sim_state["move_x"]=pad ? float(move[0]) : 0.0
       sim_state["move_y"]=pad ? -float(move[1]) : 0.0
       sim_state["dash"]=false
@@ -7941,6 +8728,7 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       sim_state["key_x"]=nav_keys && live_keys.get(uin.KEY_X,false)
       sim_state["key_y"]=nav_keys && live_keys.get(uin.KEY_Y,false)
       sim_state["key_k"]=nav_keys && live_keys.get(uin.KEY_K,false)
+      sim_state["key_l"]=nav_keys && live_keys.get(uin.KEY_L,false)
       sim_state["key_n"]=nav_keys && live_keys.get(uin.KEY_N,false)
       sim_state["key_c"]=nav_keys && live_keys.get(uin.KEY_C,false)
       def bool practice=nav_keys && _practice() && (_cursor_lock_enabled || _focused_scene_look_active())
@@ -7971,7 +8759,10 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       ;; button reels it in. NY_HOOK_HOLD=1 keeps the old hold-to-reel.
       sim_state["hook_latch"]=practice && !_hook_hold()
       sim_state["reel"]=practice && !picking && slot==12 && mouse_down(_app_win,_MOUSE_RIGHT)
+      sim_state["drive_lean"]=0.0
+      sim_state["drive_look"]=[0.0,0.0]
       if pad { _pad_play(sim_state,physics,slot,practice,sim_dt) }
+      if is_dict(physics) { physics["drive_pad"]=gamepad.hints() }
       _wheel_button_gate(physics,sim_state)
       def bool play_view=nav_keys && !prep_gui && !_term_open && active_scene.get("play_view",false) &&
       (_cursor_lock_enabled || _focused_scene_look_active() || _viewport_fly)
@@ -7981,7 +8772,7 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       ;; body has come to rest a moment.
       if play_view && physics.get("fall",{}).get("arena",0) && float(physics["fall"].get("age",0.0))>1.1 &&
       str(physics.get("action",""))=="" &&
-      (key_space || key_w || key_a || key_s || key_d) { physics["action"]="fall" }
+      (key_space || key_w || key_a || key_s || key_d || (pad && (gamepad.down(gamepad.A) || abs(float(move[0]))+abs(float(move[1]))>0.3))) { physics["action"]="rise" }
       def bool available=!physics.get("fall",{}).get("arena",0) && !player.get("recovery",0) &&
       float(player.get("mantle",0.0))<=0.0 && float(player.get("roll",0.0))<=0.0
       ;; Capture aid: NY_AIM=1 holds the sights up without a mouse.
@@ -7989,31 +8780,41 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       sim_state["aim"]=aim_wanted && !picking && !inspecting && (slot<0 || mounts.is_gun(slot)) && (play_view || ui_profile.env_trim_cached("NY_AIM")=="1") && available && (!practice || player.get("armed",false))
       ;; Sensitivity follows the same blend as the sights on entry and exit.
       def f64 ads=float(player.get("aim",0.0))
-      if play_view && ads>0.001 { sim_state["sens"]=look_gain*(1.0-0.48*ads*ads*(3.0-2.0*ads))/max(1.0,float(player.get("aim_power",player.get("zoom",1.0)))) }
+      if play_view && ads>0.001 { sim_state["sens"]=look_gain*(1.0-(1.0-options.value("mouse_ads"))*ads*ads*(3.0-2.0*ads))/max(1.0,float(player.get("aim_power",player.get("zoom",1.0)))) }
       if pad { _pad_look_apply(sim_state,play_view ? float(player.get("aim_power",1.0)) : 1.0) }
    }
    def f64 _lt_y0=float(sim_state.get("yaw",0.0)) def f64 _lt_p0=float(sim_state.get("pitch",0.0))
    def sim = camera.simulate_frame_state_into(sim_state)
    def f64 _lt_y1=float(sim.get("yaw",0.0)) def f64 _lt_p1=float(sim.get("pitch",0.0))
+   if walking && physics.get("driving",false) {
+      ;; Reuse the filtered mouse angles after sensitivity, inversion and
+      ;; pointer capture. The driving pad has its own right-stick path.
+      def bool looking=sim.get("look_applied",false) && !prep_gui && !_term_open && !skip_look
+      sim["drive_pan"]=looking ? _lt_y1-_lt_y0 : 0.0
+      sim["drive_tilt"]=looking ? _lt_p1-_lt_p0 : 0.0
+   }
    if walking { _wheel_capture(sim,sim_dt) _inspect_capture(sim,sim_dt) }
    if walking { _mine_context_input(active_scene,sim) }
    _=lighting.set_sun_blocked(walking && _sun_blocked(physics))
    if walking {
       ;; The controls guide pauses play: the body and the world hold still
       ;; while it is open (its keys never reach the game either).
-      if !_overlay_open() {
-         ;; Borrow for just this step. Neither scene owns the other's BVH.
-         def phys=active_scene.get("physics",0)
-         if is_dict(_peer) && is_dict(phys) { phys["gate_peer"]=_peer["physics"] }
+      def bool browsing=suite.held(physics) || physics.get("time_resume",false)
+      if browsing {
+         suite.apply_camera(physics,sim)
+         physics["time_resume"]=false
+         physics["trigger"]=false physics["action"]="" physics["rally_action"]=0
+         _=gamepad.triggers([],[])
+      } elif !_overlay_open() {
          simulation.constrain(active_scene, sim, _cam_px, _cam_py, _cam_pz, sim_dt)
-         if is_dict(phys) && phys.contains("gate_peer") { _=phys.remove("gate_peer") }
+         if practice_scene && active_scene.get("play_view",false) { suite.record(physics,sim,sim_dt) }
       }
       def f64 lens_base=clamp(_cam_fov_user+float(sim.get("fov_add",0.0)),15.0,120.0)
       def f64 zoom=play_view_active_zoom(physics)
       def f64 half=lens_base*PI/360.0
       def f64 lens=zoom>1.0 ? max(1.5,atan2(sin(half),zoom*cos(half))*360.0/PI) : lens_base
       if abs(lens-_cam_fov)>0.01 && camthreed { _cam_fov=lens camera.set_fov(camthreed,lens,zoom>1.0) _proj_dirty=true }
-      if active_scene.get("play_view",false) && physics.get("player",{}).contains("steps") {
+      if !browsing && !_overlay_open() && active_scene.get("play_view",false) && physics.get("player",{}).contains("steps") {
          def dict walker=physics["player"]
          def str contact=surfaces.step(walker,active_scene.get("practice",false),active_scene.get("gltf_data",{}).get("gltf",{}))
          if contact!="" { game_audio.step(contact,int(walker["steps"]),walker["impact"],walker["low"],float(walker["stride"]),tuning.mix_gain*tuning.effects_gain) }
@@ -8135,6 +8936,10 @@ fn _app_handle_escape_key(k) bool {
    if k != uin.KEY_ESCAPE && k != 256 {
       return false
    }
+   if is_dict(active_scene) && is_dict(active_scene.get("physics",nil)) && active_scene["physics"].get("inspect",{}).get("open",false) {
+      _inspect_toggle(active_scene["physics"])
+      return true
+   }
    if _pause_try_open() { return true }
    if _lmb_look_origin.len>0 || _rmb_context_origin.len>0 || _viewport_context_request.len>0 {
       _clear_pending_left_look()
@@ -8225,8 +9030,7 @@ fn _direct_transform_available() bool {
    if !_gui_show_editor || !_active_scene_valid() || asset_preview.active() || passes.active() ||
    _term_open || _scene_loading_input_guard_active() || _mesh_active() || _pose_active() { return false }
    if _scene_selected { return true }
-   ;; A picked mesh identifies the imported scene's editable root. Authored
-   ;; node-local transforms are read-only; cameras/environment aren't moves.
+   ;; A picked part that cannot be placed on its own moves the scene root.
    viewer_hierarchy.selected_part()>=0
 }
 
@@ -8248,7 +9052,7 @@ fn _begin_direct_transform(int mode,bool menu=false) bool {
    if pos.len!=2 { return false }
    gui.clear_focus(true)
    gui.close_all_popups()
-   if !_scene_selected {
+   if !_scene_selected && placement.target(active_scene,viewer_hierarchy.selected_part())<0 {
       viewer_hierarchy.selection_clear(active_scene)
       _viewport_pick_method=""
       _scene_selected=true
@@ -8310,7 +9114,8 @@ fn _edit_modal_key(int k, int mods) bool {
    def action = navigation.shortcut(k,mods,posing)
    if action == "" { return false }
    if action == "pose" {
-      _gui_inspector_tab = _gui_inspector_tab == 5 ? 1 : 5
+      _gui_inspector_tab = _gui_inspector_tab == 5 ? 0 : 5
+      _viewport_focus_property=true
       _scene_edit_redraw(2)
       return true
    }
@@ -8420,9 +9225,10 @@ fn _edit_pointer_move(any data) bool {
 }
 
 fn _app_handle_selected_gizmo_key(k, mods, gui_blocks_world) bool {
-   if _term_open || gui_blocks_world || !_scene_editor_tools_enabled() || !_scene_selected || (mods & MOD_CONTROL) != 0 {
+   if _term_open || gui_blocks_world || !_scene_editor_tools_enabled() || (!_scene_selected && (!_gui_show_editor || viewer_hierarchy.selected_part()<0)) || (mods & MOD_CONTROL) != 0 {
       return false
    }
+   if _scene_drag_active && (k==uin.KEY_1 || k==uin.KEY_2 || k==uin.KEY_3) { _scene_drag_end() }
    if k == uin.KEY_1 {
       _gizmo_mode = 0
       _gizmo_axis = 0
@@ -8467,6 +9273,11 @@ fn _app_handle_focus_model_key(k, mods, gui_blocks_world) bool {
 fn _app_focus_editor_tab(idx) {
    if idx==0 { _gui_focus_asset_search() return }
    _stop_rmb_look("focus editor panel")
+   if idx>=2 {
+      sections.open(idx==2 ? "studio_style" : idx==3 ? "studio_layout" : "studio_game")
+      _invalidate_chrome_frame(3)
+      return
+   }
    _gui_editor_tab = idx
    gui.focus_window("editor_main")
    _invalidate_chrome_frame(2)
@@ -8527,6 +9338,10 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
    (k==uin.KEY_G || k==uin.KEY_R || k==uin.KEY_S || k==uin.KEY_TAB) &&
    !gui.editing_text() { return true }
    if _rmb_look_active && (k==uin.KEY_ESCAPE || k==256) {
+      if is_dict(active_scene) && is_dict(active_scene.get("physics",nil)) && active_scene["physics"].get("inspect",{}).get("open",false) {
+         _inspect_toggle(active_scene["physics"])
+         return true
+      }
       if _pause_try_open() { return true }
       _release_scene_focus()
       return true
@@ -8547,17 +9362,14 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
       _=_app_set_move_key(k,sc,true)
       return true
    }
+   if gui_enabled_frame && !_term_open && !gui_event_consumed && mods==(MOD_CONTROL | MOD_SHIFT) && k==uin.KEY_P && !gui.any_popup_open() {
+      expo.focus()
+      exec_cmd("window expo")
+      return true
+   }
    if gui_enabled_frame && !_term_open && !gui_event_consumed && mods==MOD_ALT &&
-   k>=uin.KEY_1 && k<uin.KEY_1+viewer_inspector.TAB_ITEMS.len && !gui.any_popup_open() {
-      _stop_rmb_look("focus inspector")
-      if !_gui_show_editor { _gui_open_default_editor() }
-      _gui_show_inspector=true
-      _gui_inspector_tab=k-uin.KEY_1
-      _viewport_focus_property=true
-      _start_pose=false
-      gui.show_window("inspector",true)
-      gui.focus_window("inspector")
-      _invalidate_chrome_frame(4)
+   k>=uin.KEY_1 && k<=uin.KEY_9 && !gui.any_popup_open() {
+      _open_page(k-uin.KEY_1)
       return true
    }
    if gui_enabled_frame && !_term_open && !gui_event_consumed && (mods & MOD_CONTROL)!=0 {
@@ -8857,6 +9669,7 @@ fn _app_handle_mouse_pos(data, gui_on_event) {
       def max_delta = _camera_mouse_delta_limit()
       mdx, mdy = float(clamp(mdx, 0.0 - max_delta, max_delta)), float(clamp(mdy, 0.0 - max_delta, max_delta))
       if mdx == 0.0 && mdy == 0.0 { return }
+      if abs(mdx)+abs(mdy)>=1.0 { gamepad.keyboard() }
       _mouse_dx_acc += mdx
       _mouse_dy_acc += mdy
       def _discard_input_trace = _app_input_trace(
@@ -8945,7 +9758,7 @@ fn _refresh_navigation_radius() {
    mut bounds=[]
    def idx=viewer_hierarchy.selected_part()
    if idx>=0 && !_scene_selected {
-      bounds=mesh_selection.selected_bounds(active_scene,_active_scene_model_matrix(),idx)
+      bounds=mesh_selection.group_bounds(active_scene,_active_scene_model_matrix(),viewer_hierarchy.selected_parts())
    }
    if bounds.len!=6 { bounds=_scene_selection_bounds() }
    if bounds.len==6 {
@@ -9009,6 +9822,14 @@ fn _app_handle_mouse_button_pressed(data, gui_enabled_frame, gui_event_consumed)
          _block_mine_input(physics)
          return true
       }
+      if b==_MOUSE_MIDDLE && _mine_active(active_scene["physics"]) {
+         _pick_pending=true
+         return true
+      }
+      if b==_MOUSE_RIGHT && active_scene["physics"].get("inspect",{}).get("blocks",false) {
+         _inspect_toggle(active_scene["physics"])
+         return true
+      }
       if b==_MOUSE_RIGHT {
          _aim_held=true
          _rmb_context_origin=[]
@@ -9019,7 +9840,7 @@ fn _app_handle_mouse_button_pressed(data, gui_enabled_frame, gui_event_consumed)
          def physics=active_scene["physics"]
          if physics.get("inspect",{}).get("open",false) {
             def pick=game.inspect_pick(physics)
-            if pick.len==2 { physics["fit_mount"]=pick[0] physics["fit_name"]=pick[1] physics["action"]="fit" }
+            _apply_inspection(physics,pick)
             return true
          }
          physics["trigger"]=true
@@ -9091,7 +9912,7 @@ fn _app_handle_mouse_button_pressed(data, gui_enabled_frame, gui_event_consumed)
    ;; click.  The Y handle often projects over the overlay region; checking the
    ;; overlay first makes the click change mode or free-drag instead of starting
    ;; a locked Y-axis drag.
-   if !_term_open && editor_scene_tools && !passes.active() && !gui_mouse_now && !gui.any_popup_open() && !_pose_active() && !_mesh_active() && b == _MOUSE_LEFT && _scene_selected {
+   if !_term_open && editor_scene_tools && !passes.active() && !gui_mouse_now && !gui.any_popup_open() && !_pose_active() && !_mesh_active() && b == _MOUSE_LEFT && (_scene_selected || (_gui_show_editor && viewer_hierarchy.selected_part()>=0)) {
       _ui_update_projection_fast()
       def pick = _scene_world_gizmo_pick(mx, my)
       def _discard_pick_trace = _app_input_trace(
@@ -9156,7 +9977,7 @@ fn _select_viewport_click(f64 mx,f64 my,bool gui_enabled_frame) bool {
       _ui_update_projection_fast()
       def detail_hit=mesh_selection.pick_detail(active_scene,rmat.mat4_mul(M_VP,_active_scene_model_matrix()),float(_win_w),float(_win_h),mx,my)
       def part=int(detail_hit.get("part",-1))
-      if part>=0 && viewer_hierarchy.select_viewport_part(active_scene,part) {
+      if part>=0 && viewer_hierarchy.select_viewport_part(active_scene,part,_move_shift || _move_ctrl || (gui.input_mods() & (uin.MOD_SHIFT|uin.MOD_CONTROL))!=0) {
          _viewport_pick_method=to_str(detail_hit.get("method",""))
          _gui_editor_tab=1
          _scene_selected=false
@@ -9376,6 +10197,7 @@ fn _app_release_pointer_ownership(reason="pointer release") {
 }
 
 fn _app_handle_focus_out() {
+   game.communication(0,false,0.0)
    pausemenu.cancel_pointer()
    _app_release_pointer_ownership("focus out")
 }
@@ -9427,6 +10249,12 @@ fn _app_handle_scroll(data, gui_enabled_frame, gui_event_consumed=false) {
    if keyguide.is_open() { return }
    if _practice() && !gui_event_consumed && (_cursor_lock_enabled || _focused_scene_look_active()) {
       def physics=active_scene["physics"]
+      if physics.get("driving",false) {
+         if !physics.get("garage",false) && !_overlay_open() {
+            physics["camera_scroll"]=float(physics.get("camera_scroll",0.0))+clamp(dy,-1.0,1.0)
+         }
+         return
+      }
       if !physics.get("fall",{}).get("arena",0) {
          ;; Coalesce wheel ticks before the next simulation frame.
          def drill=physics.get("drill",{})
@@ -9555,7 +10383,10 @@ fn _viewport_edit_key(any data) bool {
    def mods=int(data.get("mods",data.get("mod",0)))
    def k=uin.event_key(data)
    def snap=mods==MOD_SHIFT && k==uin.KEY_TAB
-   if !snap && (mods!=0 || !(k==uin.KEY_G || k==uin.KEY_R || k==uin.KEY_S ||
+   def mesh_key=_mesh_active() && ((mods==0 && k>=uin.KEY_1 && k<=uin.KEY_3) ||
+      (mods==MOD_CONTROL && (k==uin.KEY_Z || k==uin.KEY_Y || k==uin.KEY_S)) ||
+      (mods==(MOD_CONTROL | MOD_SHIFT) && k==uin.KEY_Z))
+   if !snap && !mesh_key && (mods!=0 || !(k==uin.KEY_G || k==uin.KEY_R || k==uin.KEY_S ||
          k==uin.KEY_W || k==uin.KEY_E || k==uin.KEY_T || k==uin.KEY_F || k==uin.KEY_Q)) { return false }
    def pos=_edit_pointer.len==2 ? _edit_pointer : _cursor_xy_view()
    !gui.hit_test(float(pos[0]),float(pos[1])) &&
@@ -9828,6 +10659,11 @@ fn _sync_dock_projection(bool visible) {
          }
       }
    }
+   if visible && _studio_reveal<1.0 {
+      dx*=_studio_reveal
+      dy*=_studio_reveal
+      height=1.0+(height-1.0)*_studio_reveal
+   }
    if dx!=_dock_dx || dy!=_dock_dy || height!=_dock_height {
       _dock_dx, _dock_dy, _dock_height = dx, dy, height
       _proj_dirty = true
@@ -9862,7 +10698,7 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
    float(active_scene["physics"].get("glide_roll",0.0)) : 0.0
    def f64 tilt=_shot_roll+bank
    if float(abs(tilt)) > 0.000001 || float(abs(_h_pch)) > 89.9 {
-      def y, p = _h_yaw*PI/180.0, _h_pch*PI/180.0
+      def y, p = (_h_yaw+_take_angle("lens_yaw"))*PI/180.0, (_h_pch+_take_angle("lens_pitch"))*PI/180.0
       def cr, sr = cos(tilt), sin(tilt)
       ux = cos(y)*sr - sin(y)*sin(p)*cr
       uy = cos(p)*cr
@@ -9907,7 +10743,35 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
       def f64 unit=float(active_scene.get("fit_scale",1.0))
       if unit>0.0 && !is_nan(unit) && !is_inf(unit) {
          lens_near=0.04*unit
+         ;; An exterior boom has metres of empty space in front of it.
+         ;; Use that depth range for distant roads and painted lines.
+         def sim_state=active_scene.get("physics",{})
+         if is_dict(sim_state) {
+            if sim_state.get("driving",false) {
+               lens_near=unit*float(sim_state.get("vehicle_clip",0.04))
+            } elif sim_state.get("lab_scene",false) && sim_state.get("player",{}).get("gliding",false) &&
+            !sim_state.get("player",{}).get("first_person",false) && int(sim_state.get("view_shoulder",0))!=0 {
+               lens_near=0.32*unit
+            }
+         }
          _projection_far=float(max(_projection_far,1500.0*unit))
+         def f64 reach=float(game.info(to_str(active_scene.get("procedural_spec",""))).get("far",0.0))
+         if reach>0.0 { _projection_far=float(max(_projection_far,reach*unit)) }
+         ;; Keep the Lab under the flight camera even above its normal
+         ;; 1.5 km clip range. Expand in altitude bands to keep the lens
+         ;; stable through ordinary jumps and low passes.
+         if is_dict(sim_state) && sim_state.get("lab_scene",false) {
+            def f64 height=abs(py-float(active_scene.get("fit_ty",0.0)))/unit
+            if height>750.0 {
+               def f64 band=floor(height/750.0)
+               _projection_far=max(_projection_far,(1500.0+750.0*band)*unit)
+            }
+         }
+         if _lift_start>0 && _lift_anchor.len>0 && _take_dir!="" {
+            def f64 lift=max(0.0,py-float(_lift_anchor[1]))
+            lens_near=max(lens_near,lift*0.001)
+            _projection_far=max(_projection_far,90000.0*unit)
+         }
       }
    }
    mut next_projection = M_P
@@ -9929,6 +10793,9 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
          next_projection = rmat.mat4_perspective(fovy, aspect, lens_near, _projection_far)
       }
    }
+   if !is_ortho { gfx.set_lens(lens_near,_projection_far) }
+   next_projection=pipeline.project(next_projection)
+   _lens_revision=pipeline.revision()
    M_P = (_dock_dx == 0.0 && _dock_dy == 0.0 && _dock_height == 1.0) ?
    next_projection :
    ui_shell.dock_projection(next_projection, _dock_dx, _dock_dy, _dock_height)
@@ -9950,12 +10817,20 @@ fn _facing() bool {
 
 ;; NY_SIDE_CAM=1 (capture aid) puts the front view's boom on the right
 ;; side, so the lens looks left across the body instead of back at it.
-fn _look_yaw() f64 { _facing() ? _h_yaw+(ui_profile.env_truthy_cached("NY_SIDE_CAM") ? 270.0 : 180.0) : _h_yaw }
+fn _take_angle(str axis) f64 {
+   if !is_dict(active_scene) || !active_scene.get("play_view",false) { return 0.0 }
+   def physics=active_scene.get("physics",{})
+   if int(physics.get("view_shoulder",0))!=1 || !physics.get("walk",false) { return 0.0 }
+   float(physics.get("player",{}).get("tas",{}).get(axis,0.0))
+}
 
-fn _look_pitch() f64 { _facing() ? -_h_pch : _h_pch }
+fn _look_yaw() f64 { _facing() ? _h_yaw+(ui_profile.env_truthy_cached("NY_SIDE_CAM") ? 270.0 : 180.0) : _h_yaw+_take_angle("lens_yaw") }
+
+fn _look_pitch() f64 { _facing() ? -_h_pch : _h_pch+_take_angle("lens_pitch") }
+mut int _lens_revision=0
 
 fn _ui_update_projection_fast() bool {
-   if !_proj_dirty { return true }
+   if !_proj_dirty && _lens_revision==pipeline.revision() && !pipeline.active("projection") { return true }
    def tgt = camera.target_from_angles(_cam_px, _cam_py, _cam_pz, _look_yaw(), _look_pitch())
    _ui_update_projection(
       _cam_px, _cam_py, _cam_pz,
@@ -10015,6 +10890,14 @@ fn _app_update_simulation(dt, bench, prep_gui, gui_nav_blocking, trace, deep_tra
    if !_term_open && !bench {
       _ui_set_update_stage("camera.sim")
       _app_simulate_camera_frame(dt, prep_gui, gui_nav_blocking)
+   }
+   if _lift_start>0 && _take_dir!="" {
+      def bool first_look=_lift_look.len==0
+      def f64 driver_yaw=_h_yaw,driver_pitch=_h_pch
+      _take_ascent()
+      if first_look { _lift_look=[driver_yaw,driver_pitch] }
+      else { _lift_look[0]=driver_yaw _lift_look[1]=driver_pitch }
+      if _take_count<=_lift_start && _take_count%6==0 { print("[take] orbit",_take_count,"yaw",_h_yaw,"driver",driver_yaw) }
    }
    _ui_set_update_stage("camera.changed")
    def cam_dirty =
@@ -10146,7 +11029,7 @@ fn _draw_meadow(bool water_only=false,bool skip_compute=false,bool portal_view=f
 
 fn _world_grid_wanted(bool chrome_on,bool gui_probe_on,bool have_scene) list {
    "Whether this frame draws the ground grid and the world axes."
-   if !chrome_on || _proof_dump_active() || (_gui_show_inspector && _gui_inspector_tab==3) || (gui_probe_on && !have_scene) { return [false,false] }
+   if !chrome_on || _proof_dump_active() || sections.front("camera_view") && _gui_show_editor || (gui_probe_on && !have_scene) { return [false,false] }
    def bool studio_helpers = _gui_show_editor && !gui_probe_on && _selection_overlay_dump_mode==0
    def bool grid = studio_helpers ? (_viewport_helpers && _gizmo_ruler) :
    (!have_scene || ui_profile.world_grid_enabled(_gui_visible,_scene_selected,gui_probe_on) || (_gizmo_ruler && _gui_editor_shell_open()))
@@ -10249,10 +11132,10 @@ mut str _taa_key_scene_name = ""
 mut int _taa_key_geom_rev = 0
 mut int _taa_key_parts_rev = 0
 mut int _taa_key_slab = 0
-mut list _taa_key_model = rmat.mat4_identity()
+mut list _taa_key_model = []
 mut int _taa_key_shot = 0
 mut bool _taa_key_ortho = false
-mut list _taa_key_proj = rmat.mat4_identity()
+mut list _taa_key_proj = []
 mut int _taa_key_env_tex = 0
 mut int _taa_key_env_spec = 0
 mut bool _taa_key_sky = false
@@ -10349,7 +11232,13 @@ fn _taa_key_next(int geom,int parts_rev,int slab,int env_tex,int env_spec,bool s
    _taa_key_rev
 }
 
+mut str _taa_live_scene=""
+mut int _taa_live_key=-1
+
 fn _taa_world_vp(int env_tex,int env_spec,bool sky) list {
+   ;; Debug pictures read single pixels: the shifted camera of temporal
+   ;; anti-aliasing made every line in them tremble. They get a still one.
+   if scene_style.view()>0 || lighting.display>0 { return taa.begin(M_VP,"",false) }
    ;; Without per-object motion vectors, do not accumulate changing mesh,
    ;; animation, transparent or impostor content. Use spatial FXAA instead.
    def stable = _ui_scene_visible() && is_dict(active_scene) && !APP_WIRE &&
@@ -10358,7 +11247,13 @@ fn _taa_world_vp(int env_tex,int env_spec,bool sky) list {
    !simulation.playing(active_scene) && !active_scene.get("anim_playing",false) &&
    !active_scene.get("anim_time_override",false) && !active_scene.get("has_blend",false) &&
    !active_scene.get("has_optical",false) && active_scene.get("procedural_kind","")!="terrain"
-   if !stable { return taa.begin(M_VP,"",false) }
+   if !stable {
+      ;; Play moves all the time. Its history follows the camera and is held
+      ;; to the colors around each pixel, so bodies and doors leave no trail.
+      if !_range_visible() || APP_WIRE || is_ortho { return taa.begin(M_VP,"",false) }
+      if _taa_live_scene!=_loaded_scene_name { _taa_live_scene=_loaded_scene_name _taa_live_key-=1 }
+      return taa.begin_live(M_VP,_taa_live_key)
+   }
    ;; Projection/viewport changes, scene identity and edits invalidate.
    ;; Continuous camera translation/rotation does not: it is reprojected.
    ;; Compare cached inputs without building a nested list/string each frame.
@@ -10368,25 +11263,58 @@ fn _taa_world_vp(int env_tex,int env_spec,bool sky) list {
    taa.begin_rev(M_VP,rev)
 }
 
-fn _finish_scene_aa(list base_vp) {
+mut ptr _style_words=0
+
+fn _finish_scene_style() {
+   ;; The player's look and the debug pictures go over the finished scene.
+   ;; The open worlds ask for "Living light" while their sky is drawn.
+   if !daylight.live() || lighting.sun_blocked { scene_style.open_world(0.0) }
+   ;; The command that waits for a covered picture runs here, for the next frame.
+   def str turn=scene_style.turned()
+   if turn.len>0 {
+      _sweep_turn=true
+      def list turn_parts=str.split(turn," ")
+      if !_exec_selection_cmd(turn_parts[0],turn_parts) { _=_exec_render_cmd(turn_parts[0],turn_parts) }
+      _sweep_turn=false
+   }
+   if scene_style.sweeping() { _static_world_redraw(2) }
+   if !scene_style.active() || M_P.len!=18 || is_ortho { return }
+   def f64 a=float(M_P[12]),b=float(M_P[16])
+   if abs(a)<1e-9 || abs(1.0+a)<1e-9 { return }
+   if !_style_words { _style_words=zalloc(256) }
+   if !_style_words { return }
+   def to=_source_to_world()
+   def f64 size=max(1e-9,abs(float(to[2])))
+   def list eye=[(_cam_px-float(to[14]))/size,(_cam_py-float(to[15]))/size,(_cam_pz-float(to[16]))/size]
+   scene_style.fill(_style_words,M_VP,eye,b/a,b/(1.0+a),1.0/size,postfx.sun_now(),float(ticks()%600000000000)/1e9,_win_w,_win_h)
+   if gfx.get_active_backend()==gfx.BACKEND_GL {
+      if !gl_state._soft_enabled() { _=gl_post.style(_style_words) }
+   } else {
+      _=vk_style.apply(_style_words)
+      gfx.set_view_proj(M_VP,true)
+   }
+}
+
+fn _resolve_scene(list base_vp) bool {
    if gfx.get_active_backend()==gfx.BACKEND_GL && !gl_state._soft_enabled() {
       ;; The lit scene feeds next frame's screen bounce (gl/screen.ny).
       gl_screen.keep_radiance()
       ;; Fragment twin of the Vulkan pass; TAA falls back to FXAA as there.
-      if fxaa.requested() || taa.requested() || dof.requested() { _=gl_post.fxaa() }
       if dof.requested() && M_P.len==18 {
          def f64 qa=float(M_P[12]),qb=float(M_P[16])
          if abs(qa)>1e-9 && abs(1.0+qa)>1e-9 { _=gl_post.dof(qb/qa,qa*(qb/qa)/(1.0+qa),is_ortho) }
       }
-      return
+      return taa.requested() || dof.requested()
    }
+   mut bool spatial=dof.requested()
    if taa.requested() {
-      if !taa.apply() { _ = fxaa.apply(true) }
+      def bool steady=taa.apply()
+      spatial=spatial || !steady || _range_visible()
       ;; Tools use the unjittered camera for their display and hit tests.
       M_VP=base_vp
       gfx.set_view_proj(M_VP,true)
-   } else { _ = fxaa.apply(dof.requested()) }
-   ;; Depth of field over the antialiased scene, before gizmos and GUI.
+   }
+   ;; Resolve temporal history before lens and colour effects.
    ;; It needs the single-sample path, so FXAA stands in for MSAA.
    ;; Near and far come from the live projection (the walk camera's own).
    if dof.requested() && M_P.len==18 {
@@ -10396,6 +11324,16 @@ fn _finish_scene_aa(list base_vp) {
          _ = dof.apply(pn,pa*pn/(1.0+pa),is_ortho)
       }
    }
+   return spatial
+}
+
+fn _finish_picture(bool spatial) {
+   _finish_scene_style()
+   ;; Filter the composite once, including lens edges and the viewmodel.
+   ;; Editor overlays, text and HUD are drawn after this pass.
+   if gfx.get_active_backend()==gfx.BACKEND_GL {
+      if !gl_state._soft_enabled() && (spatial || fxaa.requested()) { _=gl_post.fxaa() }
+   } elif spatial || !taa.requested() { _=fxaa.apply(spatial) }
 }
 
 fn _gl_scene_lit() bool {
@@ -10425,6 +11363,18 @@ fn _fit_matrix(dict scene) list {
 ;; Body scene world units to the linked scene's.
 fn _link_matrix(dict from,dict to,list link) list {
    rmat.mat4_mul(rmat.mat4_mul(_fit_matrix(to),aperture.link(link[0],link[1])),rmat.mat4_inverse(_fit_matrix(from)))
+}
+
+fn _extension_pass(str stage) {
+   if !pipeline.active(stage) { return }
+   gfx.reset_overlay_state()
+   gfx.set_view_proj(M_VP,true)
+   gfx.set_model_matrix(M_ID)
+   pipeline.dispatch(stage,{"stage":stage,"scene":active_scene,"view":M_V.clone(),
+         "view_projection":M_VP.clone(),"world":_source_to_world().clone(),"width":_win_w,"height":_win_h})
+   gfx.reset_overlay_state()
+   gfx.set_view_proj(M_VP,true)
+   gfx.set_model_matrix(M_ID)
 }
 
 ;; Draw the body and its weapon cut at the gate plane: the near part in the
@@ -10461,7 +11411,10 @@ fn _draw_cut_body() {
 ;; drawn from the linked world while only the eye is through.
 fn _draw_world(phase,f64 cam_px,f64 cam_py,f64 cam_pz) {
    _body_scene=0 _body_gate=[] _body_live=false
-   if !_range_visible() || !is_dict(_peer) || M_V.len!=18 || !active_scene["physics"].get("walk",false) ||
+   ;; Every play world runs on one clock. If only the drawing of an open sky
+   ;; started it, a gate view would switch this world's sun over and back.
+   if _range_visible() { daylight.mark() }
+   if !game.hook_has("view_link") || !_range_visible() || !is_dict(_peer) || M_V.len!=18 || !active_scene["physics"].get("walk",false) ||
    !(gfx.get_active_backend()==gfx.BACKEND_VK || _gl_windows()) {
       _draw_world_view(phase,cam_px,cam_py,cam_pz)
       return
@@ -10515,6 +11468,12 @@ fn _draw_world(phase,f64 cam_px,f64 cam_py,f64 cam_pz) {
 
 ;; Render one hop only. The destination draw submits meshes and actors
 ;; directly, so it cannot enqueue another view or overwrite a sibling.
+fn _gate_side(f64 offset,bool arch) f64 {
+   ;; Use the same dead band as view_link for clipping and near-plane coverage.
+   if arch && _body_gate.len==2 && abs(offset)<=0.012 { return float(_body_gate[1]) }
+   offset<0.0 ? -1.0 : 1.0
+}
+
 fn _capture_window(list pair,int slot,list bounds,list stable_vp) ptr {
    def src=pair[0],dst=pair[1]
    def bool arch=pair[2]!=""
@@ -10523,7 +11482,7 @@ fn _capture_window(list pair,int slot,list bounds,list stable_vp) ptr {
    ;; A dormant world is stationary. Reuse an unchanged unjittered projection,
    ;; clip, link and live texture, refreshing every seventh frame.
    ;; The world the body is in, or reaches into, is live.
-   if arch && !_body_live && old.len>0 && old[1] && old[0]==_portal_current(slot) &&
+   if arch && !_body_live && !pipeline.active("portal") && old.len>0 && int(old[1])>0 && old[0]==_portal_current(slot) &&
    old[3]==pair && old[4]==bounds && _mat4_nearly_eq(old[5],stable_vp) && old[6]<6 {
       old[6]=int(old[6])+1
       return old[2]
@@ -10534,7 +11493,7 @@ fn _capture_window(list pair,int slot,list bounds,list stable_vp) ptr {
    def mapped=aperture.point(src,dst,eye)
    def forward=aperture.direction(src,dst,av.vunit([-inv[10],-inv[11],-inv[12]]))
    def up=aperture.direction(src,dst,av.vunit([inv[6],inv[7],inv[8]]))
-   def side=av.vdot(src[1],av.vsub(eye,src[0]))<0.0 ? -1.0 : 1.0
+   def side=_gate_side(av.vdot(src[1],av.vsub(eye,src[0])),arch)
    def f64 scale=float(dest.get("fit_scale",1.0))
    def offset=[dest.get("fit_tx",0.0),dest.get("fit_ty",0.0),dest.get("fit_tz",0.0)]
    def from=av.vmad(offset,mapped,scale)
@@ -10566,7 +11525,12 @@ fn _capture_window(list pair,int slot,list bounds,list stable_vp) ptr {
    }
    _=gfx.renderer_subview_culling(true,_subview_cull_vp(ps,vs,rx,ry,rw,rh))
    def world=_source_to_world()
+   ;; Hold the far world's exhibits until the body has crossed. Its one mesh group
+   ;; holds a morph study, so a new time rebuilds the whole scene (170 ms).
+   def saved_hold=dest.get("anim_time_override",false),saved_time=dest.get("anim_time",0.0)
+   if arch { dest["anim_time_override"]=true dest["anim_time"]=float(dest.get("anim_last_time",0.0)) }
    _=scene_engine.scene_fast_draw(dest,scene_engine.scene_model_baked_for_draw(dest) ? M_ID : world)
+   if arch { dest["anim_time_override"]=saved_hold dest["anim_time"]=saved_time }
    _=gfx.renderer_subview_culling(false)
    gfx.reset_overlay_state()
    gfx.set_view_proj(M_VP,true)
@@ -10576,10 +11540,13 @@ fn _capture_window(list pair,int slot,list bounds,list stable_vp) ptr {
    def saved_eye=d.get("eye",[]),saved_forward=d.get("forward",[])
    d["eye"]=mapped d["forward"]=forward
    if gl { gl_inspect.resume_view(lighting.display) }
+   game.draw_ground(physics,world)
+   _=game.draw_water(physics,world)
    game.draw_world(physics,world)
    _body_lap=0.012
    _draw_cut_body()
    _body_lap=0.004
+   _extension_pass("portal")
    if gl { gl_inspect.end_view() gl_lit.nest(false,0.0,0.0,0.0) }
    d["eye"]=saved_eye d["forward"]=saved_forward
    gfx.set_model_matrix(M_ID)
@@ -10598,14 +11565,15 @@ fn _capture_window(list pair,int slot,list bounds,list stable_vp) ptr {
    gfx.reset_overlay_state()
    gfx.set_view_proj(M_VP,true)
    if tex<0 { return 0 }
-   if old.len>0 && old[0]==tex && old[1]==arch {
+   def int shape=arch ? (_square_gates() ? 2 : 1) : 0
+   if old.len>0 && old[0]==tex && int(old[1])==shape {
       old[3]=pair old[4]=bounds old[6]=0
       for k in range(2,18) { old[5][k]=stable_vp[k] }
       return old[2]
    }
    if old.len>0 { free(old[2]) }
-   def ptr buffer=gateview.window(arch,tex)
-   _windows[slot]=[tex,arch,buffer,pair,bounds,stable_vp.clone(),0]
+   def ptr buffer=gateview.window(arch,tex,shape==2)
+   _windows[slot]=[tex,shape,buffer,pair,bounds,stable_vp.clone(),0]
    buffer
 }
 
@@ -10628,8 +11596,8 @@ fn _draw_apertures(f64 x,f64 y,f64 z,list lens=[],list stable_vp=[]) list {
          def f64 off=((x-float(w[14]))/unit-g[0][0])*g[1][0]+((z-float(w[16]))/unit-g[0][2])*g[1][2]
          if abs(off)<room {
             ;; An eye in the plane itself belongs to the body's side.
-            def f64 away=off>0.0 || (off==0.0 && (_body_gate.len!=2 || float(_body_gate[1])>0.0)) ? -1.0 : 1.0
-            g=[av.vmad(g[0],g[1],away*(room-abs(off))),g[1],g[2]]
+            def f64 away= -_gate_side(off,true)
+            g=[av.vmad(g[0],g[1],off+away*room),g[1],g[2]]
          }
       }
       def model=rmat.mat4_mul(_source_to_world(),aperture.frame(g))
@@ -10637,9 +11605,9 @@ fn _draw_apertures(f64 x,f64 y,f64 z,list lens=[],list stable_vp=[]) list {
       if bounds.len!=4 { continue }
       if !arch_ready {
          if is_dict(_peer) && _peer.get("procedural_spec","")==pair[2] { _=_warm_portal_backdrop_step(_peer) }
-         def int veil_idx=bool(game.info(to_str(pair[2])).get("backdrop",false)) ? 0 : 1
-         def ptr veil=_portal_veil_buffer(veil_idx)
+         def ptr veil=_portal_veil(to_str(pair[2]),0.0)
          if veil { visible=visible.append([model,veil,-1]) }
+         _portal_veiled=ticks()
          continue
       }
       if lens.len==4 {
@@ -10651,6 +11619,17 @@ fn _draw_apertures(f64 x,f64 y,f64 z,list lens=[],list stable_vp=[]) list {
       }
       def ptr buffer=_capture_window(pair,slot,bounds,cache_vp)
       if buffer { visible=visible.append([model,buffer,_windows[slot][0]]) }
+      if buffer && arch && lens.len==0 {
+         ;; The veil burns away once the world behind it is ready.
+         def int now=ticks()
+         if _portal_veiled>0 { _portal_opened=now-_portal_veiled<300000000 ? now : 0 _portal_veiled=0 }
+         def f64 t=_portal_opened>0 ? float(now-_portal_opened)/700000000.0 : 1.0
+         if t<1.0 {
+            def ptr veil=_portal_veil(to_str(pair[2]),t)
+            def near=[av.vmad(g[0],g[1],_gate_side(((x-float(_source_to_world()[14]))/float(_source_to_world()[2])-g[0][0])*g[1][0]+((z-float(_source_to_world()[16]))/float(_source_to_world()[2])-g[0][2])*g[1][2],true)*0.012),g[1],g[2]]
+            if veil { visible=visible.append([rmat.mat4_mul(_source_to_world(),aperture.frame(near)),veil,-1]) }
+         } else { _portal_opened=0 }
+      }
       slot+=1
    }
    if slot>0 && lens.len==0 {
@@ -10686,7 +11665,7 @@ fn _draw_world_view(phase, f64 cam_px, f64 cam_py, f64 cam_pz) {
       if taa.requested() { M_VP=_taa_world_vp(-1,-1,false) gfx.set_view_proj(M_VP,true) }
       _draw_world_bench_fast(cam_px, cam_py, cam_pz)
       gpu_timing.graphics_mark(3)
-      _finish_scene_aa(base_vp)
+      _finish_picture(_resolve_scene(base_vp))
       gpu_timing.graphics_mark(4)
       if pt_w_on { _pt_record(_PT_WORLD, ticks() - pt_w0) }
       return
@@ -10921,9 +11900,24 @@ fn _draw_world_view(phase, f64 cam_px, f64 cam_py, f64 cam_pz) {
    ;; dynamic props into a single shadow pass before the 2D HUD.
    if os()=="web" { gfx.begin_mode_3d({"pos":[cam_px,cam_py,cam_pz],"view_projection":M_VP}) }
    _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gui_probe_has_scene,surface,voxel_shadowed,atmosphere)
+   ;; Submit opaque procedural ground before the far-plane sky. Keep
+   ;; outlines, translucent effects and portals in their later pass.
+   if _range_visible() && active_scene.get("draw_ground",false) {
+      def ground_world=_source_to_world()
+      gfx.reset_overlay_state()
+      gfx.set_view_proj(M_VP,true)
+      gfx.set_model_matrix(ground_world)
+      def bool gl_ground=_gl_windows()
+      if gl_ground { gl_inspect.resume_view(lighting.display) }
+      game.draw_ground(active_scene["physics"],ground_world)
+      if gl_ground { gl_inspect.end_view() }
+      gfx.set_model_matrix(M_ID)
+      gfx.set_unlit(false)
+   }
    gpu_timing.graphics_mark(9)
    if defer_sky { _draw_world_skybox(draw_env_background,atmosphere ? -2 : env_tex) }
    gpu_timing.graphics_mark(10)
+   _extension_pass("opaque")
    _composite_apertures(windows)
    if _range_visible() {
       gfx.reset_overlay_state()
@@ -10932,7 +11926,10 @@ fn _draw_world_view(phase, f64 cam_px, f64 cam_py, f64 cam_pz) {
       gfx.set_model_matrix(_source_to_world())
       def bool gl_props=gfx.get_active_backend()==gfx.BACKEND_GL && !gl_state._soft_enabled() && !gl_state._gl_preview_textures() && !APP_WIRE
       if gl_props { gl_inspect.resume_view(lighting.display) }
+      ;; Falling snow smears in the temporal pass, so it waits for its end.
+      _=game.draw_crisp(taa.requested() && gfx.vk_available() && !dof.requested() ? 1 : 0)
       game.draw_world(active_scene["physics"],_source_to_world())
+      _=game.draw_crisp(0)
       _draw_cut_body()
       if gl_props { gl_inspect.end_view() }
       gfx.set_model_matrix(M_ID)
@@ -10941,6 +11938,21 @@ fn _draw_world_view(phase, f64 cam_px, f64 cam_py, f64 cam_pz) {
    ;; Composite the water after both scene meshes and procedural props. It
    ;; tests their depth without hiding submerged geometry behind a solid lid.
    if atmosphere { _draw_meadow(true,true) }
+   if _range_visible() && active_scene.get("draw_ground",false) && game.draw_water(active_scene["physics"],0) {
+      ;; Block water reads the finished picture through its ripples.
+      gfx.reset_overlay_state()
+      gfx.set_view_proj(M_VP,true)
+      gfx.set_unlit(true)
+      gfx.set_model_matrix(_source_to_world())
+      def bool gl_water=_gl_windows()
+      if gl_water { gl_inspect.resume_view(lighting.display) _=gl_lit.capture_scene() }
+      else { _=gfx.renderer_capture_scene_color_resume_pass(true) }
+      _=game.draw_water(active_scene["physics"],_source_to_world())
+      if gl_water { gl_lit.clear_capture() gl_inspect.end_view() }
+      else { _=gfx.renderer_clear_scene_color_capture() }
+      gfx.set_model_matrix(M_ID)
+      gfx.set_unlit(false)
+   }
    if _range_visible() && game.hook_has("subview") && (!is_dict(_body_scene) || to_int(_body_scene)==to_int(active_scene)) {
       _draw_subview(phase,cam_px,cam_py,cam_pz,gui_probe_on,gui_probe_has_scene,env_tex,draw_env_background,atmosphere)
    }
@@ -10949,7 +11961,19 @@ fn _draw_world_view(phase, f64 cam_px, f64 cam_py, f64 cam_pz) {
    if group_trace { ui_profile.print_text("[ui:world] grid_scene.after") }
    ;; Finish the scene before drawing the editor gizmo, path-traced preview
    ;; and GUI. In particular do not sample a reused frame containing UI.
-   _finish_scene_aa(base_vp)
+   _extension_pass("before_post")
+   def bool spatial=_resolve_scene(base_vp)
+   if _range_visible() && game.draw_crisp(2) {
+      gfx.reset_overlay_state()
+      gfx.set_view_proj(M_VP,true)
+      gfx.set_unlit(true)
+      gfx.set_model_matrix(_source_to_world())
+      _=game.draw_crisp(3)
+      gfx.set_model_matrix(M_ID)
+      gfx.set_unlit(false)
+   }
+   _finish_picture(spatial)
+   _extension_pass("after_post")
    gpu_timing.graphics_mark(4)
    if _gui_show_editor && _gui_visible && !proof_on && !batch_on { _=passes.capture() }
    _main_loop_trace_once("[ui:world] gizmo.before")
@@ -11084,6 +12108,8 @@ fn _draw_subview(phase,f64 cam_px,f64 cam_py,f64 cam_pz,bool gui_probe_on,bool g
    gfx.set_model_matrix(w)
    def bool gl_props=gfx.get_active_backend()==gfx.BACKEND_GL && !gl_state._soft_enabled() && !gl_state._gl_preview_textures() && !APP_WIRE
    if gl_props { gl_inspect.resume_view(lighting.display) }
+   game.draw_ground(physics,w)
+   _=game.draw_water(physics,w)
    game.draw_world(physics,w)
    if gl_props { gl_inspect.end_view() }
    if gl { gl_lit.nest(false,0.0,0.0,0.0) }
@@ -11117,7 +12143,7 @@ fn _draw_selected_part_outline() bool {
    _proof_dump_active() || _gui_probe_mode_enabled() { return false }
    def idx=viewer_hierarchy.selected_part()
    if idx<0 { return false }
-   def b=mesh_selection.selected_bounds(active_scene,_active_scene_model_matrix(),idx)
+   def b=mesh_selection.group_bounds(active_scene,_active_scene_model_matrix(),viewer_hierarchy.selected_parts())
    if b.len!=6 { return false }
    def span=max(float(b[3])-float(b[0]),max(float(b[4])-float(b[1]),float(b[5])-float(b[2])))
    def pad=max(0.001,span*0.008)
@@ -11152,6 +12178,9 @@ fn render_thread_obj() bool {
    def int prep_t = _loop_measure ? ticks() : 0
    def phase = _render_phase
    if phase < 0.0 { return false }
+   ;; The renderer follows the window by itself. A resize event lost while the
+   ;; workspace opens must not leave the picture laid out for the old size.
+   if !ui_profile.headless_enabled() && _sync_window_size_from_live() { _sync_projection_from_camera() }
    asset_preview.prepare((_gui_show_editor || _gui_show_browser) && _gui_enabled_now(),!_term_open)
    def render_trace = ui_profile.group_trace_enabled()
    if _ui_static_world_fast_enabled() && total_frames >= 2 && _ui_static_update_clean() && _prepare_static_world_visual_fast(true, false) {
@@ -11241,7 +12270,19 @@ fn _draw_frame(f64 phase, bool term_open) {
    if _pt_collecting { _pt_record(_PT_DRAW, ticks() - t0) }
 }
 
+;; The matrix every loaded part is drawn through belongs to the scene on
+;; screen. Loading its neighbour or refitting it later left another scene's
+;; fit here, which moved the player's body away from the eye by a part in a
+;; thousand of the distance to the origin.
+fn _hold_scene_fit() {
+   if !is_dict(active_scene) || bool(active_scene.get("fit_applied",false)) { return }
+   if float(M_SP[2])==float(active_scene.get("fit_scale",1.0)) && float(M_SP[14])==float(active_scene.get("fit_tx",0.0)) &&
+   float(M_SP[15])==float(active_scene.get("fit_ty",0.0)) && float(M_SP[16])==float(active_scene.get("fit_tz",0.0)) { return }
+   _apply_scene_fit_transform(active_scene)
+}
+
 fn _draw_frame_impl(f64 phase, bool term_open) {
+   _hold_scene_fit()
    passes.reset_frame()
    def cam_px = _cam_px_cache
    def cam_py = _cam_py_cache
@@ -11823,6 +12864,7 @@ fn _release_engine_render_resources() {
    ;; Play hooks also destroy GPU meshes for weapons and platforms.
    ;; Drain submitted draws before either hook frees their buffers.
    _release_peer(true)
+   materials.close()
    game.release_gpu()
    release_lunar_albedo()
    asset_preview.close()
@@ -11832,6 +12874,7 @@ fn _release_engine_render_resources() {
    taa.release()
    fxaa.release()
    dof.release()
+   vk_style.release()
    if is_dict(active_scene) {
       scene_engine.destroy_scene(active_scene)
       active_scene=nil
@@ -12172,7 +13215,7 @@ fn _main_loop_gui_capture_requests(bool gui_now_frame) {
    if _pending_auto_dump && !_auto_dump_done {
       _main_loop_want_auto_capture = _auto_dump_ready_now()
    }
-   if want_gui_capture || want_gui_suite_capture || want_batch_capture || _main_loop_want_auto_capture {
+   if _take_dir!="" || want_gui_capture || want_gui_suite_capture || want_batch_capture || _main_loop_want_auto_capture {
       request_frame_capture()
       _main_loop_force_full_render = true
    }
@@ -12359,7 +13402,104 @@ fn _main_loop_process_batch_dump() {
    }
 }
 
+;; Capture only presented gameplay frames. A slow GPU can render a take
+;; offline, one image per tick, without duplicates or wall-clock skips.
+mut str _take_dir=""
+mut int _studio_frames=0
+mut int _lift_start=0
+mut list _lift_anchor=[]
+mut list _lift_look=[]
+mut f64 _lift_heading=0.0
+
+fn _take_ease(f64 u) f64 {
+   def f64 t=clamp(u,0.0,1.0)
+   t*t*(3.0-2.0*t)
+}
+
+;; Stay attached to the live actor through the opening reverse angle.
+;; The lens leaves the player at launch. Streaming stays centred on the
+;; same patch so this shot measures draw distance, not player speed.
+fn _take_ascent() {
+   if _lift_start<=0 || _take_dir=="" || !is_dict(active_scene) { return }
+   def b=active_scene.get("physics",{}).get("player",{})
+   if !b.contains("x") { return }
+   def model=_source_to_world()
+   def f64 scale=high(0.000001,float(model[2]))
+   if _lift_anchor.len==0 {
+      if _lift_look.len==0 { _lift_heading=float(b["yaw"]) }
+      def f64 arc=_take_ease((float(_take_count)-26.0)/float(max(1,_lift_start-26)))
+      ;; End just short of profile so the ascent never wraps behind the
+      ;; runner. Make room above the canopy before looking straight down.
+      def f64 yaw=_lift_heading+180.0-82.0*arc
+      def f64 pitch= -3.0-19.0*arc
+      def f64 boom=(0.97+2.12*arc)*scale
+      _cam_px=float(model[14])+float(b["x"])*scale-sin(yaw*PI/180.0)*boom
+      _cam_py=float(model[15])+(float(b["y"])+1.4-0.44*arc)*scale-sin(pitch*PI/180.0)*boom/cos(pitch*PI/180.0)
+      _cam_pz=float(model[16])+float(b["z"])*scale+cos(yaw*PI/180.0)*boom
+      _h_yaw=yaw _h_pch=pitch
+      if _take_count<_lift_start { return }
+      _lift_anchor=[_cam_px,_cam_py,_cam_pz,yaw,pitch]
+   }
+   ;; The camera used to stop 24 frames before Studio opened. Start a
+   ;; shallow pass over the globe while the vertical climb is easing out.
+   ;; The block renderer bends terrain about the eye, so horizontal travel
+   ;; brings new terrain across the disc without offsetting its centre.
+   def int climb=max(1,_take_limit-_lift_start-_studio_frames-24)
+   def f64 elapsed=float(_take_count-_lift_start)
+   def f64 t=clamp(elapsed/float(climb),0.0,1.0)
+   def f64 rise=_take_ease(t)
+   def f64 start=0.76*float(climb)
+   def f64 u=clamp((elapsed-start)/max(1.0,float(_take_limit-1-_lift_start)-start),0.0,1.0)
+   ;; Match zero initial velocity to the climb, then coast through the fade.
+   def f64 pass=u*u*(2.0-u)
+   ;; Keep the bright rim inside the narrower Studio viewport as it docks.
+   def f64 metres=4.0*(exp(9.00*rise)-1.0)+7800.0*pass
+   def f64 heading=(float(_lift_anchor[3])+6.0)*PI/180.0
+   _cam_px=float(_lift_anchor[0])+cos(heading)*7100.0*pass*scale
+   _cam_py=float(_lift_anchor[1])+metres*scale
+   _cam_pz=float(_lift_anchor[2])+sin(heading)*7100.0*pass*scale
+   _h_yaw=float(_lift_anchor[3])+6.0*rise
+   _h_pch=float(_lift_anchor[4])+(-87.0-float(_lift_anchor[4]))*_take_ease((t-0.13)/0.87)-1.8*pass
+   if _take_count%30==0 { print("[take] ascent",_take_count,metres,_h_pch,"travel",7100.0*pass,"yaw",_h_yaw) }
+}
+
+mut bool _studio_open=false
+mut int _take_count=0
+mut int _take_limit=0
+mut int _take_fps=30
+
+fn _take_rgba(str path) bool {
+   def frame=gfx.read_framebuffer()
+   if !is_dict(frame) { return false }
+   def ptr data=__ffi_untag_ptr(frame.get("data",0))
+   if !data { return false }
+   def int n=int(frame["width"])*int(frame["height"])*4
+   def pixels=bytes(n)
+   memcpy(pixels,data,n)
+   free(data)
+   match file_write(path,pixels) { ok(count) -> { return count==n } err(_) -> { return false } }
+}
+
+fn _take_frame() {
+   if _take_dir=="" || (!_practice() && !_studio_open) || _overlay_open() { return }
+   def raw=ui_profile.env_truthy_cached("NY_TAS_RAW")
+   def path=_take_dir+"/frame-"+to_str(_take_count)+(raw ? ".rgba" : ".png")
+   if osfs.is_file(path) || !(raw ? _take_rgba(path) : _snapshot_ok(path)) {
+      print("[take] cannot create",path)
+      _take_dir=""
+      set_should_close(_app_win,true)
+      return
+   }
+   _take_count+=1
+   if _take_count>=_take_limit {
+      print("[take] saved",_take_count,"frames at",_take_fps,"fps")
+      _take_dir=""
+      set_should_close(_app_win,true)
+   }
+}
+
 fn _main_loop_after_render_success(bool gui_now_frame, str gui_dump_path) {
+   if _take_dir!="" { _take_frame() }
    _did_first_frame = true
    _auto_dump_frame_counter += 1
    if _scene_load_async_thread != 0 {
@@ -12522,6 +13662,16 @@ fn _advance_scene(f64 dt,int elapsed) {
    def gui_now_frame = _gui_enabled_now()
    if _gui_refresh_auto_scale() { _invalidate_chrome_frame(2) }
    if _gui_scale != _font_scale { _refresh_scaled_fonts() }
+   if _studio_age<1.0 {
+      ;; Simulation clamps slow frames to 16 ms. Measure a live reveal from
+      ;; the F1 event so shader compilation cannot stretch it over seconds.
+      ;; Recordings and scripted replays advance only on their fixed clock.
+      def bool fixed=_take_dir!="" || ui_profile.replay_enabled()
+      def f64 progress=fixed ? _studio_age+dt/0.48 : float(ticks()-_hotkey_f1_last_ns)/480000000.0
+      _studio_age=gui_now_frame && _gui_show_editor ? clamp(progress,0.0,1.0) : 1.0
+      _studio_reveal=_take_ease(_studio_age)
+      _invalidate_chrome_frame(2)
+   }
    if gui_now_frame || _dock_dx != 0.0 || _dock_dy != 0.0 || _dock_height != 1.0 {
       _sync_dock_projection(gui_now_frame)
    }
@@ -12535,8 +13685,22 @@ fn _advance_scene(f64 dt,int elapsed) {
 }
 
 fn _run_main_loop() {
+   _take_dir=ui_profile.env_trim_cached("NY_TAS_FRAMES")
+   if _take_dir!="" {
+      _take_count=0
+      _lift_start=ui_profile.env_int_cached("NY_TAS_ASCENT",0,0,3600)
+      _lift_anchor=[]
+      _lift_look=[]
+      _studio_frames=ui_profile.env_int_cached("NY_TAS_STUDIO",0,0,3600)
+      _studio_open=false
+      _take_limit=ui_profile.env_int_cached("NY_TAS_LENGTH",180,1,3600)
+      _take_fps=ui_profile.env_int_cached("NY_TAS_FPS",30,10,120)
+   }
    _loop_fast_updates=ui_profile.env_toggle_cached("NY_UI_ENGINE_FAST_UPDATE",true)
-   if _run_main_loop_fast_path() {
+   def bool alloc_gate=ui_profile.env_truthy_cached("NY_ENGINE_ALLOC_GATE")
+   def int alloc_warmup=alloc_gate ? ui_profile.env_int_cached("NY_ENGINE_ALLOC_WARMUP",8,0,100000) : 0
+   mut int alloc_samples=0
+   if !alloc_gate && _run_main_loop_fast_path() {
       return
    }
    _main_loop_startup_pump()
@@ -12558,6 +13722,8 @@ fn _run_main_loop() {
    def bool is_headless_loop = ui_profile.headless_enabled()
    mut int previous_loop_start=0, cap_carry=0
    while !should_close(_app_win) {
+      def int alloc_start=alloc_gate ? __runtime_alloc_count() : 0
+      def int realloc_start=alloc_gate ? __runtime_realloc_count() : 0
       def int loop_start=_loop_measure ? ticks() : 0
       if _loop_measure {
          _loop_camera_solves=0 _loop_idle_opts_builds=0 _loop_fps_sample_calls=0
@@ -12590,9 +13756,23 @@ fn _run_main_loop() {
       if ui_profile.replay_enabled() {
          elapsed = int(float(total_frames) * dt * 1000000000.0)
       }
+      if _take_dir!="" {
+         dt=1.0/float(_take_fps)
+         elapsed=int(float(_take_count)*dt*1e9)
+      }
       def trace = loop_rows || _gui_show_editor || ui_profile.trace_enabled() || ui_profile.render_introspect_enabled() || APP_STATS || ui_profile.studio_bench_enabled()
       def timeout_close = _main_loop_timeout_close(elapsed)
       _batch_dump_check_model_timeout(now)
+      ;; The same F1 workspace and player camera as an interactive session.
+      if _studio_frames>0 && _take_dir!="" {
+         def int first=_lift_start>0 ? _take_limit-_studio_frames : 0
+         if !_studio_open && _take_count==first && _practice() {
+            _studio_open=_hotkey_toggle_editor()
+            if _studio_open { print("[take] Studio",_take_count) }
+         } elif _studio_open && _take_count>=first+_studio_frames {
+            if _hotkey_toggle_editor() { _studio_open=false }
+         }
+      }
       _advance_scene(dt,elapsed)
       if should_close(_app_win) &&
       (!ui_profile.replay_enabled() ||
@@ -12649,6 +13829,14 @@ fn _run_main_loop() {
       _main_loop_finish_timeout(timeout_close)
       if ui_profile.group_trace_enabled() { ui_profile.print_text("[ui:loop] timeout.after") }
       _main_loop_count_frame(_main_loop_rendered, now)
+      if alloc_gate && _main_loop_rendered && total_frames>alloc_warmup {
+         def int used=__runtime_alloc_count()-alloc_start,moved=__runtime_realloc_count()-realloc_start
+         if used!=0 || moved!=0 {
+            print("[engine:alloc-gate] frame",total_frames,"alloc",used,"realloc",moved)
+            assert(false,"Engine frame allocated after warmup")
+         }
+         alloc_samples+=1
+      }
       if loop_summary {
          if _main_loop_rendered {
             def int finish_t=ticks()
@@ -12677,6 +13865,10 @@ fn _run_main_loop() {
       }
       if ui_profile.group_trace_enabled() { ui_profile.print_text("[ui:loop] count.after") }
       if ui_profile.group_trace_enabled() { ui_profile.print_text("[ui:loop] frame.after") }
+   }
+   if alloc_gate {
+      assert(alloc_samples>0,"No rendered frames after warmup")
+      print("ENGINE-ALLOC-GATE-OK",alloc_samples)
    }
    if loop_summary {
       def f64 denom=float(max(1,measured))*1000.0
@@ -12802,11 +13994,19 @@ fn _pt_summary_line(int frames) str {
 
 fn _render_event(kind,code,data) bool {
    if kind==layer_bus.Resize { _handle_window_resize_event(data,true,true,true) }
-   if kind==layer_bus.NewFrameRendered && APP_STATS { perf_hud.presented(ticks()) }
+   if kind==layer_bus.NewFrameRendered {
+      def f64 audio_ms=game_audio.frame_cost(APP_STATS)
+      if APP_STATS { perf_hud.presented(ticks(),audio_ms) }
+   }
    false
 }
 
 fn _sim_update(dt) {
+   if game.hook_has("communication") {
+      def bool held=_cursor_lock_enabled && !_overlay_open() && !_term_open && !_gui_show_editor &&
+      _app_win && uiw.is_window_focused(_app_win) && key_down(_app_win,uin.KEY_I)
+      game.communication(active_scene,held,float(dt))
+   }
    if _visibility_locked() { return }
    if voxel_edit.active() {
       if voxel_edit.advance(float(dt)) { _static_world_redraw(2) }

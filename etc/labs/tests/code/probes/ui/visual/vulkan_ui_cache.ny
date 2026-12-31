@@ -2,7 +2,7 @@
 ;; must contain the same revision before present-only frames may load it.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.host.reuse as reuse
+use core.os.render.viewer.base.host.reuse as reuse
 use core.os.render.backend.vk.renderer as vk
 
 mut int W=320, H=240

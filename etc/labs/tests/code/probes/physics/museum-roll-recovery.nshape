@@ -1,0 +1,80 @@
+shape museum-roll-recovery {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "ROLL-RECOVERY-OK"
+  source ny <<'NY'
+;; Headless SI vehicle acceptance. Run from the repository root.
+use core
+use core.math (sin,cos)
+use core.math.physics.vehicle as car
+use core.math.physics.vehicle_spec as spec
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.math.physics.bvh (write_f,read_f)
+
+fn plane(f64 slope=0.0) ptr {
+   def ptr t=tri.create(16)
+   def f64 d=500.0,h=d*slope
+   _=tri.add(t,-d,-h,-d,-d,h,d,d,h,d,7)
+   _=tri.add(t,-d,-h,-d,d,h,d,d,-h,-d,7)
+   assert(tri.build(t),"test surface")
+   t
+}
+
+
+def q=cast.query()
+for name in ["rally","coupe","monster"] {
+   def data=spec.load("etc/assets/models/vehicles/"+name+".json")
+   for slope in [-0.08,0.08] {
+      def tree=plane(float(slope))
+      for tilt in [-1.570796327,1.570796327,3.141592654] {
+         for steer in [-1.0,1.0] {
+            def v=car.create(data)
+            car.place(v,0.0,2.4,0.0,0.0)
+            car.attitude(v,0.0,0.0,sin(float(tilt)*0.5),cos(float(tilt)*0.5))
+            car.drive(v,0.0,0.0,1.0,1.0,0.0)
+            for i in range(720) { _=car.advance(v,q,tree,car.STEP) }
+            def before=car.upright(v)
+            car.drive(v,float(steer),0.0,1.0,1.0,0.0)
+            for i in range(1200) { _=car.advance(v,q,tree,car.STEP) }
+            assert(car.upright(v)>0.92 && car.wheels_down(v)>=3,"roll recovery "+to_str([name,slope,tilt,steer,before,car.upright(v),car.wheels_down(v),car.speed(v)]))
+            car.destroy(v)
+         }
+      }
+      tri.destroy(tree)
+   }
+}
+;; Reproduce the last tick of a stalled recovery. Find the two-wheel
+;; contact height from suspension geometry instead of assuming a track.
+def truck=car.create(spec.load("etc/assets/models/vehicles/monster.json"))
+def flat=plane()
+for side in [-1.0,1.0] {
+   mut bool found=false
+   for k in range(90) {
+      def y=2.1-0.02*float(k)
+      car.place(truck,0.0,y,0.0,0.0)
+      car.attitude(truck,0.0,0.0,sin(float(side)*0.28),cos(0.28))
+      write_f(truck,car.RECOVERY,float(side)*1.54)
+      _=car.advance(truck,q,flat,car.STEP)
+      if car.wheels_down(truck)!=2 { continue }
+      found=true
+      write_f(truck,car.RECOVERY,float(side)*1.56)
+      _=car.advance(truck,q,flat,car.STEP)
+      assert(car.upright(truck)>0.99 && read_f(truck,car.RECOVERY)==0.0,"wedged truck resets")
+      for tick in range(720) { _=car.advance(truck,q,flat,car.STEP) }
+      assert(car.wheels_down(truck)==4 && car.upright(truck)>0.99,"truck settles on all tyres")
+      break
+   }
+   assert(found,"exercise two-wheel contact")
+}
+car.destroy(truck) tri.destroy(flat)
+free(q)
+print("ROLL-RECOVERY-OK")
+NY
+}

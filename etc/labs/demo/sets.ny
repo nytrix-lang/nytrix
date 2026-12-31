@@ -20,12 +20,12 @@ use core.os.fs as fs
 use core.os.render as gfx
 use core.os.render.window as win
 use core.os.render.window.consts as k
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.sets as fractal
-use core.os.render.viewer.sets.precision as dd
-use core.os.render.viewer.sets.deep_shader as deep
-use core.os.render.viewer.sets.image as sets_export
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.graphics.sets as fractal
+use core.os.render.viewer.graphics.sets.precision as dd
+use core.os.render.viewer.graphics.sets.deep_shader as deep
+use core.os.render.viewer.graphics.sets.image as sets_export
 
 mut int mode = 0
 mut int formula = 0

@@ -135,7 +135,10 @@ impl Shape { fn area(self shape) int { 0 } }
 impl Show for Point { fn show(Point value) str { "Point" } }
 ```
 
-`struct` declares a language value; `@repr(c) struct` declares a native ABI representation. The legacy `layout` spelling is deprecated.
+Use `struct` for language values and `@repr(c) struct` for a native ABI representation.
+To migrate an old `layout Name` declaration, write `@repr(c) struct Name`.
+For a checked binding, use `struct guard Name value = source else { return nil }`.
+The word `layout` is available as an identifier.
 See [Types](types.md), [Traits and impl](traits.md), and [Native](native.md).
 
 ## Statements and control flow

@@ -1,0 +1,111 @@
+shape material_clipboard {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "MATERIAL-CLIPBOARD-OK"
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.render as gfx
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.engine.ui.inspector as panel
+use core.os.render.viewer.engine.editor.inspect.material_clipboard as clip
+
+fn near(any a,any b) bool { abs(float(a)-float(b))<0.0001 }
+
+;; Normalized, bounded snapshots never alias their source or each other.
+def values={"base_color":[0.2,0.3,0.4,0.8],"emissive_factor":[0.1,0.2,0.3],"emissive_strength":2.5,
+   "metallic":-1.0,"roughness":3.0,"alpha_mode":"MASK","alpha_cutoff":0.4,
+   "occlusion_strength":0.7,"normal_scale":1.2,"double_sided":true,
+   "has_transmission":true,"transmission":0.25,"has_ior":true,"ior":1.45}
+def captured=clip.capture(values)
+assert(clip.ready(captured),"captured clipboard")
+assert(near(captured["metallic"],0.0) && near(captured["roughness"],1.0),"numeric bounds")
+assert(near(captured["transmission_factor"],0.25) && near(captured["ior"],1.45),"optics copied")
+values["base_color"][0]=0.99
+assert(near(captured["base_color"][0],0.2),"capture does not alias source")
+
+def bad=clip.capture({"base_color":"bad","emissive_factor":[1],"alpha_mode":"weird","metallic":"x","double_sided":1})
+assert(clip.ready(bad),"fallback capture stays ready")
+assert(bad["base_color"]==[1.0,1.0,1.0,1.0] && bad["emissive_factor"]==[0.0,0.0,0.0],"invalid vectors fall back")
+assert(bad["alpha_mode"]=="OPAQUE" && near(bad["metallic"],1.0) && !bad["double_sided"],"invalid scalars fall back")
+assert(!bad.contains("transmission_factor") && !bad.contains("ior"),"absent optics stay absent")
+assert(!clip.ready({}) && !clip.ready(0) && !clip.ready({"base_color":[1,1,1,1]}),"incomplete clipboard rejected")
+assert(clip.paste(captured,-1).len==0 && clip.paste({},0).len==0,"invalid paste is empty")
+
+def one=clip.paste(captured,2)
+assert(one["mat_idx"]==2 && near(one["base_color"][2],0.4) && one["alpha_mode"]=="MASK" &&
+   one["double_sided"] && near(one["transmission_factor"],0.25) && near(one["ior"],1.45),"paste patch")
+one["base_color"][0]=0.77
+def two=clip.paste(captured,2)
+assert(near(two["base_color"][0],0.2),"paste patches are fresh")
+assert(clip.paste(captured,3)["mat_idx"]==3,"paste retargets material")
+
+;; Inspector wiring: copy from one material and paste onto another goes
+;; through the ordinary material_tweak result, preserving the selected target.
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,800,"Material clipboard"),"mock")
+gui.set_headless_input(true)
+
+fn state(int selected) dict {
+   def glass={"name":"Glass","pbrMetallicRoughness":{"baseColorFactor":[0.2,0.3,0.4,1.0],"metallicFactor":0.2,"roughnessFactor":0.4},
+      "alphaMode":"BLEND","alphaCutoff":0.4,"doubleSided":true,"emissiveFactor":[0.1,0.2,0.3],
+      "extensions":{"KHR_materials_transmission":{"transmissionFactor":0.25},"KHR_materials_ior":{"ior":1.45},"KHR_materials_emissive_strength":{"emissiveStrength":2.5}},
+      "occlusionTexture":{"strength":0.7},"normalTexture":{"scale":1.2}}
+   def metal={"name":"Metal","pbrMetallicRoughness":{"baseColorFactor":[0.7,0.6,0.5,1.0],"metallicFactor":1.0,"roughnessFactor":0.1},
+      "alphaMode":"OPAQUE","alphaCutoff":0.5,"doubleSided":false,"emissiveFactor":[0.0,0.0,0.0]}
+   def scene={"gltf_data":{"gltf":{"materials":[glass,metal],"nodes":[{"name":"Root"}]}},
+      "parts":[{"node_idx":0,"mat_idx":selected,"vcnt":3}]}
+   {"tab":0,"scene":scene,"has_scene":true,"scene_name":"Clipboard scene",
+      "selected_part":0,"selected_node":0,"selected_material":selected,"show_scene":true,
+      "gui_scale":1.0,"layout_gap":4.0,"workspace_grid":24.0,"workspace_major":4,
+      "env_mode":2,"env_items":["Auto","Studio","Neutral","Skybox","Off"],"skybox_tex":-1,"skybox_enabled":false,
+      "msaa":4,"msaa_items":["1x","2x","4x","8x"],"vsync":false,"filter_linear":true,
+      "speed":150.0,"sens":0.2,"rmb_sens":0.5,"drag":2.0,"damp":4.0,"fov":60.0,"backend":"mock"}
+}
+
+fn draw(dict st) dict {
+   def f64 w,h=430.0,3000.0
+   st["inspector_w"]=w
+   gui.set_scale(1.0)
+   gui.prepare_input(0,w,h)
+   gui.begin_frame(0,0,w,h)
+   gui.begin_window("inspect","",0.0,0.0,w,h,{"titlebar":false,"pinned":true,"scrollable":false,"movable":false,"resizable":false})
+   def out=panel.draw_body(st)
+   gui.end_window()
+   gui.end_frame()
+   out
+}
+
+fn has(str id) bool {
+   for win in gui.accessibility_tree().get("children",[]) {
+      for n in win.get("children",[]) {
+         if to_str(n.get("id",""))=="inspect::"+id { return true }
+      }
+   }
+   false
+}
+
+def idle=draw(state(0))
+assert(!idle.get("material_changed",false),"idle inspector is clean")
+assert(has("inspect_material_copy") && has("inspect_material_paste"),"copy and paste visible")
+assert(!gui.accessibility_action("inspect::inspect_material_paste","activate"),"paste disabled before copy")
+assert(gui.accessibility_action("inspect::inspect_material_copy","activate"),"copy available")
+def copied=draw(state(0))
+assert(!copied.get("material_changed",false),"copy does not edit material")
+assert(gui.accessibility_action("inspect::inspect_material_paste","activate"),"paste enabled after copy")
+def pasted=draw(state(1))
+assert(pasted.get("material_changed",false) && int(pasted.get("selected_material",-1))==1,"paste targets selected material")
+def tweak=pasted.get("material_tweak",{})
+assert(tweak.get("mat_idx")==1 && near(tweak["base_color"][0],0.2) && near(tweak["base_color"][3],1.0),"paste base color")
+assert(near(tweak["metallic"],0.2) && near(tweak["roughness"],0.4) && tweak["alpha_mode"]=="BLEND" &&
+   near(tweak["alpha_cutoff"],0.4) && tweak["double_sided"],"paste surface properties")
+assert(near(tweak["emissive_strength"],2.5) && near(tweak["transmission_factor"],0.25) &&
+   near(tweak["ior"],1.45) && near(tweak["occlusion_strength"],0.7) &&
+   near(tweak["normal_scale"],1.2),"paste optical and detail properties")
+gfx.shutdown()
+print("MATERIAL-CLIPBOARD-OK")
+NY
+}

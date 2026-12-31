@@ -9,7 +9,7 @@ shape gltf_stress {
   expect_message "GLTF-STRESS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.diagnostics.gltf.stress as stress
+use core.os.render.viewer.base.diagnostics.gltf.stress as stress
 use core.math.parse.3d.gltf.builder as gb
 
 def counts=[1,32768,1,1,386,162,145,1,1]

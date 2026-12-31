@@ -11,8 +11,8 @@ use core
 use core.os (ticks, msleep, env)
 use core.os.sound.backend.midi.alsa as seq
 use core.os.sound.midi as midi
-use core.os.render.viewer.daw.session as session
-use core.os.render.viewer.daw.performance as performance
+use core.os.render.viewer.apps.daw.session as session
+use core.os.render.viewer.apps.daw.performance as performance
 
 if !seq.available() {
   assert(to_str(env("NYTRIX_REQUIRE_ALSA_MIDI"))!="1","required ALSA backend unavailable")

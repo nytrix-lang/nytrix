@@ -21,10 +21,10 @@ def cmake=env("NYTRIX_CMAKE_COMMAND")
 assert(is_str(ny) && ny.len>0,"runner provides the full compiler")
 assert(is_str(root) && root.len>0,"runner provides the source root")
 assert(is_str(cmake) && cmake.len>0,"runner provides CMake")
-def entry=to_str(root)+"/core/os/render/viewer/player/diagnostics/posesheet.ny"
+def entry=to_str(root)+"/core/os/render/viewer/play/player/diagnostics/posesheet.ny"
 def caller=temp_dir()+"/ny-core-entry-import-"+to_str(pid())+".ny"
 defer { file_remove(caller) }
-def imported="use core\nuse core.os.render.viewer.player.diagnostics.posesheet as cli\n"+
+def imported="use core\nuse core.os.render.viewer.play.player.diagnostics.posesheet as cli\n"+
    "assert(cli.main()==2,\"normal imported call returns its status\")\n"+
    "print(\"CORE-IMPORT-MAIN-OK\")\n"
 assert(is_ok(file_write(caller,imported)),"write isolated caller")

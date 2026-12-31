@@ -3,10 +3,12 @@
 ;; It never replaces, loads or owns the active engine scene.
 module core.os.render.viewer.engine.editor.preview.assets(request,follow,current_file,result,texture_id,active,prepare,draw,dismiss,busy,close)
 use core
+use core.os (ticks)
+use core.os.render.viewer.apps.files.preview.thumbnails as thumbnails
 use core.math (min,max,clamp)
 use core.os.path as path
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.preview.panel as panel
 
 mut dict _host={}
 mut bool _raise=false
@@ -75,7 +77,15 @@ fn dismiss() bool {
 fn prepare(bool shell,bool visible=true) {
    if _host.len==0 { return }
    if !shell { _=dismiss() }
-   panel.prepare(_host,shell && visible && active())
+   def showing=shell && visible && active()
+   panel.prepare(_host,showing)
+   if showing && current_file()!="" && ticks()>=int(_host.get("check",0)) {
+      _host["check"]=ticks()+1000000000
+      def p=_host.get("preview")
+      if !p.get("thread",0) && thumbnails.changed(p.get("watched",{})) {
+         panel.request(_host,current_file(),bool(p.get("raw",false)),int(p.get("offset",0)))
+      }
+   }
 }
 
 fn draw(f64 sw,f64 sh,list viewport,int font,bool embedded=false) bool {

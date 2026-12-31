@@ -1,0 +1,76 @@
+shape solver-contact {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.manifold as patch
+use core.math.physics.bvh (read_f,write_f)
+use core.math.physics.contacts as contacts
+
+fn magnitude(f64 x) f64 { x<0.0 ? -x : x }
+
+;; An overhang in both axes requires a non-diagonal tangent response.
+def w=st.create(2)
+st.add_body(w,st.DYNAMIC,st.BOX,0.75,0.5,0.78,0.5,0.5,0.5)
+st.add_body(w,st.STATIC,st.BOX,0.0,-0.5,0.0,0.5,0.5,0.5)
+def a,b=st.body(1),st.body(2)
+contacts.record(w,a,b,0.0,1.0,0.0,0.0,6)
+def j=st.contact(w,0)
+fn dot3(ptr w,int u,int v) f64 {
+   read_f(w,u)*read_f(w,v)+read_f(w,u+1)*read_f(w,v+1)+read_f(w,u+2)*read_f(w,v+2)
+}
+def xx=read_f(w,a+6)+dot3(w,j+49,j+52)
+def zz=read_f(w,a+6)+dot3(w,j+61,j+64)
+def xz=dot3(w,j+49,j+64)
+def u,v,t=read_f(w,j+73),read_f(w,j+74),read_f(w,j+14)
+assert(magnitude(xz)>0.001 && magnitude(t)>0.001,"two coupled tangent axes")
+assert(magnitude(xx*u+xz*t-1.0)<1e-9 && magnitude(xz*t+zz*v-1.0)<1e-9,"unit response")
+assert(magnitude(xx*t+xz*v)<1e-9 && magnitude(xz*u+zz*t)<1e-9,"no residual cross slip")
+;; Turn the normal and reduce the friction limit before a warm start.
+write_f(w,j+2,0.28) write_f(w,j+3,0.96)
+write_f(w,j+6,1.0) write_f(w,j+7,2.0) write_f(w,j+9,0.5) write_f(w,j+10,0.4)
+patch.prepare_patch(w,j,a,b)
+assert(magnitude(dot3(w,j+2,j+7))<1e-10,"friction cannot add normal momentum")
+assert(magnitude(dot3(w,j+7,j+7)-0.16)<1e-10,"new Coulomb limit")
+st.destroy(w)
+
+;; All dynamic roots have even dense indices. Check the helper really
+;; executes and every step agrees with the serial order.
+fn pairs() ptr {
+   def world=st.create(260)
+   mut i=0
+   while i<130 {
+      def x=float(i)*4.0
+      def base=st.add_body(world,st.KINEMATIC,st.BOX,x,-0.25,0.0,1.5,0.25,1.5)
+      st.velocity(world,base,0.25,0.0,0.0)
+      st.add_body(world,st.DYNAMIC,st.BOX,x,0.5,0.0,0.5,0.5,0.5)
+      i+=1
+   }
+   world
+}
+def serial=pairs(),parallel=pairs(),job=solver.worker()
+assert(job!=0,"worker created")
+assert(solver.step(serial) && solver.step(parallel,1.0/60.0,8,job),"cheap supports")
+assert(solver.jobs(job)==0 && solver.checksum(serial)==solver.checksum(parallel),"short serial solve")
+mut i=0
+while i<60 {
+   assert(solver.step(serial,1.0/60.0,32) && solver.step(parallel,1.0/60.0,32,job),"capacity")
+   assert(st.contact_count(serial)==130 && st.contact_count(parallel)==130,"independent supports")
+   assert(solver.checksum(serial)==solver.checksum(parallel),"serial/worker parity")
+   i+=1
+}
+assert(solver.jobs(job)==240,"every substep shared")
+solver.release_worker(job)
+st.destroy(serial)
+st.destroy(parallel)
+print("PHYSICS-OK")
+NY
+}

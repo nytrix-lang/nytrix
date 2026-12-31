@@ -4098,16 +4098,16 @@ static stmt_t *layout_wrap_generated(parser_t *p, stmt_t *layout_stmt,
 
 static stmt_t *parse_layout_guard_stmt(parser_t *p) {
   token_t tok = p->cur;
-  parser_expect(p, NY_T_STRUCT, "'layout'", NULL);
+  parser_expect(p, NY_T_STRUCT, "'struct'", NULL);
   if (!tok_is_ident_text(p->cur, "guard")) {
-    parser_error(p, p->cur, "expected 'guard' after 'layout'",
-                 "write: layout guard Shape value = source else { ... }");
+    parser_error(p, p->cur, "expected 'guard' after 'struct'",
+                 "write: struct guard Shape value = source else { ... }");
     return NULL;
   }
   parser_advance(p);
   char *owned_type =
-      parse_dotted_ident_owned(p, "expected layout shape name after guard",
-                               "expected identifier after '.' in layout guard");
+      parse_dotted_ident_owned(p, "expected struct name after guard",
+                               "expected identifier after '.' in struct guard");
   if (!owned_type)
     return NULL;
   const char *type_name = parser_intern(p, owned_type, strlen(owned_type));
@@ -4117,17 +4117,17 @@ static stmt_t *parse_layout_guard_stmt(parser_t *p) {
   }
 
   if (p->cur.kind != NY_T_IDENT) {
-    parser_error(p, p->cur, "expected binding name in layout guard", NULL);
+    parser_error(p, p->cur, "expected binding name in struct guard", NULL);
     return NULL;
   }
   const char *name = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
   parser_advance(p);
 
-  parser_expect(p, NY_T_ASSIGN, "'=' in layout guard", NULL);
+  parser_expect(p, NY_T_ASSIGN, "'=' in struct guard", NULL);
   expr_t *value = p_parse_expr(p, 0);
   if (!parser_match(p, NY_T_ELSE)) {
     parser_error(
-        p, p->cur, "layout guard requires an 'else' fallback",
+        p, p->cur, "struct guard requires an 'else' fallback",
         "return a default shape or propagate the failure from the else block");
     return NULL;
   }
@@ -4142,11 +4142,10 @@ static stmt_t *parse_layout_guard_stmt(parser_t *p) {
 
 /*
  * Layout control written as attributes before `struct`:
- *   @repr(c)   ABI-shaped record (what `layout` declared): C field layout,
+ *   @repr(c)   ABI-shaped record: C field layout,
  *              by-value FFI, resource qualifiers, deftype params, derive
  *   @packed    pack(1)      @pack(N)   cap field alignment at N
  *   @align(N)  aggregate alignment
- * `layout Name` remains a deprecated spelling of `@repr(c) struct Name`.
  */
 typedef struct {
   bool repr_c;
@@ -4164,7 +4163,7 @@ static stmt_t *parse_struct(parser_t *p) {
 
 /*
  * True when the `@name(...)` run at the cursor ends at a struct declaration
- * (`struct`, `layout`, or `linear`/`affine` followed by one). The parser
+ * (`struct` optionally preceded by `linear` or `affine`). The parser
  * state is restored either way.
  */
 static bool attrs_precede_struct(parser_t *p) {
@@ -4256,18 +4255,12 @@ static stmt_t *parse_attributed_struct(parser_t *p) {
 static stmt_t *parse_struct_with_attrs(parser_t *p,
                                        const ny_struct_attrs_t *attrs) {
   token_t tok = p->cur;
-  bool is_layout = (tok.len == 6 && strncmp(tok.lexeme, "layout", 6) == 0);
   bool is_shape = (tok.len == 5 && strncmp(tok.lexeme, "shape", 5) == 0);
-  if (is_layout)
-    ny_diag_warning(tok, "'layout' is deprecated; write '@repr(c) struct'");
-  if (is_shape)
-    is_layout = true;
-  if (attrs && attrs->repr_c)
-    is_layout = true;
+  bool is_layout = is_shape || (attrs && attrs->repr_c);
   if (tok.kind == NY_T_IDENT && is_shape) {
     parser_advance(p);
   } else {
-    parser_expect(p, NY_T_STRUCT, is_layout ? "'layout'" : "'struct'", NULL);
+    parser_expect(p, NY_T_STRUCT, "'struct'", NULL);
   }
   const char *flavor = NULL;
   if (is_shape) {

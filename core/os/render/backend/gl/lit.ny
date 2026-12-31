@@ -5,7 +5,7 @@
 ;; therefore follow Vulkan. gl/inspect.ny falls back to compat.frag.glsl when
 ;; the driver cannot build it.
 module core.os.render.backend.gl.lit(program,WORDS,on,ready,failed,begin_view,resume,end_view,material,begin_pass,end_pass,pass_id,
-   capture_scene,clear_capture,set_unit_scale,release,gl_source,sampler_calls,sun,eye,nested,nest,portal_current,portal_capture,bind_portal,portal_clip,tex_words)
+   capture_scene,clear_capture,set_unit_scale,release,gl_source,sampler_calls,sun,eye,nested,nest,portal_current,portal_capture,bind_portal,portal_clip,tex_words,reset_frame_counters,prog_binds,tex_binds,invalidate_unit0)
 use core
 use core.mem
 use core.common as cmn
@@ -13,25 +13,28 @@ use core.str as text
 use core.math (max,min,pow)
 use core.os (file_read)
 use core.os.path as path
-use core.os.render.viewer.lighting as lighting
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.graphics.lighting as lighting
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 ;; Material words as state.ny stores them: the lit push constant from byte
 ;; 128 (word 0 = isMask) to 256.
 def int WORDS=32
+
 ;; Sampler slots, also the texture units.
 def int S_BASE=0,S_NORMAL=1,S_OCC=2,S_SUN=3,S_ENV=4,S_ENV_SPEC=5,S_MR=6,S_EMISSIVE=7,S_EXT2=8,S_VIEW=9,S_RADIANCE=10,S_SCENE=11,S_PORTAL=12
 def int SLOTS=13
+
 ;; std140 size of the scene block in display.glsl.
 def int SCENE_BYTES=14896
 def int LIGHTS=128
-
 mut bool on=false
 mut int program=0
 mut int _using= -1
+
 ;; True while a window or scope draws the world from another eye: it reuses
 ;; the main view's shadows, depth and radiance, as the Vulkan capture does.
 mut bool nested=false
+
 ;; Programs, their uniform slots, and the view whose eye each one holds.
 ;; Kept out of the #linux block: a list literal there starts empty.
 ;; Five words per program: GL name, the nyWords, nyEye and nySrgb locations
@@ -39,10 +42,12 @@ mut bool nested=false
 ;; a module list is not tagged there, so odd names and locations read halved.
 mut ptr table=0
 def int NAME=0,WORDS_AT=4,EYE_AT=8,SRGB_AT=12,EYE_SENT=16
+
 fn _entry(int kind,int field) int { table ? int(load32(table,kind*20+field)) : 0 }
 mut bool failed=false
 mut int pass_id=0
 mut f64 _unit=1.0
+
 fn set_unit_scale(f64 scale) { _unit=scale>0.0 ? scale : 1.0 }
 
 fn _slot_of(str name,str source,int at) int {
@@ -99,7 +104,7 @@ fn _defines() str {
    def int b=cmn.env_int_clamped("NYTRIX_VK_FOG_B",135,0,255)
    def int near=cmn.env_int_clamped("NYTRIX_VK_FOG_NEAR_PERCENT",75,0,95)
    "#define NY_VK_FOG_FAR float("+to_str(far)+")\n#define NY_VK_FOG_NEAR_FRACTION (float("+to_str(near)+
-      ")/100.0)\n#define NY_VK_FOG_COLOR vec3(float("+to_str(r)+")/255.0,float("+to_str(g)+")/255.0,float("+to_str(b)+")/255.0)\n"
+   ")/100.0)\n#define NY_VK_FOG_COLOR vec3(float("+to_str(r)+")/255.0,float("+to_str(g)+")/255.0,float("+to_str(b)+")/255.0)\n"
 }
 
 ;; One program per job, so each holds only the code it runs: the full and the
@@ -127,7 +132,7 @@ uniform vec3 nyEye ;
 uniform uint nySrgb ;
 PCD nyPush(){
   PCD p ;
-  p.vp=gl_ProjectionMatrix ; p.model=mat4(1.0) ;
+  p.vp=gl_ProjectionMatrix ; p.model=gl_ModelViewMatrix ;
   p.isMask=int(nyWords[0].x) ; p.isUnlit=int(nyWords[0].y) ; p.baseColor=nyWords[0].z ; p.material=nyWords[0].w ;
   p.viewportW=int(nyWords[1].x) ; p.viewportH=int(nyWords[1].y) ; p.bsdf4Packed=nyWords[1].z ; p.bsdf5Packed=nyWords[1].w ;
   p.camPosX=nyEye.x ; p.camPosY=nyEye.y ; p.camPosZ=nyEye.z ; p.emissivePacked=nyWords[2].w ;
@@ -191,6 +196,7 @@ vec2 nyRow(vec2 uv){ return vec2(uv.x,1.0-uv.y) ; }""")
       fn glShaderSource(u32 shader,i32 count,ptr strings,ptr lengths)
       fn glCompileShader(u32 shader)
       fn glGetShaderiv(u32 shader,u32 key,ptr out)
+      fn glGetString(u32 name) ptr
       fn glGetShaderInfoLog(u32 shader,i32 size,ptr len,ptr log)
       fn glDeleteShader(u32 shader)
       fn glCreateProgram() u32
@@ -210,6 +216,7 @@ vec2 nyRow(vec2 uv){ return vec2(uv.x,1.0-uv.y) ; }""")
       fn glDeleteBuffers(i32 count,ptr names)
       fn glBindBuffer(u32 target,u32 buffer)
       fn glBufferData(u32 target,i64 size,ptr data,u32 usage)
+      fn glBufferSubData(u32 target,i64 offset,i64 size,ptr data)
       fn glBindBufferBase(u32 target,u32 index,u32 buffer)
       fn glGenTextures(i32 count,ptr names)
       fn glDeleteTextures(i32 count,ptr names)
@@ -253,9 +260,25 @@ layout(location=4) out vec3 vWorldPos ;
 layout(location=5) out vec4 vTangent ;
 layout(location=6) out vec2 vUV2 ;
 layout(location=7) flat out int vPartIdx ;
+uniform uvec4 nyWords[8] ;
+// Leaves of the block world (kinds 15 to 19) stir in the wind. The field is
+// smooth over the crown, so no seam opens between its faces.
+vec3 plantMove(vec3 at,vec3 eye,float t){
+  float front=.5+.5*sin(dot(at.xz,vec2(.115,.073))-t*1.15+1.6*sin(dot(at.xz,vec2(-.031,.052))+t*.21));
+  float far=1.-smoothstep(90.,170.,length(at-eye));
+  return far*(.25+.75*front*front)*vec3(.075*sin(t*1.7+dot(at,vec3(.9,.55,.7))),.035*sin(t*2.3+dot(at,vec3(-.6,.4,.8))),
+                                        .065*sin(t*1.4+dot(at,vec3(.5,-.45,1.))));
+}
 void main(){
   // The compatibility backend keeps the view-projection in GL_PROJECTION.
   vec4 wp = gl_ModelViewMatrix * gl_Vertex ;
+  int plant = int(gl_MultiTexCoord0.x + .5) ;
+  if(gl_MultiTexCoord0.y >= 0. && (nyWords[0].y & 4u) != 0u && (plant > 14 && plant < 20)){
+    vec4 e = inverse(gl_ProjectionMatrix) * vec4(0.,0.,1.,0.) ;
+    float unit = max(length(gl_ModelViewMatrix[0].xyz), 1e-6) ;
+    vec3 low = vec3(0., gl_ModelViewMatrix[3].y, 0.) ;
+    wp.xyz += unit * plantMove((wp.xyz-low)/unit, (e.xyz/e.w-low)/unit,float((nyWords[3].z >> 8u) & 65535u) / 64.) ;
+  }
   vWorldPos = wp.xyz ;
   gl_Position = gl_ProjectionMatrix * wp ;
   mat3 m = mat3(gl_ModelViewMatrix) ;
@@ -279,9 +302,7 @@ void main(){
    mut int env_word=0x7ff,env_spec_word=0x7ff,env_tex=0,env_spec_tex=0
    mut f64 bloom=0.0,contact=0.0,gain=0.0
    mut bool mirror=false
-
    fn ready() bool { on }
-
    fn _shader(int prog,int kind,str source,ptr scratch) bool {
       def id=glCreateShader(kind)
       if !id { return false }
@@ -304,14 +325,13 @@ void main(){
       glDeleteShader(id)
       ok
    }
-
    fn _source(int kind) str {
       mut str s=""
       match file_read(path.resolve_repo_asset("etc/assets/shaders/lit.frag.glsl")) {
          ok(source) -> { s=source }
          err(code) -> { print("[gl] missing lit.frag.glsl",code) return "" }
       }
-      for part in ["display.glsl","portal.glsl","sunfilter.glsl","suncascade.glsl"] {
+      for part in ["display.glsl","portal.glsl","air.glsl","sunfilter.glsl","suncascade.glsl"] {
          match file_read(path.resolve_repo_asset("etc/assets/shaders/"+part)) {
             ok(shared) -> { s=replace(s,"#include \""+part+"\"",shared) }
             err(code) -> { print("[gl] missing shader",part,code) return "" }
@@ -319,7 +339,6 @@ void main(){
       }
       gl_source(s,kind)
    }
-
    fn _build(int kind) bool {
       def scratch=zalloc(4096)
       if !scratch { return false }
@@ -349,10 +368,23 @@ void main(){
       glUniform1iv(glGetUniformLocation(prog,cstr("texSamplers")),SLOTS,scratch)
       true
    }
-
+   ;; Mesa's CPU drivers can spend minutes compiling all five full
+   ;; material programs. Use the compatibility shader there unless the
+   ;; full path is explicitly requested. Reset the choice with the context.
+   mut bool compatibility=false
    fn _init() bool {
       if program>0 { return true }
-      if failed || profile.env_trim_cached("NY_GL_LIT")=="0" { return false }
+      if failed || compatibility { return false }
+      def mode=profile.env_trim_cached("NY_GL_LIT")
+      if mode=="0" { return false }
+      if mode=="" {
+         def raw=glGetString(0x1F01)
+         def name=raw ? text.lower(text.cstr_to_str(raw)) : ""
+         if text.find(name,"llvmpipe")>=0 || text.find(name,"softpipe")>=0 {
+            compatibility=true
+            return false
+         }
+      }
       ;; Build all of them before the first frame depends on any.
       if !table { table=zalloc(PROGRAMS*20) }
       if !table { failed=true return false }
@@ -364,7 +396,6 @@ void main(){
       program=_entry(FULL,NAME)
       true
    }
-
    fn _drop_programs() {
       for kind in range(PROGRAMS) {
          if _entry(kind,NAME)>0 { glDeleteProgram(_entry(kind,NAME)) }
@@ -372,39 +403,70 @@ void main(){
       }
       program=0 _using= -1
    }
-
+   mut ptr _last_push=0
+   mut int _last_push_k= -1
+   mut int _last_srgb= -1
+   mut ptr _unit_tex=0
+   mut int _active_unit= -1
+   mut bool _ubo_allocated=false
+   mut int _frame_prog_binds=0
+   mut int _frame_tex_binds=0
+   mut bool _words_enabled=false
+   mut int _words_last_base= -1
+   mut int _words_last_stride= -1
+   fn reset_frame_counters() { _frame_prog_binds=0 _frame_tex_binds=0 }
+   fn prog_binds() int { _frame_prog_binds }
+   fn tex_binds() int { _frame_tex_binds }
+   fn invalidate_unit0() { if _unit_tex { store32(_unit_tex,-1,0) } _active_unit= -1 }
+   fn _reset_unit_cache() {
+      if !_unit_tex { _unit_tex=malloc(64) }
+      if _unit_tex { memset(_unit_tex,255,64) }
+      _active_unit= -1
+   }
    fn _use(int kind) {
-      if _using!=kind { glUseProgram(_entry(kind,NAME)) _using=kind }
+      if _using!=kind {
+         glUseProgram(_entry(kind,NAME))
+         _using=kind
+         _last_push_k= -1
+         _last_srgb= -1
+         _frame_prog_binds+=1
+      }
       if _entry(kind,EYE_SENT)!=view_serial {
          glUniform3f(_entry(kind,EYE_AT),eye_x,eye_y,eye_z)
          store32(table,view_serial,kind*20+EYE_SENT)
       }
    }
-
    fn eye(f64 x,f64 y,f64 z) {
       "Moves the eye for the draws of a nested view."
       eye_x=x eye_y=y eye_z=z view_serial+=1
    }
-
    fn _bind(int slot,int tex) {
       if tex<=0 { return }
-      glActiveTexture(0x84C0+slot)
+      if _unit_tex && slot>=0 && slot<16 && int(load32(_unit_tex,slot*4))==tex { return }
+      if _active_unit!=slot { glActiveTexture(0x84C0+slot) _active_unit=slot }
       glBindTexture(texture2d,tex)
+      if _unit_tex && slot>=0 && slot<16 { store32(_unit_tex,tex,slot*4) }
+      _frame_tex_binds+=1
    }
-
+   fn _restore_unit0() {
+      if _active_unit!=0 { glActiveTexture(0x84C0) _active_unit=0 }
+   }
    fn _units() {
       _bind(S_SUN,sun_tex) _bind(S_ENV,env_tex) _bind(S_ENV_SPEC,env_spec_tex)
       _bind(S_VIEW,view_tex) _bind(S_RADIANCE,radiance_tex) _bind(S_SCENE,scene_tex)
-      glActiveTexture(0x84C0)
+      _restore_unit0()
    }
-
    fn _upload() {
       glBindBuffer(ubo_target,ubo)
-      glBufferData(ubo_target,SCENE_BYTES,scene,0x88E8)
+      if !_ubo_allocated {
+         glBufferData(ubo_target,SCENE_BYTES,scene,0x88E8)
+         _ubo_allocated=true
+      } else {
+         glBufferSubData(ubo_target,0,SCENE_BYTES,scene)
+      }
       glBindBufferBase(ubo_target,3,ubo)
       dirty=false
    }
-
    fn _lights(ptr slab,int lights) {
       def int n=slab ? (lights>LIGHTS ? LIGHTS : lights) : 0
       ;; Scenes brighter than 128 at peak are scaled down together
@@ -435,7 +497,6 @@ void main(){
       }
       store32(scene,n,784) store32(scene,2,788) store32(scene,active,792) store32(scene,0,796)
    }
-
    fn begin_view(int view,ptr slab,int lights,f64 x,f64 y,f64 z,list key,f64 fill,list env,list spec,f64 unit,int w,int h,bool outdoor) bool {
       "Fills the scene block as postfx.prepare_scene and the Vulkan renderer do."
       on=false
@@ -452,7 +513,7 @@ void main(){
       store32_f32(scene,_unit,384)
       store32_f32(scene,lighting.exposure+float(key[6]),388)
       store32_f32(scene,float(lighting.tone),392)
-      store32_f32(scene,float(view),396)
+      store32_f32(scene,float(lighting.shader_view(view)),396)
       store32_f32(scene,contact,472)
       store32_f32(scene,bloom,476)
       store32_f32(scene,float(key[0]),480)
@@ -465,7 +526,7 @@ void main(){
       store32_f32(scene,lighting.overcast ? 1.0 : (fill<0.999 ? -1.0-max(fill,0.0) : 0.0),508)
       store32_f32(scene,lighting.radius,524)
       store32_f32(scene,lighting.sun_diameter,528)
-      store32_f32(scene,float(lighting.ao_mode),536)
+      store32_f32(scene,float(lighting.screen_modes()),536)
       env_tex=int(env[0]) env_spec_tex=int(spec[0])
       env_word=env_tex>0 ? (S_ENV | (bool(env[2]) ? 0x400000 : 0)) : 0x7ff
       if env_spec_tex<=0 { env_spec_tex=env_tex }
@@ -475,12 +536,12 @@ void main(){
       on=true
       eye(x,y,z)
       _using= -1
+      _reset_unit_cache()
       _use(FULL)
       _units()
       _upload()
       true
    }
-
    fn sun(int atlas,ptr matrices,f64 split0,f64 split1,f64 blend0,f64 blend1,int w,int h,bool perspective) {
       "The cascade atlas of gl/shadow.ny: near, middle and far Vulkan clip matrices."
       if !on { return }
@@ -493,27 +554,27 @@ void main(){
       store32_f32(scene,perspective ? 1.0 : -1.0,780)
       sun_tex=atlas
       _bind(S_SUN,atlas)
-      glActiveTexture(0x84C0)
+      _restore_unit0()
       _upload()
       _using= -1
       _use(FULL)
    }
-
    fn _texture(int slot,int unit) int {
       glGenTextures(1,names+slot)
       def int id=load32(names,slot)
       glActiveTexture(0x84C0+unit)
+      _active_unit=unit
       glBindTexture(texture2d,id)
+      if _unit_tex && unit>=0 && unit<16 { store32(_unit_tex,id,unit*4) }
       glTexImage2D(texture2d,0,0x8058,width,height,0,0x1908,0x1401,0)
       glTexParameteri(texture2d,0x2801,0x2703)
       glTexParameteri(texture2d,0x2800,0x2601)
       glTexParameteri(texture2d,0x2802,0x812F)
       glTexParameteri(texture2d,0x2803,0x812F)
       glGenerateMipmap(texture2d)
-      glActiveTexture(0x84C0)
+      _restore_unit0()
       id
    }
-
    fn _free_targets() {
       if !names { return }
       if view_tex { glDeleteTextures(1,names+4) }
@@ -525,17 +586,18 @@ void main(){
       for i in range(4) { if load32(names,40+i*4) { glDeleteTextures(1,names+40+i*4) store32(names,0,40+i*4) } }
       view_tex=0 radiance_tex=0 scene_tex=0 depth_buf=0 view_fbo=0 radiance_fbo=0
    }
-
    fn _target(int slot,int tex) int {
       if !depth_buf {
          glGenTextures(1,names+16)
          depth_buf=load32(names,16)
          glActiveTexture(0x84C0+S_VIEW)
+         _active_unit=S_VIEW
          glBindTexture(texture2d,depth_buf)
+         if _unit_tex { store32(_unit_tex,depth_buf,S_VIEW*4) }
          glTexImage2D(texture2d,0,0x81A6,width,height,0,0x1902,0x1405,0)
          glTexParameteri(texture2d,0x2801,0x2600)
          glTexParameteri(texture2d,0x2800,0x2600)
-         glActiveTexture(0x84C0)
+         _restore_unit0()
       }
       glGenFramebuffers(1,names+slot)
       def int id=load32(names,slot)
@@ -546,19 +608,20 @@ void main(){
       glReadBuffer(0x8CE0)
       glCheckFramebufferStatus(framebuffer)==0x8CD5 ? id : 0
    }
-
    fn _wanted(int pass) bool {
       def bool radiance=mirror || gain>0.0
-      if pass==2 { return contact>0.0 || bloom>0.0 || radiance }
+      if pass==2 { return lighting.trace_contacts() || contact>0.0 || bloom>0.0 || radiance }
       radiance && have_view
    }
-
    fn tex_words(bool enable,int base,int stride,int at) {
       "Points attribute 7 at each vertex's packed texture and tint word."
-      if enable { glEnableVertexAttribArray(7) glVertexAttribIPointer(7,1,0x1405,stride,base+at) }
-      else { glDisableVertexAttribArray(7) }
+      if enable {
+         if !_words_enabled { glEnableVertexAttribArray(7) _words_enabled=true }
+         glVertexAttribIPointer(7,1,0x1405,stride,base+at)
+      } else {
+         if _words_enabled { glDisableVertexAttribArray(7) _words_enabled=false }
+      }
    }
-
    fn begin_pass(int pass) bool {
       "Opens Vulkan geometry pass 2 (view depth and glow) or 3 (opaque radiance)."
       if !on || width<8 || height<8 || !_wanted(pass) { return false }
@@ -588,14 +651,16 @@ void main(){
       pass_id=pass
       true
    }
-
    fn end_pass() {
       if pass_id==0 { return }
       def int unit=pass_id==2 ? S_VIEW : S_RADIANCE
+      def int tid=pass_id==2 ? view_tex : radiance_tex
       glActiveTexture(0x84C0+unit)
-      glBindTexture(texture2d,pass_id==2 ? view_tex : radiance_tex)
+      _active_unit=unit
+      glBindTexture(texture2d,tid)
+      if _unit_tex { store32(_unit_tex,tid,unit*4) }
       glGenerateMipmap(texture2d)
-      glActiveTexture(0x84C0)
+      _restore_unit0()
       glBindFramebuffer(0x8CA9,saved_draw) glBindFramebuffer(0x8CA8,saved_read)
       if pass_id==2 { have_view=true store32_f32(scene,float(S_VIEW+1),468) }
       else {
@@ -607,26 +672,25 @@ void main(){
       pass_id=0
       _upload()
    }
-
    fn capture_scene() bool {
       "Copies the opaque scene for refraction, with the Vulkan mip chain."
       if !on || width<8 { return false }
       if !scene_tex { scene_tex=_texture(12,S_SCENE) }
       glActiveTexture(0x84C0+S_SCENE)
+      _active_unit=S_SCENE
       glBindTexture(texture2d,scene_tex)
+      if _unit_tex { store32(_unit_tex,scene_tex,S_SCENE*4) }
       glCopyTexSubImage2D(texture2d,0,0,0,0,0,width,height)
       glGenerateMipmap(texture2d)
-      glActiveTexture(0x84C0)
+      _restore_unit0()
       scene_live=true
       true
    }
    fn clear_capture() { scene_live=false }
-
    fn _slot(int slot,int tex,int srgb) int {
       _bind(slot,tex)
       srgb!=0 ? (1<<slot) : 0
    }
-
    ;; `w` holds state.ny's unpacked material: the shader words with GL texture
    ;; names in 12 (emissive), 13 (base), 15 (occlusion), 30 (normal), 31
    ;; (ext2) and the high half of 3 (metallic-roughness). `decode` marks the
@@ -652,6 +716,7 @@ void main(){
       if (vc_mode&32)!=0 { flags=flags|0x02000000 }
       if (vc_mode&64)!=0 { flags=flags|0x01000000 }
       if (vc_mode&128)!=0 { flags=flags|0x00400000 }
+      if (vc_mode&256)!=0 { flags=flags|0x00200000 }
       if base>0 { srgb=srgb|_slot(S_BASE,base,decode&1) flags=flags|S_BASE } else { flags=flags|0x80000000 }
       store32(push,flags,52)
       def int mr=(load32(w,12)>>16)&0x7fff
@@ -677,42 +742,62 @@ void main(){
       }
       if portal>0 { _bind(S_PORTAL,portal) }
       if clip_on { store32(push,(pass_id<<8)|0x08000000,0) store32_f32(push,clip_a,112) store32_f32(push,clip_d,116) }
-      glActiveTexture(0x84C0)
+      _restore_unit0()
       def bool plain=!unlit && (alpha&0xff000003)!=2 && (alpha&0xff000000)==0 && mr==0 && emissive<=0 && occ<=0 &&
-         (nt==0 || nt==65535) && (nw&0x80000000)==0 && ew==0x80000000 && (vc_mode&26)==0 &&
-         (load32(w,64)&0xffffff00)==0 && load32(w,72)==0 && load32(w,24)==0 && (load32(w,28)&0x00ffffff)==0 &&
-         ((load32(w,84)|load32(w,100)|load32(w,108)|load32(w,116))&0x80000000)==0
+      (nt==0 || nt==65535) && (nw&0x80000000)==0 && ew==0x80000000 && (vc_mode&26)==0 &&
+      (load32(w,64)&0xffffff00)==0 && load32(w,72)==0 && load32(w,24)==0 && (load32(w,28)&0x00ffffff)==0 &&
+      ((load32(w,84)|load32(w,100)|load32(w,108)|load32(w,116))&0x80000000)==0
       def int k=pass_id==2 ? DEPTH : (pass_id==3 ? (plain ? FAST_RADIANCE : FULL_RADIANCE) : (plain ? FAST : FULL))
       _use(k)
-      glUniform4uiv(_entry(k,WORDS_AT),8,push)
-      glUniform1ui(_entry(k,SRGB_AT),srgb)
+      if !_last_push { _last_push=zalloc(128) }
+      mut bool push_dirty=_last_push_k!=k || !_last_push
+      if !push_dirty {
+         mut int off=0
+         while off<128 {
+            if load64(push,off)!=load64(_last_push,off) { push_dirty=true break }
+            off+=8
+         }
+      }
+      if push_dirty {
+         glUniform4uiv(_entry(k,WORDS_AT),8,push)
+         if _last_push { memcpy(_last_push,push,128) }
+         _last_push_k=k
+      }
+      if _last_srgb!=srgb {
+         glUniform1ui(_entry(k,SRGB_AT),srgb)
+         _last_srgb=srgb
+      }
    }
-
    fn resume() bool {
       if !on || program<=0 { return false }
       _using= -1
+      _last_push_k= -1
+      _last_srgb= -1
+      _reset_unit_cache()
       _use(FULL)
       glBindBufferBase(ubo_target,3,ubo)
       _units()
       true
    }
    fn end_view() { scene_live=false }
-
+   mut f64 home_x=0.0,home_y=0.0,home_z=0.0
    fn nest(bool inside,f64 x,f64 y,f64 z) {
+      ;; The view that was interrupted gets its own eye back afterwards.
+      if inside && !nested { home_x=eye_x home_y=eye_y home_z=eye_z }
+      if nested && !inside { eye(home_x,home_y,home_z) }
       nested=inside
       if !on || !inside { return }
       ;; Keep the main view's lights: Vulkan has one light block a frame, so
       ;; its nested views are lit by the world the player stands in.
       eye(x,y,z)
    }
-
    ;; Captured windows (engine apertures): names at 40, one per slot. Slot 3
    ;; keeps the main view while a scope draws its own over part of it.
    fn portal_current(int slot) int { names && slot>=0 && slot<3 ? int(load32(names,40+slot*4)) : 0 }
-
    fn portal_capture(int slot,int rx=0,int ry=0,int rw=-1,int rh=-1) int {
       if !on || !names || slot<0 || slot>3 || width<8 { return -1 }
       glActiveTexture(0x84C0+S_PORTAL)
+      _active_unit=S_PORTAL
       if !load32(names,40+slot*4) {
          glGenTextures(1,names+40+slot*4)
          glBindTexture(texture2d,load32(names,40+slot*4))
@@ -722,6 +807,7 @@ void main(){
       }
       def int id=load32(names,40+slot*4)
       glBindTexture(texture2d,id)
+      if _unit_tex { store32(_unit_tex,id,S_PORTAL*4) }
       if rw>0 && rh>0 {
          def int cx=max(0,min(rx,width-1)),cw=min(rw,width-cx)
          def int gy=height-(ry+rh)
@@ -734,11 +820,10 @@ void main(){
       } else {
          glCopyTexSubImage2D(texture2d,0,0,0,0,0,width,height)
       }
-      glActiveTexture(0x84C0)
+      _restore_unit0()
       id
    }
-
-   fn bind_portal(int tex) { _bind(S_PORTAL,tex) glActiveTexture(0x84C0) }
+   fn bind_portal(int tex) { _bind(S_PORTAL,tex) _restore_unit0() }
    ;; Upright gate plane for the following draws (vk renderer.portal_clip).
    mut bool clip_on=false
    mut f64 clip_a=0.0,clip_d=0.0
@@ -751,7 +836,9 @@ void main(){
       if scene { free(scene) }
       if push { free(push) }
       if names { free(names) }
-      scene=0 push=0 names=0 ubo=0 width=0 height=0 failed=false
+      if _unit_tex { free(_unit_tex) }
+      if _last_push { free(_last_push) }
+      scene=0 push=0 names=0 _unit_tex=0 _last_push=0 ubo=0 _ubo_allocated=false _words_enabled=false _active_unit= -1 width=0 height=0 failed=false compatibility=false
    }
 } #else {
    fn ready() bool { false }
@@ -771,5 +858,9 @@ void main(){
    fn portal_capture(int slot,int rx=0,int ry=0,int rw=-1,int rh=-1) int { -1 }
    fn bind_portal(int tex) {}
    fn portal_clip(bool enabled,f64 heading,f64 distance) {}
+   fn reset_frame_counters() {}
+   fn prog_binds() int { 0 }
+   fn tex_binds() int { 0 }
+   fn invalidate_unit0() {}
    fn release() {}
 }

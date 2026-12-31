@@ -3,12 +3,11 @@
 ;; captures, making silhouette and seam coverage exactly comparable.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.engine.world.terrain as terrain
-
-use core.os.render.viewer.engine.world.solid as solid
-use core.os.render.viewer.museum.design as design
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.engine.world.ground.terrain as terrain
+use core.os.render.viewer.engine.world.parts.solid as solid
+use core.os.render.viewer.play.museum.design as design
 
 def int W=320
 def int H=320
@@ -85,8 +84,9 @@ for i in range(24) {
    def result=frame(group)
    assert(result[1]==coarse[1] && result[2]==0 && result[4]==16,"flight LOD coverage "+to_str(i))
 }
+
 assert(scene.destroy_scene(group),"ordinary scene destruction releases all variants")
-for preset in ["alpine","mesa"] {
+for preset in ["alpine","mesa","fjord","caldera","badlands"] {
    def variant=terrain.create_scene(42,true,preset)
    def result=frame(variant)
    assert(result[1]==coarse[1] && result[2]==0 && result[0]!=coarse[0],"distinct complete preset "+preset)
@@ -97,6 +97,7 @@ for preset in ["alpine","mesa"] {
 ;; actual floor plaza at the play lens depth range, no LOD or streaming.
 def plaza={"objects":[]}
 design._lab_floor(plaza)
+
 fn flight(dict plaza,f64 altitude,f64 offset,bool warm=false) int {
    def eye=mat.mat4_look_at_xyz(32.5+offset,altitude,0.0,32.5+offset,0.0,0.0,0.0,0.0,-1.0)
    def lens=mat.mat4_perspective(1.04719755,1.0,0.04,1500.0)
@@ -125,10 +126,12 @@ fn flight(dict plaza,f64 altitude,f64 offset,bool warm=false) int {
    free(pixels)
    green
 }
+
 _=flight(plaza,40.0,0.0,true)
 for i in range(24) {
    assert(flight(plaza,40.0+float(i)*7.0,float(i)-12.0)==80,"unbroken walkway frame "+to_str(i))
 }
+
 assert(flight(plaza,40.0,-12.0)==80,"camera cut back to start")
 solid.release()
 def blank=frame(0)

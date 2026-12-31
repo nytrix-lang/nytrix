@@ -88,7 +88,7 @@ shape hot_reload_scene_key_closure {
   expect_stdout "HOT-SCENE-KEY-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 use core.os.render.viewer.engine.assets.museum as mroute
 use core.os.render.viewer.engine.live as live
 

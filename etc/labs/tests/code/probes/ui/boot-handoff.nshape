@@ -11,15 +11,15 @@ shape boot_handoff {
 use core
 use core.os.time (ticks)
 use core.os.render as gfx
-use core.os.render.viewer.boot as boot
-use core.os.render.viewer.editor.runtime as editor
-use core.os.render.viewer.editor.runtime (_editor_values)
+use core.os.render.viewer.base.boot as boot
+use core.os.render.viewer.apps.editor.runtime as editor
+use core.os.render.viewer.apps.editor.runtime (_editor_values)
 use core.os.render.viewer.engine.runtime as scene
 use core.os.render.viewer.engine.runtime (_workspace_boot_time,_workspace_boot_state,
    _workspace_boot_empty,_workspace_boot_scene_drawn,_workspace_boot_draw_failed,
    _gui_pending_model_load_name,_gui_pending_unload_scene,_scene_load_finalizing,_scene_load_status)
 use core.os.render.viewer.engine.state
-use core.os.render.viewer.scene.identity (active_scene)
+use core.os.render.viewer.graphics.scene.identity (active_scene)
 use core.os.render.window.consts
 
 fn editor_clock(f64 timeline,str next="scene") {

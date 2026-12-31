@@ -8,9 +8,9 @@ use core.common as common
 use core.os (file_read)
 use core.os.path as path
 use core.os.fs as fs
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.geometry.matrix as matrices
-use core.os.render.viewer.shared as shared
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.graphics.geometry.matrix as matrices
+use core.os.render.viewer.base.shared as shared
 use core.os.render.backend.vk.state as vks
 use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.buffers as buffers

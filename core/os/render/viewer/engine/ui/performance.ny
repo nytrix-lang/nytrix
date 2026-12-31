@@ -4,14 +4,16 @@ module core.os.render.viewer.engine.ui.performance(reset, input, presented, samp
    cadence_label, hud_rect, panel_rect, detail_groups, details_visible, set_details, panel,
    mode, mode_count, mode_name, set_mode, cycle_mode, set_mode_name)
 use core
+use core.os.render.viewer.graphics.voxel.bricks as bricks
 use core.str as str
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.math (min, max, floor, sqrt)
 use core.tbuf (f64buf_new, f64buf_load, f64buf_store)
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 use core.os.render.viewer.engine.assets.loading as loading
 use core.os.info as sysinfo
+use core.os.render.viewer.engine.ui.traceview as traceview
 use core.os.platform as os_platform
 use core.os (file_read)
 
@@ -23,6 +25,7 @@ mut int previous = 0
 mut int refresh = 0
 mut list _cached_runs = []
 mut int pending_event = 0
+mut f64 _audio_ms = -1.0
 mut f64 last_input_ms = -1.0
 mut f64 _last_sample_ms = 0.0
 mut list _cached_rect = []
@@ -31,6 +34,13 @@ mut int _cached_font = 0
 mut f64 _cached_scale = 0.0
 mut bool _cached_lock=false
 mut dict _cached_summary = {}
+mut int _sum_count = -1
+mut int _sum_cursor = -1
+mut f64 _sum_last = -1.0
+mut f64 _sample_sum = 0.0
+mut int _sample_gen = 0
+mut int _sum_gen = -1
+mut dict _sum_memo = {}
 mut list _detail_groups = []
 mut bool _details_open=false
 mut bool _expanded=false
@@ -101,6 +111,7 @@ fn set_mode_name(str name) bool {
 }
 
 fn reset() {
+   traceview.reset()
    cursor = 0
    count = 0
    previous = 0
@@ -108,9 +119,17 @@ fn reset() {
    _cached_runs = []
    _cached_rect = []
    _cached_summary = {}
+   _sum_count = -1
+   _sum_cursor = -1
+   _sum_last = -1.0
+   _sample_sum = 0.0
+   _sample_gen += 1
+   _sum_gen = -1
+   _sum_memo = {}
    _detail_groups = []
    _last_sample_ms = 0.0
    pending_event = 0
+   _audio_ms = -1.0
    last_input_ms = -1.0
 }
 
@@ -119,7 +138,8 @@ fn input(int now) {
    if pending_event == 0 { pending_event = now }
 }
 
-fn presented(int now) {
+fn presented(int now,f64 audio_ms= -1.0) {
+   _audio_ms=audio_ms
    if previous > 0 && now > previous { sample(float(now - previous) / 1000000.0) }
    previous = now
    if pending_event > 0 && now >= pending_event {
@@ -128,49 +148,82 @@ fn presented(int now) {
    }
 }
 
+fn _find_sorted(ptr buf, int n, f64 v) int {
+   mut int lo = 0, hi = n
+   while lo < hi {
+      def int mid = (lo + hi) >> 1
+      if f64buf_load(buf, capacity + mid) < v { lo = mid + 1 } else { hi = mid }
+   }
+   lo
+}
+
 fn sample(f64 ms) {
    if ms <= 0.0 || is_nan(ms) || is_inf(ms) { return }
    if !samples { samples = f64buf_new(capacity * 2) }
-   f64buf_store(samples, cursor, ms)
+   if count == capacity {
+      def f64 old = f64buf_load(samples, cursor)
+      f64buf_store(samples, cursor, ms)
+      _sample_sum += ms - old
+      if old != ms {
+         def int rm = _find_sorted(samples, capacity, old)
+         def int ins = _find_sorted(samples, capacity, ms)
+         if rm < ins {
+            def int dst = ins - 1
+            if dst > rm {
+               memmove(samples + (capacity + rm) * 8, samples + (capacity + rm + 1) * 8, (dst - rm) * 8)
+            }
+            f64buf_store(samples, capacity + dst, ms)
+         } elif rm > ins {
+            memmove(samples + (capacity + ins + 1) * 8, samples + (capacity + ins) * 8, (rm - ins) * 8)
+            f64buf_store(samples, capacity + ins, ms)
+         } else {
+            f64buf_store(samples, capacity + rm, ms)
+         }
+      }
+   } else {
+      f64buf_store(samples, cursor, ms)
+      _sample_sum += ms
+      def int ins = _find_sorted(samples, count, ms)
+      if ins < count {
+         memmove(samples + (capacity + ins + 1) * 8, samples + (capacity + ins) * 8, (count - ins) * 8)
+      }
+      f64buf_store(samples, capacity + ins, ms)
+      count += 1
+   }
    cursor = (cursor + 1) % capacity
-   if count < capacity { count += 1 }
    _last_sample_ms = ms
+   _sample_gen += 1
+   if (_sample_gen & 1023) == 0 {
+      mut f64 s = 0.0
+      mut int i = 0
+      while i < count { s += f64buf_load(samples, capacity + i) i += 1 }
+      _sample_sum = s
+   }
 }
 
 fn summary() dict {
-   "Nearest-rank percentiles. Use the second half for sorting to keep graph order."
+   "Nearest-rank percentiles. Second half stays sorted incrementally so summary is O(N) without sorting."
    if count == 0 { return {"n": 0} }
-   mut f64 sum = 0.0
-   mut int i = 0
-   while i < count {
-      def v = f64buf_load(samples, i)
-      sum += v
-      mut int j = capacity + i
-      while j > capacity && f64buf_load(samples, j - 1) > v {
-         f64buf_store(samples, j, f64buf_load(samples, j - 1))
-         j -= 1
-      }
-      f64buf_store(samples, j, v)
-      i += 1
+   if _sum_gen == _sample_gen {
+      return _sum_memo
    }
+   def f64 sum = _sample_sum
    def f64 mean = sum / float(count)
-   mut f64 dev_sum = 0.0
-   i = 0
-   while i < count {
-      def dv = f64buf_load(samples, i) - mean
-      dev_sum += dv < 0.0 ? -dv : dv
-      i += 1
-   }
+   def int split = _find_sorted(samples, count, mean)
+   mut f64 lo_sum = 0.0
+   mut int i = 0
+   while i < split { lo_sum += f64buf_load(samples, capacity + i) i += 1 }
+   def f64 dev_sum = (float(split) * mean - lo_sum) + ((sum - lo_sum) - float(count - split) * mean)
    def f64 min_v = f64buf_load(samples, capacity)
-   def f64 p50_v = f64buf_load(samples, capacity + int(floor(float(50 * count - 1) / 100.0)))
-   def f64 p95_v = f64buf_load(samples, capacity + int(floor(float(95 * count - 1) / 100.0)))
-   def f64 p99_v = f64buf_load(samples, capacity + int(floor(float(99 * count - 1) / 100.0)))
+   def f64 p50_v = f64buf_load(samples, capacity + ((50 * count - 1) / 100))
+   def f64 p95_v = f64buf_load(samples, capacity + ((95 * count - 1) / 100))
+   def f64 p99_v = f64buf_load(samples, capacity + ((99 * count - 1) / 100))
    def f64 max_v = f64buf_load(samples, capacity + count - 1)
-   def int p999_i = int(floor((99.9 * float(count) - 1.0) / 100.0))
+   mut int p999_i = int(floor((99.9 * float(count) - 1.0) / 100.0))
    if p999_i < 0 { p999_i = 0 }
    if p999_i >= count { p999_i = count - 1 }
    def f64 p999_v = f64buf_load(samples, capacity + p999_i)
-   {
+   def dict out = {
       "n": count,
       "fps": float(count) * 1000.0 / sum,
       "inst_fps": _last_sample_ms > 0.0 ? (1000.0 / _last_sample_ms) : 0.0,
@@ -185,35 +238,146 @@ fn summary() dict {
       "jitter": dev_sum / float(count),
       "last": _last_sample_ms
    }
+   _sum_count = count
+   _sum_cursor = cursor
+   _sum_last = _last_sample_ms
+   _sum_gen = _sample_gen
+   _sum_memo = out
+   out
 }
 
-fn _ms(any v) str { f"{float(v):.2f}" }
+mut ptr _fmt_buf = 0
 
-fn _ms1(any v) str { f"{float(v):.1f}" }
+fn _fmt_ensure() ptr {
+   if !_fmt_buf { _fmt_buf = malloc(128) }
+   _fmt_buf
+}
+
+fn _put_uint(ptr buf, int pos, int val) int {
+   mut int p = pos
+   mut int v = val
+   if v < 0 { store8(buf, 45, p) p += 1 v = -v }
+   if v < 10 { store8(buf, 48 + v, p) return p + 1 }
+   if v < 100 {
+      def int t = v / 10
+      store8(buf, 48 + t, p)
+      store8(buf, 48 + (v - t * 10), p + 1)
+      return p + 2
+   }
+   def int start = p
+   while v > 0 {
+      def int q = v / 10
+      store8(buf, 48 + (v - q * 10), p)
+      p += 1
+      v = q
+   }
+   mut int lo = start, hi = p - 1
+   while lo < hi {
+      def int tmp = load8(buf, lo)
+      store8(buf, load8(buf, hi), lo)
+      store8(buf, tmp, hi)
+      lo += 1 hi -= 1
+   }
+   p
+}
+
+fn _put_fixed2(ptr buf, int pos, f64 x) int {
+   mut int p = pos
+   mut f64 v = x
+   if v < 0.0 { store8(buf, 45, p) p += 1 v = -v }
+   def int scaled = int(v * 100.0 + 0.5)
+   def int whole = scaled / 100
+   def int frac = scaled - whole * 100
+   p = _put_uint(buf, p, whole)
+   store8(buf, 46, p)
+   def int d1 = frac / 10
+   store8(buf, 48 + d1, p + 1)
+   store8(buf, 48 + (frac - d1 * 10), p + 2)
+   p + 3
+}
+
+fn _put_fixed1(ptr buf, int pos, f64 x) int {
+   mut int p = pos
+   mut f64 v = x
+   if v < 0.0 { store8(buf, 45, p) p += 1 v = -v }
+   def int scaled = int(v * 10.0 + 0.5)
+   def int whole = scaled / 10
+   def int frac = scaled - whole * 10
+   p = _put_uint(buf, p, whole)
+   store8(buf, 46, p)
+   store8(buf, 48 + frac, p + 1)
+   p + 2
+}
+
+fn _ms(any v) str {
+   def f64 x = float(v)
+   if is_nan(x) || is_inf(x) || x < -1e12 || x > 1e12 { return f"{x:.2f}" }
+   def ptr buf = _fmt_ensure()
+   def int p = _put_fixed2(buf, 0, x)
+   store8(buf, 0, p)
+   cstr_to_str(buf)
+}
+
+fn _ms_unit(f64 x) str {
+   if is_nan(x) || is_inf(x) || x < -1e12 || x > 1e12 { return f"{x:.2f} ms" }
+   def ptr buf = _fmt_ensure()
+   def int p = _put_fixed2(buf, 0, x)
+   store8(buf, 32, p) store8(buf, 109, p + 1) store8(buf, 115, p + 2) store8(buf, 0, p + 3)
+   cstr_to_str(buf)
+}
+
+fn _ms1(any v) str {
+   def f64 x = float(v)
+   if is_nan(x) || is_inf(x) || x < -1e12 || x > 1e12 { return f"{x:.1f}" }
+   def ptr buf = _fmt_ensure()
+   def int p = _put_fixed1(buf, 0, x)
+   store8(buf, 0, p)
+   cstr_to_str(buf)
+}
+
+fn _counter(dict r,str key) str {
+   def v = r.get(key, nil)
+   if v == nil { return "n/a" }
+   def ptr buf = _fmt_ensure()
+   def int p = _put_uint(buf, 0, int(v))
+   store8(buf, 0, p)
+   cstr_to_str(buf)
+}
+
+fn _i_str(int n) str {
+   def ptr buf = _fmt_ensure()
+   def int p = _put_uint(buf, 0, n)
+   store8(buf, 0, p)
+   cstr_to_str(buf)
+}
 
 fn describe(dict r, any scene, f64 update, f64 world, f64 ui) list {
    def h = summary()
    def rate = int(float(h.get("fps", 0.0)) + 0.5)
-   def heading = to_str(rate) + " FPS    " + _ms(h.get("mean", 0.0)) + " ms    " + to_str(r.get("backend", ""))
-   def tri = r.contains("triangles") ? to_str(r.get("triangles")) : "n/a"
+   def tri_v = r.get("triangles", nil)
+   def tri = tri_v != nil ? to_str(tri_v) : "n/a"
+   def begin_v = r.get("begin_ms", nil)
+   def end_v = r.get("end_ms", nil)
    mut rows = [
-      heading,
+      to_str(rate) + " FPS    " + _ms(h.get("mean", 0.0)) + " ms    " + to_str(r.get("backend", "")),
       "P95 " + _ms(h.get("p95", 0.0)) + "   P99 " + _ms(h.get("p99", 0.0)) + "   " + to_str(count) + "f",
       "CPU ms  Upd " + _ms(update) + "  Draw " + _ms(world) + "  UI " + _ms(ui),
       "Draws " + to_str(r.get("draws", 0)) + "   Indexed " + to_str(r.get("indexed_draws", 0)) + "   Flush " + to_str(r.get("flushes", 0)),
       "Triangles " + tri + "   Vert/idx " + to_str(r.get("submitted_vertices", 0)),
       "Pipe binds " + to_str(r.get("pipeline_binds", 0)) + "   Descriptors " + to_str(r.get("descriptor_binds", 0))
    ]
-   if r.contains("begin_ms") && r.contains("end_ms") {
-      rows = rows.append("Host ms  Begin " + _ms(r.get("begin_ms")) + "  End " + _ms(r.get("end_ms")))
+   if begin_v != nil && end_v != nil {
+      rows = rows.append("Host ms  Begin " + _ms(begin_v) + "  End " + _ms(end_v))
    }
    if last_input_ms >= 0.0 {
       rows = rows.append("Last event to present  " + _ms(last_input_ms) + " ms")
    }
-   if is_dict(scene) && scene.contains("physics") {
-      def sim = scene.get("physics")
-      rows = rows.append("Sim " + _ms(sim.get("ms", 0.0)) + " ms   Contacts " + to_str(sim.get("contacts", 0)))
-      rows = rows.append("Awake " + to_str(sim.get("active", 0)) + "   Sleeping " + to_str(sim.get("sleeping", 0)))
+   if is_dict(scene) {
+      def sim = scene.get("physics", nil)
+      if is_dict(sim) {
+         rows = rows.append("Sim " + _ms(sim.get("ms", 0.0)) + " ms   Contacts " + to_str(sim.get("contacts", 0)))
+         rows = rows.append("Awake " + to_str(sim.get("active", 0)) + "   Sleeping " + to_str(sim.get("sleeping", 0)))
+      }
    }
    rows
 }
@@ -258,7 +422,7 @@ fn details_visible() bool { _details_open && gui.window_visible("frame_profiler"
 fn set_details(bool shown) bool {
    if shown!=_details_open || shown!=gui.window_visible("frame_profiler") {
       _details_open=shown
-      if !shown { _expanded=false }
+      if !shown { _expanded=false traceview.reset() }
       refresh=0
       gui.show_window("frame_profiler",shown)
    }
@@ -267,61 +431,101 @@ fn set_details(bool shown) bool {
 
 fn _time(any v) str {
    def n=float(v)
-   n>0.0 && !is_nan(n) && !is_inf(n) ? _ms(n)+" ms" : "Not sampled"
+   n>0.0 && !is_nan(n) && !is_inf(n) ? _ms_unit(n) : "Not sampled"
 }
 
-fn _counter(dict r,str key) str {
-   r.contains(key) ? to_str(int(r.get(key,0))) : "n/a"
+def _pass_names=["Frame setup","Lighting","Apertures / sky","World","Post effects","Gizmos",
+   "Meadow sky","Occluders","Vegetation","Scene / ground","Deferred sky","Terrain","Pre-liquid","Liquid","Frame end"]
+
+fn _stage_row(dict r,list stage,int index,bool compact) list {
+   def int id=int(stage[0])
+   def host=r.get("recording_ms",nil)
+   def str gpu=compact ? _ms1(stage[1])+" ms" : _time(stage[1])
+   if is_list(host) && index<host.len && id>=0 && id<_pass_names.len {
+      return [_pass_names[id],"CPU "+_time(host[index])+"  GPU "+gpu]
+   }
+   ["GPU span → marker "+_i_str(id),gpu]
 }
 
 fn detail_groups(dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim=0.0,int gpu_parts=0,int dyn_parts=0,int culled_parts=0,f64 events=0.0,f64 gui_prep=0.0,f64 cpu_frame=0.0) list {
    "Read-only metrics grouped by measurement source. CPU durations can overlap; none is GPU execution time."
-   def ready=int(h.get("n",0))>0
-   mut cadence=[
-      ["Samples",to_str(h.get("n",0))],
-      ["Last interval",ready ? _time(h.get("last",0.0)) : "Not sampled"],
-      ["Mean interval",ready ? _time(h.get("mean",0.0)) : "Not sampled"],
-      ["Median (P50)",ready ? _time(h.get("p50",0.0)) : "Not sampled"],
-      ["P95",ready ? _time(h.get("p95",0.0)) : "Not sampled"],
-      ["P99",ready ? _time(h.get("p99",0.0)) : "Not sampled"],
-      ["Minimum",ready ? _time(h.get("min",0.0)) : "Not sampled"],
-      ["Maximum",ready ? _time(h.get("max",0.0)) : "Not sampled"],
-      ["Mean deviation",ready ? _ms(h.get("jitter",0.0))+" ms" : "Not sampled"],
-      ["FPS at P99",ready ? _ms1(h.get("low1",0.0)) : "Not sampled"],
-      ["FPS at P99.9",ready ? _ms1(h.get("low01",0.0)) : "Not sampled"]
-   ]
-   if last_input_ms>=0.0 { cadence=cadence.append(["Event to present",_ms(last_input_ms)+" ms"]) }
-   def cpu=[
+   def int hn=int(h.get("n",0))
+   mut list cadence=[]
+   if hn>0 {
+      cadence=[
+         ["Samples",_i_str(hn)],
+         ["Last interval",_time(h.get("last",0.0))],
+         ["Mean interval",_time(h.get("mean",0.0))],
+         ["Median (P50)",_time(h.get("p50",0.0))],
+         ["P95",_time(h.get("p95",0.0))],
+         ["P99",_time(h.get("p99",0.0))],
+         ["Minimum",_time(h.get("min",0.0))],
+         ["Maximum",_time(h.get("max",0.0))],
+         ["Mean deviation",_ms_unit(float(h.get("jitter",0.0)))],
+         ["FPS at P99",_ms1(h.get("low1",0.0))],
+         ["FPS at P99.9",_ms1(h.get("low01",0.0))]
+      ]
+   } else {
+      cadence=[
+         ["Samples","0"],
+         ["Last interval","Not sampled"],
+         ["Mean interval","Not sampled"],
+         ["Median (P50)","Not sampled"],
+         ["P95","Not sampled"],
+         ["P99","Not sampled"],
+         ["Minimum","Not sampled"],
+         ["Maximum","Not sampled"],
+         ["Mean deviation","Not sampled"],
+         ["FPS at P99","Not sampled"],
+         ["FPS at P99.9","Not sampled"]
+      ]
+   }
+   if last_input_ms>=0.0 { cadence=cadence.append(["Event to present",_ms_unit(last_input_ms)]) }
+   mut cpu=[
       ["Frame work",_time(cpu_frame)], ["Update",_time(update)], ["Pre + events",_time(events)],
       ["GUI prep",_time(gui_prep)], ["Simulation",_time(sim)], ["World draw",_time(world)], ["UI draw",_time(ui)],
       ["Begin frame",_time(r.get("begin_ms",0.0))], ["End frame",_time(r.get("end_ms",0.0))],
       ["Flush",_time(r.get("flush_ms",0.0))], ["State sync",_time(r.get("syncpc_ms",0.0))]
    ]
+   if _audio_ms>=0.0 { cpu=cpu.append(["Audio update",_ms_unit(_audio_ms)]) }
    ;; Only completed device timestamps count as GPU time.
    def gpu_ms=float(r.get("gpu_ms",0.0))
+   def ind_s=_counter(r,"indirect_draws")
    mut gpu=[
       ["GPU execution",gpu_ms>0.0 ? _time(gpu_ms) : "Not measured"], ["Backend",to_str(r.get("backend","n/a"))],
       ["Draws",_counter(r,"draws")], ["Static draws",_counter(r,"static_draws")],
       ["Dynamic draws",_counter(r,"dynamic_draws")], ["Indexed draws",_counter(r,"indexed_draws")],
-      ["Indirect draws",_counter(r,"indirect_draws")], ["Flushes",_counter(r,"flushes")],
+      ["Indirect draws",ind_s], ["Flushes",_counter(r,"flushes")],
       ["Triangles",_counter(r,"triangles")], ["Vertices / indices",_counter(r,"submitted_vertices")],
       ["Pipeline binds",_counter(r,"pipeline_binds")], ["Descriptor binds",_counter(r,"descriptor_binds")]
    ]
-   if r.contains("samples") {
+   def gpu_stages=r.get("gpu_stages",nil)
+   if is_list(gpu_stages) {
+      for index in range(gpu_stages.len) {
+         def stage=gpu_stages[index]
+         if is_list(stage) && stage.len>=2 {
+            gpu=gpu.append(_stage_row(r,stage,index,false))
+         }
+      }
+   }
+   def samples_v=r.get("samples",nil)
+   if samples_v!=nil {
       gpu=gpu.append(["Render extent",_counter(r,"extent_w")+" × "+_counter(r,"extent_h")])
-      gpu=gpu.append(["MSAA samples",_counter(r,"samples")])
-      gpu=gpu.append(["Indirect draws",_counter(r,"indirect_draws")])
+      gpu=gpu.append(["MSAA samples",_i_str(int(samples_v))])
+      gpu=gpu.append(["Indirect draws",ind_s])
       if r.get("vertex_limit_hit",false) { gpu=gpu.append(["Vertex buffer","Capacity exceeded"]) }
    }
    mut scene_rows=[]
    if is_dict(scene) {
-      scene_rows=[["GPU parts",to_str(gpu_parts)],["Dynamic parts",to_str(dyn_parts)],["Culled parts",to_str(culled_parts)]]
       def ps=scene.get("physics",0)
       if is_dict(ps) {
-         scene_rows=scene_rows.append(["Physics time",_time(ps.get("ms",0.0))])
-         scene_rows=scene_rows.append(["Contacts",to_str(ps.get("contacts",0))])
-         scene_rows=scene_rows.append(["Awake bodies",to_str(ps.get("active",0))])
-         scene_rows=scene_rows.append(["Sleeping bodies",to_str(ps.get("sleeping",0))])
+         scene_rows=[
+            ["GPU parts",_i_str(gpu_parts)],["Dynamic parts",_i_str(dyn_parts)],["Culled parts",_i_str(culled_parts)],
+            ["Physics time",_time(ps.get("ms",0.0))],["Contacts",_i_str(int(ps.get("contacts",0)))],
+            ["Awake bodies",_i_str(int(ps.get("active",0)))],["Sleeping bodies",_i_str(int(ps.get("sleeping",0)))]
+         ]
+      } else {
+         scene_rows=[["GPU parts",_i_str(gpu_parts)],["Dynamic parts",_i_str(dyn_parts)],["Culled parts",_i_str(culled_parts)]]
       }
    } else { scene_rows=[["Scene","No scene loaded"]] }
    [["cadence","Frame cadence",cadence],["cpu","CPU timing",cpu],
@@ -365,6 +569,10 @@ fn panel(list viewport,f64 z=1.0) bool {
             }
          }
       }
+      if !locked && gui.collapsing_header("perf_trace","Frame capture & memory",false) {
+         expanded=true
+         traceview.draw()
+      }
       _expanded=expanded
    }
    gui.end_window()
@@ -389,8 +597,9 @@ fn _place_rows(any scene) list {
    def b=ps.get("player",0)
    if !is_dict(b) { return [] }
    def f64 vx=float(b.get("vx",0.0)),vz=float(b.get("vz",0.0))
+   def f64 vy=ps.get("driving",false) ? float(b.get("vy",0.0)) : 0.0
    [["Position",_signed(float(b.get("x",0.0)))+"  "+_signed(float(b.get("y",0.0)))+"  "+_signed(float(b.get("z",0.0)))],
-      ["Speed",_ms1(sqrt(vx*vx+vz*vz))+" m/s  "+(b.get("ground",false) ? "ground" : "air")]]
+      ["Speed",_ms1(sqrt(vx*vx+vy*vy+vz*vz))+" m/s  "+(b.get("ground",false) ? "ground" : "air")]]
 }
 
 ;; Rows of one page as [label, value].
@@ -449,35 +658,61 @@ fn _page(int page,dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim,in
    ;; Resident memory. Pages the GPU driver maps into the process count as
    ;; resident too; when they are large, show them apart from the program.
    def int rss_mb=int(__heap_collect(20))/1024,mapped_mb=int(__heap_collect(25))/1024
-   def memory=["Memory",mapped_mb>=512 ? to_str(rss_mb-mapped_mb)+" MB +"+to_str(mapped_mb)+" map" : to_str(rss_mb)+" MB  gc "+_ms1(float(__heap_collect(14))*0.001)+" ms"]
+   def str gc=_ms1(float(__heap_collect(14))*0.001)+" ms"
+   def str mem=mapped_mb>=512 ? to_str(rss_mb-mapped_mb)+" MB +"+to_str(mapped_mb)+" map" :
+   (rss_mb>=1024 ? _ms1(float(rss_mb)/1024.0)+" GB  gc "+gc : to_str(rss_mb)+" MB  gc "+gc)
+   def memory=["Memory",mem]
+   ;; The paired card can be only 188 logical pixels per column. Preserve
+   ;; all three coordinates and the collection time before fitting text.
+   def str resident=rss_mb>=1024 ? _ms1(float(rss_mb)/1024.0)+" GB" : to_str(rss_mb)+" MB"
+   def brief=["RAM",resident+"  GC "+gc]
    if page==1 {
       return [["Median",_ms(h.get("p50",0.0))+" ms"],["Mean",_ms(h.get("mean",0.0))+" ms"],["P95",_ms(h.get("p95",0.0))+" ms"],
          ["P99",_ms(h.get("p99",0.0))+" ms"],["Worst",_ms(h.get("max",0.0))+" ms"],["Jitter",_ms(h.get("jitter",0.0))+" ms"],
          ["1% low",to_str(int(float(h.get("low1",0.0))+0.5))+" fps"],["History",to_str(count)+" frames"]]
    }
    if page==2 {
-      return [["Work",_ms(cpu_frame)+" ms"],["Update",_ms(update)+" ms"],["Physics",_ms(sim)+" ms"],["World",_ms(world)+" ms"],
+      mut work=[["Work",_ms(cpu_frame)+" ms"],["Update",_ms(update)+" ms"],["Physics",_ms(sim)+" ms"],["World",_ms(world)+" ms"],
          ["Interface",_ms(ui)+" ms"],["UI layout",_ms(gui_prep)+" ms"],["Events",_ms(events)+" ms"],
          ["Host",_ms1(r.get("begin_ms",0.0))+" / "+_ms1(r.get("end_ms",0.0))+" ms"]]
+      if _audio_ms>=0.0 { work=work.append(["Audio update",_ms_unit(_audio_ms)]) }
+      return work
    }
    if page==3 {
       def f64 gpu=float(r.get("gpu_ms",0.0))
-      return [["Backend",to_str(r.get("backend","n/a"))],["GPU",gpu>0.0 ? _ms(gpu)+" ms" : "Not measured"],["Draws",_counter(r,"draws")],
+      mut list rows=[["Backend",to_str(r.get("backend","n/a"))],["GPU",gpu>0.0 ? _ms(gpu)+" ms" : "Not measured"],["Draws",_counter(r,"draws")],
          ["Triangles",_short_count(r.get("triangles",0))],["Indices",_short_count(r.get("submitted_vertices",0))],
          ["Pipelines",_counter(r,"pipeline_binds")],["Descriptors",_counter(r,"descriptor_binds")],["Flushes",_counter(r,"flushes")]]
+      def gpu_stages=r.get("gpu_stages",nil)
+      if is_list(gpu_stages) {
+         for index in range(gpu_stages.len) {
+            def stage=gpu_stages[index]
+            if is_list(stage) && stage.len>=2 {
+               rows=rows.append(_stage_row(r,stage,index,true))
+            }
+         }
+      }
+      return rows
    }
    def place=_place_rows(scene)
    if page==4 {
       def ps=is_dict(scene) ? scene.get("physics",{}) : {}
       def list bodies=is_dict(ps) ? [["Contacts",to_str(int(ps.get("contacts",0)))],
          ["Bodies",to_str(int(ps.get("active",0)))+" awake  "+to_str(int(ps.get("sleeping",0)))+" asleep"]] : []
+      def list cache=bricks.stats()
+      if int(cache[0])>0 {
+         return [["Brick RAM",_ms1(float(cache[0])/1048576.0)+" / "+to_str(int(cache[1])/1048576)+" MiB"],
+            ["Reused",to_str(cache[2])+" hits  "+to_str(cache[3])+" misses"],["Culled",to_str(culled_parts)]]+bodies+[memory]+place
+      }
       return [["Parts",to_str(gpu_parts)],["Culled",to_str(culled_parts)],["Moving",to_str(dyn_parts)]]+bodies+[memory]+place
    }
    mut list rows=_head_big.len>0 ? [["",""],["",""],["CPU",_ms1(cpu_frame)+" ms"]] : [["Frame",_ms1(h.get("mean",0.0))+" ms  "+to_str(int(float(h.get("fps",0.0))+0.5))+" fps"],
       ["Worst",_ms1(h.get("max",0.0))+" ms"],["CPU",_ms1(cpu_frame)+" ms"]]
    rows=rows+[
-      ["Draws",_counter(r,"draws")],["Triangles",_short_count(r.get("triangles",0))],memory]
-   if place.len>0 { return rows+place }
+      ["Draws",_counter(r,"draws")],["Tris",_short_count(r.get("triangles",0))],brief]
+   if place.len>0 {
+      return rows+[["XYZ",str.replace(to_str(place[0][1]),"  "," ")],place[1]]
+   }
    rows=rows.append(["P99",_ms1(h.get("p99",0.0))+" ms"])
    rows.append(["Backend",to_str(r.get("backend","n/a"))])
 }
@@ -485,7 +720,18 @@ fn _page(int page,dict h,dict r,any scene,f64 update,f64 world,f64 ui,f64 sim,in
 fn _put(list runs,list rows,f64 x,f64 y,f64 w,f64 bottom,f64 z,any measure) list {
    def int ink=gui.theme_color_u32("text"),dim=gui.theme_color_u32("text_dim")
    mut list out=runs
-   def f64 key=min(82.0*z,w*0.42)
+   ;; Size the label column to the longest visible key (with a small gap)
+   ;; instead of a fixed guess: narrow cards keep their values from being
+   ;; clipped, wide cards line up on their own labels.
+   mut f64 widest=0.0
+   for i in range(rows.len) {
+      if i>=_ROWS { break }
+      def f64 at=y+float(i)*_LINE*z
+      if at+_LINE*z>bottom { break }
+      def f64 kw=float(measure(to_str(rows[i][0])))
+      if kw>widest { widest=kw }
+   }
+   def f64 key=min(widest+10.0*z,w*0.42)
    for i in range(rows.len) {
       def f64 at=y+float(i)*_LINE*z
       if i>=_ROWS || at+_LINE*z>bottom { break }
@@ -526,7 +772,7 @@ fn _rebuild_runs(int font,list rect,f64 z,dict h,dict r,any scene,f64 update,f64
       _head_big=own([n,x,top-2.0*z,tone])
       def f64 sx=x+(bw>0.0 ? bw : 30.0*z)+10.0*z
       def str low_hi="min "+to_str(worst>0.0 ? int(1000.0/worst+0.5) : 0)+"  max "+to_str(best>0.0 ? int(1000.0/best+0.5) : 0)
-      def str times=_ms1(h.get("mean",0.0))+" ms   worst "+_ms1(worst)
+      def str times=_ms1(h.get("mean",0.0))+" ms  max "+_ms1(worst)
       runs=runs.append(loading.fit_text(low_hi,column-(sx-x),measure)).append(sx).append(top).append(gui.theme_color_u32("text"))
       runs=runs.append(loading.fit_text(times,column-(sx-x),measure)).append(sx).append(top+_LINE*z).append(dim)
    }
@@ -561,6 +807,9 @@ fn draw(int font, int now, list viewport, any scene, f64 update, f64 world, f64 
    def detail=details_visible()
    if rect.len!=4 && !detail { return }
    def locked=ui_profile.parity_lock_stats_enabled()
+   if detail && !locked && traceview.recording() {
+      traceview.append(gfx.renderer_frame_stats(),scene,update,world,ui,sim,cpu_frame)
+   }
    def revision=gui.theme_revision()
    def geom_changed=rect!=_cached_rect || z!=_cached_scale || font!=_cached_font || revision!=_cached_theme || locked!=_cached_lock
    def pt_on=ui_profile.perf_test_enabled()

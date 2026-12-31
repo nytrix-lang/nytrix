@@ -8,7 +8,7 @@ shape elm_app {
   expect_stdout "ELM-APP-OK"
   source ny <<'SOURCE'
 use core
-use core.os.render.viewer.host.elm as elm
+use core.os.render.viewer.base.host.elm as elm
 use core.os.render.window.event as ev
 use core.os.render.window.consts as win
 

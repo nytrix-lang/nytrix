@@ -62,7 +62,9 @@ void c_free(uint32_t ptr, uint32_t len) {
     g_heap_top = (uintptr_t)ptr;
 }
 
-/* ── 1 & 2. RFC 4180 CSV span parse and count ───────────────────────────── */
+/*
+ * 1 & 2. RFC 4180 CSV span parse and count
+ */
 static uint64_t csv_walk(const uint8_t *d, size_t n, int hash_fields) {
   uint64_t rows = 0, fields = 0, hash = UINT64_C(0xcbf29ce484222325), bad = 0;
   size_t i = 0;
@@ -143,7 +145,9 @@ static uint64_t one_csv_count(const uint8_t *d, size_t n, uint64_t seed) {
   return csv_walk(d, n, 0);
 }
 
-/* ── 3. 16-literal leftmost-longest non-overlapping search ──────────────── */
+/*
+ * 3. 16-literal leftmost-longest non-overlapping search
+ */
 static const char *const NEEDLES[16] = {
     "GET /api/v1/users", "POST /api/v1/orders", "401 Unauthorized",
     "500 Internal Server Error", "timeout after", "connection reset",
@@ -195,7 +199,9 @@ static uint64_t one_regex_multi(const uint8_t *d, size_t n, uint64_t seed) {
   return mix(h, hits);
 }
 
-/* ── 4. NDJSON 64k record parser ────────────────────────────────────────── */
+/*
+ * 4. NDJSON 64k record parser
+ */
 static inline uint64_t parse_u64(const uint8_t *d, size_t n, size_t *pos) {
   uint64_t v = 0;
   size_t i = *pos;
@@ -280,7 +286,9 @@ static uint64_t one_json_ndjson(const uint8_t *d, size_t n, uint64_t seed) {
   return mix(h, recs);
 }
 
-/* ── 5. BLAKE3 over 4 MiB (single-chunk-tree reference compressor) ──────── */
+/*
+ * 5. BLAKE3 over 4 MiB (single-chunk-tree reference compressor)
+ */
 static const uint32_t B3_IV[8] = {0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u,
                                   0xA54FF53Au, 0x510E527Fu, 0x9B05688Cu,
                                   0x1F83D9ABu, 0x5BE0CD19u};
@@ -440,7 +448,9 @@ static uint64_t one_blake3_4mb(const uint8_t *d, size_t n, uint64_t seed) {
   return fold_digest(dig);
 }
 
-/* ── 6. SHA-256 over 4 MiB ──────────────────────────────────────────────── */
+/*
+ * 6. SHA-256 over 4 MiB
+ */
 static const uint32_t S256_K[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u,
     0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,

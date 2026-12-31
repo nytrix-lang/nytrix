@@ -9,8 +9,8 @@ shape app_cache_state {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.host.reuse as reuse
-use core.os.render.viewer.host.cache as app_cache
+use core.os.render.viewer.base.host.reuse as reuse
+use core.os.render.viewer.base.host.cache as app_cache
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 assert(setenv(cstr("NY_UI_APP_FAST_DRAW"),cstr("1"),1)==0,"enable app cache")
 assert(setenv(cstr("NY_UI_GUI_IDLE_REUSE"),cstr("1"),1)==0,"enable idle reuse")

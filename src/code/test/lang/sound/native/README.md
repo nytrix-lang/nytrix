@@ -5,12 +5,12 @@
 From the repository root, build the release compiler, then run:
 
 ```sh
-src/code/test/lang/sound/native/linux.sh
+build/release/ny src/code/test/lang/sound/native/linux.ny
 build/release/ny-test --cold --jobs 2 etc/labs/tests/code/probes/sound/*.nshape
 ```
 
 Dependencies: a running PulseAudio or PipeWire-Pulse server, native PipeWire,
-`pactl`, `parec`, C compiler, Python 3, libffi, X11/XTest development libraries,
+`pactl`, `parec`, C compiler, libffi, X11/XTest development libraries,
 `xvfb-run`. This script deliberately creates a temporary null sink; it does not
 select or change the desktop default or play into speakers. It tests a real
 audio server, not a mock backend. Artifacts and logs are kept in a fresh
@@ -36,9 +36,9 @@ window normally. The monitor must report active audio followed by silence.
 
 NySynth tests all 13 effect parameters, master, FX enable, octave and stock
 preset identity; a sustained source reaches a separately recording sink
-monitor and release returns to silence. Use `ny core/os/render/viewer/daw/app.ny --
+monitor and release returns to silence. Use `ny core/os/render/viewer/apps/daw/app.ny --
 --legacy-synth --preset=MyPatch.nysynth` to open an existing preset, or
-`NY_SYNTH_PRESET=MyPatch.nysynth ny core/os/render/viewer/daw/app.ny -- --legacy-synth` to select the Save/Load
+`NY_SYNTH_PRESET=MyPatch.nysynth ny core/os/render/viewer/apps/daw/app.ny -- --legacy-synth` to select the Save/Load
 file. The default is `NySynth.nysynth`. Save/Load in the effects panel operates
 on that file; Save refuses to overwrite an unrelated/invalid preset. Custom
 patch files are versioned JSON, not third-party plug-in state. The preset
@@ -50,7 +50,7 @@ saved preset values, plays a note and closes the window normally.
 The same launcher exposes the DAW's Instrument workspace (`--synth`), plug-in
 discovery (`--scan-plugins` and `--describe-plugin`), and the WAV diagnostic
 (`--sound-test`). For an offline diagnostic without audio-device playback, use
-`ny core/os/render/viewer/daw/app.ny -- --sound-test --no-play --output build/tone.wav`.
+`ny core/os/render/viewer/apps/daw/app.ny -- --sound-test --no-play --output build/tone.wav`.
 
 ## Physical MIDI acceptance (not covered by the software loopback)
 

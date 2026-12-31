@@ -6,8 +6,8 @@ use core.common as common
 use core.math (abs)
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.texture as ins
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.texture as ins
 use core.os.render.window.consts
 
 def int W=common.env_int_clamped("NY_IMAGE_INSPECTOR_WIDTH",800,220,1920)

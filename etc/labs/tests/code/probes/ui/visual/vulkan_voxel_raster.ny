@@ -6,9 +6,9 @@ use core.math (sqrt)
 use core.math.physics.storage as st
 use core.math.physics.bvh (write_f)
 use core.os.render as gfx
-use core.os.render.viewer.voxel.rays as ray
-use core.os.render.viewer.voxel.scene as scene
-use core.os.render.viewer.voxel.receiver as receiver
+use core.os.render.viewer.graphics.voxel.rays as ray
+use core.os.render.viewer.graphics.voxel.scene as scene
+use core.os.render.viewer.graphics.voxel.receiver as receiver
 use core.os.render.backend.vk.compute.voxels as raster
 use core.os.render.viewer.engine.editor.voxel as editor
 use core.math.parse.3d.gltf as gltf

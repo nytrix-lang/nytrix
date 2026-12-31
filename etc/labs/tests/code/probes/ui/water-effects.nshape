@@ -1,0 +1,15 @@
+;; Splash, bubbles, wake and drips around a body (world/wet.ny, world/effects.ny).
+use core
+use core.os.render.viewer.engine.world.ground.wet as wet
+use core.os.render.viewer.engine.world.parts.effects as fx
+def dict state={}
+def dict b={"x":0.0,"y":1.0,"z":0.0,"vy":-7.0,"yaw":0.0}
+wet.step(state,b,[0.0,2.6,0.0],0.0,0.016) assert(int(fx.counts()[0])==0,"dry above the water")
+b["y"]= -0.2 wet.step(state,b,[0.0,1.4,0.0],0.0,0.016)
+def int n=int(fx.counts()[0]) print("splash",n) assert(n>30,"a fall makes a splash")
+b["y"]= -2.0 wet.step(state,b,[0.0,-0.4,0.0],0.0,0.016) print("bubbles",fx.counts()) assert(int(fx.counts()[0])>n,"breath under water")
+for i in range(80) { fx.advance(0.1) } print("after 8 s",fx.counts()) assert(int(fx.counts()[0])==0,"it all settles")
+b["y"]= -0.5 b["x"]=0.3 wet.step(state,b,[0.3,1.1,0.0],0.0,0.1) b["x"]=0.8 wet.step(state,b,[0.8,1.1,0.0],0.0,0.1)
+print("wake",fx.counts()) assert(int(fx.counts()[0])>2,"a wake") for i in range(80) { fx.advance(0.1) }
+wet.step(state,b,[0.8,1.1,0.0],-1000.0,0.1) assert(int(fx.counts()[0])==1,"drips on land")
+fx.release() print("ok")

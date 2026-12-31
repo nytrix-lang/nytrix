@@ -1,5 +1,7 @@
 ;; Native Vulkan authored atlas + trim + tileable materials, with independent
 ;; material-instance tints and metallic/roughness factors in one master draw.
+;; NY_TEST_MATERIAL_GPU=1 adds the Studio shader graph pass (wgpu and glslc).
+;; Run with NY_TEX_MIPS=0 and NY_GLTF_AUTO_FIT=0 for the authored atlas fixture.
 use core
 use core.math (abs)
 use core.os
@@ -10,9 +12,12 @@ use core.str as str
 use core.math.parse.data.json (json_encode)
 use core.math.parse.img as image
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as mat
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.texture.channels as channels
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.engine.editor.material_gpu as preview
+use core.os.render.viewer.engine.editor.materials as graph
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.texture.channels as channels
 use core.os.render.backend.vk as vk
 use core.os.render.backend.vk.renderer as vr
 
@@ -96,21 +101,63 @@ def dir=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
 assert(fs.is_dir(dir),"fixture directory")
 defer { for name in fs.list_dir(dir) { _=file_remove(dir+"/"+to_str(name)) } _=fs.remove_dir(dir) }
 fixture(dir)
+_=profile.set_bool("NY_TEX_MIPS",false)
 assert(gfx.set_backend_type(gfx.BACKEND_VK) && gfx.init_window(128,128,"material master",0,false,false,1),"real native Vulkan")
 assert(gfx.get_active_backend()==int(gfx.BACKEND_VK),"not fallback")
 defer { gfx.shutdown() }
 def lib=ffi.dlopen("libc.so.6",2)
 def setter=ffi.tag_native(ffi.dlsym(lib,"setenv"))
 assert(setter,"setenv")
+_=ffi.any3(setter,"NY_GLTF_AUTO_FIT","0",1)
 _=ffi.any3(setter,"NY_GLTF_CHANNEL_PACKING","1",1)
-_=ffi.any3(setter,"NY_GLTF_MATERIAL_ATLAS","0",1)
+_=profile.set_bool("NY_GLTF_MATERIAL_ATLAS",false)
 _=ffi.any3(setter,"NY_UI_VERTEX_MATERIAL_BATCH","0",1)
 def base=scene.load_scene_mesh(dir+"/base.gltf","Baseline materials")
 assert(is_dict(base) && int(base.get("gpu_parts_count"))==4,"baseline four parts")
 def reference=capture(base)
 assert(int(reference.get("draws"))==4,"baseline four Vulkan draws")
+
+if __env_get("NY_TEST_MATERIAL_GPU")=="1" {
+   def checker=graph.compile([["RGB",1.0,0.0,0.0],["RGB",0.0,1.0,0.0],["Check",0,1,1.0]])
+   mut dict first={}
+   for fmt in ["WGSL","GLSL","SPIR-V"] {
+      def tile=preview.render_tile(checker,fmt)
+      assert(tile["error"]=="",fmt+" "+tile["error"])
+      def pixels=tile["pixels"]
+      for y in range(64) {
+         for x in range(64) {
+            def int channel=((x>>3)+(y>>3))%2
+            def int off=(64*y+x)*4
+            assert(load8(pixels,off+channel)==255 && load8(pixels,off+1-channel)==0,fmt+" checker")
+         }
+      }
+      vk.wait_idle()
+      assert(scene.scene_material_preview(base,1,pixels),"bind "+fmt)
+      def frame=capture(base)
+      if first.len==0 { first=frame } else { compare(first,frame,fmt) }
+   }
+   def int tex=base["preview_texture"]
+   def bad=preview.render_tile({"wgsl":"@fragment fn incomplete("},"WGSL")
+   assert(bad["error"]!="","malformed shader rejected")
+   compare(first,capture(base),"last good material")
+   def edited_tile=preview.render_tile(graph.compile(graph.preset(2)),"WGSL")
+   vk.wait_idle()
+   assert(scene.scene_material_preview(base,1,edited_tile["pixels"]) && tex==base["preview_texture"],"in-place reload")
+   def after=capture(base)
+   mut int delta=0
+   for i in range(128*128) {
+      if load32(first["pixels"],4*i)!=load32(after["pixels"],4*i) { delta+=1 }
+   }
+   assert(delta>100 && delta<5000,"only selected material changes")
+   vk.wait_idle()
+   assert(scene.scene_material_preview(base,-1),"clear override")
+   compare(reference,capture(base),"preview restore")
+   preview.close()
+   print("MATERIAL-GRAPH-GPU-OK")
+}
+
 vk.wait_idle() scene.destroy_scene(base)
-_=ffi.any3(setter,"NY_GLTF_MATERIAL_ATLAS","1",1)
+_=profile.set_bool("NY_GLTF_MATERIAL_ATLAS",true)
 def atlas=scene.load_scene_mesh(dir+"/atlas.gltf","Atlas materials")
 def records=atlas.get("mat_records")
 def int page=int(records[0].get("base"))

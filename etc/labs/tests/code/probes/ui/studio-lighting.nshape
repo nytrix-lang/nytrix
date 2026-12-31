@@ -9,9 +9,9 @@ shape studio_lighting_state {
   expect_message "STUDIO-LIGHTING-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.lighting as light
+use core.os.render.viewer.graphics.lighting as light
 use core.os.render.viewer.engine.cli as cli
-use core.os.render.viewer.shared.contract as contract
+use core.os.render.viewer.base.shared.contract as contract
 def options=cli.parse_options(["engine","--studio","--overcast","--shading","normals","--museum"])
 assert(options.get("studio",false) && options.get("shading")=="normals","studio command line")
 def wire=cli.parse_options(["engine","--shading","wireframe"])
@@ -21,6 +21,15 @@ assert(options.get("overcast",false) && light.set_overcast(true) && light.active
 assert(!light.set_overcast(true) && light.set_overcast(false),"environment redraw")
 light.studio(true)
 assert(light.sun_diameter==0.53,"natural penumbra in studio")
+_=light.set_contact_rays(2)
+assert(light.trace_contacts() && light.screen_modes()==8+light.ao_mode,"rays preserve the AO selector")
+_=light.set_reflections(false)
+assert(light.contact_rays==2,"reflection changes preserve the contact budget")
+_=light.set_sun_blocked(true)
+assert(!light.trace_contacts(),"no sun tracing in a sheltered room")
+_=light.set_sun_blocked(false)
+_=light.set_contact_rays(0)
+_=light.set_reflections(true)
 assert(light.active() && light.shadows && light.contact>0.0 && light.bloom>0.0 && light.tone==2,"studio preset")
 assert(light.reflections && light.set_reflections(false) && !light.set_reflections(false),"reflection pass")
 assert(light.set_surface(0,1,0.0,true,1.35,0.38) && light.tone==1,"ACES")

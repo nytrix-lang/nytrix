@@ -1,15 +1,17 @@
 ;; Post passes of the compatibility profile, fragment twins of
 ;; backend/vk/effects: FXAA over the completed scene (also the TAA fallback,
 ;; as on Vulkan when the temporal pass is unavailable) and depth of field
-;; (effects/dof.ny: same lens, autofocus and 32-tap gather) before overlays.
-module core.os.render.backend.gl.post(fxaa,dof,release)
+;; (effects/dof.ny: same lens, autofocus and 48-tap gather) before overlays.
+module core.os.render.backend.gl.post(fxaa,dof,style,liquid,release)
 use core
+use core.os.render.viewer.graphics.effects.liquid as liquid_fx
 use core.os.render.backend.gl.resolve as color_resolve
 use core.mem
 use core.str as text
 use core.math (min,max,exp)
 use core.os.time (ticks)
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.graphics.effects.style as look
 
 #linux {
    #link "libGL.so"
@@ -118,8 +120,8 @@ void main() {
     if (radius < 0.75) { gl_FragColor = vec4(center,1.0); return; }
     vec3 sum = center;
     float weight = 1.0;
-    for (int i = 0; i < 32; ++i) {
-        float r = radius*sqrt((float(i)+0.5)/32.0);
+    for (int i = 0; i < 48; ++i) {
+        float r = radius*sqrt((float(i)+0.5)/48.0);
         float t = float(i)*2.39996323;
         // Window rows run upward: mirror the tap pattern's y as Vulkan sees it.
         vec2 o = vec2(cos(t),-sin(t))*r;
@@ -127,7 +129,7 @@ void main() {
         float ds = meters(texture2D(depthMap,(floor(su/texel)+0.5)*texel).r);
         float cs = coc(ds);
         if (ds > dc) cs = min(cs, max(cc, 0.0));
-        float w = clamp(cs - r + 1.0, 0.0, 1.0);
+        float w = smoothstep(-0.75, 0.75, cs - r + 0.5);
         if (w <= 0.0) continue;
         float lod = clamp(log2(max(cs*0.35,1.0)), 0.0, limits.y);
         sum += texture2D(scene,su,lod).rgb*w;
@@ -144,7 +146,6 @@ void main() {
    mut ptr storage=0
    mut int program=0,texture=0,width=0,height=0,rect_slot= -1
    mut bool failed=false
-
    fn _attach(int kind,str source,int dest) bool {
       def shader=glCreateShader(kind)
       if !shader { return false }
@@ -166,7 +167,6 @@ void main() {
       glDeleteShader(shader)
       ok
    }
-
    fn _program(str fragment) int {
       def int id=glCreateProgram()
       if !id { return 0 }
@@ -176,7 +176,6 @@ void main() {
       if !load32(storage,16) { glDeleteProgram(id) return 0 }
       id
    }
-
    fn _ensure() bool {
       if failed { return false }
       if program { return true }
@@ -190,10 +189,13 @@ void main() {
       glUseProgram(0)
       true
    }
-
    fn release() {
       if program { glDeleteProgram(program) }
       if dof_program { glDeleteProgram(dof_program) }
+      if style_program { glDeleteProgram(style_program) }
+      if water_program { glDeleteProgram(water_program) }
+      water_program=0 water_failed=false
+      style_program=0 style_failed=false
       if texture && storage { glDeleteTextures(1,storage+24) }
       if dof_color && storage { glDeleteTextures(1,storage+48) }
       if dof_depth && storage { glDeleteTextures(1,storage+52) }
@@ -201,7 +203,6 @@ void main() {
       storage=0 program=0 texture=0 width=0 height=0 failed=false
       dof_program=0 dof_color=0 dof_depth=0 dof_w=0 dof_h=0 dof_failed=false dof_warm=false focus_tick=0
    }
-
    fn _metres(f64 d,ptr proj,f64 far) f64 {
       ;; Column-major GL_PROJECTION: row r, column c at 4*(c*4+r).
       def f64 r2x=load32_f32(proj,8),r2y=load32_f32(proj,24),r2z=load32_f32(proj,40),r2w=load32_f32(proj,56)
@@ -212,7 +213,6 @@ void main() {
       def f64 v=b/((d*2.0-1.0)-a)
       v>0.0 ? v : far
    }
-
    fn _autofocus(int x,int y,int w,int h,f64 far) f64 {
       ;; dof.ny: a 5x5 grid over the central 6% of the height; the nearer
       ;; third wins (index 8 of 25 sorted).
@@ -238,7 +238,6 @@ void main() {
       free(px)
       min(pick,far*0.5)
    }
-
    fn _dof_targets(int w,int h) bool {
       if dof_color && w==dof_w && h==dof_h { return true }
       if !dof_color { glGenTextures(1,storage+48) dof_color=load32(storage,48) }
@@ -261,7 +260,6 @@ void main() {
       dof_w=w dof_h=h
       true
    }
-
    fn dof(f64 near,f64 far,bool ortho=false) bool {
       "Blur the completed scene by depth around the autofocus distance, as effects/dof.ny."
       if ortho || dof_failed || !(near>0.0) || !(far>near) { return false }
@@ -291,7 +289,10 @@ void main() {
          focus_target=fixed
          focus_now=fixed
       } else {
-         if dof_warm { focus_target=_autofocus(x,y,w,h,far) }
+         if dof_warm {
+            def f64 aim=_autofocus(x,y,w,h,far)
+            if abs(aim-focus_target)>0.015*focus_target { focus_target=aim }
+         }
          def f64 a=1.0/max(near,focus_now),b=1.0/max(near,focus_target)
          focus_now=1.0/max(1.0/far,a+(b-a)*(1.0-exp(-dt*6.0)))
       }
@@ -311,14 +312,86 @@ void main() {
       glDepthMask(0)
       glUseProgram(dof_program)
       glUniform4f(dof_rect,float(x),float(y),1.0/float(w),1.0/float(h))
-      glUniform4f(dof_lens,near,far,focus_now,float(h)*0.010*scale)
-      glUniform4f(dof_limits,min(48.0,float(h)*0.016*max(1.0,scale)),5.0,0.0,0.0)
+      glUniform4f(dof_lens,near,far,focus_now,float(h)*0.006*scale)
+      glUniform4f(dof_limits,min(48.0,float(h)*0.010*max(1.0,scale)),5.0,0.0,0.0)
       glRectf(-1.0,-1.0,1.0,1.0)
       glUseProgram(0)
       glPopAttrib()
       true
    }
-
+   mut int style_program=0
+   mut bool style_failed=false
+   mut list style_slots=[]
+   def list _HEADS=["h0","h1","h2","eye","rx","ry","rz"]
+   mut int water_program=0
+   mut bool water_failed=false
+   mut list water_slots=[]
+   fn style(ptr words) bool {
+      if liquid_fx.pending.len>0 { _=liquid(words,liquid_fx.pending) }
+      _color_pass(words,[])
+   }
+   fn liquid(ptr words,list params) bool {
+      params.len==39 && color_resolve.samples()<=1 && _color_pass(words,params)
+   }
+   fn _color_pass(ptr words,list params) bool {
+      "Lay the look (viewer/effects/style.ny) over the finished scene in the current viewport."
+      def bool wet=params.len>0
+      mut int program=wet ? water_program : style_program
+      mut list slots=wet ? water_slots : style_slots
+      if wet ? water_failed : style_failed { return false }
+      if !storage { storage=zalloc(64) }
+      if !storage { return false }
+      if !program {
+         program=_program(wet ? look.liquid_source(true) : look.source(true))
+         if !program { if wet { water_failed=true } else { style_failed=true } return false }
+         glUseProgram(program)
+         glUniform1i(glGetUniformLocation(program,cstr("scene")),0)
+         glUniform1i(glGetUniformLocation(program,cstr("depthMap")),1)
+         slots=[glGetUniformLocation(program,cstr("rect"))]
+         for name in _HEADS { slots=slots.append(glGetUniformLocation(program,cstr(to_str(name)))) }
+         for i in range(wet ? 9 : (look.count()+3)/4) { slots=slots.append(glGetUniformLocation(program,cstr((wet ? "water[" : "knob[")+to_str(i)+"]"))) }
+         if wet { water_program=program water_slots=slots } else { style_program=program style_slots=slots }
+         glUseProgram(0)
+      }
+      glGetIntegerv(0x0BA2,storage+32)
+      def int x=load32(storage,32),y=load32(storage,36),w=load32(storage,40),h=load32(storage,44)
+      if w<=0 || h<=0 { return false }
+      store32_f32(words,0.0,0) store32_f32(words,(wet || look.wants_depth()) ? 1.0 : -1.0,4)
+      store32_f32(words,float(w),40) store32_f32(words,float(h),44)
+      glPushAttrib(0x000fffff)
+      glActiveTexture(0x84C1)
+      _dof_targets(w,h)
+      glBindTexture(texture2d,dof_depth)
+      if wet || look.wants_depth() { glCopyTexSubImage2D(texture2d,0,0,0,x,y,w,h) }
+      glActiveTexture(0x84C0)
+      glBindTexture(texture2d,dof_color)
+      color_resolve.copy_color(x,y,w,h)
+      ;; The lens keeps a mip chain here; this pass reads whole pixels.
+      glTexParameteri(texture2d,0x2801,0x2601)
+      glDisable(0x0B71) glDisable(0x0BE2) glDisable(0x0C11) glDisable(0x0B44)
+      glDepthMask(0)
+      glUseProgram(program)
+      glUniform4f(int(slots[0]),float(x),float(y),1.0/float(w),1.0/float(h))
+      for i in range(7) {
+         if wet && i==1 { glUniform4f(int(slots[2]),load32_f32(words,16),load32_f32(words,20),float(params[36]),float(params[37])) continue }
+         if wet && i==2 { glUniform4f(int(slots[3]),float(params[38]),-1.0,float(w),float(h)) continue }
+         glUniform4f(int(slots[1+i]),load32_f32(words,16*i),load32_f32(words,16*i+4),load32_f32(words,16*i+8),load32_f32(words,16*i+12))
+      }
+      if wet {
+         for i in range(9) {
+            glUniform4f(int(slots[8+i]),float(params[4*i]),float(params[4*i+1]),float(params[4*i+2]),float(params[4*i+3]))
+         }
+      }
+      def int n=wet ? 0 : look.count()
+      for i in range((n+3)/4) {
+         glUniform4f(int(slots[8+i]),look.knob(4*i),4*i+1<n ? look.knob(4*i+1) : 0.0,4*i+2<n ? look.knob(4*i+2) : 0.0,4*i+3<n ? look.knob(4*i+3) : 0.0)
+      }
+      glRectf(-1.0,-1.0,1.0,1.0)
+      glUseProgram(0)
+      glTexParameteri(texture2d,0x2801,0x2703)
+      glPopAttrib()
+      true
+   }
    fn fxaa() bool {
       "Filter the completed scene in the current viewport once, before overlays."
       ;; Multisampled windows are already antialiased. As on Vulkan, the
@@ -352,5 +425,7 @@ void main() {
 } #else {
    fn fxaa() bool { false }
    fn dof(f64 near,f64 far,bool ortho=false) bool { false }
+   fn style(ptr words) bool { false }
+   fn liquid(ptr words,list params) bool { false }
    fn release() {}
 }

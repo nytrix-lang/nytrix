@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+ <library_geometries>
+  <geometry id="Quad-mesh" name="Quad">
+   <mesh>
+    <source id="Quad-positions">
+     <float_array id="Quad-positions-array" count="12">0 0 0 1 0 0 1 1 0 0 1 0</float_array>
+     <technique_common><accessor source="#Quad-positions-array" count="4" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+    </source>
+    <source id="Quad-normals">
+     <float_array id="Quad-normals-array" count="3">0 0 1</float_array>
+     <technique_common><accessor source="#Quad-normals-array" count="1" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+    </source>
+    <vertices id="Quad-vertices"><input semantic="POSITION" source="#Quad-positions"/></vertices>
+    <triangles count="2">
+     <input semantic="VERTEX" source="#Quad-vertices" offset="0"/>
+     <input semantic="NORMAL" source="#Quad-normals" offset="1"/>
+     <p>0 0 1 0 2 0 0 0 2 0 3 0</p>
+    </triangles>
+   </mesh>
+  </geometry>
+ </library_geometries>
+</COLLADA>

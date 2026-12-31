@@ -62,4 +62,4 @@ Next:
 - [Types](../spec/types.md) — refinement and proof type rules.
 - [Functions](../spec/functions.md#preconditions-and-termination-measures) —
   preconditions and termination measures.
-- [Testing](testing.md) — positive and negative fixtures.
+- [Testing](debugging.md#testing) — positive and negative fixtures.

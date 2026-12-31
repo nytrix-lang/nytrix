@@ -11,8 +11,8 @@ shape sentry_turns {
 ;; cover), yet at most two shoot at once (turrets.SHOOTERS): a burst takes
 ;; a turn and hands it on, so every sentry still gets to fire.
 use core
-use core.os.render.viewer.engine.world.turrets as turrets
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.range.turrets as turrets
+use core.os.render.viewer.engine.world.ground.island as island
 ;; The training halls (walls, turrets) exist only in the lab scene; the
 ;; runtime enables them there, so a fixture has to as well.
 island.set_halls(true)

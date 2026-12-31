@@ -2,8 +2,8 @@
 ;; shape. Run with NYTRIX_VK_HIZ=1 NY_GLTF_AUTO_FIT=0 NY_TEX_MIPS=0.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.visibility.hiz as hiz
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.visibility.hiz as hiz
 
 assert(!gfx.renderer_gpu_ready(),"CPU-only")
 def dict sc=scene.load_scene_path("etc/labs/tests/code/probes/ui/fixtures/mesh-task-hiz-group.gltf")

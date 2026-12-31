@@ -1568,6 +1568,11 @@ static bool nyr_peephole_impl(nyr_func_t *f, bool *any_change) {
           f->data[i + 2].effects = NYIR_EFFECT_NONE;
           nyr_clear_derived_facts(&f->data[i + 2]);
           i += 2;
+          /*
+           * Insertion can relocate the array. The change check below
+           * must compare the original instruction at its new position.
+           */
+          in = &f->data[i];
           break;
         }
       }
@@ -2157,8 +2162,14 @@ static bool nyr_peephole_impl(nyr_func_t *f, bool *any_change) {
         nir_make_copy(in, in->b);
       break;
     case NYIR_CMP_I64: {
-      if (nir_simplify_mod_parity_compare(f, defs, in, i))
-        break;
+      if (nir_simplify_mod_parity_compare(f, defs, in, i)) {
+        /*
+         * The inserted mask moved the comparison to i + 1, possibly in new
+         * storage. Visit it again through a fresh pointer. The length check
+         * after this loop accounts for the change.
+         */
+        continue;
+      }
       if (nir_simplify_boolean_compare(f, defs, in))
         break;
       int64_t folded = 0;

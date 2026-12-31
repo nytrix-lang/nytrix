@@ -1547,8 +1547,8 @@ fn select_cut_f32(ptr p,any vp,any model,f64 width,f64 height,f64 budget) int {
    _select_ready(p,mat,width,height,budget)
 }
 
-;; Discrete LOD for big static parts (the museum scans: Bunny 69k, Dragon
-;; 91k triangles). simplify_sloppy is a quadric-weighted vertex clustering
+;; Discrete LOD for big static parts (large museum scans, 60k+ triangles).
+;; simplify_sloppy is a quadric-weighted vertex clustering
 ;; (meshoptimizer's "sloppy" mode): it snaps vertices to a grid, keeps per
 ;; cell the ORIGINAL vertex with the least plane error, and drops collapsed
 ;; triangles. Kept vertices are original ones, so the part's vertex buffer

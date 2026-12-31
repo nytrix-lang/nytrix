@@ -14,7 +14,7 @@ use core.math (sqrt,abs)
 use core.math.physics.bvh as tri
 use core.math.physics.collider as collider
 use core.math.physics.trace as trace
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.engine.world.ground.island as island
 
 fn cell_hash(int x,int z,int salt) f64 {
    mut int h=((x&0xffffffff)*0x27d4eb2d+(z&0xffffffff)*0x165667b1+salt*0x9e3779b9)&0xffffffff

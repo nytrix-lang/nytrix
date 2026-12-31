@@ -131,9 +131,11 @@ typedef struct {
   const char *emit_wasm_path;
   bool wasm_freestanding;
   bool wasm_no_opt;
+  bool wasm_threads; /* Shared linear memory + atomics, no implicit worker host. */
   int wasm_simd; /* -1 auto (on for wasm), 0 disabled, 1 enabled */
   uint64_t wasm_stack_size;
   uint64_t wasm_initial_memory;
+  uint64_t wasm_max_memory;
   char **wasm_exports;
   size_t wasm_export_count;
   const char *emit_module;

@@ -10,7 +10,7 @@ shape museum_stack {
 use core
 use core.math (sin,cos,abs)
 use core.math.physics.bvh as tri
-use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.engine.world.weapons.loose as loose
 ;; Loose props stack: crates of equal, smaller and bigger size rest on one
 ;; another, a three-high offset tower stands, a thrown crate lands flat on
 ;; top, and a crate shoved from the side pushes a resting one away.

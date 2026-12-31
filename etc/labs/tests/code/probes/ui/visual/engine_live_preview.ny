@@ -4,9 +4,9 @@ use core
 use core.common as common
 use core.os (file_read)
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 use core.os.render.viewer.engine.editor.preview as preview
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.math.physics.bvh as tri
 use core.math.parse.img.png as png
 use core.math.parse.img.exr as exr

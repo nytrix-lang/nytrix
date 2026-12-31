@@ -10,8 +10,8 @@ shape texture_mock_positive_id {
 ;; paint actual sampled pixels rather than silently selecting the GPU path.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.texture as texture
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.texture as texture
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK),"mock backend")
 def win=gfx.init_window(320,220,"mock texture")

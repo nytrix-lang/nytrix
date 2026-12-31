@@ -1,14 +1,16 @@
 ;; Stable scene requests, independent of the generated storage and old Prism.
-module core.os.render.viewer.engine.assets.museum(park, pieces, lab, mannequin, servo, embedded_scene, available, preview, previews, is_scene, title, startup_scene)
+module core.os.render.viewer.engine.assets.museum(quarry, park, pieces, lab, mannequin, servo, embedded_scene, available, preview, previews, is_scene, title, startup_scene)
 use core
 use core.os.path as path
 use core.os.fs as fs
 use core.str as str
 use core.common as cmn
-use core.os.render.viewer.museum.design as design
-use core.os.render.viewer.diagnostics.gltf.probes as probes
-use core.os.render.viewer.diagnostics.gltf.stress as stress
+use core.os.render.viewer.play.museum.design as design
+use core.os.render.viewer.play.museum.author as author
+use core.os.render.viewer.base.diagnostics.gltf.probes as probes
+use core.os.render.viewer.base.diagnostics.gltf.stress as stress
 
+def str quarry = "museum:quarry"
 def str park = "museum:park"
 
 ;; The same Museum with its architecture unmerged: every wall, beam, panel
@@ -26,12 +28,7 @@ def str servo = "museum:servo"
 def int embedded_scene = 0
 
 fn available() bool {
-   def list names=design.model_names().append("Player")
-   for name in names {
-      def str file=path.resolve_repo_asset("etc/assets/models/"+to_str(name)+".glb")
-      if file=="" || !fs.is_file(file) { return false }
-   }
-   true
+   author.available()
 }
 
 fn previews() list {
@@ -56,14 +53,15 @@ fn preview(str name) dict {
 }
 
 fn is_scene(str name) bool {
-   name==park || name==pieces || name==lab || name==mannequin || name==servo || preview(name).len>0
+   name==quarry || name==park || name==pieces || name==lab || name==mannequin || name==servo || preview(name).len>0
 }
 
 fn title(str name) str {
+   if name==quarry { return "Terrain" }
    if name==lab { return "Lab" }
    if name==mannequin { return "Motion Lab" }
    if name==servo { return "Servo Lab" }
-   if name==park { return "Terrain" }
+   if name==park { return "Island" }
    if name==pieces { return "Lab pieces" }
    preview(name).get("title","Museum")
 }
@@ -71,8 +69,9 @@ fn title(str name) str {
 fn startup_scene(str requested,bool allow_demo=true) str {
    if requested!="" || !allow_demo { return requested }
    def str pick=cmn.env_trim("NY_MUSEUM_SCENE")
-   ;; "terrain" names the island scene (museum:park).
-   if pick=="terrain" { return park }
+   ;; One land for both names; the first small island stays as "island".
+   if pick=="voxel" || pick=="terrain" { return quarry }
+   if pick=="island" { return park }
    if pick.len>0 && is_scene("museum:"+pick) { return "museum:"+pick }
    lab
 }

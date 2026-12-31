@@ -40,7 +40,6 @@ static bool tok_is_unsupported_comptime_stmt_form(token_t tok) {
       {"module", NY_T_MODULE},
       {"use", NY_T_USE},
       {"struct", NY_T_STRUCT},
-      {"layout", NY_T_STRUCT},
       {"enum", NY_T_ENUM},
       {"extern", NY_T_EXTERN},
       {"fn", NY_T_FN},

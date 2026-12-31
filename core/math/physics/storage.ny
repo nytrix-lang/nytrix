@@ -19,6 +19,11 @@ def int HULL=5
 def int COMPOUND=6
 def int BODY=48
 def int CONTACT=103
+
+;; A live constraint needs prepared arms and masses. The next tick needs
+;; only its keys, normal, impulses and cache link. The worker reuses this
+;; memory after matching, requiring at most 3 * ROWS * n + n + 1 slots.
+def int WARM_STRIDE=19
 def int JOINT=32
 def int ROWS=12
 
@@ -48,6 +53,8 @@ fn event_count(ptr w) int { int(read_f(w,10)) }
 
 fn contact(ptr w,int i) int { int(read_f(w,16))+i*CONTACT }
 
+fn warm_start(ptr w) int { contact(w,ROWS*capacity(w)) }
+
 fn joint(ptr w,int i) int { int(read_f(w,17))+i*JOINT }
 
 fn event(ptr w,int i) int { int(read_f(w,18))+3*i }
@@ -74,7 +81,7 @@ fn create(int n,ptr tree=0,int steps=4,f64 hz=55.0,f64 damping=1.0) ptr {
    "One world per simulation. The world borrows static trees and cached distance fields."
    if n<1 || n>65534 || steps<1 || steps>64 { return 0 }
    def contacts=body(n+1)+2*(n+1)
-   def joints=contacts+2*CONTACT*ROWS*n
+   def joints=contacts+(CONTACT+WARM_STRIDE)*ROWS*n
    def events=joints+JOINT*n*2
    def tmp=events+3*(ROWS+2)*n
    def bytes=8*_arena_slots(tmp,n)
@@ -280,7 +287,7 @@ fn describe(ptr w) dict {
    "Reports the row layout this arena actually uses, so an audit can diff it against the docs."
    def int n=capacity(w)
    def int state_end=int(read_f(w,19))
-   { "body_stride":BODY,"contact_stride":CONTACT,"joint_stride":JOINT,"event_stride":3,
+   { "body_stride":BODY,"contact_stride":CONTACT,"warm_stride":WARM_STRIDE,"joint_stride":JOINT,"event_stride":3,
       "head":HEAD,"rows":ROWS,"capacity":n,
       "bodies":body_count(w),"contacts":contact_count(w),
       "joints":joint_count(w),"events":event_count(w),

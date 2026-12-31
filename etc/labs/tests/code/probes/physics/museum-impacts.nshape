@@ -1,0 +1,319 @@
+shape museum_impacts {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "IMPACTS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh as tri
+use core.os.render.viewer.engine.world.weapons.loose as loose
+use core.os.render.viewer.engine.world.range.blasts as drums
+def tree=tri.create(2)
+_=tri.add(tree,-40.0,0.0,-40.0,-40.0,0.0,40.0,40.0,0.0,40.0)
+_=tri.add(tree,-40.0,0.0,-40.0,40.0,0.0,40.0,40.0,0.0,-40.0)
+assert(tri.build(tree),"floor")
+def set=loose.create(tree)
+def drum={"p":[0.0,0.0,0.0],"gone":0.0,"lit":false,"body":0}
+assert(abs(drums.barrel_hit(drum,[0.0,2.0,0.0],[0.0,-1.0,0.0],9.0)-1.12)<0.001,"lid")
+assert(drums.barrel_hit(drum,[0.31,2.0,0.0],[0.0,-1.0,0.0],9.0)==9.0,"miss")
+assert(abs(drums.barrel_hit(drum,[0.0,0.44,2.0],[0.0,0.0,-1.0],9.0)-1.71)<0.001,"wall")
+drums.barrel_shot({"loose":set},drum,[0.18,0.7,0.21],[0.0,0.0,-1.0],1)
+def m=loose.motion(set,int(drum["body"]))
+assert(drum["lit"] && float(m[1][2])< -2.0 && abs(float(m[3][1]))>0.1,"off centre shot moves and spins drum")
+loose.destroy(set)
+for speed in [4.0,35.0,60.0] {
+   def items=loose.create(tree)
+   def id=loose.toss(items,"barrel",[0.0,0.443,0.0],[0.0,0.0,0.0,1.0],[0.267,0.44,0.267],14.0,[0.0,0.0,0.0],[0.0,0.0,0.0])
+   loose.settle(items,id)
+   def f64 v=float(speed),from=v>10.0 ? -1.5 : -0.6
+   loose.walker(items,from,0.0,0.0,v,0.0,0.0,1.75)
+   loose.update(items,0.01)
+   loose.walker(items,from+v*0.1,0.0,0.0,v,0.0,0.0,1.75)
+   loose.update(items,0.1)
+   def moved=loose.motion(items,id)
+   print("shove",speed,moved[0],moved[1])
+   assert(float(moved[1][0])>1.0,"drum receives forward momentum")
+   loose.destroy(items)
+}
+tri.destroy(tree)
+print("IMPACTS-OK")
+NY
+}
+
+shape vehicle_pairs {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PAIR-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh (write_f,read_f)
+use core.math.physics.vehicle as car
+use core.math.physics.vehicle_spec as spec
+def a=car.create(spec.load("etc/assets/models/vehicles/coupe.json"))
+def b=car.create(spec.load("etc/assets/models/vehicles/monster.json"))
+assert(a && b,"presets")
+def f64 ma=read_f(a,spec.MASS),mb=read_f(b,spec.MASS)
+for side in [0.0,0.6,8.0] {
+   car.place(a,float(side),0.65,-1.0,0.0)
+   car.place(b,0.0,0.65,1.0,180.0)
+   write_f(a,car.VEL+2,-55.0) write_f(b,car.VEL+2,35.0)
+   def j=car.collide(a,b,0.1)
+   print("ram",side,j,read_f(a,2),read_f(b,2),read_f(a,car.SPIN+1))
+   if side==8.0 { assert(j==0.0,"parallel miss") continue }
+   assert(j>0.0 && read_f(a,2)>read_f(b,2),"fast shells cannot swap sides")
+   assert(abs(ma*(read_f(a,car.VEL+2)+55.0)+mb*(read_f(b,car.VEL+2)-35.0))<0.001,"momentum")
+   assert(car.hit_count(a)>0 && car.hit_count(b)>0,"both cars take damage")
+   car.clear_hits(a) car.clear_hits(b)
+}
+car.place(a,0.0,1.0,0.0,0.0) car.place(b,0.0,7.0,0.0,90.0)
+assert(car.collide(a,b,0.016)==0.0,"jump over")
+car.destroy(a) car.destroy(b)
+print("PAIR-OK")
+NY
+}
+
+shape vehicle_boarding {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "BOARDING-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.parse.3d.gltf as gltf
+use core.os.render.viewer.play.player.rig.driver as driver
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.play.player.rig.player as player
+use core.os.render.viewer.graphics.geometry.car as shape
+use core.os.render.viewer.engine.world.car.cartrim as trim
+def data=player.load()
+def bind=gait.player_binding(data["gltf"])
+for bike in [false,true] {
+   for side in [-1.0,1.0] {
+      def frame={"origin":[0.0,0.5,0.0],"rotation":[0.0,0.0,0.0,1.0],"yaw":0.0,"controls":[0.0,0.0,0.0,0.0,0.0,0.0],
+         "outside":[float(side)*2.1,0.87,-1.2],"stand":[float(side)*1.66,0.87,-0.92],"way":side,"covered":true,"lean":0.0,"dive":0.0,"cockpit":false,"seat":0.0}
+      if bike { frame["moto"]=true frame["covered"]=false frame["stand"]=[float(side)*0.78,0.87,-0.18] frame["outside"]=[float(side)*1.12,0.87,-0.35] frame["bar"]=0.3 }
+      def state={"binding":bind,"driver":frame}
+      mut list last=[]
+      mut f64 max_step=0.0
+      for tick in range(181) {
+         frame["seat"]=1.0-abs(float(tick)-90.0)/90.0
+         driver.pose(state,data)
+         def mats=gltf.gltf_rebuild_animated_mats(data,state["player_pose"])
+         mut list positions=[]
+         for k in [1,7,11,13,16,20] {
+            def m=mats.get(bind["ids"][k])
+            for i in [12,13,14] {
+               def f64 value=float(m[i])
+               assert(abs(value)<5.0,"finite driver joint")
+               if last.len>0 && abs(value-float(last[positions.len]))>max_step { max_step=abs(value-float(last[positions.len])) }
+               positions=positions.append(value)
+            }
+         }
+         last=positions
+      }
+      print("side",side,"peak joint step",max_step)
+      assert(max_step<0.24,"continuous entry and exit")
+   }
+}
+for shell in range(shape.SHELLS().len) {
+   def stock=shape.build(shell)
+   def parts=trim.fit(stock,shell,shape.imported())
+   assert(parts.len>0,"built shell")
+   for p in parts {
+      assert(int(p["n"])>0 && int(p["tris"])>0,"nonempty geometry")
+      for i in range(int(p["tris"])*3) { assert(load32(p["idx"],i*4)<int(p["n"]),"valid model index") }
+   }
+   shape.release(parts)
+}
+print("BOARDING-OK")
+NY
+}
+
+shape moto_stunts {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "MOTO_STUNTS-OK"
+  source ny <<'NY'
+use core
+use core.math (atan2,abs)
+use core.math.physics.bvh as tri
+use core.math.physics.bvh (write_f,read_f)
+use core.math.physics.vehicle as car
+use core.math.physics.vehicle_spec as spec
+use core.math.physics.trace as cast
+def q=cast.query(),tree=tri.create(2)
+_=tri.add(tree,-200.0,0.0,-200.0,-200.0,0.0,200.0,200.0,0.0,200.0)
+_=tri.add(tree,-200.0,0.0,-200.0,200.0,0.0,200.0,200.0,0.0,-200.0)
+assert(tri.build(tree),"floor")
+def v=car.create(spec.load("etc/assets/models/vehicles/moto.json"))
+assert(car.stand(v)>0.99,"parked on stand")
+assert(car.deflate(v,3) && !car.deflate(v,2),"one tyre per axle")
+assert(car.radius(v,2)==car.radius(v,3) && car.radius(v,2)<car.radius(v,0),"rear puncture")
+car.repair(v)
+car.place(v,0.0,0.52,0.0,0.0)
+write_f(v,car.VEL+2,-12.0)
+for i in range(840) {
+   car.drive(v,0.0,1.0,0.0,0.0,0.0)
+   car.rider(v,i>120 && i<540 ? 1.0 : 0.0,1.0)
+   _=car.advance(v,q,tree,car.STEP)
+   if i>=360 && i<540 { assert(car.wheels_down(v)==2 && car.axis_z(v,1)>0.5 && car.stand(v)==0.0,"balanced wheelie") }
+}
+assert(car.wheels_down(v)==4 && car.upright(v)>0.99,"controlled front touchdown")
+for slope in [-0.06,0.0,0.06] {
+   def landing=tri.create(2)
+   def rise=200.0*float(slope)
+   tri.add(landing,-200.0,-rise,-200.0,-200.0,rise,200.0,200.0,rise,200.0)
+   tri.add(landing,-200.0,-rise,-200.0,200.0,rise,200.0,200.0,-rise,-200.0)
+   assert(tri.build(landing),"landing slope")
+   for dir in [-1.0,1.0] {
+      car.place(v,0.0,0.52,0.0,0.0)
+      write_f(v,car.VEL+2,-16.0) write_f(v,car.VEL+1,8.0)
+      mut bool inverted=false
+      ;; Downhill touchdown comes later. Preserve the flat landing deadline.
+      for i in range(slope==0.0 ? 420 : 660) {
+         car.rider(v,i<212 ? float(dir) : 0.0,1.0)
+         _=car.advance(v,q,landing,car.STEP)
+         if car.upright(v)< -0.98 { inverted=true }
+         if i==120 { assert(float(dir)*car.axis_z(v,1)>0.9,"pitch follows weight transfer") }
+      }
+      assert(inverted && car.upright(v)>0.99 && car.wheels_down(v)==4,"complete rotation and landing "+to_str([slope,dir,car.upright(v),car.wheels_down(v)]))
+   }
+   tri.destroy(landing)
+}
+car.destroy(v) tri.destroy(tree) free(q)
+print("MOTO_STUNTS-OK")
+NY
+}
+
+shape wreck_contact {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "WRECK_CONTACT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.world.car.wreck as wreck
+for speed in [4.0,55.0] {
+   def one=wreck.fresh(0,0)
+   wreck.bind(one)
+   def door=["door_l",[0.0,0.55,0.0],[0.0,0.0,0.0,1.0],[0.0,0.0,0.0],[0.0,0.0,0.0],0.07,1.0,[0.63,0.35,0.04],[]]
+   one["pieces"]=[door]
+   def player={"x":0.46,"y":0.18,"z":0.36,"vx":0.0,"vy":0.0,"vz":-float(speed)}
+   assert(!wreck.contact(player,0.04) && wreck.quiet(),"outside panel")
+   player["z"]=0.36-0.04*float(speed)
+   assert(wreck.contact(player,0.04) && !wreck.quiet(),"swept kick wakes sleeping panel")
+   assert(float(door[3][2])<0.0 && float(door[4][1])>0.0 && float(player["vz"])> -float(speed),"off-centre impulse and player recoil")
+   assert(!wreck.contact({},0.04),"seated driver ignores debris")
+   player["y"]=3.0
+   assert(!wreck.contact(player,0.04),"jump clears wreck")
+}
+print("WRECK_CONTACT-OK")
+NY
+}
+
+shape vehicle_camera {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "CAMERA-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.vehicle as car
+use core.math.physics.vehicle_spec as spec
+use core.math.physics.bvh (write_f)
+use core.os.render.viewer.engine.world.car.drivepad as camera
+def close=camera.zoom(0,1.0,4.0)
+assert(int(close[0])==0 && abs(float(close[1])-0.6)<0.001,"close chase")
+assert(int(camera.zoom(0,float(close[1]),1.0)[0])==2,"scroll into cockpit")
+assert(int(camera.zoom(2,0.6,-1.0)[0])==0,"scroll back to chase")
+
+use core.math.physics.controller as controller
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+;; Camera behind a player on a ramp, backed against a wall beneath an
+;; overhanging truck roof. Test the swept lens at both shoulder offsets.
+def world=tri.create(6),query=cast.query()
+tri.add(world,-5.0,-1.0,-5.0,-5.0,1.0,5.0,5.0,1.0,5.0)
+tri.add(world,-5.0,-1.0,-5.0,5.0,1.0,5.0,5.0,-1.0,-5.0)
+tri.add(world,-5.0,-1.0,0.8,5.0,4.0,0.8,5.0,-1.0,0.8)
+tri.add(world,-5.0,-1.0,0.8,-5.0,4.0,0.8,5.0,4.0,0.8)
+tri.add(world,-2.0,2.1,-2.0,2.0,2.1,2.0,-2.0,2.1,2.0)
+tri.add(world,-2.0,2.1,-2.0,2.0,2.1,-2.0,2.0,2.1,2.0)
+assert(tri.build(world),"camera obstacles")
+for hz in [15,60,240] {
+   def body=controller.spawn(0.0,0.0,0.0,0.0)
+   for view in [1,0,-1,0,2,0,1] {
+      for pitch in [0.0,-35.0,-85.0,75.0,0.0] {
+         body["clock"]=float(body["clock"])+1.0/float(hz)
+         body["pitch"]=pitch
+         def eye=controller.view(body,query,world,view)
+         assert(float(eye[2])<0.7 && float(eye[1])<2.0 && float(eye[1])>0.2*float(eye[2])+0.1,"camera clearance "+to_str([hz,view,pitch,eye]))
+         if view==0 { assert(body["boom"]==0.0,"first person resets boom") }
+      }
+   }
+}
+free(query) tri.destroy(world)
+assert(float(camera.zoom(3,1.0,-20.0)[1])==2.0,"orbit distance bounded")
+use core.os.render.viewer.engine.world.car.carfx as fx
+for rate in [30,144] {
+   def f64 dt=1.0/float(rate)
+   def g={}
+   camera.gaze(g,{"drive_pan":90.0,"drive_tilt":-15.0},0,dt,12.0)
+   assert(abs(float(g["yaw"])-1.570796)<0.00001 && float(g["pitch"])<0.0,"mouse distance independent of FPS")
+   for k in range(rate*3) { camera.gaze(g,{},0,dt,12.0) }
+   assert(abs(float(g["yaw"]))<0.001,"recenter in motion")
+   for k in range(rate) { camera.gaze(g,{"drive_look":[0.5,0.0]},3,dt,8.0) }
+   for k in range(rate*2) { camera.gaze(g,{},3,dt,8.0) }
+   assert(abs(float(g["yaw"])-1.425)<0.00001,"stick integrates and free orbit holds")
+   camera.gaze(g,{"drive_pan":-170.0},2,dt,5.0)
+   assert(abs(float(g["yaw"])+1.86)<0.001,"cab limit")
+}
+for name in ["moto","coupe"] {
+   def v=car.create(spec.load("etc/assets/models/vehicles/"+name+".json"))
+   for i in [2,3] {
+      def int w=car.wheel(i)
+      write_f(v,w+8,1.0)
+      write_f(v,w+9,3.0+(i==2 ? 0.3 : -0.3))
+   }
+   assert(abs(fx.tread(v,2,0)-(name=="moto" ? 3.0 : 3.3))<0.0001,"only the bike centres its tread")
+   car.destroy(v)
+}
+print("CAMERA-OK")
+NY
+}

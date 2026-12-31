@@ -16,6 +16,6 @@ fn available(str file) bool {
 fn model_entry(str file) str {
    def str model=logical_path(file)
    def str ext=str.lower(path.extname(model))
-   if ext!=".glb" && ext!=".gltf" { return "" }
+   if ext!=".glb" && ext!=".gltf" && ext!=".fbx" && ext!=".obj" && ext!=".stl" && ext!=".ply" && ext!=".dae" { return "" }
    available(model) ? model : ""
 }

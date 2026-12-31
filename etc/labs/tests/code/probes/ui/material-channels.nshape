@@ -7,7 +7,7 @@ shape material_channels_contract {
   expect_message "MATERIAL-CHANNELS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.texture.channels as mc
+use core.os.render.viewer.graphics.texture.channels as mc
 
 fn im(int w,int h,list words) dict {
    def data=bytes(w*h*4)

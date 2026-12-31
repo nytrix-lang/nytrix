@@ -35,7 +35,7 @@ Prerequisites: none; this is a lookup page.
 | Remember | Nytrix rule | Full details |
 | --- | --- | --- |
 | `nil` is not zero | They are distinct values and dictionary keys, although both are falsy. | [Values](../spec/values.md#nil), [Control flow](../spec/control-flow.md#truthiness) |
-| `list(n)` is empty | `n` reserves capacity; the initial length is zero. Append before indexing. | [Values](../spec/values.md#lists), [Troubleshooting](troubleshooting.md) |
+| `list(n)` is empty | `n` reserves capacity; the initial length is zero. Append before indexing. | [Values](../spec/values.md#lists), [Troubleshooting](debugging.md#troubleshooting) |
 | Bare `{}` is frozen | It is an immutable empty dictionary. Use `dict()` for a mutable empty accumulator. | [Values](../spec/values.md#frozen-and-mutable-literals) |
 | Retain collection updates | List growth may return a replacement value; keep the return value. Use `clone` when an API needs a detached mutable container. | [Values](../spec/values.md#list-updates), [Functions](../spec/functions.md#return-and-container-behavior) |
 | Indexing and `get` differ | Dictionary indexing returns the runtime default when a key is absent; `get(key, fallback)` makes the fallback explicit. | [Values](../spec/values.md#lookup-insertion-and-identity) |
@@ -46,9 +46,9 @@ Prerequisites: none; this is a lookup page.
 | Remember | Nytrix rule | Full details |
 | --- | --- | --- |
 | `module` and `#main` serve two jobs | A file can expose an importable module and have a direct-entry body guarded by `#main`. | [Units](../spec/units.md) |
-| `struct` and `@repr(c) struct` differ | A plain `struct` is a language value; `@repr(c)` fixes field order and representation for ABI use (the old `layout` keyword is deprecated). | [Types](../spec/types.md), [Native](../spec/native.md#layouts) |
+| `struct` and `@repr(c) struct` differ | A plain `struct` is a language value; `@repr(c)` fixes field order and representation for ABI use. | [Types](../spec/types.md), [Native](../spec/native.md#layouts) |
 | Choose the execution path | Default execution, `--run=aot`/`--output`, `--native-only`, and browser Wasm select different compiler paths. Unsupported forms can differ by path. | [Pipeline](../spec/pipeline.md), [Implementation status](status.md) |
-| Safety has levels | Ownership analysis is off by default. `--borrow-check` enables advisory diagnostics; `--ownership-check=strict` promotes supported rules, and `--mode=safe` also enables strict typing and tracked raw-memory checks. | [Ownership](safety.md#ownership), [Runtime](../spec/runtime.md#safety-profile) |
+| Safety has levels | Ownership analysis is off by default. `--borrow-check` enables advisory diagnostics; `--ownership-check=strict` promotes supported rules, and `--mode=safe` also enables strict typing and tracked raw-memory checks. | [Ownership](debugging.md#ownership), [Runtime](../spec/runtime.md#safety-profile) |
 | Attributes are an open namespace | Any `@name` parses and stays visible to reflection; behavior attaches only to the recognized set in [Functions](../spec/functions.md#attributes). | [Functions](../spec/functions.md#attributes), [Comptime](../spec/comptime.md) |
 
 ## Threads and contracts

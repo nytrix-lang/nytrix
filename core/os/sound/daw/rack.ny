@@ -40,9 +40,11 @@ def int voice_base=128
 def int voice_words=2120
 def int legacy_voice_end=voice_base+6*legacy_voices*voice_words
 def int first=legacy_voice_end+6*poly_voices*voice_words
+
 ;; Use a private, rack-specific constant in module initializers. The merged
 ;; core build has collided with the generic exported name `stride` here.
 def int stride=8352
+
 ;; Mono key signals after the rack state: six for this frame, six for the
 ;; previous one. Spectral ducking reads the complete previous frame.
 def int keys=first+stride*slots*channels

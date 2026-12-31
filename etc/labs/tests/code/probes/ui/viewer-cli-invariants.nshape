@@ -10,7 +10,7 @@ shape viewer_cli_invariants {
   source ny <<'NY'
 use core
 use core.os.render.viewer.engine.cli as cli
-use core.os.render.viewer.diagnostics.dump as dump
+use core.os.render.viewer.base.diagnostics.dump as dump
 
 assert(cli.option_takes_value("--sun-angle"), "sun-angle consumes a value")
 assert(float(cli.parse_options(["engine","--sun-angle","2.5"]).get("sun_diameter",0.0))==2.5,"sun angle value parsed")

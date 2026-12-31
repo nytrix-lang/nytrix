@@ -1,0 +1,84 @@
+shape props_generated {
+  family "runtime-ui"
+  generator "embedded"
+  features [attachments]
+  template ny-test-case
+  flags_matrix "--native-only -O0;--native-only -O2"
+  expect compile_and_run
+  expect_message "PROPS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.parse.3d.gltf as gltf
+use core.math.parse.3d.gltf.builder as gb
+use core.os.render.viewer.play.props as props
+
+;; The generated props keep the sizes, part names and finishes that the
+;; range, the gun mounts and the Museum measure from.
+fn _near(list a,list b,f64 slack) bool {
+   for i in range(3) { if abs(float(a[i])-float(b[i]))>slack { return false } }
+   true
+}
+
+;; Name, low corner and high corner in mm.
+def list sizes=[["Katana",[-33,-44,-768],[33,75,272]],["Milky",[-518,0,-830.95],[518,1506.83,801]],
+   ["Mk23",[-16.44,-110.79,-144.52],[15.78,39.52,115.74]],["Mk18",[-30.63,-163.71,-401.70],[30.51,88.13,300.57]],
+   ["FAL",[-29.08,-147.93,-602.98],[25.67,64.02,341.66]],["Ak12",[-44.87,-187.99,-559.29],[22.90,64.67,278.22]],
+   ["Medkit",[-184.3,0,-32.6],[175.3,226.6,32.6]],["Target",[-310,0,-210],[310,1900,210]],["Barrel",[-290,0,-290],[290,904.1,290]],
+   ["Suppressor",[-13.64,-14.37,-170],[13.64,14.37,0]],["SuppressorShort",[-9.29,-13.93,-130],[9.29,13.93,0]],["Brake",[-11.74,-13.56,-58],[11.74,13.56,0]],
+   ["FlashHider",[-11.26,-13,-60],[11.26,13,0]],["Laser",[-13.76,-31.77,-72],[13.76,0,0]],["Light",[-12.11,-31.15,-110],[12.11,0,0]],
+   ["OpticDot",[-16.01,0,-34.69],[15.99,51.96,34.69]],["OpticMini",[-15.04,0,-26],[15.04,40.61,26]],["OpticBox",[-17.35,0,-37.5],[17.36,60.21,37.5]],
+   ["Scope",[-30.75,38.2,-121.74],[30.75,106.38,81.01]],["Bullet9",[-4.34,0,-5.01],[4.34,29.7,5.01]],["Bullet45",[-5.7,0,-5.7],[5.7,32.4,5.7]],
+   ["Bullet50",[-9.59,0,-9.59],[9.59,138,9.59]],["Bullet556",[-5.96,0,-5.96],[5.96,57.4,5.96]],["Bullet762",[-5.77,0,-5.77],[5.77,71.2,5.77]],
+   ["Shell12",[-11.95,0,-11.76],[11.95,70,11.77]],["FragGranade",[-49.37,-55,-44.06],[49.37,55.09,44.06]],["FlashGrenade",[-22.63,-50,-23.15],[22.43,50,23.14]]]
+assert(sizes.len==props.names().len,"every prop is measured")
+for row in sizes {
+   def str name=row[0]
+   def ctx=props.create(name)
+   def doc=ctx["doc"]
+   mut list lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9]
+   for a in doc["accessors"] {
+      if a["type"]!="VEC3" || !a.contains("min") { continue }
+      for i in range(3) {
+         if float(a["min"][i])*1000.0<float(lo[i]) { lo[i]=float(a["min"][i])*1000.0 }
+         if float(a["max"][i])*1000.0>float(hi[i]) { hi[i]=float(a["max"][i])*1000.0 }
+      }
+   }
+   assert(_near(lo,row[1],0.05) && _near(hi,row[2],0.05),name+" size "+to_str(lo)+" "+to_str(hi))
+   ;; Signed volume is positive when the faces look outward.
+   def model=gb.model(ctx)
+   def ptr bin=model["bin"]
+   mut f64 volume=0.0
+   for m in doc["meshes"] {
+      for prim in m["primitives"] {
+         def pa=doc["accessors"][prim["attributes"]["POSITION"]],ia=doc["accessors"][prim["indices"]]
+         def int po=int(doc["bufferViews"][pa["bufferView"]].get("byteOffset",0)),io=int(doc["bufferViews"][ia["bufferView"]].get("byteOffset",0))
+         for t in range(int(ia["count"])/3) {
+            mut list q=[]
+            for c in range(3) {
+               def int k=int(load16(bin,io+(t*3+c)*2))
+               assert(k<int(pa["count"]),name+" index")
+               for d in range(3) { q=q.append(float(load32_f32(bin,po+k*12+d*4))) }
+            }
+            volume+=float(q[0])*(float(q[4])*float(q[8])-float(q[5])*float(q[7]))+float(q[1])*(float(q[5])*float(q[6])-float(q[3])*float(q[8]))+float(q[2])*(float(q[3])*float(q[7])-float(q[4])*float(q[6]))
+         }
+      }
+   }
+   mut f64 room=1.0
+   for i in range(3) { room=room*(float(hi[i])-float(lo[i]))*0.001 }
+   assert(volume/6.0>0.03*room && volume/6.0<room,name+" faces look outward")
+}
+for name in ["OpticMini","OpticBox"] {
+   mut bool pane=false
+   for m in props.create(name)["doc"]["materials"] { if m["name"]==props.LENS { pane=true } }
+   assert(pane,name+" keeps its see-through pane")
+}
+mut list parts=[]
+for n in props.create("Target")["doc"]["nodes"] { parts=parts.append(n["name"]) }
+assert(parts==["Base","Clamp","Foot","Hinge","Post","Board"],"target parts")
+def data=props.load("Medkit")
+assert(data.contains("gltf") && props.load("Nothing").len==0,"load by name")
+gltf.gltf_free_data(data)
+print("PROPS-OK")
+NY
+}

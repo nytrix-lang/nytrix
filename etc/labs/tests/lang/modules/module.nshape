@@ -408,11 +408,11 @@ shape module_mat4_mul_into_clone {
   expect_message "MODULE_MAT4_MUL_INTO_CLONE_OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.geometry.matrix
+use core.os.render.viewer.graphics.geometry.matrix
 module mm(
    build,
 ){
-   use core.os.render.viewer.geometry.matrix
+   use core.os.render.viewer.graphics.geometry.matrix
    fn build() list {
       def a = mat4_translate(1.0, 2.0, 3.0)
       def b = mat4_scale(2.0, 2.0, 2.0)
@@ -461,7 +461,7 @@ shape module_member_leaf_collision {
   expect_message "MODULE-MEMBER-LEAF-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.effects.postfx as fx
+use core.os.render.viewer.graphics.effects.postfx as fx
 
 ;; `alias.name` must reach the module's own `name`, never another module's
 ;; function or a runtime intrinsic with the same leaf:

@@ -189,7 +189,7 @@ static void hm_strict_diag(ny_hm_state_t *hm, token_t tok, const char *code,
       expr_kind ? expr_kind : "expr",
       "strict type checks reject dynamic fallbacks that hide performance or "
       "safety cliffs",
-      "add a local annotation/converter, use a layout guard, refine the "
+      "add a local annotation/converter, use a struct guard, refine the "
       "Result<T,E> payload, or run with --no-strict-types for intentional "
       "dynamic code",
       "%s", message ? message : "strict type validation failed");
@@ -7932,11 +7932,15 @@ static void hm_fill_implicit_binders(ny_hm_state_t *hm, ny_hm_env_list *env,
   args->cap = len;
 }
 
-/* The signature lookup ignores arity, so it can return another module's
- * function of the same name. Look for one that takes no arguments. */
+/*
+ * The signature lookup ignores arity, so it can return another module's
+ * function of the same name. Look for one that takes no arguments.
+ */
 static bool hm_zero_arg_fn_exists(codegen_t *cg, const char *name) {
-  /* A resolved module path already identifies its owner. An unrelated
-   * zero-argument overload must not satisfy a qualified call. */
+  /*
+   * A resolved module path already identifies its owner. An unrelated
+   * zero-argument overload must not satisfy a qualified call.
+   */
   bool qualified = name && strchr(name, '.');
   for (size_t i = 0; cg && name && i < cg->fun_sigs.len; ++i) {
     const fun_sig *sig = &cg->fun_sigs.data[i];
@@ -8260,8 +8264,10 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
         }
         size_t offset = target ? 1u : 0u;
         ny_param_list *params = &stmt->as.fn.params;
-        /* A zero-argument call cannot be a partial application. Imported
-         * signatures without a local scheme must still require their inputs. */
+        /*
+         * A zero-argument call cannot be a partial application. Imported
+         * signatures without a local scheme must still require their inputs.
+         */
         if (!target && (!args || !args->len) && !stmt->as.fn.is_variadic &&
             !ny_is_stdlib_tok(tok) && hm_param_min_args(params, 0) > 0 &&
             !hm_zero_arg_fn_exists(hm->ctx->cg, name)) {

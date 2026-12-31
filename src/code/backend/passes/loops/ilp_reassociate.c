@@ -661,7 +661,7 @@ static bool ilp_split_vector_acc_once(nyr_func_t *f) {
     if (!nir_ensure_inst_space(&work,2)) {nyr_ir_func_free(&work);break;}
     int other=work.next_value++, combined=work.next_value++;
     nyr_inst_t newphi={.op=NYIR_PHI,.dst=other,.a=-1,.b=-1,.c=-1,.d=-1,.e=-1,.f=-1,
-      .scalar_class=phi->scalar_class,.debug=phi->debug,.phi_incoming_len=2};
+      .scalar_class=phi->scalar_class,.debug=work.data[pc].debug,.phi_incoming_len=2};
     newphi.phi_incoming=calloc(2,sizeof(*newphi.phi_incoming));
     if (!newphi.phi_incoming) {nyr_ir_func_free(&work);break;}
     memcpy(newphi.phi_incoming,phi->phi_incoming,2*sizeof(*newphi.phi_incoming));

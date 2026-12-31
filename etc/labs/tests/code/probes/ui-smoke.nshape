@@ -46,5 +46,5 @@ shape ui_native_term {
   estimate_ms 65000
   timeout 180
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -emit-only -o /tmp/nytrix-ui-term.o --no-progress --color=never"
-  source ny file "core/os/render/viewer/term/app.ny"
+  source ny file "core/os/render/viewer/apps/term/app.ny"
 }

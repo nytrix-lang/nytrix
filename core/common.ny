@@ -2,7 +2,7 @@
 ;; Cross-module runtime utilities used by standard-library code.
 ;; References:
 ;; - core
-module core.common(touch, yn, value_or, env_trim, env_lower, env_truthy, env_falsey, env_enabled, env_toggle, env_int_clamped, env_present, cached_env_truthy, cached_env_enabled, cached_env_toggle, cached_env_present, parse_nonneg_int, last_index_byte, env_hex, parse_toggle_arg)
+module core.common(touch, yn, value_or, env_trim, env_lower, env_truthy, env_falsey, env_enabled, env_toggle, env_int_clamped, env_present, reverse_depth, cached_env_truthy, cached_env_enabled, cached_env_toggle, cached_env_present, parse_nonneg_int, last_index_byte, env_hex, parse_toggle_arg)
 use core
 use core.str
 use core.os.prim
@@ -65,6 +65,12 @@ fn env_toggle(str name, bool default_value=false) bool {
       "1", "true", "on", "yes" -> true
       _ -> default_value
    }
+}
+
+fn reverse_depth() bool {
+   "Whether depth runs from 1 at the lens to 0 far away. A 32-bit float then resolves a
+   leaf at arm's length and a mountain at thirty kilometres. NYTRIX_VK_REVERSE_Z=0 turns it off."
+   env_toggle("NYTRIX_VK_REVERSE_Z",!env_truthy("NY_UI_SMALL_TRIANGLES"))
 }
 
 fn env_int_clamped(str name, int fallback, int minimum=0, int maximum=1000000) int {

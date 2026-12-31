@@ -1,12 +1,12 @@
 ;; Keywords: engine state viewer selection transform os ui render scene
 ;; Central engine viewer state for selection, transform modes, panels, and runtime toggles.
 ;; References:
-;; - core.os.render.viewer.scene
-;; - core.os.render.viewer.host.runtime
+;; - core.os.render.viewer.graphics.scene
+;; - core.os.render.viewer.base.host.runtime
 module core.os.render.viewer.engine.state *
 use core
-use core.os.render.viewer.scene.identity (active_scene)
-use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.viewer.graphics.scene.identity (active_scene)
+use core.os.render.viewer.graphics.geometry.matrix as rmat
 
 ;; Keep the full-resolution single-sample path by default. NY_UI_MSAA overrides it.
 mut int APP_MSAA = 1
@@ -390,7 +390,7 @@ mut bool _hotkey_f1_down = false
 mut bool _hotkey_f3_down = false
 mut int _hotkey_f1_last_ns = 0
 mut int _hotkey_text_suppress_until_ns = 0
-mut list _gui_editor_tab_items = ["Assets", "Scene", "Appearance", "Workspace", "Game"]
+mut list _gui_editor_tab_items = ["Assets", "Scene"]
 mut list _gui_layout_preset_items = ["default", "probe", "graph", "compact"]
 mut list _gui_env_mode_items = ["Auto", "Studio", "Neutral", "Raw Sky", "None"]
 mut list _gui_msaa_items = ["1x off", "2x", "4x", "8x"]
@@ -425,7 +425,7 @@ fn _ensure_ui_lists() bool {
    ;; (they read back as empty non-lists), which left the editor tab strip and
    ;; every preset combo without items. Rebuild them on first use, as
    ;; ensure_matrices does for the matrices.
-   if !is_list(_gui_editor_tab_items) || _gui_editor_tab_items.len == 0 { _gui_editor_tab_items = ["Assets", "Scene", "Appearance", "Workspace", "Game"] }
+   if !is_list(_gui_editor_tab_items) || _gui_editor_tab_items.len == 0 { _gui_editor_tab_items = ["Assets", "Scene"] }
    if !is_list(_gui_layout_preset_items) || _gui_layout_preset_items.len == 0 { _gui_layout_preset_items = ["default", "probe", "graph", "compact"] }
    if !is_list(_gui_env_mode_items) || _gui_env_mode_items.len == 0 { _gui_env_mode_items = ["Auto", "Studio", "Neutral", "Raw Sky", "None"] }
    if !is_list(_gui_msaa_items) || _gui_msaa_items.len == 0 { _gui_msaa_items = ["1x off", "2x", "4x", "8x"] }

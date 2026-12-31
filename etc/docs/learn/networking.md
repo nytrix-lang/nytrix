@@ -15,7 +15,48 @@ Prerequisites: a compiler and a target that provides the network API in use.
 | Local HTTP server | `core.os.net.server` | Useful for local tools and deterministic tests. |
 | Interactive process or service | `core.os.net` tube APIs | Use timeouts and retain the transcript when diagnosing a failure. |
 | Direct TCP protocol | `core.os.net.socket` | The caller owns connection, framing, timeout, and close behavior. |
-| Browser fetch or WebSocket | Browser host APIs | Permissions, origin policy, and server availability apply. See [Browser](browser.md). |
+| Browser fetch or WebSocket | Browser host APIs | Permissions, origin policy, and server availability apply. See [Browser](rendering.md#browser-and-webassembly). |
+
+## LAN games and push-to-talk
+
+`core.os.net.lan` sends latest-state UDP messages on trusted IPv4 networks.
+For self-hosting, use `host(port,ip,limit)`, `client(ip,port)`, `send`,
+`broadcast`, `poll` and `close`. The host accepts up to 64 peers and expires
+idle addresses after 30 seconds. A client sends its first input to peer 1.
+For direct peer-to-peer play, every participant binds a port and lists the
+other endpoints in `mesh(port,endpoints,ip)`. Peer IDs are local to the list.
+The default bind address is loopback. A failed open returns an empty dictionary.
+
+The Museum supports direct peers. Run the following in separate terminals
+on one machine. For two machines, replace each bind address with that
+machine's LAN address and the peer address with the other machine's address.
+
+```sh
+NY_LAN_BIND=127.0.0.1 NY_LAN_PORT=41001 NY_LAN_PEERS=127.0.0.1:41002 NY_LAN_VOICE=1 NY_PLAY=1 ny core/os/render/viewer/play/museum/game.ny --engine --museum-lab
+NY_LAN_BIND=127.0.0.1 NY_LAN_PORT=41002 NY_LAN_PEERS=127.0.0.1:41001 NY_LAN_VOICE=1 NY_PLAY=1 ny core/os/render/viewer/play/museum/game.ny --engine --museum-lab
+```
+
+List up to 16 peers separated by commas. Without a peer list the Museum
+opens no network session. Hold **I** in focused play to talk. Release it to
+close capture. Microphone input requires Linux ALSA and explicit
+`NY_LAN_VOICE=1`. The Game panel has per-peer mute controls. Voice and
+remote position markers follow players in the same scene. Only position
+and facing are shared. Damage, objects and inventory remain local.
+
+For a custom game, `core.os.net.presence.open` takes the same arguments as
+`mesh`. Call `tick(room,zone,[x,y,z],yaw,dt)` each frame with a numeric zone,
+yaw in degrees and time in seconds. Use `peers(room,zone)` for interpolated
+poses. The first four entries in each peer's `p` are x, y, z and yaw.
+`talk(room,held,pcm)` takes one 20 ms frame of 16 kHz signed 16-bit
+little-endian mono PCM. `listen(peer)` pulls one frame from a queue capped at
+five frames. `spatial` gives gain and pan. The Museum uses
+`core.os.sound.game.intercom` for capture and playback. Close the intercom
+before the room.
+
+UDP messages may be dropped, and stale sequence numbers are discarded.
+The maximum payload is 1,184 bytes. Traffic is unencrypted and unauthenticated.
+Use a trusted private network. There is no account service, relay, NAT traversal
+or automatic discovery.
 
 ## Native HTTP/2 client
 
@@ -267,7 +308,7 @@ and user permissions. Use [Execution routes](status.md#execution-routes) and
 Next:
 
 - [Tooling](tooling.md#find-api-documentation) — find current networking signatures.
-- [Browser](browser.md) — check browser host and permissions.
-- [Testing](testing.md) — exercise error and timeout paths.
+- [Browser and WebAssembly](rendering.md#browser-and-webassembly) — check browser host and permissions.
+- [Testing](debugging.md#testing) — exercise error and timeout paths.
 - Network transport boundaries and parser invariants are documented beside the
-  relevant modules in `core/os/net/`; see [Testing](testing.md) for verification guidance.
+  relevant modules in `core/os/net/`; see [Testing](debugging.md#testing) for verification guidance.

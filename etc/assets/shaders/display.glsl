@@ -15,7 +15,7 @@ layout(set=1, binding=0, std140) uniform SceneBlock {
   vec4 sun ;             // direction toward source, intensity (-1 preserves file lights)
   vec4 sunColor ;        // RGB, overcast override
   vec4 probes ;          // opaque radiance index + 1, bounce gain, SSR enabled, view radius
-  vec4 shadowOptions ;   // sun diameter, Hi-Z SSR atlas + 1, AO method, GIBS atlas + 1
+  vec4 shadowOptions ;   // sun diameter, Hi-Z SSR atlas + 1, AO method + 4 * contact ray level, GIBS atlas + 1
   mat4 worldToVoxel ;
   vec4 voxelAtlas ;       // irradiance texture + 1, resolution, signed tiles per row (negative = mixed SSR), outgoing radiance texture + 1
   mat4 shadowNearVP ;

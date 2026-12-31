@@ -14,7 +14,7 @@ use core.math.physics.bvh as tri
 use core.math.nav.build as B
 use core.math.nav.mesh as M
 use core.math.nav.steer as S
-use core.os.render.viewer.engine.world.plan as plan
+use core.os.render.viewer.engine.world.exhibits.plan as plan
 
 fn box(ptr t, f64 x0, f64 y0, f64 z0, f64 x1, f64 y1, f64 z1) {
    ;; Top (counter-clockwise from above, normal +y), bottom and four sides.
@@ -34,7 +34,14 @@ fn box(ptr t, f64 x0, f64 y0, f64 z0, f64 x1, f64 y1, f64 z1) {
 
 ;; The lab's floor plan: open floor, zone pads, walkways, the swim tank and sign posts.
 def ptr t = tri.create(4096)
-box(t, -60.0, -0.5, -100.0, 120.0, 0.0, 60.0)
+box(t, -80.0, -0.5, -100.0, 120.0, 0.0, 106.0)
+;; Extend the south loop to the court. Model the wall and hurdle as solids
+;; so a route to the return lane must clear their footprints.
+def f64 court=plan.DRILL_Z
+box(t,-20.0,0.0,court-84.0,14.0,0.10,court-29.0)
+box(t,-15.0,0.10,court-80.02,-4.0,4.30,court-79.78)
+box(t,-3.0,0.10,court-49.2,3.0,3.60,court-48.8)
+box(t,5.3,0.10,court-44.8,8.3,0.60,court-43.2)
 for z in plan.zones() {
    def list r = z[2]
    def bool pad = z[3]
@@ -59,6 +66,11 @@ mut ptr m = B.nav_from_bvh(t, 0.25, 0.35, 1.8, 0.4, 45.0)
 def int t1 = 0
 def list cells = B.nav_cells(m)
 print("navmesh build ms", float(t1-t0)/1e6, "polys", M.mesh_polys(m), "links", M.mesh_links(m), "grid", cells[0], "x", cells[1], "walkable cells", B.nav_walkable_cells(m))
+
+assert(plan.zone_at(8.4,court-82.0)=="basics","practice court belongs to Basics")
+assert(!plan.in_court(0.0,-112.0),"start line must remain clear")
+def list practice=M.mesh_find_path(m,8.4,0.1,43.0,0.0,0.1,court-39.0)
+assert(practice.len>=6,"gallery exit to the return lane")
 
 ;; Path between every pair of stations on the floor.
 mut list pts = []

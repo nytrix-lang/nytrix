@@ -323,6 +323,41 @@ Hardware sampling on the recorded host sometimes assigned kernel addresses to us
   counters are separate evidence. Build-ID or mapping mismatches also invalidate
   attribution.
 
+### Studio and build checks
+
+Set `NYTRIX_BENCH_BASELINE` to an earlier full JSON report from
+`build/bench-reports` when running `./make bench`. Use a fixed host, suite,
+compiler options and cache state. The additional gate checks the machine,
+case identities, configurations and checksums. A case fails if compile or
+native runtime regresses by more than 5% without the other improving by
+more than 5%. Set `NYTRIX_BENCH_TOLERANCE` to change this percentage. A trade-off
+can pass this test. The existing runner gates still apply. Compare saved
+reports directly with `ny core/comp/tools/gate.ny OLD.json NEW.json`.
+A saved 110-case report passed the identity check. Controlled changes to case
+coverage, checksums and runtime failed as expected.
+
+Run the Studio tour on a host with OpenGL and Vulkan. Use a fresh output
+directory for every run. Add `--web PATH` for the WebGL2 playground checks
+with Chromium.
+
+```bash
+ny etc/labs/tests/code/probes/ui/studio_tour.ny build/tour-base --editor build/editor
+ny etc/labs/tests/code/probes/ui/studio_tour.ny build/tour-new --editor build/editor --baseline build/tour-base
+```
+
+The six static native views matched byte-for-byte in RGB on two local
+software-rendered passes. The comparison rejects size changes, mean absolute
+channel error over 2 or more than 2% of pixels with luminance error above 16.
+Use the same viewport and rendering stack for the baseline and candidate.
+
+Use `NY_EDITOR_ALLOC_GATE=1` for the editor and `NY_ENGINE_ALLOC_GATE=1` for the
+standalone engine loop. The engine counts allocations and reallocations
+between event polling and frame accounting and bypasses alternate fast loops.
+Set `NY_ENGINE_ALLOC_WARMUP` to change the eight-frame warmup. Captures and
+background workers can affect process totals. A negative test using the
+material-variants fixture and a one-frame warmup reported 497 allocations
+on frame two. Zero allocations remain a target.
+
 ## Measurement log
 
 Each entry below records measured findings and retained changes. These are
@@ -365,6 +400,22 @@ Representative entries from each part of the log:
 
 - [NYC regression: two encoder bugs, mach-object default restored](#nyc-regression-two-encoder-bugs-mach-object-default-restored)
 The retained log follows in the order the work was recorded.
+
+### Studio and persistent build service, December 2026
+
+On Linux x86-64, a two-entry test project built in 795.6 ms and reused both
+executables in 48.7 ms with input hashing. An imported module edit rebuilt
+one executable in 657.7 ms. The IR analysis worker took 4.7 ms median for
+a 37-byte fixture against 1.4 ms in C over seven launches. The worker remains
+opt-in.
+
+One local release editor build with AOT caching disabled took 29.23 s before
+and 28.63 s after. An intermediate build took 32.77 s. The corresponding
+1180 × 740 llvmpipe scene runs had median frame times of 290.93 and 289.73 ms
+across 39 and 45 frames after skipping four frames. Peak RSS rose from
+422,000 to 459,808 KiB. Concurrent
+builds and changes in other lanes prevent attributing the differences to
+these edits. These samples do not establish benchmark parity.
 
 ### Resolved builtin operator reachability
 

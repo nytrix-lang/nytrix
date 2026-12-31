@@ -6,6 +6,10 @@ cd "$(git rev-parse --show-toplevel)"
 # Keep this hook quick and non-mutating. The full, fail-closed gate runs at
 # pre-push; this catches staged whitespace, binary-source, and obvious debug
 # probe mistakes while they are cheapest to correct.
+if git ls-files --error-unmatch -- etc/assets/website/rendering >/dev/null 2>&1; then
+  echo "Generated film assets belong under build/, outside Git." >&2
+  exit 1
+fi
 git diff --cached --check
 
 ./make fmt --check

@@ -11,9 +11,9 @@ shape sentry_tripod {
 ;; to their keep distance, stop at the end of their leash and back off when
 ;; crowded; posts never move.
 use core
-use core.math (sqrt,abs)
-use core.os.render.viewer.engine.world.turrets as turrets
-use core.os.render.viewer.engine.world.island as island
+use core.math (sqrt,abs,max)
+use core.os.render.viewer.engine.world.range.turrets as turrets
+use core.os.render.viewer.engine.world.ground.island as island
 ;; The training halls (walls, turrets) exist only in the lab scene; the
 ;; runtime enables them there, so a fixture has to as well.
 island.set_halls(true)
@@ -49,13 +49,13 @@ def f64 dx=float(b["x"])-float(p[0]),dz=float(b["z"])-float(p[2])
 def f64 gap=sqrt(dx*dx+dz*dz)
 def base=t["base"]
 def f64 leash=sqrt((float(p[0])-float(base[0]))*(float(p[0])-float(base[0]))+(float(p[2])-float(base[2]))*(float(p[2])-float(base[2])))
-def parts=turrets.parts(d)
 print("walker gap",gap,"leash",leash,"swings",swings,"two-up frames",twice)
-;; Bone lengths from the drawn segments: thigh boxes have w 0.085, shins 0.05.
+;; Bone lengths: what the thigh and shin models are built to.
 mut f64 thigh_err=0.0,shin_err=0.0
-for q in parts {
-   if abs(float(q[4])-0.085)<1e-6 { def f64 e=abs(float(q[6])-0.38) if e>thigh_err { thigh_err=e } }
-   if abs(float(q[4])-0.05)<1e-6 && abs(float(q[5])-0.045)<1e-6 { def f64 e=abs(float(q[6])-0.32) if e>shin_err { shin_err=e } }
+fn _span(list a,list c) f64 { def v=[float(c[0])-float(a[0]),float(c[1])-float(a[1]),float(c[2])-float(a[2])] sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]) }
+for leg in turrets.legs(t,float(p[1])+0.5+float(t["bob"])) {
+   thigh_err=max(thigh_err,abs(_span(leg[0],leg[1])-0.38))
+   shin_err=max(shin_err,abs(_span(leg[1],leg[2])-0.32))
 }
 print("thigh err",thigh_err,"shin err",shin_err)
 mut bool ok=gap>4.0 && gap<8.5 && leash<=8.01 && leash>3.0 && swings>=4 && twice==0 && thigh_err<0.01 && shin_err<0.01

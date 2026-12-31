@@ -3,7 +3,7 @@
 module core.os.render.viewer.engine.editor.timeline(catalog, step, seek)
 use core
 use core.math (max, clamp, floor)
-use core.os.render.viewer.scene as scene
+use core.os.render.viewer.graphics.scene as scene
 
 fn catalog(any data) dict {
    if !is_dict(data) { return {"names": [], "ids": []} }

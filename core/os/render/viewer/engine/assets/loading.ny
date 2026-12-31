@@ -1,15 +1,15 @@
 ;; Keywords: engine loading progress assets async os ui render viewer scene
 ;; Loading state and progress UI helpers for model and asset changes.
 ;; References:
-;; - core.os.render.viewer.assets.batch
-;; - core.os.render.viewer.scene
+;; - core.os.render.viewer.graphics.assets.batch
+;; - core.os.render.viewer.graphics.scene
 module core.os.render.viewer.engine.assets.loading(draw_card, draw_status, draw_startup_card, draw_startup_status,
    status_commands, startup_commands, startup_status_commands, fit_text)
 use core
 use core.math
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 fn _line(any value) str {
    if value == nil { return "" }
@@ -77,7 +77,7 @@ fn status_commands(any viewport, any stage, any file, f64 scale=1.0, f64 progres
 }
 
 fn startup_status_commands(any viewport, any stage, any file, f64 scale=1.0, f64 phase=0.0) list {
-   "A centered first-load card. Three lights cycle without shifting the labels."
+   "A centered first-load card. Three tiles assemble upward on GPU upload. No estimated percentage."
    if !is_list(viewport) || viewport.len!=4 || !(scale>0.0) { return [] }
    def vw,vh=float(viewport[2]),float(viewport[3])
    if vw<140.0*scale || vh<100.0*scale { return [] }
@@ -89,9 +89,13 @@ fn startup_status_commands(any viewport, any stage, any file, f64 scale=1.0, f64
    def y=float(viewport[1])+(vh-h)*0.5
    def tx=x+14.0*scale,tw=w-28.0*scale
    mut list out=[["chamfer",[x,y,w,h],[0.05,0.05,0.09,0.95],12.0*scale]]
+   def uploading=label=="Uploading scene"
    for i in range(3) {
-      def px=x+w*0.5+(float(i)*12.0-14.5)*scale
-      out=out.append(["rect",[px,y+18.0*scale,5.0*scale,5.0*scale],"accent",_pulse(phase,i)])
+      def wave=_pulse(phase,i)
+      def rise=(wave-0.30)*14.0
+      def px=x+w*0.5+(float(i)*16.0-22.0)*scale
+      def py=y+(uploading ? 24.0-rise : 20.0-rise*0.5)*scale
+      out=out.append(["rect",[px,py,12.0*scale,(uploading ? 4.0 : 6.0)*scale],"accent",wave])
    }
    out=out.append(["text",[tx,y+34.0*scale,tw,24.0*scale],"text",label.len>0 ? label : "Loading asset",true,false,true])
    if name.len>0 { out=out.append(["text",[tx,y+60.0*scale,tw,22.0*scale],"text_dim",name,false,true,true]) }
@@ -100,7 +104,7 @@ fn startup_status_commands(any viewport, any stage, any file, f64 scale=1.0, f64
 
 fn startup_commands(f64 ww, f64 wh, any label, f64 scale=1.0, f64 phase=0.0) list {
    "Compatibility layout for callers supplying a single startup label."
-   startup_status_commands([0.0,0.0,ww,wh],"NYTRIX",label,scale,phase)
+   startup_status_commands([0.0,0.0,ww,wh],"Loading",label,scale,phase)
 }
 
 fn _chamfer_left(f64 x, f64 y, f64 cut, f64 yy) f64 {
@@ -232,11 +236,11 @@ fn draw_startup_status(any viewport, int title_font, int ui_font, any stage, any
 
 fn draw_startup_card(f64 ww, f64 wh, int title_font, int ui_font, any label, f64 scale=1.0, f64 phase=0.0) bool {
    "Draws a centered status card on an otherwise empty startup frame."
-   draw_startup_status([0.0,0.0,ww,wh],title_font,ui_font,"NYTRIX",label,scale,phase)
+   draw_startup_status([0.0,0.0,ww,wh],title_font,ui_font,"Loading",label,scale,phase)
 }
 
 #main {
-   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Cow.glb",1.0,-1.0,0.5).len == 4, "loading status commands")
-   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Cow.glb",1.0,0.5).len == 6, "loading status progress")
+   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Milky.glb",1.0,-1.0,0.5).len == 4, "loading status commands")
+   assert(status_commands([0.0,0.0,800.0,450.0],"Preparing asset","Milky.glb",1.0,0.5).len == 6, "loading status progress")
    print("✓ viewer loading self-test passed")
 }

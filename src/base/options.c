@@ -5313,6 +5313,10 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
       {NY_CLR_GREEN, "--cross=<triple>",
        "Cross-compile with auto-detected toolchain (--cross-run to execute "
        "with QEMU)"},
+      {NY_CLR_GREEN, "--wasm-max-memory=BYTES",
+       "Set the linear memory limit in 64 KiB pages (default 1 GiB)"},
+      {NY_CLR_GREEN, "--wasm-threads",
+       "Enable Wasm atomics and shared linear memory (host supplies workers)"},
       {NY_CLR_GREEN, "--emit-wasm[=PATH]",
        "Emit .wasm via clang (requires --wasm or --native-backend=wasm)"},
       {NY_CLR_GREEN, "--native-backend=B",
@@ -7979,6 +7983,10 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
         opt->wasm_freestanding = true;
       } else if (strcmp(a, "--no-wasm-opt") == 0) {
         opt->wasm_no_opt = true;
+      } else if (strcmp(a, "--wasm-threads") == 0) {
+        opt->wasm_threads = true;
+      } else if (strcmp(a, "--no-wasm-threads") == 0) {
+        opt->wasm_threads = false;
       } else if (strcmp(a, "--wasm-simd") == 0) {
         opt->wasm_simd = 1;
       } else if (strcmp(a, "--no-wasm-simd") == 0) {
@@ -7987,19 +7995,29 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
                  NULL) {
         char *end = NULL;
         unsigned long long sz = strtoull(value, &end, 0);
-        if (!end || *end != '\0' || sz < 4096ull) {
-          fprintf(stderr, "ny: invalid --wasm-stack-size '%s' (expected integer >= 4096 bytes)\n",
+        if (!end || *end != '\0' || sz < 4096ull || sz > 4294901760ull) {
+          fprintf(stderr, "ny: invalid --wasm-stack-size '%s' (expected 4096..4294901760 bytes)\n",
                   value);
           exit(2);
         }
         opt->wasm_stack_size = (uint64_t)sz;
+      } else if ((value = ny_option_value_or_die(a, "--wasm-max-memory", &i, argc, argv,
+                                                 argv[0])) != NULL) {
+        char *end = NULL;
+        unsigned long long sz = strtoull(value, &end, 0);
+        if (!end || *end != '\0' || sz < 65536ull || sz > 4294967296ull || sz % 65536ull) {
+          fprintf(stderr, "ny: invalid --wasm-max-memory '%s' (expected a wasm32 page multiple)\n",
+                  value);
+          exit(2);
+        }
+        opt->wasm_max_memory = sz;
       } else if ((value = ny_option_value_or_die(a, "--wasm-initial-memory", &i, argc, argv,
                                                  argv[0])) != NULL) {
         char *end = NULL;
         unsigned long long sz = strtoull(value, &end, 0);
-        if (!end || *end != '\0' || sz < 65536ull) {
+        if (!end || *end != '\0' || sz < 65536ull || sz > 4294967296ull) {
           fprintf(stderr,
-                  "ny: invalid --wasm-initial-memory '%s' (expected integer >= 65536 bytes)\n",
+                  "ny: invalid --wasm-initial-memory '%s' (expected 65536..4294967296 bytes)\n",
                   value);
           exit(2);
         }

@@ -11,7 +11,7 @@ layout(std430,set=2,binding=2) readonly buffer RasterAttributes {
 };
 
 vec4 vColor, vTangent, outColor, rasterFragCoord;
-vec2 vUV, vUV2;
+vec2 vUV, vUV2, rasterDepthSlope;
 vec3 vNormal, vWorldPos;
 uint vTexIndex;
 bool rasterFrontFacing, rasterDiscard;

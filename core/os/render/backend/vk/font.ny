@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.render.backend.vk
 ;; - core.os.render
-;; - core.os.render.viewer.geometry.matrix
+;; - core.os.render.viewer.graphics.geometry.matrix
 module core.os.render.backend.vk.font(draw_text_batch, draw_text_runs, draw_text_runs_ptr, draw_text_runs_flat_ptr, draw_text_runs_flat_color_ptr, draw_text_runs_flat_color_ptr_into, draw_terminal_line_ptr, __vkr_draw_text, __vkr_draw_text_glyph, _vkr_glyph_get_off, _vkr_glyph_present, invalidate_text_run_cache)
 use core
 use core.mem
@@ -15,7 +15,7 @@ use core.os.render.backend.vk.renderer (_check_flush, set_mask, set_unlit, set_u
 use core.os.render.backend.vk.texture (bind_texture, bindless_sync_texture_slot)
 use core.os.render.backend.vk.draw (_ensure_default_triangle_pipeline)
 use core.os.render (_font_get)
-use core.os.render.viewer.diagnostics.dump as ui_profile
+use core.os.render.viewer.base.diagnostics.dump as ui_profile
 
 def _TEXT_METRIC_LIMIT = 8192.0
 def _TEXT_COORD_LIMIT = 1048576.0

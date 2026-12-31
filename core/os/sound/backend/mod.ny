@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.sound
 ;; - core.os
-module core.os.sound.backend(init, shutdown, play, play_spatial, stop, stop_all, is_playing, set_master_volume, get_master_volume, get_backend_name, available_backends, is_ready, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
+module core.os.sound.backend(init, shutdown, play, play_group, play_spatial, stop, stop_all, is_playing, set_master_volume, get_master_volume, get_backend_name, available_backends, is_ready, set_fx_enabled, fx_enabled, set_fx_param, get_fx_param, reset_fx, fx_preset)
 use core
 use core.math (abs)
 use core.os
@@ -26,6 +26,7 @@ use core.os.sound.backend.winmm as winmm
 use core.os.sound.backend.coreaudio as coreaudio
 use core.os.sound.backend.wasapi as wasapi
 use core.os.sound.mixer as mixer
+use core.os.sound.buses as buses
 
 mut any _ctx = 0
 mut any _stream = 0
@@ -337,20 +338,20 @@ fn _make_inst(any sound, any pitch, any vol, bool looping, any pan) list {
    inst
 }
 
-fn _play_sync(any sound, any pitch=1.0, any vol=1.0, bool looping=false, any pan=0.0) any {
+fn _play_sync(any sound, any pitch=1.0, any vol=1.0, bool looping=false, any pan=0.0, int bus=0) any {
    if looping && _is_debug() { print("Sound: sync mode ignores looping=true") }
    def period_frames = _get_period_frames()
    def buf_size = period_frames * _frame_bytes()
    def mix_buf = malloc(buf_size)
    if !mix_buf { return 0 }
    mut actives = list()
-   def inst = _make_inst(sound, pitch, vol, false, pan)
+   mut inst = _make_inst(sound, pitch, vol, false, pan)
+   if bus!=0 { inst=inst.append(0).append(bus) }
    actives = actives.append(inst)
    def output_stream = _stream
    mut write_failed = false
    while actives.len > 0 {
-      memset(mix_buf, 0, buf_size)
-      actives = mixer.mix_sounds(mix_buf, buf_size, actives, _master_vol, 0, _get_output_rate(), _out_format)
+      actives = mixer.mix_sounds(mix_buf, buf_size, actives, _master_vol, 0, _get_output_rate(), _out_format,true)
       if !audio_write_frames(output_stream, mix_buf, period_frames) {
          write_failed = true
          break
@@ -401,14 +402,13 @@ fn _audio_thread(any arg) int {
    if !mix_buf { return 1 }
    if _is_debug() { print("Sound: Background thread started.") }
    while _running {
-      memset(mix_buf, 0, buf_size)
       mutex_lock(_mtx)
       mut actives = _active_sounds
       if !is_list(actives) { actives = [] _active_sounds = [] }
-      if actives.len > 0 {
-         _active_sounds = mixer.mix_sounds(mix_buf, buf_size, actives, _master_vol, 0, out_rate, _out_format)
+      if actives.len > 0 || buses.pending() {
+         _active_sounds = mixer.mix_sounds(mix_buf, buf_size, actives, _master_vol, 0, out_rate, _out_format,true)
          actives = _active_sounds
-      }
+      } else { memset(mix_buf, 0, buf_size) }
       mutex_unlock(_mtx)
       def int underruns = outstream_underruns(_stream)
       _dry_window -= period_frames
@@ -493,13 +493,14 @@ fn _audio_thread(any arg) int {
    0
 }
 
-fn play(any sound, any pitch=1.0, any vol=1.0, bool looping=false, any pan=0.0) any {
+fn play(any sound, any pitch=1.0, any vol=1.0, bool looping=false, any pan=0.0, int bus=0) any {
    "Implements `play`."
    if !_ctx && !_do_init() { return 0 }
    if !_thread && looping { if !_start_mixer_thread() && _is_debug() { print("Sound: looping requested but mixer thread start failed; using sync mode.") } }
-   if !_thread { return _play_sync(sound, pitch, vol, looping, pan) }
+   if !_thread { return _play_sync(sound, pitch, vol, looping, pan,bus) }
    mutex_lock(_mtx)
-   def inst = _make_inst(sound, pitch, vol, looping, pan)
+   mut inst = _make_inst(sound, pitch, vol, looping, pan)
+   if bus!=0 { inst=inst.append(0).append(bus) }
    if !is_list(_active_sounds) { _active_sounds = [] }
    _active_sounds = _active_sounds.append(inst)
    if _is_debug() { print("Sound: queued sound") }
@@ -507,14 +508,29 @@ fn play(any sound, any pitch=1.0, any vol=1.0, bool looping=false, any pan=0.0) 
    inst
 }
 
-fn play_spatial(any sound, ?ptr room, f64 pitch=1.0, bool looping=false) any {
+fn play_group(list sounds) list {
+   "Launch phase-aligned silent looping stems in one mixer period."
+   if sounds.len<1 || sounds.len>8 || (!_ctx && !_do_init()) || (!_thread && !_start_mixer_thread()) { return [] }
+   mut list handles=[]
+   mutex_lock(_mtx)
+   if !is_list(_active_sounds) { _active_sounds=[] }
+   for clip in sounds {
+      def voice=_make_inst(clip,1.0,0.0,true,0.0).append(0).append(1)
+      _active_sounds=_active_sounds.append(voice)
+      handles=handles.append(voice)
+   }
+   mutex_unlock(_mtx)
+   handles
+}
+
+fn play_spatial(any sound, ?ptr room, f64 pitch=1.0, bool looping=false,int bus=0) any {
    "Play a voice through the spatial path: room is a core.os.sound.spatial slab the caller updates and frees after the voice ends. Needs the mixer thread."
    if !room { return 0 }
    if !_ctx && !_do_init() { return 0 }
    if !_thread && !_start_mixer_thread() { return 0 }
    mutex_lock(_mtx)
    mut inst = _make_inst(sound, pitch, 1.0, looping, 0.0)
-   inst = inst.append(room)
+   inst = inst.append(room).append(bus)
    if !is_list(_active_sounds) { _active_sounds = [] }
    _active_sounds = _active_sounds.append(inst)
    mutex_unlock(_mtx)

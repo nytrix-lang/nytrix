@@ -30,26 +30,26 @@ Next:
   users.
 - [Currying and partial application](currying.md) for binding leading function
   arguments and adapting binary callables.
-- [Numbers](numbers.md), [ownership](safety.md#ownership), [effects](effect.md),
+- [Numbers](numbers.md), [ownership](debugging.md#ownership), [effects](effect.md),
   [proofs](proofs.md), and [compile-time programming](comptime.md).
 - [Concurrency](concurrency.md) and [native interfaces](native.md) when your
   program needs those boundaries.
 
 ## Application guides
 
-- [Networking](networking.md), [UI](ui.md), [Rendering](rendering.md),
-  [Navigation](navigation.md),
-  and [browser and WebAssembly](browser.md).
+- [Networking](networking.md), [UI](ui.md), and [Rendering](rendering.md),
+  including [navigation](rendering.md#navigation) and
+  [browser and WebAssembly](rendering.md#browser-and-webassembly).
 - [Recipes](start.md#recipes) for short task-oriented patterns.
 
 ## Workflows
 
-- [Build](build.md), [testing](testing.md), [tooling](tooling.md),
+- [Build](build.md), [testing](debugging.md#testing), [tooling](tooling.md),
   [porting reference code](porting.md), and
-  [troubleshooting](troubleshooting.md).
+  [troubleshooting](debugging.md#troubleshooting).
 - [REPL](repl.md) for interactive use; [packages](packages.md) for dependency
   workflows.
-- [Browser and WebAssembly](browser.md) for the browser target and its host
+- [Browser and WebAssembly](rendering.md#browser-and-webassembly) for the browser target and its host
   boundary; [programs](programs.md#runnable-projects) for runnable projects.
 - [Performance](performance.md) for timing, profiles, and contention;
   [compiler debugging](debugging.md) for diagnostics and pass isolation.
@@ -60,5 +60,5 @@ Next:
 ## Project boundaries
 
 [Status and execution routes](status.md) covers current support, adoption, and known limits.
-[Architecture](architecture.md) is for contributors who need to locate a
+[Architecture](../spec/architecture.md) is for contributors who need to locate a
 compiler subsystem.

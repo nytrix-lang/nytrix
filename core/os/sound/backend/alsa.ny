@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.sound.backend
 ;; - core.os
-module core.os.sound.backend.alsa(is_available, init, shutdown, stream_open, stream_start, stream_stop, write)
+module core.os.sound.backend.alsa(input_open,input_close,input_read,is_available, init, shutdown, stream_open, stream_start, stream_stop, write)
 use core
 use core.mem (cstr)
 use core.dict
@@ -19,6 +19,7 @@ use core.os.sound.backend.shared as backend_shared
       fn snd_pcm_close(ptr pcm) i32
       fn snd_pcm_prepare(ptr pcm) i32
       fn snd_pcm_drain(ptr pcm) i32
+      fn snd_pcm_readi(ptr pcm, ptr buffer, u64 size) i64
       fn snd_pcm_writei(ptr pcm, ptr buffer, u64 size) i64
       fn snd_pcm_recover(ptr pcm, i32 err, i32 silent) i32
    }
@@ -196,4 +197,39 @@ fn write(any pcm, any buf, int frames, int frame_bytes=4) bool {
       if left > 0 { ptr = ptr_add(ptr, written * fb) }
    }
    true
+}
+
+;; Nonblocking capture for 20 ms mono speech packets. No stream is opened
+;; until the caller explicitly requests it.
+fn input_open(str device="default",int rate=16000) ptr {
+   if rate!=16000 && rate!=48000 { return 0 }
+   #linux {
+      def ptr out=zalloc(8)
+      if !out { return 0 }
+      defer { free(out) }
+      if snd_pcm_open(out,cstr(device),1,1)<0 { return 0 }
+      def ptr pcm=load64(out,0)
+      if !pcm { return 0 }
+      if snd_pcm_set_params(pcm,SND_PCM_FORMAT_S16_LE,SND_PCM_ACCESS_RW_INTERLEAVED,1,rate,1,60000)<0 {
+         _=snd_pcm_close(pcm)
+         return 0
+      }
+      return pcm
+   } #endif
+   0
+}
+
+fn input_read(ptr pcm,ptr buffer,int frames) int {
+   if !pcm || !buffer || frames<1 || frames>320 { return -1 }
+   #linux {
+      def int read=int(snd_pcm_readi(pcm,buffer,frames))
+      if read== -11 { return 0 }
+      if read<0 && snd_pcm_recover(pcm,read,1)>=0 { return 0 }
+      return read
+   } #endif
+   -1
+}
+
+fn input_close(ptr pcm) {
+   #linux { if pcm { _=snd_pcm_close(pcm) } } #endif
 }

@@ -7,8 +7,8 @@ shape bcn_byte_parity {
   expect_message "BCN-BYTE-PARITY-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.texture.bcn as bc
-use core.os.render.viewer.texture as tx
+use core.os.render.viewer.graphics.texture.bcn as bc
+use core.os.render.viewer.graphics.texture as tx
 
 @effects(all)
 fn fingerprint(ptr p,int n) int {
@@ -79,7 +79,7 @@ shape bcn_dds_contract {
   expect_message "BCN-DDS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.texture as tex
+use core.os.render.viewer.graphics.texture as tex
 
 fn dds(int dxgi, int format, int levels=3) bytes {
    def p = bytes(148 + tex.bc_mip_bytes(7, 5, format, levels))
@@ -165,8 +165,8 @@ shape bcn_encoder_contract {
   expect_message "BCN-ENCODER-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.texture.bcn as bc
-use core.os.render.viewer.texture as tex
+use core.os.render.viewer.graphics.texture.bcn as bc
+use core.os.render.viewer.graphics.texture as tex
 
 def ptr p = zalloc(7 * 5 * 4)
 for i in range(35) { store32(p, 0xff0000ff, i * 4) }
@@ -213,8 +213,8 @@ shape bcn_hdr_encoder_contract {
   source ny <<'NY'
 use core
 use core.math.parse.img.hdr as hdr
-use core.os.render.viewer.texture.bcn as bc
-use core.os.render.viewer.texture as tx
+use core.os.render.viewer.graphics.texture.bcn as bc
+use core.os.render.viewer.graphics.texture as tx
 
 assert(hdr.float_bits_half(0x41000000)==0x4800,"8.0 binary32 conversion")
 assert(hdr.float_bits_half(0x3f800000)==0x3c00,"1.0 binary32 conversion")

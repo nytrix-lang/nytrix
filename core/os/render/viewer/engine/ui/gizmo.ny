@@ -1,17 +1,21 @@
 ;; Keywords: engine gizmo transform move rotate scale os ui render viewer scene
 ;; Engine-specific transform gizmo interaction and selected-object manipulation helpers.
 ;; References:
-;; - core.os.render.viewer.toolkit.gizmo
-;; - core.os.render.viewer.scene
+;; - core.os.render.viewer.interface.toolkit.gizmo
+;; - core.os.render.viewer.graphics.scene
 module core.os.render.viewer.engine.ui.gizmo(_draw_scene_world_gizmo, _scene_world_gizmo_pick, _scene_world_gizmo_axis_tangent, _scene_world_gizmo_axis_drag_coord, _scene_world_gizmo_drag_bounds, root_gizmo_pivot, root_gizmo_geometry, root_gizmo_pick)
 use core
-use core.os.render.viewer.scene.identity (active_scene)
+use core.os.render.viewer.engine.ui.sections as sections
+use core.os.render.viewer.graphics.scene.identity (active_scene)
 use core.math
-use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.viewer.graphics.geometry.matrix as rmat
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.gizmo as viewer_gizmo
-use core.os.render.viewer.scene as scene_engine
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gizmo as viewer_gizmo
+use core.os.render.viewer.graphics.scene as scene_engine
+use core.os.render.viewer.engine.ui.hierarchy as tree
+use core.os.render.viewer.engine.editor.selection as selection
+use core.os.render.viewer.engine.editor.placements as placement
 use core.os.render.viewer.engine.state
 use core.os.render.viewer.engine.workspace (_gui_probe_mode_enabled, _batch_dump_enabled, _proof_dump_active, _scene_selection_bounds)
 
@@ -26,9 +30,26 @@ fn root_gizmo_pivot(any scene) list {
       float(p[2])+scene_engine.scene_mesh_num(scene,"edit_tz",0.0)]
 }
 
+fn _part_index() int {
+   if _scene_selected || !_gui_show_editor || !is_dict(active_scene) { return -1 }
+   placement.target(active_scene,tree.selected_part())
+}
+
+fn _handle_target() dict {
+   def i=_part_index()
+   if i<0 { return active_scene }
+   def world=scene_engine.scene_active_model_matrix_into(active_scene,M_SP,M_ID,M_W,M_PT,M_PR,M_PS,M_PW,M_Ptmp)
+   def b=selection.selected_bounds(active_scene,world,i)
+   if b.len!=6 { return {} }
+   def d=placement.values(active_scene,i)
+   {"edit_pivot_x":(float(b[0])+float(b[3]))*0.5,"edit_pivot_y":(float(b[1])+float(b[4]))*0.5,
+      "edit_pivot_z":(float(b[2])+float(b[5]))*0.5,"edit_rx":d.get("edit_rx",0.0),
+      "edit_ry":d.get("edit_ry",0.0),"edit_rz":d.get("edit_rz",0.0)}
+}
+
 fn _scene_world_gizmo_drag_bounds() list {
    "Captures a point AABB at the root pivot for drag ray/plane math, independently of selection bounds."
-   def p=root_gizmo_pivot(active_scene)
+   def p=root_gizmo_pivot(_handle_target())
    if p.len!=3 { return [] }
    [p[0],p[1],p[2],p[0],p[1],p[2]]
 }
@@ -166,7 +187,7 @@ fn _gizmo_editor_preferences() bool {
 }
 
 fn _gizmo_has_selection(bool editor_preferences) bool {
-   !(_gui_show_inspector && _gui_inspector_tab==3) && _scene_selected &&
+   !(_gui_show_editor && sections.front("camera_view")) && (_scene_selected || (editor_preferences && _part_index()>=0)) &&
    (editor_preferences || _scene_selection_rect) && is_dict(active_scene) && show_scene
 }
 
@@ -193,12 +214,17 @@ fn _gizmo_draw_handles(dict geo) bool {
    def pivot=geo["pivot"]
    def length=float(geo["axis_length"])
    def compact=viewer_gizmo.compact_view(_win_w,_win_h)
-   def thickness=compact ? 1.8 : 2.2
+   def stroke=compact ? 2.0 : 2.5
    for path in geo["paths"] {
       def axis=int(path[0])
-      def col=gui.theme_axis(axis-1,_gizmo_axis<=0 || _gizmo_axis==axis ? 0.96 : 0.32)
+      def locked=_scene_drag_active && _gizmo_axis==axis
+      def thickness=locked ? stroke+1.6 : stroke
+      def col=locked ? gui.theme_color_alpha("accent",1.0) : gui.theme_axis(axis-1,_gizmo_axis<=0 || _gizmo_axis==axis ? 0.98 : 0.36)
       def points=path[2]
-      for i in range(1,points.len) { gfx.draw_line_px(points[i-1],points[i],col,thickness) }
+      for i in range(1,points.len) {
+         if _gizmo_mode!=1 || locked { gfx.draw_line_px(points[i-1],points[i],[0.02,0.02,0.03,0.72],thickness+2.0) }
+         gfx.draw_line_px(points[i-1],points[i],col,thickness)
+      }
       def tip=points[points.len-1]
       if _gizmo_mode==0 {
          def dir=geo["axes"][axis-1]
@@ -212,7 +238,7 @@ fn _gizmo_draw_handles(dict geo) bool {
          _gizmo_draw_marker(tip,9.0,col)
       }
    }
-   _gizmo_draw_marker(pivot,8.0,gui.theme_color_alpha("text",0.90))
+   _gizmo_draw_marker(pivot,10.0,gui.theme_color_alpha("text",0.90))
    true
 }
 
@@ -223,14 +249,14 @@ fn _scene_world_gizmo_pick(any x, any y) dict {
    }
    def b = _scene_selection_bounds()
    if !is_list(b) || b.len < 6 { return {"hit": false, "axis": 0, "mode": _gizmo_mode} }
-   root_gizmo_pick(active_scene,_gizmo_mode,M_VP,_win_w,_win_h,float(x),float(y))
+   root_gizmo_pick(_handle_target(),_gizmo_mode,M_VP,_win_w,_win_h,float(x),float(y))
 }
 
 fn _scene_world_gizmo_axis_tangent(any axis) dict {
    if !_gizmo_has_selection(_gizmo_editor_preferences()) {
       return {"ok": false, "axis": int(axis), "screen_axis_x": 0.0, "screen_axis_y": 0.0}
    }
-   def geo=root_gizmo_geometry(active_scene,_gizmo_mode,M_VP,_win_w,_win_h)
+   def geo=root_gizmo_geometry(_handle_target(),_gizmo_mode,M_VP,_win_w,_win_h)
    for path in geo.get("paths",[]) {
       if int(path[0])!=int(axis) { continue }
       def points=path[2]
@@ -456,8 +482,8 @@ fn _draw_scene_world_gizmo(bool root_bounds=true) bool {
    gfx.clear_depth()
    gfx.set_model_matrix(M_ID)
    gfx.set_unlit(true)
-   if draw_bounds { _gizmo_draw_bounds(b) }
-   if draw_handles { _gizmo_draw_handles(root_gizmo_geometry(active_scene,_gizmo_mode,M_VP,_win_w,_win_h)) }
+   if draw_bounds && _scene_selected { _gizmo_draw_bounds(b) }
+   if draw_handles { _gizmo_draw_handles(root_gizmo_geometry(_handle_target(),_gizmo_mode,M_VP,_win_w,_win_h)) }
    gfx.set_unlit(false)
    true
 }

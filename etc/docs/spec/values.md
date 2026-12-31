@@ -310,4 +310,4 @@ encoders such as `json_encode`/`json_decode` own the stable wire form.
 - [Types](types.md) for static type expressions.
 - [Tooling](../learn/tooling.md#find-api-documentation) for parser and encoder modules.
 - [Numbers](../learn/numbers.md) for the numeric tower and conversions.
-- [Troubleshooting](../learn/troubleshooting.md) for string/byte and list-capacity pitfalls.
+- [Troubleshooting](../learn/debugging.md#troubleshooting) for string/byte and list-capacity pitfalls.

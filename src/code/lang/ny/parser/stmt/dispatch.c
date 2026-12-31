@@ -226,9 +226,15 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
   case NY_T_MODULE:
     return parse_module(p);
   case NY_T_STRUCT:
-    if (p->cur.len == 6 && strncmp(p->cur.lexeme, "layout", 6) == 0 &&
-        tok_is_ident_text(parser_peek(p), "guard"))
-      return parse_layout_guard_stmt(p);
+    /*
+     * Keep guard available as a struct name.
+     */
+    if (tok_is_ident_text(parser_peek(p), "guard")) {
+      lexer_t look = p->lex;
+      (void)lexer_next(&look);
+      if (lexer_next(&look).kind == NY_T_IDENT)
+        return parse_layout_guard_stmt(p);
+    }
     return parse_struct(p);
   case NY_T_ENUM:
     return parse_enum(p);
@@ -571,6 +577,20 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
         parser_advance(p);
       }
       return NULL;
+    }
+    if (tok_is_ident_text(ident_tok, "layout") && next.kind == NY_T_IDENT &&
+        next.line == ident_tok.line) {
+      lexer_t look = p->lex;
+      (void)lexer_next(&look);
+      token_t after = lexer_next(&look);
+      if (after.kind == NY_T_LBRACE ||
+          (after.kind == NY_T_IDENT && tok_is_ident_text(next, "guard"))) {
+        parser_error(p, ident_tok, "layout declarations have been removed",
+                     tok_is_ident_text(next, "guard")
+                         ? "use struct guard Type value = source else { ... }"
+                         : "use @repr(c) struct Name { ... }");
+        return NULL;
+      }
     }
     if (id_len == 4 && strncmp(id, "with", 4) == 0) {
       return parse_resource_block_stmt(p);

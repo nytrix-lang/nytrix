@@ -73,9 +73,9 @@ shape test_renderer_3d {
 ;; Keywords: browser webgl renderer 3d portability fixture
 use core
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as matrix
-use core.os.render.viewer.engine.world.gateview as gateview
-use core.os.render.viewer.lighting as lighting
+use core.os.render.viewer.graphics.geometry.matrix as matrix
+use core.os.render.viewer.engine.world.parts.gateview as gateview
+use core.os.render.viewer.graphics.lighting as lighting
 
 def win = gfx.init_window(320, 180, "Nytrix browser 3d", 0, true, false, 1)
 def cam = gfx.camera_init([0.0, 0.0, 4.0], 0.0, 0.0, 16.0 / 9.0)

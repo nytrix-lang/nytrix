@@ -2,8 +2,8 @@
 ;; through the actual Engine distance selector and loaded glTF scene.
 use core
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.viewer.engine.editor.inspect.distance as detail
 use core.os.render.viewer.engine.editor.inspect.impostor as impostor
 

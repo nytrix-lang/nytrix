@@ -8,10 +8,10 @@ shape manager_escape {
   expect_message "MANAGER-ESCAPE-OK"
   source ny <<'SRC'
 use core
-use core.os.render.viewer.files.ui.commands as commands
-use core.os.render.viewer.editor.ui.palette as pal
+use core.os.render.viewer.apps.files.ui.commands as commands
+use core.os.render.viewer.apps.editor.ui.palette as pal
 use core.os.render.window.consts as key
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 
 def s={"page":0,"preview":{},"commandCenter":pal.state()}
 for mode in ["commands","leader","group:w","bindings"] {

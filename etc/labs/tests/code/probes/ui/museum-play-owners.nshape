@@ -13,7 +13,7 @@ use core.math.physics.world as world
 use core.math.physics.storage as arena
 use core.math.physics.bvh as tri
 use core.math.physics.controller as controller
-use core.os.render.viewer.engine.world.physics as physics
+use core.os.render.viewer.engine.world.parts.physics as physics
 
 fn populate_fall(dict state,f64 x) dict {
    ;; Use the owner registered by the public command path. A real body gives

@@ -10,7 +10,7 @@ shape decode {
 use core
 use core.math.parse.img as image
 use core.os (file_write,file_remove,temp_dir,pid)
-use core.os.render.viewer.texture.prototype as grid
+use core.os.render.viewer.graphics.texture.prototype as grid
 fn main(){
    def bool generated=argc()<=1
    mut in_path = temp_dir()+"/ny-image-decode-"+to_str(pid())+".png"

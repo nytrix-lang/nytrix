@@ -5,7 +5,7 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state (_device,_graphics_queue)
 use core.os.render.backend.vk.buffers (mapped_commands,_ensure_upload_cb,_begin_upload_cb,_submit_upload_cb)
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source)
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 fn _shader() str {
    "

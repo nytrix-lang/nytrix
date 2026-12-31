@@ -13,7 +13,7 @@ shape glvk_skin_parity {
 ;; directions, tangent sign flip on a mirrored joint) against the CPU path.
 use core
 use core.math (sqrt,sin,cos)
-use core.os.render.viewer.geometry.skin as skin
+use core.os.render.viewer.graphics.geometry.skin as skin
 
 def int V=24
 def int J=3

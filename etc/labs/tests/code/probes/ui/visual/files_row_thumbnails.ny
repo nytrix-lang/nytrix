@@ -11,11 +11,11 @@ use core.str as str
 use core.math.parse.img.png as png
 use core.math.parse.img.ops as img
 use core.os.render as gfx
-use core.os.render.viewer.files.ops as ops
-use core.os.render.viewer.files.ops.staging as stage
-use core.os.render.viewer.files.preview.cache as disk
-use core.os.render.viewer.files.preview.thumbnail as thumb
-use core.os.render.viewer.files.preview.thumbnails as rows
+use core.os.render.viewer.apps.files.ops as ops
+use core.os.render.viewer.apps.files.ops.staging as stage
+use core.os.render.viewer.apps.files.preview.cache as disk
+use core.os.render.viewer.apps.files.preview.thumbnail as thumb
+use core.os.render.viewer.apps.files.preview.thumbnails as rows
 
 fn write_png(str file,int w,int h,list color) {
    def encoded=png.encode(img.create(w,h,color))

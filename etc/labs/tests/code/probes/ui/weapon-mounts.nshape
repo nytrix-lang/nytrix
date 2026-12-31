@@ -8,13 +8,17 @@ shape weapon_mounts {
   expect_message "WEAPON-MOUNTS-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.engine.world.attachments as attach
+use core.os.render.viewer.engine.world.weapons.attachments as attach
 
 ;; Only mounts with real models or plain stat changes: the code-drawn Grip
 ;; and Stock add-ons are gone, and old saves naming them fit nothing. The
 ;; Stock mount works on the rifles' own stocks (rangeview._stock): the
 ;; Mk18 collapses, the FAL folds, both come off; the pistol has none.
 mut dict d={"held":1}
+for blocked in [{},{"held":-1},{"held":4},{"held":6},{"held":1,"pickup_pending":0}] {
+   assert(!attach.can_inspect(blocked),"T stays closed without a ready firearm")
+}
+for gun in [0,1,2,3,attach.SMG] { assert(attach.can_inspect({"held":gun}),"gun may open T") }
 assert(attach.MOUNTS().len==6,"five physical mounts and a finish")
 for m in attach.MOUNTS() { assert(to_str(m)!="Grip","no drawn grip mount") }
 assert(attach.options("Grip").len==0,"no grip options")
@@ -51,7 +55,7 @@ assert(attach.buy(shop,1,"Muzzle","Suppressor")=="Unlocked Suppressor, -80 credi
 assert(attach.buy(shop,1,"Muzzle","None")=="Muzzle removed" && attach.buy(shop,2,"Muzzle","Suppressor")=="Suppressor" && int(shop["credits"])==20,"then free on any gun")
 assert(attach.buy(shop,0,"Stock","Stockless")=="Does not fit this gun","fit rules first")
 assert(attach.price(attach.options("Optic")[5],3)==0,"the Ridge's 5x is its own")
-use core.os.render.viewer.engine.world.savegame as save
+use core.os.render.viewer.engine.world.player.savegame as save
 use core.str (str_contains)
 def dict smg={"held":5,"credits":85}
 assert(attach.is_gun(5) && !attach.is_gun(4) && !attach.is_gun(6),"non-contiguous firearm slots")

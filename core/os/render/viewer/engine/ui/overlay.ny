@@ -2,14 +2,15 @@
 ;; Viewport overlay helpers for profile, console, selection, and status information.
 ;; References:
 ;; - core.os.render.viewer.engine.state
-;; - core.os.render.viewer.diagnostics.dump
+;; - core.os.render.viewer.base.diagnostics.dump
 module core.os.render.viewer.engine.ui.overlay(init, prepare_pass, fps_skip_reuse, draw_fps, draw_backdrop, draw_crosshair_pixels, draw_crosshair, orientation_axes, orientation_targets, orientation_pick, draw_orientation)
 use core
 use core.math (sqrt, cos, sin, PI)
 use core.math.float (is_nan,is_inf)
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render as gfx
-use core.os.render.viewer.geometry.matrix as rmat
+use core.os.render.viewer.engine.ui.reticle as sight
+use core.os.render.viewer.graphics.geometry.matrix as rmat
 
 mut int _colors_revision = -1
 mut _cached_fps = -1
@@ -36,7 +37,9 @@ mut int _cached_marker_src_font = 0
 mut int _cached_marker_px = -1
 mut int _cached_marker_font = 0
 
-fn init() bool {
+fn init() bool { _reset_overlay() }
+
+fn _reset_overlay() bool {
    "Initializes cached overlay colors and FPS text state."
    _cached_fps = -1
    _cached_fps_str = ""
@@ -119,9 +122,16 @@ fn draw_crosshair_pixels(f64 ww, f64 wh) bool {
 }
 
 fn draw_crosshair(f64 ww, f64 wh, any mesh=0, any model_matrix=0, f64 last_x=-9e9, f64 last_y=-9e9) list {
-   "Draws the cached mesh crosshair when available, otherwise draws the pixel fallback. Returns [center_x, center_y]."
+   "Invert the five ticks. Fall back to the cached mesh or pixels on draw failure. Returns [center_x, center_y]."
    def cx = float(int(ww * 0.5))
    def cy = float(int(wh * 0.5))
+   sight.begin()
+   sight.tick(cx-1.0,cy-1.0,2.0,2.0)
+   sight.tick(cx-1.0,cy-9.0,2.0,4.0)
+   sight.tick(cx-1.0,cy+5.0,2.0,4.0)
+   sight.tick(cx-9.0,cy-1.0,4.0,2.0)
+   sight.tick(cx+5.0,cy-1.0,4.0,2.0)
+   if sight.flush() { return [cx,cy] }
    if mesh != 0 && model_matrix != 0 {
       if cx != last_x || cy != last_y {
          rmat.mat4_translate_into(cx - 1.0, cy - 1.0, -1.0, model_matrix)
@@ -370,7 +380,7 @@ fn draw_orientation(any view, any rect, int font, f64 scale=1.0, str hover="",st
 }
 
 #main {
-   assert(init(), "overlay init")
+   assert(_reset_overlay(), "overlay init")
    assert(fps_skip_reuse(false, 60) == false, "overlay fps reuse")
    assert(f"{841:04}" == "0841", "overlay fps padding")
    print("✓ viewer overlay self-test passed")

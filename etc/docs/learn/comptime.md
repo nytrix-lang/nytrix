@@ -94,10 +94,10 @@ ny --expand file.ny
 
 These commands inspect candidates or expansions, not runtime correctness.
 Compile and run the generated program; see the
-[Comptime specification](../spec/comptime.md) and [Testing](testing.md).
+[Comptime specification](../spec/comptime.md) and [Testing](debugging.md#testing).
 
 Next:
 
 - [Comptime specification](../spec/comptime.md) — exact forms and limits.
 - [Proofs](proofs.md) — checked compile-time propositions.
-- [Testing](testing.md) — verify a generated program.
+- [Testing](debugging.md#testing) — verify a generated program.

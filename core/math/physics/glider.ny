@@ -1,11 +1,13 @@
 ;; Wing-suit glide: dive to gain speed, pull up to trade it for height. The
 ;; glider keeps its own full orientation, so it can roll, bank and loop; the
 ;; mouse turns it about its own axes, W/S pitch the nose, Shift thrusts,
-;; A/D roll and banking turns it. Nothing levels it: it holds any bank,
-;; upside down included, until the player rolls it back. Control authority
+;; A/D roll and banking turns it. Let go and it settles level again,
+;; upright or on its back, whichever is nearer, with its turns damped,
+;; also with the nose straight up or down. Held thrust
+;; keeps building speed, more of it the higher it flies. Control authority
 ;; grows with airspeed. Metres, seconds; the body's yaw and pitch follow the
 ;; nose so the rest of the game sees where it points.
-module core.math.physics.glider(takeoff,land,fly,roll_of,rocket,stunt,up_of,latch_keys)
+module core.math.physics.glider(top_speed,takeoff,land,fly,roll_of,rocket,stunt,up_of,latch_keys)
 use core
 use core.math (sin,cos,sqrt,abs,exp,atan2,asin)
 use core.math.physics.bvh (low,high)
@@ -66,6 +68,35 @@ fn roll_of(dict b) f64 {
    atan2(float(u[0])*rx+float(u[2])*rz,float(u[0])*ux+float(u[1])*uy+float(u[2])*uz)
 }
 
+fn _smooth(f64 a,f64 b,f64 x) f64 {
+   def f64 t=x<=a ? 0.0 : (x>=b ? 1.0 : (x-a)/(b-a))
+   t*t*(3.0-2.0*t)
+}
+
+fn _lean(list g,list heading) f64 {
+   ;; How far the wings are rolled from level, in radians. The horizon gives
+   ;; no answer straight up or down, so there the last heading does: diving,
+   ;; the top of the view points ahead, climbing, it points back.
+   def f=_forward(g),u=_up(g)
+   def f64 fx=float(f[0]),fy=float(f[1]),fz=float(f[2])
+   ;; The heading has a say only within some ten degrees of the vertical.
+   def f64 k= -0.35*fy*(1.0-_smooth(0.10,0.24,sqrt(fx*fx+fz*fz)))
+   mut f64 tx= -fy*fx+k*float(heading[0]),ty=1.0-fy*fy,tz= -fy*fz+k*float(heading[1])
+   def f64 along=tx*fx+ty*fy+tz*fz
+   tx-=along*fx ty-=along*fy tz-=along*fz
+   if tx*tx+ty*ty+tz*tz<1e-6 { return 0.0 }
+   def f64 ux=float(u[0]),uy=float(u[1]),uz=float(u[2])
+   ;; Positive with the right wing down, like roll_of.
+   def f64 cx=ty*uz-tz*uy,cy=tz*ux-tx*uz,cz=tx*uy-ty*ux
+   atan2(cx*fx+cy*fy+cz*fz,tx*ux+ty*uy+tz*uz)
+}
+
+fn top_speed(f64 y) f64 {
+   "What thrust can reach at a height, in m/s: a brisk glide near the ground, hundreds above the clouds."
+   def f64 up=high(0.0,y)
+   low(950.0,55.0+up*0.9)
+}
+
 fn takeoff(dict b,bool surface=false) {
    "Open the wings in the air: start from the current view and keep the jump's speed, plus a small push."
    def q=_from_angles(float(b["yaw"]),float(b["pitch"]))
@@ -81,10 +112,14 @@ fn takeoff(dict b,bool surface=false) {
    b["glide_time"]=0.0
    b["glide_mouse"]=[0.0,0.0]
    b["glide_pitch_rate"]=0.0
+   b["glide_roll_rate"]=0.0
+   b["glide_boost"]=0.0
+   b["rocket"]=0.0 b["rocket_speed"]=0.0 b["rocket_at"]= -1.0
+   b["glide_heading"]=[sin(float(b["yaw"])*rad),-cos(float(b["yaw"])*rad)]
    b["surface_jump_at"]= -9.0
+   b["air_jumps"]=0
    b["water_exit"]=surface ? 0.42 : 0.0
    b["swimming"]=false
-   if surface { b["rocket"]=0.0 }
 }
 
 fn latch_keys(dict b,dict input) {
@@ -103,7 +138,14 @@ fn _held(dict b,str key,bool down) bool {
 }
 
 fn rocket(dict b) {
-   "Fire a rocket: 1.1 s of hard push along the nose."
+   "Chain distinct taps within 380 ms. Holding sustains the last target."
+   def f64 now=float(b["clock"]),gap=now-float(b.get("rocket_at",-1.0))
+   def f64 vx=float(b["vx"]),vy=float(b["vy"]),vz=float(b["vz"])
+   def f64 pace=sqrt(vx*vx+vy*vy+vz*vz)
+   def f64 previous=high(32.0,high(pace,float(b.get("rocket_speed",0.0))))
+   def f64 target=gap<0.38 ? previous*(1.22+0.58*(1.0-gap/0.38)) : high(32.0,pace)
+   b["rocket_speed"]=low(top_speed(float(b["y"])),target)
+   b["rocket_at"]=now
    b["rocket"]=1.1
 }
 
@@ -133,7 +175,11 @@ fn land(dict b) {
    b["loop"]=0.0
    b["glide_mouse"]=[0.0,0.0]
    b["glide_pitch_rate"]=0.0
+   b["glide_roll_rate"]=0.0
+   b["glide_boost"]=0.0
+   b["rocket"]=0.0 b["rocket_speed"]=0.0 b["rocket_at"]= -1.0
    b["water_exit"]=0.0
+   b["air_jumps"]=0
 }
 
 fn _publish(dict b) {
@@ -175,7 +221,17 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    def f64 use_y=wy*take_y,use_p=wp*take_p
    b["glide_mouse"]=[wy-use_y,wp-use_p]
    mut list g=b["glide_q"]
-   g=_qmul(g,_axis(0.0,1.0,0.0,-use_y*rad*authority))
+   ;; Level, either way up, the mouse turns round the horizon at any pitch;
+   ;; on its side the glider turns round its own axis.
+   mut list heading=b.get("glide_heading",[])
+   if heading.len!=2 { heading=[sin(float(b["yaw"])*rad),-cos(float(b["yaw"])*rad)] }
+   def f64 over=cos(_lean(g,heading)),upright=_smooth(0.25,0.85,abs(over)),turn= -use_y*rad*authority
+   if upright>0.0 {
+      def f64 a=over<0.0 ? -turn*upright : turn*upright,hx=float(heading[0]),hz=float(heading[1])
+      g=_qmul(_axis(0.0,1.0,0.0,a),g)
+      heading=[hx*cos(a)+hz*sin(a),hz*cos(a)-hx*sin(a)]
+   }
+   if upright<1.0 { g=_qmul(g,_axis(0.0,1.0,0.0,turn*(1.0-upright))) }
    g=_qmul(g,_axis(1.0,0.0,0.0,use_p*rad*authority))
    ;; W pushes the nose down, S pulls it up; the stick does the same in
    ;; proportion (move_y is negative forward). The rate eases in and out and
@@ -199,7 +255,7 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    def f64 eased=rate+(want-rate)*(1.0-exp(-(want==0.0 ? 9.0 : 6.0)*dt))
    b["glide_pitch_rate"]=eased
    if eased>0.0005 || eased< -0.0005 { g=_qmul(g,_axis(1.0,0.0,0.0,eased*dt)) }
-   ;; A/D roll; let go, the bank stays where it is.
+   ;; A/D roll; let go, and the wings come level, upright or inverted.
    mut f64 roll_in=0.0
    if input.get("key_d",false) { roll_in+=1.0 }
    if input.get("key_a",false) { roll_in-=1.0 }
@@ -225,11 +281,43 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
       turned=_qmul(g,_qconj(before))
       b["loop"]=loop-used
    }
-   if barrel<=0.0 && loop<=0.0 && roll_in!=0.0 { g=_qmul(g,_axis(0.0,0.0,-1.0,roll_in*2.6*authority*dt)) }
+   ;; Remember where it was heading while the nose is near the horizon.
+   def ahead=_forward(g)
+   def f64 flat=sqrt(float(ahead[0])*float(ahead[0])+float(ahead[2])*float(ahead[2]))
+   if flat>0.12 {
+      def f64 take=1.0-exp(-14.0*dt*_smooth(0.12,0.30,flat))
+      def f64 hx=float(heading[0])+(float(ahead[0])/flat-float(heading[0]))*take
+      def f64 hz=float(heading[1])+(float(ahead[2])/flat-float(heading[1]))*take
+      def f64 n=sqrt(hx*hx+hz*hz)
+      if n>0.01 { heading=[hx/n,hz/n] }
+   }
+   ;; The roll has a rate of its own that eases in and out. Without a hand
+   ;; on it, it aims for level: quick from afar, gentle at the end.
+   mut f64 roll_rate=float(b.get("glide_roll_rate",0.0))
+   if barrel<=0.0 && loop<=0.0 {
+      mut f64 aim=roll_in*2.6*authority
+      if roll_in==0.0 {
+         ;; Level is level either way up: on its back the glider steadies
+         ;; there, head to the ground, and only a roll brings it round.
+         mut f64 lean=_lean(g,heading)
+         if lean>1.5707963267948966 { lean-=3.141592653589793 }
+         elif lean< -1.5707963267948966 { lean+=3.141592653589793 }
+         aim= -2.8*lean
+         aim=low(2.4,high(-2.4,aim))
+      }
+      roll_rate+=(aim-roll_rate)*(1.0-exp(-(roll_in==0.0 ? 8.0 : 11.0)*dt))
+      g=_qmul(g,_axis(0.0,0.0,-1.0,roll_rate*dt))
+   } else { roll_rate=0.0 }
+   b["glide_roll_rate"]=roll_rate
    ;; Banking: a lowered wing turns the glider toward it about world up.
    def f=_forward(g)
    def f64 level=sqrt(float(f[0])*float(f[0])+float(f[2])*float(f[2]))
-   if barrel<=0.0 { g=_qmul(_axis(0.0,1.0,0.0,-sin(roll)*level*0.9*authority*dt),g) }
+   if barrel<=0.0 {
+      def f64 a= -sin(roll)*level*0.9*authority*dt,hx=float(heading[0]),hz=float(heading[1])
+      g=_qmul(_axis(0.0,1.0,0.0,a),g)
+      heading=[hx*cos(a)+hz*sin(a),hz*cos(a)-hx*sin(a)]
+   }
+   b["glide_heading"]=heading
    g=_normal(g)
    b["glide_q"]=g
    ;; A loop carries the velocity round with the nose.
@@ -251,30 +339,44 @@ fn fly(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
       vy+=lift vx+=lx*lift/hl vz+=lz*lift/hl
    }
    if dive>0.0 && hl>0.0 {
-      def f64 climb=hv*sin(dive)*0.04*k
+      ;; The bonus for pulling up belongs to a glide: past 40 m/s it stops
+      ;; growing, or a fast climb would bend straight up.
+      def f64 climb=low(hv,40.0/TICK)*sin(dive)*0.04*k
       vy+=climb*3.2 vx-=lx*climb/hl vz-=lz*climb/hl
    }
    if hl>0.0 {
       vx+=(lx/hl*hv-vx)*0.1*k
       vz+=(lz/hl*hv-vz)*0.1*k
    }
-   def f64 keep=exp(k*-0.01005),keep_y=exp(k*-0.0202)
+   ;; Under held thrust the climb drags no more than level flight does.
+   def bool pushing=input.get("key_shift",false)
+   def f64 keep=exp(k*-0.01005),keep_y=exp(k*(pushing ? -0.01005 : -0.0202))
    vx*=keep vy*=keep_y vz*=keep
-   ;; A rocket pulls the speed toward 30 m/s along the nose, as fast as it
-   ;; can: half the difference every tick, plus a small kick.
+   ;; Velocity here is in metres per tick. Holding extends the burn
+   ;; without synthesizing taps or braking a faster dive.
    def f64 burn=float(b.get("rocket",0.0))
    if burn>0.0 {
       def f64 pull=1.0-exp(k*-0.693147)
-      vx+=lx*0.1*k+(lx*1.5-vx)*pull
-      vy+=ly*0.1*k+(ly*1.5-vy)*pull
-      vz+=lz*0.1*k+(lz*1.5-vz)*pull
-      b["rocket"]=high(0.0,burn-dt)
+      def f64 target=high(speed,low(top_speed(float(b["y"])),float(b.get("rocket_speed",32.0))))/TICK
+      vx+=(lx*target-vx)*pull
+      vy+=(ly*target-vy)*pull
+      vz+=(lz*target-vz)*pull
+      if !input.get("key_space",false) { b["rocket"]=high(0.0,burn-dt) }
    }
    ;; Gentle thrust on Shift (sprint), along the nose; W/S steer the pitch.
-   mut f64 thrust=input.get("key_shift",false) ? 5.5 : 0.0
-   if thrust>0.0 && speed<26.0 {
-      def f64 push=thrust*dt/TICK
+   ;; Held, it builds: six seconds to full push, gone in one when released.
+   def f64 boost=low(1.0,high(0.0,float(b.get("glide_boost",0.0))+(pushing ? dt/6.0 : -dt)))
+   b["glide_boost"]=boost
+   def f64 most=top_speed(float(b["y"]))
+   if pushing && speed<most {
+      def f64 thrust=5.5+boost*boost*(0.25*most)
+      def f64 push=thrust*low(1.0,(most-speed)/12.0)*dt/TICK
       vx+=lx*push vy+=ly*push vz+=lz*push
+   }
+   ;; Under full thrust the path swings round onto the nose.
+   if boost>0.0 {
+      def f64 pace=sqrt(vx*vx+vy*vy+vz*vz),swing=1.0-exp(-3.0*boost*dt)
+      vx+=(lx*pace-vx)*swing vy+=(ly*pace-vy)*swing vz+=(lz*pace-vz)*swing
    }
    vx*=TICK vy*=TICK vz*=TICK
    ;; Move with the walker's capsule; anything that stops it is an impact.

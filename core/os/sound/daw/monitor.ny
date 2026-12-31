@@ -37,6 +37,10 @@ fn _sample(ptr data,int offset) f64 {
 
 fn capture(ptr p,ptr data) {
    "Consume a block of 512 interleaved S16 stereo frames."
+   ;; Publish a device-block timestamp with each snapshot. A skipped
+   ;; display frame still advances spectrogram time by the right amount.
+   def int block=gi(p,20)+1
+   si(p,20,block)
    def ready=int(atom.atomic_load(p,0))==0
    mut pos=gi(p,8)
    mut energy=gf(p,9)
@@ -55,7 +59,7 @@ fn capture(ptr p,ptr data) {
       i+=1
    }
    si(p,8,pos) sf(p,9,energy)
-   if ready { sf(p,10,energy/19200.0) atom.atomic_store(p,1,0) }
+   if ready { si(p,11,block) sf(p,10,energy/19200.0) atom.atomic_store(p,1,0) }
 }
 
 fn analyzer() dict {
@@ -70,6 +74,7 @@ fn read(dict view,ptr p) bool {
    def re=view["re"]
    def im=view["im"]
    def energy=gf(p,10)
+   view["block"]=gi(p,11)
    memcpy(re,ptr_add(p,wave*8),4096)
    atom.atomic_store(p,0,0)
    view["lufs"]=energy>0.000000000001 ? -0.691+10.0*log10(energy) : -120.0

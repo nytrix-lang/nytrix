@@ -3771,7 +3771,26 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
      * makes later loads falsely tagged; dynamic producers remain tagged.
      * Clear the fallback `any` spelling too: store and argument classification
      * consult that name as well as the representation flag. */
-    if (!declared_type && l &&
+    /*
+     * The generic clone answers whatever container it was given, and its
+     * object class only says "a handle". Taking that for a dictionary sent
+     * indexed stores into a cloned list through the dictionary entry, which
+     * dropped them. Unless the source is known to be one, the copy stays
+     * dynamic and each access asks the value.
+     */
+    const expr_t *clone_init = i < v->exprs.len ? v->exprs.data[i] : NULL;
+    bool unknown_clone =
+        clone_init && init_scalar_class == NYIR_SCALAR_OBJECT &&
+        clone_init->kind == NY_E_MEMCALL && clone_init->as.memcall.name &&
+        clone_init->as.memcall.args.len == 0 &&
+        strcmp(clone_init->as.memcall.name, "clone") == 0 &&
+        !nyr_expr_is_dict(b, clone_init);
+    if (!declared_type && l && unknown_clone && !l->is_list) {
+      l->is_any = is_any = true;
+      l->type_name = "any";
+      l->semantic_rep = NY_SEM_REP_TAGGED_DYNAMIC;
+    }
+    if (!declared_type && l && !unknown_clone &&
         (init_scalar_class == NYIR_SCALAR_STRING ||
          init_scalar_class == NYIR_SCALAR_TYPED_BUFFER ||
          init_scalar_class == NYIR_SCALAR_OBJECT ||
@@ -14139,10 +14158,23 @@ static bool ny_native_scan_qualified_call(ny_native_fn_collector_t *col,
                                           const char *method) {
   if (!col || !target || !method || !*method)
     return false;
-  /* Fast path: local receiver cannot be a module alias. */
+  /*
+   * A local receiver is not a module, unless the function also uses a module
+   * of that name before the local is declared or outside its block. The local
+   * table is flat, so `hot.step()` next to a later `def hot=...` looked local
+   * here: the call was lowered but its target never built (link error).
+   */
   if (target->kind == NY_E_IDENT && target->as.ident.name &&
-      ny_native_collector_ident_is_local(col, target->as.ident.name))
-    return false;
+      ny_native_collector_ident_is_local(col, target->as.ident.name)) {
+    nyr_builder_impl_t alias_probe = {
+        .prog = col->prog,
+        .options = col->opt,
+        .module_name = ny_native_collector_scope_module(col),
+        .source_file = target->tok.filename,
+        .cache_owner = col->shared_cache};
+    if (!nyr_resolve_use_alias(&alias_probe, target->as.ident.name))
+      return false;
+  }
   char qualified[512];
   if (!nyr_qualified_expr(target, qualified, sizeof(qualified)))
     return false;
@@ -16383,6 +16415,426 @@ static void ny_native_seed_module_initializers(const stmt_t *s,
   }
 }
 
+#ifndef _WIN32
+static inline uint64_t nyr_std_hash_mix(uint64_t h, const void *p, size_t n) {
+  const unsigned char *s = (const unsigned char *)p;
+  for (size_t i = 0; i < n; ++i)
+    h = (h ^ s[i]) * UINT64_C(1099511628211);
+  return h;
+}
+
+static inline uint64_t nyr_std_hash_str(uint64_t h, const char *s) {
+  if (!s)
+    return nyr_std_hash_mix(h, "\xff", 1);
+  return nyr_std_hash_mix(h, s, strlen(s) + 1);
+}
+
+static uint64_t nyr_std_hash_file(uint64_t h, const char *path) {
+  if (!path || !*path)
+    return h;
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return h;
+  struct stat st;
+  if (fstat(fd, &st) == 0 && st.st_size > 0) {
+    uint64_t sz = (uint64_t)st.st_size;
+    h = nyr_std_hash_mix(h, &sz, sizeof(sz));
+    unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m != MAP_FAILED) {
+      size_t len = (size_t)st.st_size;
+      uint64_t a = h, b = h ^ UINT64_C(0x9e3779b97f4a7c15);
+      size_t i = 0;
+      for (; i + 16 <= len; i += 16) {
+        uint64_t w0, w1;
+        memcpy(&w0, m + i, 8);
+        memcpy(&w1, m + i + 8, 8);
+        a = (a ^ w0) * UINT64_C(1099511628211);
+        b = (b ^ w1) * UINT64_C(0xbf58476d1ce4e5b9);
+      }
+      h = a ^ ((b << 17) | (b >> 47));
+      for (; i < len; ++i)
+        h = (h ^ m[i]) * UINT64_C(1099511628211);
+      munmap(m, len);
+    }
+  }
+  close(fd);
+  return h;
+}
+
+/*
+ * The stdlib IR cache is opt-in (NYTRIX_STD_IR_CACHE=1). Programs built from
+ * a warm cache have lost code that a cold build keeps, and one cache file for
+ * the editor is 1.6 GB per stdlib version.
+ */
+static bool nyr_std_cache_enabled_for(const ny_options *opt) {
+  const char *on = getenv("NYTRIX_STD_IR_CACHE");
+  if (!on || strcmp(on, "1") != 0)
+    return false;
+  const char *e = getenv("NYTRIX_STD_CACHE");
+  if (e && strcmp(e, "0") == 0)
+    return false;
+  if (!opt)
+    return false;
+  if (opt->emit_module || opt->native_dump_ir_path || opt->nyr_dump_bin_path ||
+      opt->debug_locals > 0 || opt->native_profile_use_path ||
+      opt->native_oracle_per_pass || opt->native_tv_seed_trials > 0 ||
+      opt->nyr_track_value >= 0 || opt->nyr_pass_stats || opt->nyr_dump_stats ||
+      (opt->nyr_stop_after && opt->nyr_stop_after[0]) ||
+      (opt->nyr_disable_pass && opt->nyr_disable_pass[0]))
+    return false;
+  if (getenv("NY_DUMP_FN") || getenv("NY_LIST_FNS") ||
+      getenv("NYTRIX_DEBUG_POOLNAME") || ny_dbg_is_enabled(NY_DBG_ABI) ||
+      ny_dbg_is_enabled(NY_DBG_HEURISTIC) || ny_dbg_json_enabled() ||
+      ny_trace_enabled("NY_TRACE_NATIVE_REACHABLE") ||
+      ny_trace_enabled("NY_TRACE_NATIVE_REACHABLE_ADDS") ||
+      ny_trace_enabled("NY_TRACE_LOWER"))
+    return false;
+  return true;
+}
+
+static const char *nyr_std_cache_dir(char *buf, size_t cap) {
+  struct stat st;
+  if (stat("build/cache", &st) == 0 && S_ISDIR(st.st_mode)) {
+    snprintf(buf, cap, "build/cache");
+    return buf;
+  }
+  if (stat("build", &st) == 0 && S_ISDIR(st.st_mode)) {
+    (void)mkdir("build/cache", 0755);
+    if (stat("build/cache", &st) == 0 && S_ISDIR(st.st_mode)) {
+      snprintf(buf, cap, "build/cache");
+      return buf;
+    }
+  }
+  const char *tmp = ny_get_temp_dir();
+  snprintf(buf, cap, "%s", tmp && *tmp ? tmp : "/tmp");
+  return buf;
+}
+
+static uint64_t nyr_std_cache_key_compute(const program_t *prog,
+                                          const ny_options *opt,
+                                          int opt_level) {
+  static const char magic[8] = "NYSTDC2";
+  uint64_t h = UINT64_C(1469598103934665603);
+  h = nyr_std_hash_mix(h, magic, sizeof(magic));
+  h = nyr_std_hash_mix(h, &opt_level, sizeof(opt_level));
+  int nb = opt ? (int)opt->native_backend : 0;
+  int rm = opt ? (int)opt->runtime_mode : 0;
+  int irv = opt && opt->nyr_ir_verify ? 1 : 0;
+  int osz = opt ? (int)opt->opt_size : 0;
+  h = nyr_std_hash_mix(h, &nb, sizeof(nb));
+  h = nyr_std_hash_mix(h, &rm, sizeof(rm));
+  h = nyr_std_hash_mix(h, &irv, sizeof(irv));
+  h = nyr_std_hash_mix(h, &osz, sizeof(osz));
+  h = nyr_std_hash_str(h, opt ? opt->opt_profile : NULL);
+  h = nyr_std_hash_str(h, opt ? opt->host_triple : NULL);
+  int nabi = opt ? (int)opt->native_abi : 0;
+  h = nyr_std_hash_mix(h, &nabi, sizeof(nabi));
+  struct stat exe_st;
+  if (stat("/proc/self/exe", &exe_st) == 0) {
+    uint64_t meta[3] = {(uint64_t)exe_st.st_size,
+                        (uint64_t)exe_st.st_mtim.tv_sec,
+                        (uint64_t)exe_st.st_mtim.tv_nsec};
+    h = nyr_std_hash_mix(h, meta, sizeof(meta));
+  }
+  const char *std_file = NULL;
+  for (size_t i = 0; prog && i < prog->body.len; ++i) {
+    const stmt_t *s = prog->body.data[i];
+    if (s && s->tok.filename && *s->tok.filename && ny_is_stdlib_tok(s->tok)) {
+      std_file = s->tok.filename;
+      break;
+    }
+  }
+  if (!std_file)
+    std_file = getenv("NYTRIX_CORE_PATH");
+  if (!std_file) {
+    struct stat cst;
+    if (stat("build/release/core.ny", &cst) == 0)
+      std_file = "build/release/core.ny";
+  }
+  if (!std_file)
+    return 0;
+  h = nyr_std_hash_file(h, std_file);
+  return h ? h : 1;
+}
+
+typedef struct {
+  const char *name;
+  const stmt_t *fn;
+} nyr_std_fn_map_ent_t;
+
+typedef struct {
+  const stmt_t *fn;
+  const char *name;
+} nyr_std_fn_rev_ent_t;
+
+typedef struct {
+  nyr_std_fn_map_ent_t *slots;
+  nyr_std_fn_rev_ent_t *rev_slots;
+  size_t mask;
+} nyr_std_fn_map_t;
+
+static inline size_t nyr_std_ptr_hash(const void *p) {
+  uintptr_t x = (uintptr_t)p;
+  x ^= x >> 30;
+  x *= UINT64_C(0xbf58476d1ce4e5b9);
+  x ^= x >> 27;
+  x *= UINT64_C(0x94d049bb133111eb);
+  x ^= x >> 31;
+  return (size_t)x;
+}
+
+static void nyr_std_fn_map_build(nyr_std_fn_map_t *m,
+                                 ny_native_fn_index_t *idx,
+                                 const program_t *prog,
+                                 const ny_options *opt) {
+  memset(m, 0, sizeof(*m));
+  if (!idx || !prog)
+    return;
+  size_t n = idx->functions.count;
+  if (!n)
+    return;
+  size_t cap = 1024;
+  while (cap < n * 2u)
+    cap <<= 1;
+  m->slots = calloc(cap, sizeof(*m->slots));
+  m->rev_slots = calloc(cap, sizeof(*m->rev_slots));
+  if (!m->slots || !m->rev_slots) {
+    free(m->slots);
+    free(m->rev_slots);
+    memset(m, 0, sizeof(*m));
+    return;
+  }
+  m->mask = cap - 1u;
+  for (size_t i = 0; i < n; ++i) {
+    const stmt_t *fn = idx->functions.funcs[i];
+    if (!fn || fn->kind != NY_S_FUNC || !fn->as.fn.name ||
+        !ny_is_stdlib_tok(fn->tok))
+      continue;
+    const char *en = ny_native_emitted_fn_name(idx, prog, opt, fn);
+    if (!en || !*en)
+      continue;
+    char *copy = strdup(en);
+    if (!copy)
+      continue;
+    size_t sl = (size_t)ny_fn_name_hash(copy) & m->mask;
+    while (m->slots[sl].name) {
+      if (strcmp(m->slots[sl].name, copy) == 0) {
+        free(copy);
+        copy = NULL;
+        break;
+      }
+      sl = (sl + 1u) & m->mask;
+    }
+    if (copy) {
+      m->slots[sl].name = copy;
+      m->slots[sl].fn = fn;
+      size_t rs = nyr_std_ptr_hash(fn) & m->mask;
+      while (m->rev_slots[rs].fn) {
+        if (m->rev_slots[rs].fn == fn)
+          break;
+        rs = (rs + 1u) & m->mask;
+      }
+      if (!m->rev_slots[rs].fn) {
+        m->rev_slots[rs].fn = fn;
+        m->rev_slots[rs].name = copy;
+      }
+    }
+  }
+}
+
+static const stmt_t *nyr_std_fn_map_find(const nyr_std_fn_map_t *m,
+                                         const char *name) {
+  if (!m->slots || !name)
+    return NULL;
+  size_t sl = (size_t)ny_fn_name_hash(name) & m->mask;
+  while (m->slots[sl].name) {
+    if (strcmp(m->slots[sl].name, name) == 0)
+      return m->slots[sl].fn;
+    sl = (sl + 1u) & m->mask;
+  }
+  return NULL;
+}
+
+static const char *nyr_std_fn_map_find_ptr(const nyr_std_fn_map_t *m,
+                                           const stmt_t *fn) {
+  if (!m->rev_slots || !fn)
+    return NULL;
+  size_t rs = nyr_std_ptr_hash(fn) & m->mask;
+  while (m->rev_slots[rs].fn) {
+    if (m->rev_slots[rs].fn == fn)
+      return m->rev_slots[rs].name;
+    rs = (rs + 1u) & m->mask;
+  }
+  return NULL;
+}
+
+static void nyr_std_fn_map_free(nyr_std_fn_map_t *m) {
+  if (!m->slots)
+    return;
+  for (size_t i = 0; i <= m->mask; ++i)
+    free((void *)m->slots[i].name);
+  free(m->slots);
+  free(m->rev_slots);
+  memset(m, 0, sizeof(*m));
+}
+
+static int nyr_std_cstr_cmp(const void *a, const void *b) {
+  const char *sa = *(const char *const *)a;
+  const char *sb = *(const char *const *)b;
+  return strcmp(sa, sb);
+}
+
+static uint64_t nyr_std_reach_roots_hash(uint64_t std_key,
+                                         const char *const *roots,
+                                         size_t root_count) {
+  static const char magic[8] = "NYSTRCH1";
+  uint64_t h = UINT64_C(1469598103934665603);
+  h = nyr_std_hash_mix(h, magic, sizeof(magic));
+  h = nyr_std_hash_mix(h, &std_key, sizeof(std_key));
+  uint64_t rc = (uint64_t)root_count;
+  h = nyr_std_hash_mix(h, &rc, sizeof(rc));
+  for (size_t i = 0; i < root_count; ++i) {
+    size_t len = strlen(roots[i]) + 1u;
+    h = nyr_std_hash_mix(h, roots[i], len);
+  }
+  return h ? h : 1;
+}
+
+static bool nyr_std_reach_try_load(const char *path, uint64_t std_key,
+                                   uint64_t rhash, const char *const *roots,
+                                   size_t root_count,
+                                   const nyr_std_fn_map_t *fn_map,
+                                   const stmt_t ***out_fns,
+                                   unsigned char **out_flags,
+                                   size_t *out_count) {
+  *out_fns = NULL;
+  *out_flags = NULL;
+  *out_count = 0;
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return false;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size < 32) {
+    close(fd);
+    return false;
+  }
+  size_t len = (size_t)st.st_size;
+  unsigned char *m = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (m == MAP_FAILED)
+    return false;
+  uint64_t fkey = 0, frhash = 0;
+  uint32_t f_rc = 0, f_ec = 0;
+  memcpy(&fkey, m + 8, 8);
+  memcpy(&frhash, m + 16, 8);
+  memcpy(&f_rc, m + 24, 4);
+  memcpy(&f_ec, m + 28, 4);
+  if (memcmp(m, "NYSTRCH1", 8) != 0 || fkey != std_key || frhash != rhash ||
+      (size_t)f_rc != root_count || f_ec > 500000u) {
+    munmap(m, len);
+    return false;
+  }
+  size_t off = 32;
+  for (uint32_t i = 0; i < f_rc; ++i) {
+    if (off + 4 > len) {
+      munmap(m, len);
+      return false;
+    }
+    uint32_t nl = 0;
+    memcpy(&nl, m + off, 4);
+    off += 4;
+    if (off + nl + 1 > len || m[off + nl] != '\0' ||
+        strcmp((const char *)(m + off), roots[i]) != 0) {
+      munmap(m, len);
+      return false;
+    }
+    off += nl + 1;
+  }
+  const stmt_t **fns = f_ec ? malloc((size_t)f_ec * sizeof(*fns)) : NULL;
+  unsigned char *flags = f_ec ? malloc((size_t)f_ec) : NULL;
+  if (f_ec && (!fns || !flags)) {
+    free(fns);
+    free(flags);
+    munmap(m, len);
+    return false;
+  }
+  for (uint32_t i = 0; i < f_ec; ++i) {
+    if (off + 5 > len) {
+      free(fns);
+      free(flags);
+      munmap(m, len);
+      return false;
+    }
+    uint32_t nl = 0;
+    memcpy(&nl, m + off, 4);
+    unsigned char fl = m[off + 4];
+    off += 5;
+    if (off + nl + 1 > len || nl == 0 || m[off + nl] != '\0') {
+      free(fns);
+      free(flags);
+      munmap(m, len);
+      return false;
+    }
+    const stmt_t *tfn = nyr_std_fn_map_find(fn_map, (const char *)(m + off));
+    if (!tfn) {
+      free(fns);
+      free(flags);
+      munmap(m, len);
+      return false;
+    }
+    fns[i] = tfn;
+    flags[i] = fl;
+    off += nl + 1;
+  }
+  munmap(m, len);
+  *out_fns = fns;
+  *out_flags = flags;
+  *out_count = f_ec;
+  return true;
+}
+
+static void nyr_std_reach_save(const char *path, uint64_t std_key,
+                               uint64_t rhash, const char *const *roots,
+                               size_t root_count, const char *const *names,
+                               const unsigned char *flags, size_t count) {
+  if (!path || !path[0])
+    return;
+  char tmp[680];
+  snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp)
+    return;
+  uint32_t rc = (uint32_t)root_count;
+  uint32_t ec = (uint32_t)count;
+  fwrite("NYSTRCH1", 1, 8, fp);
+  fwrite(&std_key, 8, 1, fp);
+  fwrite(&rhash, 8, 1, fp);
+  fwrite(&rc, 4, 1, fp);
+  fwrite(&ec, 4, 1, fp);
+  for (size_t i = 0; i < root_count; ++i) {
+    uint32_t nl = (uint32_t)strlen(roots[i]);
+    fwrite(&nl, 4, 1, fp);
+    fwrite(roots[i], 1, nl + 1, fp);
+  }
+  /* Store needs_rescan (flag==1) entries first in exact discovery order. */
+  for (int pass = 1; pass >= 0; --pass) {
+    for (size_t i = 0; i < count; ++i) {
+      if ((int)(flags[i] ? 1 : 0) != pass)
+        continue;
+      uint32_t nl = (uint32_t)strlen(names[i]);
+      unsigned char fl = flags[i] ? 1 : 0;
+      fwrite(&nl, 4, 1, fp);
+      fwrite(&fl, 1, 1, fp);
+      fwrite(names[i], 1, nl + 1, fp);
+    }
+  }
+  if (fclose(fp) == 0)
+    (void)rename(tmp, path);
+  else
+    (void)unlink(tmp);
+}
+#endif
+
 static size_t
 ny_native_collect_reachable_fns(const program_t *prog, const ny_options *opt,
                                 const stmt_t **out_funcs, size_t max_funcs,
@@ -16550,12 +17002,235 @@ ny_native_collect_reachable_fns(const program_t *prog, const ny_options *opt,
    * 3. Transitive worklist loop over
    * collected functions
    */
+#ifndef _WIN32
+  bool use_std_reach = nyr_std_cache_enabled_for(opt) && !col.is_precompile;
+  uint64_t reach_key = 0;
+  char reach_dir[512] = {0};
+  nyr_std_fn_map_t std_fn_map = {0};
+  if (use_std_reach) {
+    reach_key = nyr_std_cache_key_compute(prog, opt, opt ? opt->opt_level : 1);
+    if (reach_key) {
+      nyr_std_cache_dir(reach_dir, sizeof(reach_dir));
+      nyr_std_fn_map_build(&std_fn_map, ny_native_fn_index_for(shared_owner),
+                           prog, opt);
+      if (!std_fn_map.slots)
+        use_std_reach = false;
+    } else {
+      use_std_reach = false;
+    }
+  }
+  if (use_std_reach) {
+    /* Phase A: scan all non-stdlib functions first, deferring stdlib roots. */
+    size_t scan_cap = col.count > 256 ? col.count * 2u : 256u;
+    unsigned char *scanned = calloc(scan_cap, 1);
+    const char **std_roots = NULL;
+    size_t root_count = 0, root_cap = 0;
+    bool roots_ok = (scanned != NULL);
+    for (size_t i = 0; roots_ok && i < col.count;) {
+      if (col.count > scan_cap) {
+        size_t ncap = scan_cap * 2u;
+        while (ncap < col.count)
+          ncap *= 2u;
+        unsigned char *ns = realloc(scanned, ncap);
+        if (!ns) {
+          roots_ok = false;
+          break;
+        }
+        memset(ns + scan_cap, 0, ncap - scan_cap);
+        scanned = ns;
+        scan_cap = ncap;
+      }
+      if (scanned[i]) {
+        i++;
+        continue;
+      }
+      const stmt_t *fn = col.funcs[i];
+      if (!ny_is_stdlib_tok(fn->tok)) {
+        scanned[i] = 1;
+        col.scope_fn = fn;
+        ny_native_scan_stmt_for_calls(fn->as.fn.body, &col);
+        i = 0;
+        continue;
+      }
+      i++;
+    }
+    if (roots_ok) {
+      for (size_t i = 0; i < col.count; ++i) {
+        if (scanned[i])
+          continue;
+        const stmt_t *fn = col.funcs[i];
+        if (!ny_is_stdlib_tok(fn->tok))
+          continue;
+        const char *en = nyr_std_fn_map_find_ptr(&std_fn_map, fn);
+        if (!en) {
+          roots_ok = false;
+          break;
+        }
+        if (root_count == root_cap) {
+          size_t nc = root_cap ? root_cap * 2u : 256u;
+          const char **nr = realloc(std_roots, nc * sizeof(*nr));
+          if (!nr) {
+            roots_ok = false;
+            break;
+          }
+          std_roots = nr;
+          root_cap = nc;
+        }
+        std_roots[root_count++] = en;
+      }
+    }
+    if (roots_ok && root_count > 0) {
+      qsort(std_roots, root_count, sizeof(*std_roots), nyr_std_cstr_cmp);
+      size_t u = 1;
+      for (size_t i = 1; i < root_count; ++i)
+        if (strcmp(std_roots[i], std_roots[u - 1]) != 0)
+          std_roots[u++] = std_roots[i];
+      root_count = u;
+      uint64_t rhash =
+          nyr_std_reach_roots_hash(reach_key, std_roots, root_count);
+      char rpath[640];
+      snprintf(rpath, sizeof(rpath), "%s/nyr-std-reach-%016llx-%016llx.bin",
+               reach_dir, (unsigned long long)reach_key,
+               (unsigned long long)rhash);
+      const stmt_t **cached_fns = NULL;
+      unsigned char *cached_flags = NULL;
+      size_t cached_count = 0;
+      if (nyr_std_reach_try_load(rpath, reach_key, rhash, std_roots, root_count,
+                                 &std_fn_map, &cached_fns, &cached_flags,
+                                 &cached_count)) {
+        if (trace_stage_timing)
+          fprintf(stderr,
+                  "[std-reach-cache] HIT roots=%zu fns=%zu path=%s\n",
+                  root_count, cached_count, rpath);
+        /* Replay side-effecting stdlib functions first in recorded order. */
+        size_t rescan_count = 0;
+        for (size_t i = 0; i < cached_count; ++i) {
+          if (cached_flags[i]) {
+            rescan_count++;
+            ny_native_collector_add_fn(&col, cached_fns[i]);
+            col.scope_fn = cached_fns[i];
+            ny_native_scan_stmt_for_calls(cached_fns[i]->as.fn.body, &col);
+          }
+        }
+        for (size_t i = 0; i < cached_count; ++i) {
+          if (!cached_flags[i])
+            ny_native_collector_add_fn(&col, cached_fns[i]);
+        }
+        /* Drain any non-stdlib functions discovered during replay. */
+        for (size_t i = 0; i < col.count; ++i) {
+          if (i < scan_cap && scanned[i])
+            continue;
+          const stmt_t *fn = col.funcs[i];
+          if (!ny_is_stdlib_tok(fn->tok)) {
+            col.scope_fn = fn;
+            ny_native_scan_stmt_for_calls(fn->as.fn.body, &col);
+          }
+        }
+        if (trace_stage_timing)
+          fprintf(stderr, "[std-reach-cache] rescan=%zu total=%zu\n",
+                  rescan_count, col.count);
+        free(cached_fns);
+        free(cached_flags);
+        free(std_roots);
+        free(scanned);
+        nyr_std_fn_map_free(&std_fn_map);
+        goto reach_worklist_done;
+      }
+      /* MISS: run exact full scan, recording stdlib functions + rescan flags. */
+      ny_native_lambda_cache_t *lam = ny_native_lambda_cache_for(shared_owner);
+      size_t s_cap = col.count > 1024 ? col.count * 2u : 1024u;
+      const char **s_names = calloc(s_cap, sizeof(*s_names));
+      unsigned char *s_flags = calloc(s_cap, 1);
+      size_t s_len = 0;
+      bool can_save = (s_names != NULL && s_flags != NULL);
+      for (size_t i = 0; i < col.count; ++i) {
+        if (i < scan_cap && scanned[i])
+          continue;
+        const stmt_t *fn = col.funcs[i];
+        col.scope_fn = fn;
+        size_t gi0 = col.scanned_global_initializer_count;
+        size_t lam0 = lam ? lam->count : 0;
+        size_t cnt0 = col.count;
+        ny_native_scan_stmt_for_calls(fn->as.fn.body, &col);
+        if (can_save && ny_is_stdlib_tok(fn->tok)) {
+          const char *en = nyr_std_fn_map_find_ptr(&std_fn_map, fn);
+          if (!en) {
+            can_save = false;
+          } else {
+            bool added_user = false;
+            for (size_t k = cnt0; k < col.count; ++k) {
+              if (!ny_is_stdlib_tok(col.funcs[k]->tok)) {
+                added_user = true;
+                break;
+              }
+            }
+            bool needs_rescan =
+                (col.scanned_global_initializer_count != gi0) ||
+                ((lam ? lam->count : 0) != lam0) || added_user;
+            if (s_len == s_cap) {
+              size_t nc = s_cap * 2u;
+              const char **nn = realloc(s_names, nc * sizeof(*nn));
+              unsigned char *nf = realloc(s_flags, nc);
+              if (!nn || !nf) {
+                can_save = false;
+                if (nn)
+                  s_names = nn;
+                if (nf)
+                  s_flags = nf;
+              } else {
+                s_names = nn;
+                s_flags = nf;
+                s_cap = nc;
+              }
+            }
+            if (can_save) {
+              s_names[s_len] = en;
+              s_flags[s_len] = needs_rescan ? 1 : 0;
+              s_len++;
+            }
+          }
+        }
+      }
+      if (can_save && s_len > 0) {
+        nyr_std_reach_save(rpath, reach_key, rhash, std_roots, root_count,
+                           s_names, s_flags, s_len);
+        if (trace_stage_timing) {
+          size_t rc_cnt = 0;
+          for (size_t i = 0; i < s_len; ++i)
+            rc_cnt += s_flags[i] ? 1 : 0;
+          fprintf(stderr,
+                  "[std-reach-cache] MISS saved roots=%zu fns=%zu rescan=%zu\n",
+                  root_count, s_len, rc_cnt);
+        }
+      }
+      free(s_names);
+      free(s_flags);
+      free(std_roots);
+      free(scanned);
+      nyr_std_fn_map_free(&std_fn_map);
+      goto reach_worklist_done;
+    }
+    free(std_roots);
+    free(scanned);
+    nyr_std_fn_map_free(&std_fn_map);
+  }
+  {
+    size_t idx = 0;
+    while (idx < col.count) {
+      const stmt_t *fn = col.funcs[idx++];
+      col.scope_fn = fn;
+      ny_native_scan_stmt_for_calls(fn->as.fn.body, &col);
+    }
+  }
+reach_worklist_done:
+#else
   size_t idx = 0;
   while (idx < col.count) {
     const stmt_t *fn = col.funcs[idx++];
     col.scope_fn = fn;
     ny_native_scan_stmt_for_calls(fn->as.fn.body, &col);
   }
+#endif
   NY_NATIVE_REACH_TIMED("transitive-worklist");
 
   size_t reachable_count = col.count;
@@ -16816,7 +17491,11 @@ static bool nyr_parallel_direct_effects_task(size_t i, void *ctx_ptr) {
   return true;
 }
 
+static const unsigned char *g_nyr_std_skip = NULL;
+
 static bool nyr_parallel_temp_recycle_task(size_t i, void *ctx_ptr) {
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   nyr_func_t *funcs = ctx_ptr;
   if (nyr_temp_recycle(&funcs[i]))
     nyr_refresh_metadata(&funcs[i]);
@@ -16841,6 +17520,8 @@ static bool nyr_local_free_par(size_t n, bool (*task)(size_t, void *),
 }
 
 static bool nyr_parallel_local_free_task(size_t i, void *ctx_ptr) {
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   nyr_parallel_local_free_ctx_t *ctx = ctx_ptr;
   if (nyr_local_free(&ctx->funcs[i], ctx->lf))
     nyr_refresh_metadata(&ctx->funcs[i]);
@@ -16969,6 +17650,8 @@ static bool nyr_parallel_small_clone_task(size_t idx, void *ctx_ptr) {
 static bool nyr_parallel_small_inline_task(size_t slot, void *ctx_ptr) {
   nyr_parallel_small_inline_ctx_t *ctx = ctx_ptr;
   size_t i = ctx->schedule ? ctx->schedule[slot] : slot;
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   nyr_func_t *f = &ctx->funcs[i];
   if (!f->has_symbol_calls)
     return true;
@@ -17030,6 +17713,8 @@ typedef struct {
 static bool nyr_parallel_post_small_opt_task(size_t slot, void *ctx_ptr) {
   nyr_parallel_post_small_opt_ctx_t *ctx = ctx_ptr;
   size_t i = ctx->schedule ? ctx->schedule[slot] : slot;
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   if (!ctx->changed[i] || (ctx->skip_prefix && i < ctx->skip_prefix))
     return true;
   nyr_func_t *f = &ctx->funcs[i];
@@ -17337,6 +18022,8 @@ static size_t *nyr_schedule_largest_first(const nyr_func_t *funcs,
 static bool nyr_parallel_finalize_task(size_t task, void *opaque) {
   nyr_parallel_finalize_ctx_t *ctx = opaque;
   size_t i = ctx->schedule ? ctx->schedule[task] : task;
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   const nyr_deferred_finalize_t *d = &ctx->deferred[i];
   nyr_func_t *f = &ctx->funcs[i];
   char *err = ctx->errors[i];
@@ -17360,6 +18047,8 @@ static bool nyr_parallel_finalize_task(size_t task, void *opaque) {
 
 /* mem2reg/copy-prop/DCE/compact cleanup that precedes inlining. */
 static bool nyr_parallel_cleanup_task(size_t i, void *opaque) {
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   nyr_func_t *funcs = opaque;
   (void)nyr_mem2reg(&funcs[i]);
   (void)nyr_copy_prop(&funcs[i]);
@@ -17409,6 +18098,8 @@ typedef struct {
 static bool nyr_parallel_post_inline_task(size_t k, void *opaque) {
   nyr_parallel_post_inline_ctx_t *ctx = opaque;
   size_t i = ctx->order[k];
+  if (g_nyr_std_skip && g_nyr_std_skip[i])
+    return true;
   nyr_func_t *f = &ctx->funcs[i];
   char *err = ctx->errors[i];
   size_t err_len = sizeof(ctx->errors[i]);
@@ -18216,6 +18907,15 @@ static void nyr_fl_put_func(nyr_fl_buf_t *b, const nyr_func_t *f, size_t str0,
       nyr_fl_put(b, in->phi_incoming,
                  in->phi_incoming_len * sizeof(*in->phi_incoming));
   }
+  /* --debug-locals data; its pointers mean nothing in the parent process. */
+  for (size_t i = 0; i < f->debug_var_count; ++i) {
+    nyr_fl_put(b, &f->debug_vars[i], sizeof(*f->debug_vars));
+    nyr_fl_str(b, f->debug_vars[i].name);
+    nyr_fl_str(b, f->debug_vars[i].type_name);
+  }
+  if (f->debug_scope_count)
+    nyr_fl_put(b, f->debug_scopes,
+               f->debug_scope_count * sizeof(*f->debug_scopes));
 }
 
 static const char *nyr_fl_own(nyr_func_t *f, const char *p, size_t n) {
@@ -18305,6 +19005,10 @@ static bool nyr_fl_get_func(nyr_fl_rd_t *r, nyr_func_t *out) {
   f.source_param_widths = NULL;
   f.owned_symbols = NULL;
   f.owned_symbols_len = f.owned_symbols_cap = 0;
+  f.debug_vars = NULL;
+  f.debug_var_count = f.debug_var_cap = 0;
+  f.debug_scopes = NULL;
+  f.debug_scope_count = f.debug_scope_cap = 0;
   size_t len = raw.len;
   f.len = 0;
   bool ok = true;
@@ -18393,6 +19097,34 @@ static bool nyr_fl_get_func(nyr_fl_rd_t *r, nyr_func_t *out) {
         memcpy(d->phi_incoming, a, bytes);
     }
   }
+  if (ok && raw.debug_var_count) {
+    f.debug_vars = calloc(raw.debug_var_count, sizeof(*f.debug_vars));
+    ok = f.debug_vars != NULL;
+    f.debug_var_cap = ok ? raw.debug_var_count : 0;
+  }
+  for (size_t i = 0; ok && i < raw.debug_var_count; ++i) {
+    nyr_debug_var_t var;
+    size_t n = 0;
+    bool present = false;
+    ok = nyr_fl_copy(r, &var, sizeof(var));
+    const char *text = ok ? nyr_fl_rstr(r, &n, &present) : NULL;
+    ok = text && (var.name = nyr_fl_own(&f, text, n)) != NULL;
+    text = ok ? nyr_fl_rstr(r, &n, &present) : NULL;
+    var.type_name = text ? nyr_fl_own(&f, text, n) : NULL;
+    ok = ok && (!present || var.type_name);
+    if (ok)
+      f.debug_vars[f.debug_var_count++] = var;
+  }
+  if (ok && raw.debug_scope_count) {
+    size_t bytes = raw.debug_scope_count * sizeof(*f.debug_scopes);
+    const void *scopes = nyr_fl_get(r, bytes);
+    f.debug_scopes = scopes ? malloc(bytes) : NULL;
+    ok = f.debug_scopes != NULL;
+    if (ok) {
+      memcpy(f.debug_scopes, scopes, bytes);
+      f.debug_scope_count = f.debug_scope_cap = raw.debug_scope_count;
+    }
+  }
   if (!ok || r->bad) {
     nyr_ir_func_free(&f);
     return false;
@@ -18406,6 +19138,186 @@ typedef struct {
   const unsigned char *rec;     /* start of the record body after the index */
   const unsigned char *rec_end; /* end of the worker mapping containing rec */
 } nyr_fl_rec_t;
+
+typedef struct {
+  const char *name;
+  const unsigned char *rec;
+  const unsigned char *rec_end;
+  uint32_t name_len;
+  uint32_t rec_len;
+} nyr_std_ir_ent_t;
+
+typedef struct {
+  unsigned char *map;
+  size_t map_len;
+  nyr_std_ir_ent_t *ents;
+  size_t ent_count;
+  uint32_t *slots;
+  size_t mask;
+  uint64_t key;
+  char path[640];
+} nyr_std_ir_cache_t;
+
+static bool nyr_std_ir_open(nyr_std_ir_cache_t *c, uint64_t key,
+                            const char *dir) {
+  memset(c, 0, sizeof(*c));
+  c->key = key;
+  snprintf(c->path, sizeof(c->path), "%s/nyr-std-ir-%016llx.nyirc", dir,
+           (unsigned long long)key);
+  int fd = open(c->path, O_RDONLY);
+  if (fd < 0)
+    return false;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size < 24) {
+    close(fd);
+    return false;
+  }
+  size_t len = (size_t)st.st_size;
+  unsigned char *m = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (m == MAP_FAILED)
+    return false;
+  uint64_t fkey = 0;
+  uint32_t count = 0;
+  memcpy(&fkey, m + 8, 8);
+  memcpy(&count, m + 16, 4);
+  if (memcmp(m, "NYSTDIR2", 8) != 0 || fkey != key || count > 500000u) {
+    munmap(m, len);
+    return false;
+  }
+  size_t cap = 1024;
+  while (cap < (size_t)count * 2u)
+    cap <<= 1;
+  nyr_std_ir_ent_t *ents = calloc(count ? count : 1, sizeof(*ents));
+  uint32_t *slots = calloc(cap, sizeof(*slots));
+  if (!ents || !slots) {
+    free(ents);
+    free(slots);
+    munmap(m, len);
+    return false;
+  }
+  size_t off = 24;
+  bool ok = true;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (off + 8 > len) {
+      ok = false;
+      break;
+    }
+    uint32_t nlen = 0, rlen = 0;
+    memcpy(&nlen, m + off, 4);
+    memcpy(&rlen, m + off + 4, 4);
+    off += 8;
+    if (off + nlen + 1 + rlen > len || nlen == 0 || m[off + nlen] != '\0') {
+      ok = false;
+      break;
+    }
+    ents[i].name = (const char *)(m + off);
+    ents[i].name_len = nlen;
+    off += nlen + 1;
+    ents[i].rec = m + off;
+    ents[i].rec_len = rlen;
+    ents[i].rec_end = m + off + rlen;
+    off += rlen;
+    size_t sl = (size_t)ny_fn_name_hash(ents[i].name) & (cap - 1u);
+    while (slots[sl])
+      sl = (sl + 1u) & (cap - 1u);
+    slots[sl] = i + 1u;
+  }
+  if (!ok) {
+    free(ents);
+    free(slots);
+    munmap(m, len);
+    return false;
+  }
+  c->map = m;
+  c->map_len = len;
+  c->ents = ents;
+  c->ent_count = count;
+  c->slots = slots;
+  c->mask = cap - 1u;
+  return true;
+}
+
+static const nyr_std_ir_ent_t *nyr_std_ir_find(const nyr_std_ir_cache_t *c,
+                                               const char *name) {
+  if (!c->slots || !name)
+    return NULL;
+  size_t sl = (size_t)ny_fn_name_hash(name) & c->mask;
+  while (c->slots[sl]) {
+    const nyr_std_ir_ent_t *e = &c->ents[c->slots[sl] - 1u];
+    if (strcmp(e->name, name) == 0)
+      return e;
+    sl = (sl + 1u) & c->mask;
+  }
+  return NULL;
+}
+
+static void nyr_std_ir_close(nyr_std_ir_cache_t *c) {
+  free(c->ents);
+  free(c->slots);
+  if (c->map)
+    munmap(c->map, c->map_len);
+  memset(c, 0, sizeof(*c));
+}
+
+static void nyr_std_ir_save(const nyr_std_ir_cache_t *old_c,
+                            const nyr_func_t *funcs, const char **names,
+                            const unsigned char *is_std_save,
+                            const unsigned char *from_cache, size_t count) {
+  if (!old_c || !old_c->path[0])
+    return;
+  size_t new_cnt = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (is_std_save[i] && !from_cache[i] && names[i] && names[i][0] &&
+        !nyr_std_ir_find(old_c, names[i]))
+      new_cnt++;
+  }
+  if (!new_cnt)
+    return;
+  char tmp[680];
+  snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", old_c->path, (long)getpid());
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp)
+    return;
+  uint32_t total = (uint32_t)(old_c->ent_count + new_cnt);
+  uint32_t zero = 0;
+  fwrite("NYSTDIR2", 1, 8, fp);
+  fwrite(&old_c->key, 8, 1, fp);
+  fwrite(&total, 4, 1, fp);
+  fwrite(&zero, 4, 1, fp);
+  for (size_t i = 0; i < old_c->ent_count; ++i) {
+    const nyr_std_ir_ent_t *e = &old_c->ents[i];
+    fwrite(&e->name_len, 4, 1, fp);
+    fwrite(&e->rec_len, 4, 1, fp);
+    fwrite(e->name, 1, e->name_len + 1, fp);
+    fwrite(e->rec, 1, e->rec_len, fp);
+  }
+  nyr_fl_buf_t b = {0};
+  bool ok = true;
+  for (size_t i = 0; ok && i < count; ++i) {
+    if (!is_std_save[i] || from_cache[i] || !names[i] || !names[i][0] ||
+        nyr_std_ir_find(old_c, names[i]))
+      continue;
+    b.len = 0;
+    nyr_fl_put_func(&b, &funcs[i], 0, 0);
+    if (b.oom) {
+      ok = false;
+      break;
+    }
+    uint32_t nlen = (uint32_t)strlen(names[i]);
+    uint32_t rlen = (uint32_t)b.len;
+    fwrite(&nlen, 4, 1, fp);
+    fwrite(&rlen, 4, 1, fp);
+    fwrite(names[i], 1, nlen + 1, fp);
+    if (rlen)
+      fwrite(b.data, 1, rlen, fp);
+  }
+  free(b.data);
+  if (fclose(fp) == 0 && ok)
+    (void)rename(tmp, old_c->path);
+  else
+    (void)unlink(tmp);
+}
 
 typedef struct {
   const nyr_fl_rec_t *recs;
@@ -18525,7 +19437,9 @@ static bool nyr_fork_lower_functions(
     const ny_extern_table_t *externs, nyr_func_t *funcs_out,
     const char **func_names, size_t *count_io,
     nyr_deferred_finalize_t *deferred, int opt_level, const ny_options *opt,
-    nyr_builder_impl_t *cache) {
+    nyr_builder_impl_t *cache, const nyr_std_ir_cache_t *std_ir,
+    unsigned char *from_std_cache_out, unsigned char *is_std_save_out,
+    size_t *std_hits_out, size_t *std_misses_out) {
   if (!nyr_fork_lower_wanted(opt, all_fn_count) || *count_io != 0)
     return false;
   size_t workers = (size_t)ny_parallel_physical_cores();
@@ -18538,7 +19452,7 @@ static bool nyr_fork_lower_functions(
   size_t default_cap = all_fn_count < 384    ? 4
                        : all_fn_count < 1200 ? 8
                        : all_fn_count < 3500 ? 16
-                                             : 32;
+                                             : 48;
   if (workers > default_cap)
     workers = default_cap;
   /* Respect the compiler's thread budget (NYTRIX_PARALLEL_THREADS,
@@ -18566,6 +19480,7 @@ static bool nyr_fork_lower_functions(
   nyr_mod_var_index_ensure(prog);
   ny_native_fn_index_t *pre_idx = ny_native_fn_index_for(cache);
   if (pre_idx) {
+    nyr_init_maps_ensure(pre_idx, prog);
     (void)ny_native_refine_index_ensure(pre_idx, prog);
     (void)nyr_mut_top_var_ensure(pre_idx, prog);
     (void)ny_native_impl_index_ensure(pre_idx, prog);
@@ -18597,6 +19512,43 @@ static bool nyr_fork_lower_functions(
     is_lambda[i] = true;
     memcpy(snap[i], e->capture_types, sizeof(snap[i]));
   }
+  /* Pre-populate stdlib functions directly from the post-opt NYIR disk cache.
+   * Only uncached functions are handed to fork workers. */
+  bool *pre_cached = calloc(all_fn_count, sizeof(*pre_cached));
+  const char **pre_names = calloc(all_fn_count, sizeof(*pre_names));
+  const nyr_std_ir_ent_t **pre_ents = calloc(all_fn_count, sizeof(*pre_ents));
+  size_t pre_cache_hits = 0, pre_need_lower = 0, pre_std_misses = 0;
+  ny_native_fn_index_t *fn_idx_pre = ny_native_fn_index_for(cache);
+  if (pre_cached && pre_names && pre_ents) {
+    for (size_t i = 0; i < all_fn_count; ++i) {
+      const stmt_t *s = all_fns[i];
+      if (!s)
+        continue;
+      if (!is_lambda[i] && ny_is_stdlib_tok(s->tok) && std_ir && std_ir->slots) {
+        const char *en = ny_native_emitted_fn_name(fn_idx_pre, prog, opt, s);
+        const nyr_std_ir_ent_t *hit = en ? nyr_std_ir_find(std_ir, en) : NULL;
+        if (hit) {
+          pre_cached[i] = true;
+          pre_names[i] = hit->name;
+          pre_ents[i] = hit;
+          pre_cache_hits++;
+          continue;
+        }
+        pre_std_misses++;
+      } else if (!is_lambda[i] && ny_is_stdlib_tok(s->tok)) {
+        pre_std_misses++;
+      }
+      if (!is_lambda[i])
+        pre_need_lower++;
+    }
+  }
+  if (std_hits_out)
+    *std_hits_out = pre_cache_hits;
+  if (std_misses_out)
+    *std_misses_out = pre_std_misses;
+  bool skip_fork = (pre_need_lower <= 32 && pre_cache_hits > 0);
+  if (skip_fork)
+    workers = 1;
   if (!ny_env_enabled("NYTRIX_NO_FORK_LOWER_SORT") && all_fn_count > 16) {
     nyr_fork_order_t *ord = malloc(all_fn_count * sizeof(*ord));
     order = malloc(all_fn_count * sizeof(*order));
@@ -18650,18 +19602,23 @@ static bool nyr_fork_lower_functions(
     const char *env = getenv("NYTRIX_NO_TREE_FORK_LOWER");
     no_tree_fork = env && *env && strcmp(env, "0") != 0;
   }
-  bool use_tree_fork = (!no_tree_fork && workers > 2);
+  bool use_tree_fork = (!skip_fork && !no_tree_fork && workers > 2);
   /* Start-gate pipe so flat-forked children do not touch malloc/mmap_lock while
    * the parent is still calling fork() for the remaining workers. */
   int gate_fds[2] = {-1, -1};
-  bool use_gate = (!use_tree_fork && workers > 1 && pipe(gate_fds) == 0);
+  bool use_gate = (!skip_fork && !use_tree_fork && workers > 1 && pipe(gate_fds) == 0);
   double fork_setup_s = fork_prof ? ny_ticks_elapsed_sec(fork_setup_t0) : 0.0;
   ny_tick_t fork_spawn_t0 = fork_prof ? ny_ticks_now() : 0;
   double fork_spawn_s = 0.0;
   double fork_wait_s = 0.0;
   ny_tick_t fork_t0 = 0;
   size_t started = 0;
-  if (use_tree_fork) {
+  if (skip_fork) {
+    /* Lower the tiny set of uncached functions right in parent without fork(). */
+    started = 0;
+    fork_spawn_s = 0.0;
+    fork_wait_s = 0.0;
+  } else if (use_tree_fork) {
     for (size_t w = 0; w < workers; ++w) {
       fds[w] = memfd_create("nyr-lower", 0);
       if (fds[w] < 0) {
@@ -18727,7 +19684,7 @@ static bool nyr_fork_lower_functions(
               }
               size_t pos = batch_cur++;
               i = order ? order[pos] : pos;
-              if (is_lambda[i])
+              if (is_lambda[i] || (pre_cached && pre_cached[i]))
                 continue;
             } else {
               if (lambda_scan >= all_fn_count) {
@@ -18865,7 +19822,7 @@ static bool nyr_fork_lower_functions(
             }
             size_t pos = batch_cur++;
             i = order ? order[pos] : pos;
-            if (is_lambda[i])
+            if (is_lambda[i] || (pre_cached && pre_cached[i]))
               continue;
           } else {
             /* Claim lambdas whose capture types this worker recorded (or that
@@ -18996,7 +19953,8 @@ static bool nyr_fork_lower_functions(
     }
   }
   for (size_t i = 0; ok && i < all_fn_count; ++i)
-    if (all_fns[i] && !have[i] && !is_lambda[i])
+    if (all_fns[i] && !have[i] && !is_lambda[i] &&
+        !(pre_cached && pre_cached[i]) && !skip_fork)
       ok = false;
   size_t count = 0;
   ny_emitted_sym_set_t sym_set = {0};
@@ -19013,6 +19971,18 @@ static bool nyr_fork_lower_functions(
     tmp_nlens = calloc(all_fn_count, sizeof(*tmp_nlens));
     tmp_done = calloc(all_fn_count, sizeof(*tmp_done));
     if (tmp_funcs && tmp_defs && tmp_names && tmp_nlens && tmp_done) {
+      /* Populate cached stdlib function records and decode them in parallel. */
+      bool *cache_have = calloc(all_fn_count, sizeof(*cache_have));
+      if (pre_cached && pre_ents && cache_have) {
+        for (size_t i = 0; i < all_fn_count; ++i) {
+          if (pre_cached[i] && pre_ents[i]) {
+            recs[i].index = (uint32_t)i;
+            recs[i].rec = pre_ents[i]->rec;
+            recs[i].rec_end = pre_ents[i]->rec_end;
+            cache_have[i] = true;
+          }
+        }
+      }
       nyr_fl_decode_ctx_t dctx = {.recs = recs,
                                   .have = have,
                                   .all_fns = all_fns,
@@ -19024,6 +19994,25 @@ static bool nyr_fork_lower_functions(
       if (!ny_parallel_for(all_fn_count, all_fn_count, nyr_fl_decode_task,
                            &dctx))
         ok = false;
+      /* Decode post-opt stdlib NYIR records (no deferred header prefix). */
+      if (ok && pre_cached && cache_have) {
+        for (size_t i = 0; ok && i < all_fn_count; ++i) {
+          if (!cache_have[i])
+            continue;
+          nyr_fl_rd_t r = {recs[i].rec, recs[i].rec_end, false};
+          if (!nyr_fl_get_func(&r, &tmp_funcs[i])) {
+            /* Fall back to normal lowering for this function if corrupt. */
+            pre_cached[i] = false;
+            have[i] = false;
+            continue;
+          }
+          tmp_names[i] = pre_names[i];
+          tmp_nlens[i] = strlen(pre_names[i]);
+          tmp_done[i] = 1;
+          have[i] = true;
+        }
+      }
+      free(cache_have);
     } else {
       ok = false;
     }
@@ -19063,6 +20052,11 @@ static bool nyr_fork_lower_functions(
         func_names[count] = NULL;
         continue;
       }
+      if (from_std_cache_out)
+        from_std_cache_out[count] = 0;
+      if (is_std_save_out)
+        is_std_save_out[count] =
+            (!is_lambda[i] && ny_is_stdlib_tok(all_fns[i]->tok)) ? 1 : 0;
       count++;
       continue;
     }
@@ -19097,8 +20091,16 @@ static bool nyr_fork_lower_functions(
       func_names[count] = NULL;
       continue;
     }
+    if (from_std_cache_out)
+      from_std_cache_out[count] = (pre_cached && pre_cached[i]) ? 1 : 0;
+    if (is_std_save_out)
+      is_std_save_out[count] =
+          (!is_lambda[i] && ny_is_stdlib_tok(all_fns[i]->tok)) ? 1 : 0;
     count++;
   }
+  free(pre_cached);
+  free(pre_names);
+  free(pre_ents);
   if (tmp_done && tmp_funcs) {
     for (size_t i = 0; i < all_fn_count; ++i)
       if (tmp_done[i])
@@ -19213,10 +20215,14 @@ static bool nyr_fork_lower_functions(
     const ny_extern_table_t *externs, nyr_func_t *funcs_out,
     const char **func_names, size_t *count_io,
     nyr_deferred_finalize_t *deferred, int opt_level, const ny_options *opt,
-    nyr_builder_impl_t *cache) {
+    nyr_builder_impl_t *cache, const void *std_ir,
+    unsigned char *from_std_cache_out, unsigned char *is_std_save_out,
+    size_t *std_hits_out, size_t *std_misses_out) {
   (void)prog, (void)all_fns, (void)all_fn_count, (void)externs,
       (void)funcs_out, (void)func_names, (void)count_io, (void)deferred,
-      (void)opt_level, (void)opt, (void)cache;
+      (void)opt_level, (void)opt, (void)cache, (void)std_ir,
+      (void)from_std_cache_out, (void)is_std_save_out, (void)std_hits_out,
+      (void)std_misses_out;
   return false;
 }
 #endif
@@ -20072,6 +21078,13 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
   const stmt_t **all_fns = NULL;
   size_t all_fn_count = 0;
   const char **func_names = NULL;
+#ifndef _WIN32
+  nyr_std_ir_cache_t std_ir = {0};
+  bool use_std_ir = false;
+  unsigned char *from_std_cache = NULL;
+  unsigned char *is_std_save = NULL;
+  size_t std_ir_hits = 0, std_ir_misses = 0;
+#endif
   const char *hot_emit_env = getenv("NYTRIX_HOT_EMIT");
   const char *hot_only_env = getenv("NYTRIX_HOT_ONLY");
   bool hot_only_active = false;
@@ -20207,9 +21220,44 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
     nyr_target_request_t abi_request = {0};
     bool have_abi_target = ny_options_target_request(opt, &abi_request) &&
                            nyr_target_info_init(&abi_target, &abi_request);
+#ifndef _WIN32
+    use_std_ir = nyr_std_cache_enabled_for(opt) && !hot_only_active &&
+                 all_fn_count > 0;
+    from_std_cache =
+        use_std_ir ? calloc(all_fn_count, sizeof(*from_std_cache)) : NULL;
+    is_std_save =
+        use_std_ir ? calloc(all_fn_count, sizeof(*is_std_save)) : NULL;
+    std_ir_hits = 0;
+    std_ir_misses = 0;
+    if (use_std_ir && from_std_cache && is_std_save) {
+      char cdir[512];
+      uint64_t std_key = nyr_std_cache_key_compute(prog, opt, opt_level);
+      if (std_key) {
+        nyr_std_cache_dir(cdir, sizeof(cdir));
+        (void)nyr_std_ir_open(&std_ir, std_key, cdir);
+      } else {
+        use_std_ir = false;
+      }
+    } else {
+      use_std_ir = false;
+    }
     bool fork_lowered = nyr_fork_lower_functions(
         prog, (const stmt_t **)all_fns, all_fn_count, &externs, funcs_out,
-        func_names, &count, deferred, opt_level, opt, &compilation_cache);
+        func_names, &count, deferred, opt_level, opt, &compilation_cache,
+        use_std_ir ? &std_ir : NULL, use_std_ir ? from_std_cache : NULL,
+        use_std_ir ? is_std_save : NULL, &std_ir_hits, &std_ir_misses);
+    if (use_std_ir && fork_lowered)
+      g_nyr_std_skip = from_std_cache;
+    if (trace_stage_timing && use_std_ir)
+      fprintf(stderr, "[std-ir-cache] fork=%d hits=%zu misses=%zu loaded=%zu\n",
+              fork_lowered ? 1 : 0, std_ir_hits, std_ir_misses,
+              std_ir.ent_count);
+#else
+    bool fork_lowered = nyr_fork_lower_functions(
+        prog, (const stmt_t **)all_fns, all_fn_count, &externs, funcs_out,
+        func_names, &count, deferred, opt_level, opt, &compilation_cache,
+        NULL, NULL, NULL, NULL, NULL);
+#endif
     const char *dbg_poolname_env = getenv("NYTRIX_DEBUG_POOLNAME");
     const char *ny_dump_fn_env = getenv("NY_DUMP_FN");
     const char *ny_list_fns_env = getenv("NY_LIST_FNS");
@@ -20606,6 +21654,8 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
                   pass);
       bool pass_changed = false;
       for (size_t i = 0; i < inline_func_count; ++i) {
+        if (g_nyr_std_skip && g_nyr_std_skip[i])
+          continue;
         if (!funcs_out[i].has_symbol_calls)
           continue;
         size_t len_before = funcs_out[i].len;
@@ -20655,7 +21705,13 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
      * existing size, ABI, and CFG guards.
      */
     size_t gen_inline_done = 0;
-    if (parallel_build && inline_func_count > 1 && ny_dbg_verbosity() < 6 &&
+    bool fast_compile_profile =
+        opt_level <= 0 ||
+        (opt && opt->opt_profile &&
+         ny_opt_profile_kind_from_name(opt->opt_profile) ==
+             NY_OPT_PROFILE_COMPILE);
+    if (!fast_compile_profile &&
+        parallel_build && inline_func_count > 1 && ny_dbg_verbosity() < 6 &&
         !ny_trace_enabled("NY_TRACE_LOWER")) {
       char gen_err[256] = {0};
       int gi = nyr_parallel_inline_sweep(
@@ -20681,6 +21737,8 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
         gen_inline_done = inline_func_count;
     }
     for (size_t i = gen_inline_done; i < inline_func_count; ++i) {
+      if (g_nyr_std_skip && g_nyr_std_skip[i])
+        continue;
       const char *trace_fn =
           func_names && func_names[i] ? func_names[i] : "<anonymous>";
       bool trace_context = ny_dbg_verbosity() >= 6;
@@ -20789,6 +21847,12 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
         for (size_t i = 0; i < old_count_before_early; ++i) {
           if (!early_keep[i])
             continue;
+#ifndef _WIN32
+          if (from_std_cache)
+            from_std_cache[kept_idx] = from_std_cache[i];
+          if (is_std_save)
+            is_std_save[kept_idx] = is_std_save[i];
+#endif
           const char *name = func_names[kept_idx];
           bool eligible = name != NULL;
           unsigned attrs = nyr_fn_attr_lookup(&fn_attrs, name);
@@ -20830,7 +21894,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
      * RAM stays low while lifting the 512-fn cap for hot helpers like
      * bvh.read_f/low/high, vector.vdot/vscale, and meshopt._quad_add.
      */
-    if (opt_level >= 2 &&
+    if (!fast_compile_profile && opt_level >= 2 &&
         (hot_only_active ? nyr_hot_partial_sweep() : *func_count > 512) &&
         !ny_env_enabled("NYTRIX_NO_FULL_INLINE_SWEEP")) {
       if (!hot_only_active)
@@ -20967,7 +22031,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
     if (!hot_only_active)
       nyr_hot_note_targets(func_names, inline_func_count, false);
     size_t post_inline_done = 0;
-    if (parallel_build && inline_func_count > 1) {
+    if (!fast_compile_profile && parallel_build && inline_func_count > 1) {
       static _Atomic int no_post_prune = -1;
       if (no_post_prune < 0) {
         const char *env = getenv("NYTRIX_NO_POST_INLINE_EDGE_PRUNE");
@@ -21021,6 +22085,8 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
     free(inline_changed);
     const char *dump_fn_env = getenv("NY_DUMP_FN");
     for (size_t i = post_inline_done; i < inline_func_count; ++i) {
+      if (g_nyr_std_skip && g_nyr_std_skip[i])
+        continue;
       if (ny_trace_enabled("NY_TRACE_LOWER") &&
           ny_dbg_function_selected(func_names && func_names[i] ? func_names[i]
                                                                : "<anonymous>"))
@@ -21432,9 +22498,11 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
   }
   NY_NATIVE_STAGE_TIMED("rt-main-post-inline-opt");
   if (ok && !hot_only_active) {
-    if (!early_rt_main_done)
+    if (!early_rt_main_done) {
+      g_nyr_std_skip = NULL;
       nyr_prune_unreachable_funcs(opt, rt_main_out, funcs_out, func_names,
                                   func_count, trace_stage_timing, NULL);
+    }
     if (!nyr_prune_unreferenced_entry_global_stores(
             prog, rt_main_out, funcs_out, func_count ? *func_count : 0)) {
       nyr_set_error(err, err_len,
@@ -21624,6 +22692,21 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
   }
   ny_extern_table_free(&externs);
   ny_native_profile_clear();
+#ifndef _WIN32
+  g_nyr_std_skip = NULL;
+  if (use_std_ir && ok && funcs_out && func_count && *func_count > 0 &&
+      std_ir_misses > 0) {
+    ny_tick_t save_t0 = trace_stage_timing ? ny_ticks_now() : 0;
+    nyr_std_ir_save(&std_ir, funcs_out, func_names, is_std_save, from_std_cache,
+                    *func_count);
+    if (trace_stage_timing)
+      fprintf(stderr, "[std-ir-cache] save elapsed=%.3f s\n",
+              ny_ticks_elapsed_sec(save_t0));
+  }
+  nyr_std_ir_close(&std_ir);
+  free(from_std_cache);
+  free(is_std_save);
+#endif
   free(all_fns);
   free(func_names);
   nyr_builder_dispose(&compilation_cache);

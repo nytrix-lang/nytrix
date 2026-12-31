@@ -6,7 +6,7 @@ use core
 use core.encoding (hex_decode_text)
 use core.os (ticks,msleep,file_write,file_remove,temp_dir,pid,env)
 use core.os.render as gfx
-use core.os.render.viewer.files.preview.panel as panel
+use core.os.render.viewer.apps.files.preview.panel as panel
 
 fn pixel(int tex,int x,int y) int {
    assert(gfx.begin_frame_clear(gfx.BLACK),"begin animation draw")

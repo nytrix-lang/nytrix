@@ -11,9 +11,9 @@ use core
 use core.mem
 use core.os (file_remove, file_read, temp_dir, pid, ticks)
 use core.os.subprocess (run_capture)
-use core.os.render.viewer.texture as tex
-use core.os.render.viewer.texture.virtual as vt
-use core.os.render.viewer.texture.virtual.registry as registry
+use core.os.render.viewer.graphics.texture as tex
+use core.os.render.viewer.graphics.texture.virtual as vt
+use core.os.render.viewer.graphics.texture.virtual.registry as registry
 
 fn material_identity() {
    assert(registry.table_for(7) == -1 && registry.word_matches(7,7), "ordinary descriptor identity")

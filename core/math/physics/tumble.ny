@@ -3,7 +3,7 @@
 ;; upright. Every push in update is internal: it changes neither the momentum
 ;; nor the spin of the whole body. Each fixed step runs update, ground, the
 ;; solver, then contain.
-module core.math.physics.tumble(update,ground,contain,phase,phases,tone)
+module core.math.physics.tumble(settled,update,ground,contain,phase,phases,tone)
 use core
 use core.math (sqrt,sin,cos,exp,acos)
 use core.math.physics.storage as st
@@ -17,7 +17,8 @@ use core.common as cmn
 
 mut list phases=["Limp","Tumble","Brace","Flail","Impact","Settle","Stagger"]
 
-;; World header: phase, age, tone, softness, previous chest velocity, calm time.
+;; World header: phase, age, tone, softness, previous chest velocity, calm
+;; time, then the side that leads this fall and how much of a roll is left.
 ;; `reaction` owns these slots on a rig that it drives; a rig uses one of them.
 def int PHASE=56
 def int AGE=57
@@ -25,6 +26,8 @@ def int TONE=58
 def int SOFT=59
 def int LAST=60
 def int CALM=63
+def int LEAD=70
+def int ROLL=71
 
 fn phase(ptr w) int { int(read_f(w,PHASE)) }
 
@@ -32,7 +35,7 @@ fn tone(ptr w) f64 { read_f(w,TONE) }
 
 ;; 0..8 bind frame, 9..17 live frame, 18..20 centre, 21..23 momentum,
 ;; 24..26 spin, 33..35 wanted direction, 36..38 turn rate, 40..77 trace query,
-;; 80..85 near, surface normal, weight carried, valid: read by ground.
+;; 80..86 near, surface normal, weight carried, valid, roll: read by ground.
 mut ptr _mem=0
 
 fn _axis(ptr m,int at,f64 x,f64 y,f64 z) bool {
@@ -313,6 +316,8 @@ fn _unspin(ptr w,ptr m) {
 ;; and bounce instead, so give back what flesh would absorb: pivoting about
 ;; the surface normal, fast tumbling, and rebound.
 fn _flesh(ptr w,ptr m,f64 dt,f64 near,f64 nx,f64 ny,f64 nz,f64 poise) {
+   ;; A body that is rolling out its speed keeps turning over its shoulder.
+   def f64 loose=read_f(m,86)
    _centre(w,m)
    _spin(w,m,1.0)
    if !_whirl(w,m) { return }
@@ -320,8 +325,8 @@ fn _flesh(ptr w,ptr m,f64 dt,f64 near,f64 nx,f64 ny,f64 nz,f64 poise) {
    def f64 pivot=ox*nx+oy*ny+oz*nz
    def f64 tx=ox-pivot*nx,ty=oy-pivot*ny,tz=oz-pivot*nz
    def f64 fast=sqrt(tx*tx+ty*ty+tz*tz)
-   def f64 grip=1.0-exp(-14.0*high(near,poise)*dt)
-   def f64 roll=1.0-exp(-(9.0*poise+6.0*near*high(0.0,fast-2.8))*dt)
+   def f64 grip=1.0-exp(-14.0*high(near*(1.0-0.75*loose),poise)*dt)
+   def f64 roll=1.0-exp(-(9.0*poise+6.0*near*high(0.0,fast-2.8-5.0*loose))*dt)
    _turn(w,m,pivot*grip*nx+roll*tx,pivot*grip*ny+roll*ty,pivot*grip*nz+roll*tz)
    def f64 bounce=read_f(m,21)*nx+read_f(m,22)*ny+read_f(m,23)*nz
    if near>0.3 && bounce>0.25 {
@@ -393,6 +398,26 @@ fn _centre(ptr w,ptr m) {
    }
 }
 
+;; Use mean kinetic energy per unit mass, not average velocity. Opposing
+;; limb velocities can cancel even while the torso is still rolling.
+fn settled(ptr w,f64 limit=0.60) bool {
+   mut f64 mass=0.0,energy=0.0
+   for i in range(st.body_count(w)) {
+      def a=st.body(i+1)
+      def f64 inv=read_f(w,a+6)
+      if inv<=0.0 { continue }
+      def f64 x=read_f(w,a+3),y=read_f(w,a+4),z=read_f(w,a+5)
+      mass+=1.0/inv
+      energy+=(x*x+y*y+z*z)/inv
+      ;; The angular rates and principal inverse inertias share body axes.
+      for k in range(3) {
+         def f64 ii=read_f(w,a+27+k),rate=read_f(w,a+20+k)
+         if ii>0.0 { energy+=rate*rate/ii }
+      }
+   }
+   mass>0.0 && energy<limit*limit*mass
+}
+
 fn update(ptr w,f64 dt,ptr tree) bool {
    "Advance the reflexes and drive the joints. False when the body is limp."
    def int pelvis=ik.body(w,0),head=ik.body(w,5)
@@ -417,6 +442,15 @@ fn update(ptr w,f64 dt,ptr tree) bool {
    def f64 age=read_f(w,AGE)
    write_f(w,AGE,age+dt)
    def f64 poise=_poise(w,m,tree,age,foot_l,foot_r)
+   ;; One side leads a fall: the side it drifts to, or a fixed pick when it
+   ;; goes straight. Limbs that work out of step read as alive.
+   if age<=0.0 {
+      def f64 drift=vx*read_f(m,9)+vz*read_f(m,11)
+      def f64 pick=sin(37.0*vx+91.0*vz+13.0*read_f(m,18)+7.0*read_f(m,20))
+      write_f(w,LEAD,(drift>0.25 || drift<-0.25 ? drift : pick)>=0.0 ? 1.0 : -1.0)
+      write_f(w,ROLL,0.0)
+   }
+   def f64 lead=read_f(w,LEAD)
    ;; A blow is a chest velocity change that gravity does not explain. The
    ;; body gives way at once and firms up again over a third of a second.
    def f64 gx=read_f(w,chest+3)-read_f(w,LAST)
@@ -428,35 +462,48 @@ fn update(ptr w,f64 dt,ptr tree) bool {
    write_f(w,SOFT,soft)
    ;; Quiet bodies keep a little tone, then rest so the solver can sleep.
    mut f64 calm=read_f(w,CALM)
-   calm=speed<0.55 && blow<0.6 ? calm+dt : high(0.0,calm-4.0*dt)
+   ;; Counter-rotating limbs can have zero net velocity. Keep reflexes
+   ;; active until their mass-weighted motion has quieted too.
+   def bool quiet=speed<0.55 && blow<0.6 && settled(w,0.70)
+   calm=quiet ? calm+dt : high(0.0,calm-4.0*dt)
    write_f(w,CALM,calm)
    def f64 power=low(1.0,high(0.0,1.0-(calm-0.35)/1.3))
    write_f(w,TONE,power*(1.0-0.8*soft))
-   ;; Where the centre of mass will be in 0.45 s, and what is in the way.
-   def f64 ahead=0.45
-   def f64 dx=ahead*vx,dz=ahead*vz
-   def f64 dy=low(-0.3,ahead*vy+0.5*ahead*ahead*read_f(w,8))
+   ;; Sweep two chords of the ballistic arc. A rising body clears a low
+   ;; edge, and glancing past a wall should leave the hands free to fall.
+   def f64 ahead=0.45,half=0.5*ahead,gravity=read_f(w,8)
+   def f64 dx=half*vx,dz=half*vz
    def ptr q=ptr_add(m,8*40)
    mut f64 near=0.0,nx=0.0,ny=1.0,nz=0.0
-   mut f64 px=read_f(m,18)+dx,py=read_f(m,19)+dy,pz=read_f(m,20)+dz
-   if tree && cast.sphere(q,tree,read_f(m,18),read_f(m,19),read_f(m,20),dx,dy,dz,0.08) {
-      def f64 t=cast.fraction(q)
-      near=low(1.0,1.5*(1.0-t))
-      nx=cast.normal(q,0)
-      ny=cast.normal(q,1)
-      nz=cast.normal(q,2)
-      px=read_f(m,18)+t*dx
-      py=read_f(m,19)+t*dy
-      pz=read_f(m,20)+t*dz
+   mut f64 px=read_f(m,18),py=read_f(m,19),pz=read_f(m,20)
+   if tree && power>0.0 {
+      for seg in range(2) {
+         def f64 dy=half*(vy+(float(seg)+0.5)*half*gravity)
+         if cast.sphere(q,tree,px,py,pz,dx,dy,dz,0.08) {
+            def f64 t=cast.fraction(q),time=(float(seg)+t)*half
+            def f64 closing= -(vx*cast.normal(q,0)+(vy+gravity*time)*cast.normal(q,1)+vz*cast.normal(q,2))
+            if closing>0.1 {
+               near=low(1.0,1.5*(1.0-time/ahead))*low(1.0,closing/1.5)
+               nx=cast.normal(q,0) ny=cast.normal(q,1) nz=cast.normal(q,2)
+               px+=t*dx py+=t*dy pz+=t*dz
+               break
+            }
+         }
+         px+=dx py+=dy pz+=dz
+      }
    }
    def f64 brace=(1.0-0.75*poise)*near*low(1.0,high(0.0,(speed-0.7)/1.1))
+   ;; Too fast to stop on the hands: tuck and roll the speed out.
+   def f64 pace=sqrt(vx*vx+vz*vz)
+   def f64 roll=high(read_f(w,ROLL)*exp(-1.5*dt),brace*low(1.0,high(0.0,(pace-1.5)/1.3)))*low(1.0,pace/1.2)
+   write_f(w,ROLL,roll)
    def f64 flail=(1.0-near)*low(1.0,high(0.0,(-vy-2.4)/2.2))
    def f64 rest=low(1.0,calm/0.5)
    write_f(w,PHASE,power<0.02 ? 0.0 : poise>0.25 ? 6.0 : soft>0.35 ? 4.0 : brace>0.35 ? 2.0 : flail>0.35 ? 3.0 : rest>0.5 ? 5.0 : 1.0)
    if power<0.02 { write_f(w,TONE,0.0) _remember(w,chest) return false }
    ;; Air barely slows a body. Lying down, friction inside the joints and
    ;; skin takes the last motion out so the solver can put it to sleep.
-   def f64 drag=0.12+1.6*near*(1.0-brace)+3.0*rest
+   def f64 drag=0.12+1.6*near*(1.0-brace)*(1.0-0.8*roll)+3.0*rest
    for i in range(st.body_count(w)) {
       def int a=st.body(i+1)
       if read_f(w,a+45)>0.0 { write_f(w,a+45,drag) }
@@ -467,65 +514,78 @@ fn update(ptr w,f64 dt,ptr tree) bool {
    def f64 facing=low(1.0,high(-1.0,-(nx*read_f(m,15)+ny*read_f(m,16)+nz*read_f(m,17))))
    ;; Face down, the trunk sinks flat instead of kneeling on.
    def f64 prone=low(1.0,calm/0.3)*high(0.0,facing)
+   ;; On the back one knee stays up and a hand comes to rest on the belly.
+   def f64 supine=low(1.0,calm/0.3)*high(0.0,-facing)
    def f64 beat=age*8.2
+   ;; Reflexes take a moment: the trunk keeps its line before it folds.
+   def f64 react=low(1.0,0.25+age/0.28)
    _spin(w,m,-1.0)
    ;; Trunk and head: curl forward on the way down, keep the skull off the
    ;; surface, chin to the chest when landing on the back.
-   def f64 curl=low(0.5,0.12+0.28*brace+0.10*rest)*(1.0-prone)
+   def f64 curl=(low(0.5,0.10+0.24*brace*react+0.12*rest)+0.55*roll)*(1.0-prone)*(1.0-0.7*supine)
    mut int at=chest
    mut int guard=0
    while at && at!=pelvis && guard<4 {
-      _want(m,0.0,1.0,curl)
+      _want(m,lead*(0.10*react+0.22*roll)*(1.0-rest),1.0,curl)
       _pull(w,m,skeleton.above(w,at),0.55,dt,3.4*firm+0.05,120.0*firm)
       at=skeleton.parent(w,at)
       guard+=1
    }
-   _want(m,0.0,1.0,facing<0.2 ? 0.75*brace+0.2 : 0.15-0.45*brace)
-   _lean(m,nx,ny,nz,0.45*brace)
+   ;; The head turns off the line of the fall, and to one side at rest.
+   _want(m,-lead*(0.16*brace+0.30*rest),1.0,facing<0.2 ? 0.75*brace+0.2 : (0.15-0.45*brace)*(1.0-roll)+0.9*roll)
+   _lean(m,nx,ny,nz,0.45*brace*(1.0-roll))
    _pull(w,m,skeleton.above(w,neck),0.7,dt,4.2*firm+0.05,70.0*firm)
    _pull(w,m,skeleton.above(w,head),0.7,dt,4.2*firm+0.05,70.0*firm)
    for k in range(2) {
       def bool left=k==0
       def f64 side=left ? 1.0 : -1.0
+      def bool first=side*lead>0.0
       def int shoulder=left ? arm_l : arm_r
       def int hand=left ? hand_l : hand_r
       def int elbow=skeleton.parent(w,hand)
       ;; The arm on the landing side does most of the catching.
       def f64 rx=px-read_f(w,shoulder),ry=py-read_f(w,shoulder+1),rz=pz-read_f(w,shoulder+2)
       def f64 toward=side*((px-read_f(m,18))*read_f(m,9)+(pz-read_f(m,20))*read_f(m,11))
-      def f64 reach=brace*low(1.0,high(0.45,0.8+2.5*toward))
+      def f64 reach=brace*react*low(1.0,high(0.45,(first ? 0.95 : 0.68)+2.5*toward))*(1.0-(first ? 0.45 : 0.75)*roll)
       def f64 swing=beat+(left ? 0.0 : 3.14159265)
       ;; At rest the arms lie a little out from the sides, shoulders down.
       ;; Face down, one hand comes up by the head and the other lies
       ;; straight along the body, as people settle.
-      def f64 up_arm=left ? 0.9 : 0.32,up_y=left ? 0.12 : -0.92
+      def f64 up_arm=first ? 0.9 : 0.32,up_y=first ? 0.12 : -0.92
       _want(m,side*((0.50+0.6*flail)*(1.0-prone)+up_arm*prone),(-0.78+flail*(0.9+0.55*sin(swing)))*(1.0-prone)+up_y*prone,(0.16+0.45*flail*cos(swing))*(1.0-prone))
+      ;; Supine: one arm falls out to the side, the other lies on the body.
+      if supine>0.0 { _want(m,side*(first ? 0.80 : 0.30)*supine+side*0.5*(1.0-supine),first ? -0.45 : -0.90,(first ? -0.05 : 0.22)*supine+0.16*(1.0-supine)) }
+      ;; Rolling: the leading arm folds under, the other hugs the chest.
+      if roll>0.05 { _want(m,side*(first ? 0.25 : 0.45),first ? 0.10 : -0.45,0.90) }
       if poise>0.01 {
          ;; Arms fly out for balance, a little out of step.
          _want(m,side*(0.85+0.15*sin(beat)),-0.30+0.45*sin(swing*0.9),0.35+0.45*cos(swing*0.9))
       }
       _lean(m,rx,ry,rz,reach)
       _pull(w,m,skeleton.above(w,elbow),0.8,dt,(3.4+1.6*reach)*firm+0.05,(45.0+30.0*reach)*firm)
-      def f64 fore_side=left ? 0.25 : 0.12,fore_y=left ? 0.92 : -0.95
+      def f64 fore_side=first ? 0.25 : 0.12,fore_y=first ? 0.92 : -0.95
       _want(m,side*((0.18+0.55*flail)*(1.0-prone)+fore_side*prone),(-0.55+0.75*flail)*(1.0-prone)+fore_y*prone,(0.45+0.3*flail)*(1.0-prone))
+      if supine>0.0 { _want(m,side*(first ? 0.55 : -0.75*supine+0.18*(1.0-supine)),first ? 0.35*supine-0.55*(1.0-supine) : -0.45,first ? 0.12 : 0.40) }
+      if roll>0.05 { _want(m,-side*0.75,first ? 0.05 : 0.25,0.55) }
       _lean(m,rx+0.25*nx,ry+0.25*ny,rz+0.25*nz,0.85*reach)
       _pull(w,m,skeleton.above(w,hand),0.8,dt,(3.4+1.6*reach)*firm+0.05,(36.0+24.0*reach)*firm)
       ;; Legs: bicycle in the air, bend to take the landing, one drawn
       ;; further up than the other at rest so the body never lies like a doll.
       def int shin=left ? shin_l : shin_r
       def int foot=left ? foot_l : foot_r
-      def f64 hip=0.30+0.45*brace+flail*(0.45+0.62*sin(swing))+rest*(left ? 0.45 : 0.12)*(1.0-prone)-0.27*prone
-      def f64 knee=0.45+0.55*brace+flail*(0.60+0.50*cos(swing))+rest*(left ? 0.55 : 0.15)*(1.0-prone)-0.36*prone
-      _want(m,side*(0.10+0.08*flail),-cos(hip),sin(hip))
+      def f64 fold=first ? 1.0 : 0.0
+      def f64 hip=0.30+brace*react*(0.24+0.42*fold)+roll*(1.05+0.25*fold)+flail*(0.45+0.62*sin(swing))+rest*(0.12+0.38*fold)*(1.0-prone)-0.27*prone+supine*(0.42*fold-0.22)+0.22*prone*fold
+      def f64 knee=0.45+brace*react*(0.38+0.36*fold)+roll*(1.15+0.30*fold)+flail*(0.60+0.50*cos(swing))+rest*(0.15+0.45*fold)*(1.0-prone)-0.36*prone+supine*(0.95*fold-0.30)+0.45*prone*fold
+      _want(m,side*(0.10+0.08*flail+0.22*prone*fold+0.14*supine*(1.0-fold)),-cos(hip),sin(hip))
       if poise>0.01 { _stumble(w,m,left ? thigh_l : thigh_r,shin,age,left,poise,false) }
-      _pull(w,m,skeleton.above(w,shin),0.8+0.2*poise,dt,(3.0+2.4*poise)*firm+0.05,(110.0+170.0*poise)*firm)
+      _pull(w,m,skeleton.above(w,shin),0.8+0.2*poise,dt,(3.0+2.4*poise*react)*firm+0.05,(110.0+170.0*poise*react)*firm)
       _want(m,side*0.06,-cos(hip-knee),sin(hip-knee))
       if poise>0.01 { _stumble(w,m,left ? thigh_l : thigh_r,shin,age,left,poise,true) }
-      _pull(w,m,skeleton.above(w,foot),0.8+0.2*poise,dt,(3.0+2.4*poise)*firm+0.05,(80.0+150.0*poise)*firm)
+      _pull(w,m,skeleton.above(w,foot),0.8+0.2*poise,dt,(3.0+2.4*poise*react)*firm+0.05,(80.0+150.0*poise*react)*firm)
    }
    _spin(w,m,1.0)
    _unspin(w,m)
-   write_f(m,80,near) write_f(m,81,nx) write_f(m,82,ny) write_f(m,83,nz) write_f(m,84,poise) write_f(m,85,1.0)
+   write_f(m,80,near) write_f(m,81,nx) write_f(m,82,ny) write_f(m,83,nz) write_f(m,84,poise) write_f(m,85,1.0) write_f(m,86,roll)
    _remember(w,chest)
    true
 }

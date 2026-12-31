@@ -10,11 +10,11 @@ use core.math.random as rng
 use core.os as os
 use core.os.time as time
 use core.os.render as gfx
-use core.os.render.viewer.host.cache as app_cache
+use core.os.render.viewer.base.host.cache as app_cache
 use core.os.render.window as win
 use core.os.render.window.consts as k
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.interface.toolkit.theme as appearance
 
 def N = 256
 def S = N+2

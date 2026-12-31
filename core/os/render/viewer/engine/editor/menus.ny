@@ -4,7 +4,7 @@ module core.os.render.viewer.engine.editor.menus(viewport_rows,hierarchy_rows,op
 use core
 use core.str as str
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.editor.viewport as tools
 use core.os.render.window.consts as key
 

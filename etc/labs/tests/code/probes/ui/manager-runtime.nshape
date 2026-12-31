@@ -15,18 +15,18 @@ use core.mem (cstr)
 use core.os (file_write,file_remove,ticks)
 use core.os.fs as fs
 use core.os.path as path
-use core.os.render.viewer.toolkit.theme as appearance
+use core.os.render.viewer.interface.toolkit.theme as appearance
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
-use core.os.render.viewer.host.app as app
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.files.runtime as manager
-use core.os.render.viewer.files.routes as routes
-use core.os.render.viewer.files.system as tasks
-use core.os.render.viewer.files.ui.commands as commands
-use core.os.render.viewer.files.browser.panes as panes
-use core.os.render.viewer.files.browser.selection as sel
-use core.os.render.viewer.files.ops.actions as actions
+use core.os.render.viewer.base.diagnostics.dump as profile
+use core.os.render.viewer.base.host.app as app
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.apps.files.runtime as manager
+use core.os.render.viewer.apps.files.routes as routes
+use core.os.render.viewer.apps.files.system as tasks
+use core.os.render.viewer.apps.files.ui.commands as commands
+use core.os.render.viewer.apps.files.browser.panes as panes
+use core.os.render.viewer.apps.files.browser.selection as sel
+use core.os.render.viewer.apps.files.ops.actions as actions
 use core.os.render.window.consts as key
 
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }

@@ -108,7 +108,7 @@ fn asn1_to_json(any node, int indent=0) str {
       def node_n = node.len
       while i < node_n {
          def child = node.get(i)
-         layout guard Asn1Node child_node = child else {
+         struct guard Asn1Node child_node = child else {
             i += 1
             continue
          }

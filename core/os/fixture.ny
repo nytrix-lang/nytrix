@@ -149,7 +149,7 @@ fn _admit_frame(list fx) int {
    }
    if fx.get(2) > 0 {
       def expired = fx.len > 9 ? services.now(fx[9]) - fx.get(3) >= fx.get(2) :
-         time.ticks() - fx.get(3) >= fx.get(2) * 1000000
+      time.ticks() - fx.get(3) >= fx.get(2) * 1000000
       if expired {
          fx.set(8, 2)
          return 0

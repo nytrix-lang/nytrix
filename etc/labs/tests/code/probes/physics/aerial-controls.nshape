@@ -1,0 +1,66 @@
+shape aerial-controls {
+  ci optional
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "AERIAL-CONTROLS-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.glider as wings
+use core.math (abs,sin,cos)
+use core.math.physics.vehicle as car
+use core.math.physics.vehicle_spec as spec
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+def q=cast.query(),tree=tri.create(2)
+_=tri.add(tree,-200.0,0.0,-200.0,-200.0,0.0,200.0,200.0,0.0,200.0)
+_=tri.add(tree,-200.0,0.0,-200.0,200.0,0.0,200.0,200.0,0.0,-200.0)
+assert(tri.build(tree),"floor")
+for name in ["coupe","utility","monster","sprint","raid","rally","sports","hatch"] {
+ for angle in [3.14159265,1.570796,-1.570796] {
+   def v=car.create(spec.load("etc/assets/models/vehicles/"+name+".json"))
+   car.place(v,0.0,1.2,0.0,0.0)
+   car.attitude(v,0.0,0.0,sin(float(angle)*0.5),cos(float(angle)*0.5))
+   for k in range(420) { _=car.advance(v,q,tree,car.STEP) }
+   def f64 was=car.upright(v)
+   car.drive(v,1.0,0.0,0.0,0.0,0.0)
+   for k in range(720) { _=car.advance(v,q,tree,car.STEP) }
+   assert(car.upright(v)>0.95 && car.wheels_down(v)>=3,name)
+   car.destroy(v)
+ }
+}
+for tip in [-1.0,1.0] {
+   def v=car.create()
+   car.place(v,0.0,32.0,0.0,0.0)
+   tri.write_f(v,car.VEL+2,-12.0)
+   car.drive(v,0.0,tip>0.0 ? 1.0 : 0.0,tip<0.0 ? 1.0 : 0.0,0.0,0.0)
+   mut f64 bottom=1.0
+   for k in range(276) {
+      _=car.advance(v,q,tree,car.STEP)
+      if k==90 { assert(car.axis_z(v,1)*tip< -0.5,"pitch direction") }
+      if car.upright(v)<bottom { bottom=car.upright(v) }
+   }
+   car.drive(v,0.0,0.0,0.0,0.0,0.0)
+   for k in range(190) { _=car.advance(v,q,tree,car.STEP) }
+   assert(bottom< -0.98 && car.upright(v)>0.95,"flip and catch")
+   car.destroy(v)
+}
+
+def b={"clock":0.0,"x":0.0,"y":2400.0,"z":0.0,"yaw":0.0,"pitch":0.0,"vx":0.0,"vy":0.0,"vz":0.0,"air":1.0,"ground":false}
+wings.takeoff(b)
+for i in range(8) {
+   b["clock"]=float(i)*0.14
+   wings.rocket(b)
+}
+assert(float(b["rocket_speed"])>500.0,"rapid taps")
+for i in range(180) { wings.fly(b,q,tree,{"key_space":true},0.01) }
+assert(abs(float(b["vz"]))>500.0 && float(b["rocket"])>0.0,"hold thrust")
+wings.land(b)
+assert(float(b["rocket"])==0.0,"landing clears thrust")
+print("AERIAL-CONTROLS-OK")
+NY
+}

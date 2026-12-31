@@ -9,10 +9,10 @@ shape museum_plan {
   source ny <<'NY'
 use core
 use core.math (abs)
-use core.os.render.viewer.engine.world.plan as plan
-use core.os.render.viewer.engine.world.ropes as ropes
-use core.os.render.viewer.environment.ocean as ocean
-use core.os.render.viewer.museum.design as design
+use core.os.render.viewer.engine.world.exhibits.plan as plan
+use core.os.render.viewer.engine.world.parts.ropes as ropes
+use core.os.render.viewer.graphics.environment.ocean as ocean
+use core.os.render.viewer.play.museum.design as design
 use core.str as str
 def signs={}
 def ids={}
@@ -29,7 +29,7 @@ for row in plan.zones() {
 }
 def names={}
 for station in plan.stations() {
-   assert(!names.contains(station[0]) && plan.station(station[0]).len==5,"unique station with a complete camera")
+   assert(!names.contains(station[0]) && plan.station(station[0]).len==5,"unique station with a complete camera "+to_str(station))
    names[station[0]]=true
 }
 def pool=plan.pool_bounds()
@@ -37,7 +37,7 @@ assert(plan.pool_level(plan.LAB_POOL_X,plan.LAB_POOL_Z)==pool[4],"swim and buoya
 assert(plan.pool_level(pool[0],pool[2])< -1000.0 && plan.pool_level(pool[1],pool[3])< -1000.0,"tank rim is dry")
 for i in range(2) {
    ropes.use_scene("lab")
-   assert(ropes.anchors().len==4 && ropes.ladders().len==2 && ropes.poles().len==6 && ropes.zips().len==2,"two sets of traversal fixtures")
+   assert(ropes.anchors().len==2 && ropes.ladders().len==1 && ropes.poles().len==3 && ropes.zips().len==1,"one set of traversal fixtures")
    def face=ropes.ladders()[0]
    assert(abs(float(face[0])-11.2)<0.0001 && abs(float(face[3])-4.6)<0.0001,"ladder reaches roof at fractional offset")
    ropes.use_scene("park")
@@ -66,6 +66,35 @@ for w in plan.paths() {
 }
 assert(doors.len>=4,"north, south and two east doors")
 def scene=design.create({"merge":false,"lab":true})
+mut int captions=0,feet=0
+def fixtures={}
+for o in scene["objects"] {
+   def str key=to_str(o["name"])
+   if str.startswith(key,"Wing ") && str.endswith(key," / Caption") { captions+=1 }
+   if str.endswith(key," / Support") && abs(float(o["translation"][1])-0.48)<0.001 { feet+=1 }
+   fixtures[key]=o
+}
+def beam=plan.beams()[0],bar=plan.bars()[0]
+assert(beam[0]==plan.station("balance")[0] && bar[0]==plan.station("swing")[0],"beam and bar jumps match their colliders")
+assert(float(beam[0])-1.15>10.1+0.6,"clear run-up alongside the tallest step")
+for name in ["Lab / Cube","Lab / Step","Lab / Vault","Lab / Climb wall"] {
+   def str form=fixtures[name]["primitive"]
+   def shape=scene["geometry"][form]
+   def ps=shape["positions"],ns=shape["normals"]
+   for k in range(1,ps.len,3) {
+      if float(ps[k])<0.0 { assert(abs(float(ps[k])+float(fixtures[name]["translation"][1]))<0.0001,"bottom ring sits on floor "+name) }
+      assert(float(ns[k])>= -0.0001 || float(ns[k])< -0.999,"no downward-sloping band "+name)
+   }
+}
+assert(captions==12 && feet==6,"two labelled benches and one supported shelf per wing")
+assert(fixtures.contains("Optics / Counter") && fixtures.contains("Optics / glass"),"the optics bay stays in the gallery")
+assert(fixtures.contains("Field Lab / Bracket") && fixtures.contains("Katana / Rest"),"canopy and sword have supports")
+assert(fixtures["A / Orientation 2"].get("rotation",[]).len==4,"upright ring reaches its counter")
+for exhibit in scene["exhibits"] {
+   def p=exhibit["position"],base=fixtures[exhibit["name"]+" / Mount"]["translation"]
+   assert(abs(float(p[0])-float(base[0]))<0.001 && abs(float(p[2])-float(base[2]))<0.001,"display centred on its plinth")
+   if exhibit["name"]!="Katana" { assert(abs(float(p[1])-float(base[1])-0.04)<0.001,"display sits on mount") }
+}
 for o in scene["objects"] {
    def str nm=to_str(o["name"])
    if nm.len>=6 && nm[0:6]=="Plaza " { continue }
@@ -73,8 +102,9 @@ for o in scene["objects"] {
    mut list sc=o["scale"]
    ;; Chamfered boxes carry their size (cm) in the primitive name.
    def str prim=to_str(o.get("primitive",""))
-   if prim.len>10 && prim[0:10]=="Chamfer / " {
-      def list cm=str.split(prim[10:prim.len]," ")
+   if str.startswith(prim,"Chamfer / ") || str.startswith(prim,"Seated / ") {
+      def int offset=str.startswith(prim,"Seated / ") ? 9 : 10
+      def list cm=str.split(prim[offset:prim.len]," ")
       if cm.len==3 { sc=[float(str.atoi(to_str(cm[0])))*0.01,float(str.atoi(to_str(cm[1])))*0.01,float(str.atoi(to_str(cm[2])))*0.01] }
    }
    def f64 hx=abs(float(sc[0]))*0.5,hy=abs(float(sc[1]))*0.5,hz=abs(float(sc[2]))*0.5
@@ -91,13 +121,21 @@ mut list tiles=[]
 mut f64 area=0.0
 for o in scene["objects"] {
    def str nm=to_str(o["name"])
-   if nm!="Lab / Floor" && nm!="Plaza / Walk" { continue }
+   if nm!="Lab / Road bed" && nm!="Lab / Floor" && nm!="Plaza / Walk" && nm!="Plaza / Basics / Pad" { continue }
    def t=o["translation"],sc=o["scale"]
    def f64 w=float(sc[0]),d=float(sc[2]),x=float(t[0]),z=float(t[2])
-   area+=w*d
-   tiles=tiles.append([x-w*0.5,x+w*0.5,z-d*0.5,z+d*0.5])
+   mut f64 west=x-w*0.5
+   if nm=="Lab / Road bed" {
+      assert(float(t[1])+0.5*float(sc[1])<0.0,"road base stays beneath the driving surface")
+      ;; The west approach continues beyond the edge of the lab.
+      if west< -480.0 { west= -480.0 }
+   }
+   area+=(x+w*0.5-west)*d
+   tiles=tiles.append([west,x+w*0.5,z-d*0.5,z+d*0.5])
 }
-assert(abs(area-960.0*960.0)<0.5,"floor tiles cover "+to_str(area)+" square metres")
+def list pit=plan.pool_pit()
+area+=(float(pit[1])-float(pit[0]))*(float(pit[3])-float(pit[2]))
+assert(abs(area-960.0*960.0)<0.5,"floor tiles cover all but the pool "+to_str(area)+" square metres")
 for i in range(tiles.len) {
    def a=tiles[i]
    assert(float(a[0])> -480.01 && float(a[1])<480.01 && float(a[2])> -480.01 && float(a[3])<480.01,"tile inside the lab")
@@ -107,13 +145,13 @@ for i in range(tiles.len) {
       assert(!over,"overlapping floor tiles "+to_str(a)+" "+to_str(b))
    }
 }
-;; Yard pieces standing on the slab stay on it.
-def list yard=plan.zone("yard")[2]
+;; Movement stations stay on their slab.
+def list yard=plan.zone("basics")[2]
 for o in scene["objects"] {
    def str nm=to_str(o["name"])
-   if nm!="Yard / Tunnel wall" && nm!="Yard / Bar post" { continue }
+   if nm!="Moves / Tunnel wall" && nm!="Moves / Bar post" { continue }
    def f64 z=float(o["translation"][2])
-   assert(z-0.15>float(yard[2]) && z+0.15<float(yard[3]),nm+" hangs past the yard slab")
+   assert(z-0.15>float(yard[2]) && z+0.15<float(yard[3]),nm+" hangs past the slab")
 }
 print("LAB-PLAN-OK")
 NY

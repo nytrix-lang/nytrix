@@ -44,7 +44,7 @@ static const char *const k_syntax_words[] = {
     "fn",       "def",    "mut",      "if",     "else",     "elif",   "while",
     "for",      "in",     "return",   "break",  "continue", "use",    "module",
     "as",       "lambda", "defer",    "try",    "catch",    "throw",  "finally",
-    "case",     "match",  "enum",     "struct", "layout",   "extern", "embed",
+    "case",     "match",  "enum",     "struct",   "extern", "embed",
     "comptime", "impl",   "operator", "self",   "true",     "false",  "nil",
     "none",     "del",    "goto",     "export", "type",     NULL};
 

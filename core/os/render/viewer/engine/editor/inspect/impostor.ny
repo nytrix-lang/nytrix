@@ -3,9 +3,9 @@ module core.os.render.viewer.engine.editor.inspect.impostor(start,advance,select
 use core
 use core.math (sqrt)
 use core.math.physics.bvh as tri
-use core.os.render.viewer.geometry.impostor as bake
+use core.os.render.viewer.graphics.geometry.impostor as bake
 use core.os.render as gfx
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 
 def int tile_size=48
 mut ptr source=0, pixels=0

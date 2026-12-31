@@ -281,8 +281,6 @@ static int is_keyword(const char *s, size_t len) {
   case 'l':
     if (len == 6 && !memcmp(s, "lambda", 6))
       return 1;
-    if (len == 6 && !memcmp(s, "layout", 6))
-      return 1;
     break;
   case 'm':
     if (len == 5 && !memcmp(s, "match", 5))

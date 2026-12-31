@@ -4,7 +4,7 @@ use core
 use core.math (sqrt)
 use core.math.physics.bvh as tri
 use core.os.render as gfx
-use core.os.render.viewer.trace.buckets as bucket
+use core.os.render.viewer.graphics.trace.buckets as bucket
 
 fn finish(ptr job,int limit) {
    mut n=0

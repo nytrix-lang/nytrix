@@ -8,6 +8,7 @@ use core.math.physics.trace as cast
 use core.math.physics.character as mover
 use core.math.physics.glider as glider
 use core.math.physics.tether as tether
+use core.math.physics.parkour as parkour
 use core.common as cmn
 
 def f64 crawl_stride=0.64
@@ -32,7 +33,7 @@ fn spawn(f64 x,f64 y,f64 z,f64 yaw) dict {
    {"x":x,"y":y,"z":z,"vx":0.0,"vy":0.0,"vz":0.0,"yaw":yaw,"feet":yaw,
       "pitch":0.0,"reach":0.48,"ground":false,"held":false,"grace":0.0,"jump":0.0,"land":0.0,
       "clock":0.0,"air":0.0,"landing":1.0,"launched":false,"prone":0.0,"low":false,
-      "crouch":0.0,"duck":false,"roll":0.0,"roll_wait":0.0,"wall":0.0,"wall_time":0.0,"bank":0.0,"slide":0.0,"mantle":0.0,"phase":0.0,"stride":0.0,"aim":0.0,"lean":0.0,"kick":0.0,"sway":0.0,"heave":0.0,"dash":0.0,"near":0.0,"twist":0.0,"steps":0}
+      "crouch":0.0,"duck":false,"roll":0.0,"roll_wait":0.0,"wall":0.0,"wall_time":0.0,"bank":0.0,"slide":0.0,"mantle":0.0,"phase":0.0,"stride":0.0,"aim":0.0,"lean":0.0,"kick":0.0,"sway":0.0,"heave":0.0,"dash":0.0,"near":0.0,"twist":0.0,"steps":0,"air_jumps":0}
 }
 
 fn rejoin(dict b,dict previous,ptr q,ptr tree) {
@@ -73,6 +74,12 @@ fn _crouch_snap() bool {
 
 fn _approach(f64 x,f64 target,f64 rate,f64 dt) f64 {
    x+(target-x)*(rate*dt)/(1.0+rate*dt)
+}
+
+;; Critically damped spring toward `goal`, exact for any step: [place, speed].
+fn _settle(f64 x,f64 v,f64 goal,f64 omega,f64 dt) list {
+   def f64 off=x-goal,k=exp(-omega*dt),lin=v+omega*off
+   [goal+(off+lin*dt)*k,(v-omega*lin*dt)*k]
 }
 
 fn _turn_delta(f64 delta) f64 {
@@ -142,11 +149,20 @@ fn _ledge(dict b,ptr q,ptr tree,f64 approach_x,f64 approach_z) bool {
    true
 }
 
+;; The tallest riser walked up without breaking stride. The curb climb takes
+;; over right above it: a gap between the two stopped the walker dead at
+;; 0.22 m steps with 0.40 m treads, too tall for one and too shallow for
+;; the other.
+def f64 STEP_H=0.26
+
+;; The tallest block taken in one long step, no jump needed.
+def f64 CURB_H=0.68
+
 fn _curb(dict b,ptr q,ptr tree,f64 ax,f64 az) bool {
-   ;; A walked-into curb too tall for the 0.19 m step and too low for a
-   ;; mantle (0.19 to 0.52 m) is stepped up with the legs. The face must be
+   ;; A walked-into curb too tall for the step and too low for a mantle
+   ;; (STEP_H to CURB_H) is stepped up with the legs. The face must be
    ;; at the shins within 0.3 m and the top must be a flat landing at least
-   ;; 0.5 m deep, so a flight of stairs keeps its own smooth step-up. The
+   ;; 0.44 m deep, so a flight of stairs keeps its own smooth step-up. The
    ;; body y is the bottom sphere centre, 0.18 m above the soles.
    def f64 x=float(b["x"]),y=float(b["y"]),z=float(b["z"])
    if !cast.sphere(q,tree,x,y-0.06,z,ax*0.5,0.0,az*0.5,0.04) || abs(cast.normal(q,1))>0.3 { return false }
@@ -157,11 +173,11 @@ fn _curb(dict b,ptr q,ptr tree,f64 ax,f64 az) bool {
    def f64 dist=0.5*cast.fraction(q)
    if dist>0.30 { return false }
    def f64 reach=dist+0.30
-   if !cast.sphere(q,tree,x+dx*reach,y+0.62,z+dz*reach,0.0,-0.6,0.0,0.04) || cast.normal(q,1)<0.85 { return false }
-   def f64 rise=0.76-0.6*cast.fraction(q)
-   if rise<0.19 || rise>0.52 { return false }
-   if !cast.sphere(q,tree,x+dx*(reach+0.25),y+0.62,z+dz*(reach+0.25),0.0,-0.6,0.0,0.04) || cast.normal(q,1)<0.85 ||
-   abs(0.76-0.6*cast.fraction(q)-rise)>0.06 { return false }
+   if !cast.sphere(q,tree,x+dx*reach,y+0.80,z+dz*reach,0.0,-0.78,0.0,0.04) || cast.normal(q,1)<0.85 { return false }
+   def f64 rise=0.94-0.78*cast.fraction(q)
+   if rise<(b.get("voxel_ground",false) ? 0.52 : STEP_H) || rise>CURB_H { return false }
+   if !cast.sphere(q,tree,x+dx*(reach+0.18),y+0.80,z+dz*(reach+0.18),0.0,-0.78,0.0,0.04) || cast.normal(q,1)<0.85 ||
+   abs(0.94-0.78*cast.fraction(q)-rise)>0.06 { return false }
    def f64 lift=rise+0.03
    def f64 u=dx*reach,v=dz*reach
    if cast.capsule(q,tree,x,y,z,0.0,lift,0.0,0.18,1.42) ||
@@ -170,7 +186,10 @@ fn _curb(dict b,ptr q,ptr tree,f64 ax,f64 az) bool {
    ;; Checked with 3 cm of clearance, but end 1 cm over the top so the
    ;; body does not drop onto it afterwards.
    b["curb"]=[x,y,z,u,rise+0.01,v,rise,dist]
-   b["step_time"]=0.24+0.42*rise
+   ;; A run carries on over it: quicker up, and out at most of the pace.
+   def f64 pace=high(0.0,float(b["vx"])*dx+float(b["vz"])*dz)
+   b["step_time"]=(0.24+0.40*rise)/(1.0+0.13*low(7.0,pace))
+   b["step_exit"]=low(5.5,high(2.0,0.86*pace))
    b["step_up"]=0.00001
    b["wall"]=0.0 b["lean"]=0.0 b["hook"]=false
    if _step_trace { print("[curb] up",rise,"at",x,z,"reach",reach) }
@@ -183,19 +202,20 @@ fn _step_up(dict b,f64 dt) {
    def path=b["curb"]
    def f64 duration=float(b.get("step_time",0.35))
    def f64 t=low(1.0,float(b["step_up"])+dt/duration)
-   def f64 lift=_ease01(t/0.62)
-   def f64 across=_ease01((t-0.28)/0.72)
+   def f64 lift=_ease01(t/0.55)
+   def f64 across=_ease01((t-0.50)/0.50)
    def f64 ox=float(b["x"]),oz=float(b["z"])
    b["x"]=float(path[0])+across*float(path[3])
    b["z"]=float(path[2])+across*float(path[5])
    b["y"]=float(path[1])+lift*float(path[4])
    def f64 dx=float(path[3]),dz=float(path[5]),reach=high(0.01,sqrt(dx*dx+dz*dz))
    if t>=1.0 {
-      b["vx"]=dx/reach*2.0 b["vz"]=dz/reach*2.0
+      def f64 out=float(b.get("step_exit",2.0))
+      b["vx"]=dx/reach*out b["vz"]=dz/reach*out
    } elif dt>0.0 {
       b["vx"]=(float(b["x"])-ox)/dt b["vz"]=(float(b["z"])-oz)/dt
    }
-   b["vy"]=0.0 b["jump"]=0.0 b["ground"]=true b["air"]=0.0 b["launched"]=false
+   b["vy"]=0.0 b["jump"]=0.0 b["ground"]=true b["air"]=0.0 b["launched"]=false b["air_jumps"]=0 b["space_fresh"]=false
    b["step_up"]=t>=1.0 ? 0.0 : t
 }
 
@@ -233,7 +253,7 @@ fn _pole_grab(dict b,int i,list l,f64 wx,f64 wz) bool {
    b["pole_nx"]=nx b["pole_nz"]=nz
    b["ladder_list"]=_with_poles(b,_bare(b["ladder_list"]),b.get("pole_src",[]))
    b["on_ladder"]=true b["ladder_index"]=i b["ladder_phase"]=0.0
-   b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0
+   b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0 b["air_jumps"]=0
    true
 }
 
@@ -263,7 +283,7 @@ fn _ladder_grab(dict b,f64 wx,f64 wz) {
       def f64 bottom=float(l[2]),top=float(l[3])
       if dx*dx+dz*dz<0.16 && into>0.5 && y-0.18>bottom-0.3 && y-0.18<top-0.6 {
          b["on_ladder"]=true b["ladder_index"]=i b["ladder_phase"]=0.0
-         b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0
+         b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0 b["air_jumps"]=0
          return
       }
       ;; From the top: standing on the deck behind the ladder and walking
@@ -273,7 +293,7 @@ fn _ladder_grab(dict b,f64 wx,f64 wz) {
       if ex*ex+ez*ez<0.30 && -into>0.5 && abs(y-0.18-top)<0.35 && b.get("ground",false) {
          b["on_ladder"]=true b["ladder_index"]=i b["ladder_phase"]=0.0
          b["x"]=sx b["z"]=sz b["y"]=top-0.9+0.18
-         b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0
+         b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0 b["air_jumps"]=0
          ;; The W that walked here does not climb straight back out.
          b["ladder_fresh"]=true
          return
@@ -281,7 +301,7 @@ fn _ladder_grab(dict b,f64 wx,f64 wz) {
       ;; Falling past the face catches the rungs.
       if dx*dx+dz*dz<0.16 && float(b.get("vy",0.0))< -1.0 && !b.get("ground",false) && y-0.18>bottom+0.4 && y-0.18<top-0.6 {
          b["on_ladder"]=true b["ladder_index"]=i b["ladder_phase"]=0.0
-         b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0
+         b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0 b["air_jumps"]=0
          return
       }
       i+=1
@@ -322,9 +342,9 @@ fn _ladder(dict b,f64 dt) {
    ;; once, the grab jumped the whole body sideways in one frame (pose
    ;; matrix 19-ladder: every bone POP at the grab).
    b["x"]=_approach(float(b["x"]),sx,18.0,dt) b["z"]=_approach(float(b["z"]),sz,18.0,dt)
-   b["vx"]=0.0 b["vz"]=0.0 b["ground"]=false b["launched"]=false b["jump"]=0.0 b["grace"]=0.0
+   b["vx"]=0.0 b["vz"]=0.0 b["ground"]=false b["launched"]=false b["jump"]=0.0 b["grace"]=0.0 b["air_jumps"]=0
    if b.get("space_fresh",false) {
-      b["on_ladder"]=false b["ladder_wait"]=0.4
+      b["on_ladder"]=false b["ladder_wait"]=0.4 b["space_fresh"]=false b["jump"]=0.0 b["air_jumps"]=0
       b["vx"]=nx*3.0 b["vz"]=nz*3.0 b["vy"]=3.5 b["launched"]=true
       ;; Off a pole the kick is a jump to the next one, facing away.
       ;; It goes where the player looks when that points away from the
@@ -367,7 +387,7 @@ fn _ladder(dict b,f64 dt) {
       return
    }
    b["y"]=y
-   b["ladder_phase"]=float(b.get("ladder_phase",0.0))+abs(y-was)
+   b["ladder_phase"]=float(b.get("ladder_phase",0.0))+y-was
 }
 
 fn _climb(dict b,f64 dt) {
@@ -375,6 +395,9 @@ fn _climb(dict b,f64 dt) {
    b["aim"]=_approach(b["aim"],0.0,16.0,dt)
    b["stride"]=_approach(b["stride"],0.0,14.0,dt)
    b["bank"]=_approach(b["bank"],0.0,12.0,dt)
+   ;; A mantle takes over from the wall scramble. A leftover grace
+   ;; substep would start the scramble again on clearing the lip.
+   b["scramble_hold"]=0.0
    b["scramble"]=_approach(float(b.get("scramble",0.0)),0.0,20.0,dt)
    def path=b["ledge"]
    ;; Square the hips to the wall. A diagonal approach otherwise puts one
@@ -405,7 +428,7 @@ fn _climb(dict b,f64 dt) {
    b["z"]=float(path[2])+across*float(path[5])
    b["y"]=float(path[1])+lift*float(path[4])
    b["vx"]=0.0 b["vy"]=0.0 b["vz"]=0.0
-   b["jump"]=0.0 b["grace"]=0.0 b["ground"]=false b["launched"]=false
+   b["jump"]=0.0 b["grace"]=0.0 b["ground"]=false b["launched"]=false b["air_jumps"]=0 b["space_fresh"]=false
    if t>=1.0 {
       def f64 gain=end/(duration*(1.0-split))
       b["vx"]=dx*gain b["vz"]=dz*gain b["vault"]=false
@@ -485,7 +508,7 @@ fn _wings_blocked(dict b,ptr q,ptr tree) bool {
 ;; body that reaches a rope takes it: the grapple line physics then swing it
 ;; under the top at a fixed length. Letting go of Space throws it off along
 ;; the view. True while a rope is held (the grapple is not sampled then).
-;; On a rope W climbs hand over hand (1.2 m/s) and S slides down (2.6 m/s)
+;; On a rope E climbs hand over hand (1.2 m/s) and Q slides down (2.6 m/s)
 ;; by changing the line length; the hands stay 0.25 m under the top and
 ;; above the tail. rope_climb is the signed rate for the arms and
 ;; rope_phase the distance climbed, which times each hand-over-hand pull.
@@ -531,14 +554,14 @@ fn _stair_descent(dict b,ptr q,ptr tree) f64 {
 }
 
 fn _ropes(dict b,list ropes,bool space,f64 climb,f64 dt) bool {
-   b["rope_wait"]=high(0.0,float(b.get("rope_wait",0.0))-1.0/60.0)
+   b["rope_wait"]=high(0.0,float(b.get("rope_wait",0.0))-dt)
    if b.get("on_rope",false) {
       if space && !b["ground"] && !b.get("swimming",false) {
          def int i=int(b.get("rope_index",-1))
          if i>=0 && i<ropes.len { _rope_climb(b,ropes[i],climb,dt) }
          return true
       }
-      b["on_rope"]=false b["hook"]=false b["rope_wait"]=0.45 b["rope_climb"]=0.0
+      b["on_rope"]=false b["hook"]=false b["rope_wait"]=0.45 b["rope_climb"]=0.0 b["air_jumps"]=0
       if !b["ground"] {
          def f64 a=float(b["yaw"])*0.0174532925
          b["vx"]=float(b["vx"])+2.2*sin(a) b["vz"]=float(b["vz"])-2.2*cos(a)
@@ -560,7 +583,7 @@ fn _ropes(dict b,list ropes,bool space,f64 climb,f64 dt) bool {
          def f64 length=sqrt(dx*dx+ay*ay+dz*dz)
          b["rope"]=length b["hang"]=length
          b["hook"]=true b["hook_time"]=1.0 b["hook_item"]=0 b["hook_aim"]=[]
-         b["on_rope"]=true b["rope_index"]=i
+         b["on_rope"]=true b["rope_index"]=i b["air_jumps"]=0
          return true
       }
    }
@@ -602,6 +625,11 @@ fn _support(dict b,ptr q,ptr tree,f64 dt) {
       b["ground_normal"]=[cast.normal(q,0),cast.normal(q,1),cast.normal(q,2)]
    } else { b["surface_id"]= -1 b["ground_normal"]=[0.0,1.0,0.0] }
    def f64 offset=b.get("eye_pose",b.get("first_person",false)) ? -0.22 : 0.0
+   ;; A Quarry tread spans half a metre. Probe from above its top face
+   ;; through the tread below, keeping the ankle within the leg's reach.
+   def bool blocks=b.get("voxel_ground",false)
+   def f64 span=blocks ? 0.57 : 0.23
+   def f64 ankle_limit=blocks ? 0.31 : 0.19
    for leg in ["left","right"] {
       def f64 side=leg=="left" ? -0.116 : 0.116
       ;; Last posed ankle, in world space. Discard stale contacts on
@@ -614,9 +642,9 @@ fn _support(dict b,ptr q,ptr tree,f64 dt) {
          if dx*dx+dz*dz<0.49 { x=float(probe[0]) z=float(probe[1]) }
       }
       mut f64 h=0.0,slope=0.0,crossfall=0.0
-      if b["ground"] && !b["low"] && cast.sphere(q,tree,x,float(b["y"])+0.095,z,0.0,-0.46,0.0,0.045) &&
+      if b["ground"] && !b["low"] && cast.sphere(q,tree,x,float(b["y"])+span-0.135,z,0.0,-2.0*span,0.0,0.045) &&
       cast.normal(q,1)>0.72 {
-         h=low(0.19,high(-0.19,0.23-0.46*cast.fraction(q)))
+         h=low(ankle_limit,high(-ankle_limit,span*(1.0-2.0*cast.fraction(q))))
          def f64 forward=cast.normal(q,0)*sin(a)-cast.normal(q,2)*cos(a)
          def f64 side_normal=cast.normal(q,0)*cos(a)+cast.normal(q,2)*sin(a)
          slope=low(0.49,high(-0.49,atan2(forward,cast.normal(q,1))))
@@ -642,8 +670,8 @@ fn _support(dict b,ptr q,ptr tree,f64 dt) {
       ;; travel in one frame too (about 1.5 times the body's speed).
       def f64 lead=0.10+1.5*sqrt(pace)*low(dt,0.05)
       if b["ground"] && !b["low"] && pace>0.25 &&
-      cast.sphere(q,tree,x+lead*sin(a),float(b["y"])+0.095,z-lead*cos(a),0.0,-0.46,0.0,0.045) && cast.normal(q,1)>0.72 {
-         ahead=low(0.19,high(-0.19,0.23-0.46*cast.fraction(q)))
+      cast.sphere(q,tree,x+lead*sin(a),float(b["y"])+span-0.135,z-lead*cos(a),0.0,-2.0*span,0.0,0.045) && cast.normal(q,1)>0.72 {
+         ahead=low(ankle_limit,high(-ankle_limit,span*(1.0-2.0*cast.fraction(q))))
       }
       b[leg+"_ahead"]=ahead
       b[leg+"_bank"]=_approach(float(b.get(leg+"_bank",0.0)),crossfall,22.0,dt)
@@ -676,9 +704,11 @@ def f64 ZIP_SETTLE=0.22
 def f64 ZIP_MAX=16.0
 def f64 ZIP_EXIT=4.5
 def f64 ZIP_BRAKE=6.5
+
 ;; Gravity along the cable is scaled up a little for the game: a real
 ;; 10 degree line is a slow ride over the 25 m the lab has room for.
 def f64 ZIP_PULL_G=1.4
+
 ;; Cable to feet while riding: the arms hang nearly straight to the bar.
 def f64 ZIP_HANG=2.02
 
@@ -713,7 +743,7 @@ fn _zip_grab(dict b) {
    def c=all[best]
    def f64 dx=float(c[3])-float(c[0]),dy=float(c[4])-float(c[1]),dz=float(c[5])-float(c[2])
    def f64 len=sqrt(dx*dx+dy*dy+dz*dz)
-   b["on_zip"]=true b["zip_index"]=best b["zip_t"]=best_t
+   b["on_zip"]=true b["zip_index"]=best b["zip_t"]=best_t b["air_jumps"]=0
    ;; Where the body is against where it will hang: eased away in `_zip`.
    b["zip_off"]=[float(b["x"])-(float(c[0])+dx*best_t),float(b["y"])-(float(c[1])+dy*best_t-ZIP_HANG),float(b["z"])-(float(c[2])+dz*best_t)]
    b["zip_time"]=0.0
@@ -729,6 +759,7 @@ fn _zip_grab(dict b) {
 
 fn _zip_off(dict b,f64 hop,str why) {
    b["on_zip"]=false b["zip_wait"]=0.6 b["launched"]=true
+   b["air_jumps"]=0 b["jump"]=0.0 b["space_fresh"]=false
    b["vy"]=float(b["vy"])+hop
    b["zip_off"]=[]
    if _step_trace { print("[zip] off t",b["zip_t"],"v",b["zip_v"],why) }
@@ -782,7 +813,7 @@ fn _zip(dict b,f64 dt,f64 wx,f64 wz,bool duck) {
    b["zip_swing_v"]=sv+sa*dt
    b["zip_swing"]=low(0.9,high(-0.9,sw+(sv+sa*dt)*dt))
    b["feet"]=float(b["feet"])+_turn_delta(atan2(ux,-uz)/rad-float(b["feet"]))*(16.0*dt)/(1.0+16.0*dt)
-   b["ground"]=false b["launched"]=false b["jump"]=0.0 b["grace"]=0.0
+   b["ground"]=false b["launched"]=false b["jump"]=0.0 b["grace"]=0.0 b["air_jumps"]=0
    b["stride"]=_approach(b["stride"],0.0,14.0,dt)
    b["aim"]=_approach(b["aim"],0.0,16.0,dt)
    if !b.get("zip_hold",false) { b["zip_free"]=true }
@@ -799,6 +830,7 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    b["clock"]=float(b["clock"])+dt
    if float(b["mantle"])>0.0 { b["pivot"]=false _climb(b,dt) return }
    if float(b.get("step_up",0.0))>0.0 { b["pivot"]=false _step_up(b,dt) return }
+   if (b.get("on_bar",false) || b.get("has_bars",false)) && parkour.bar(b,b["bars"],q,tree,dt,wz,duck) { b["air_jumps"]=0 b["space_fresh"]=false return }
    if !b.get("on_ladder",false) { _ladder_grab(b,wx,wz) }
    if b.get("on_ladder",false) { b["pivot"]=false _ladder(b,dt) return }
    if !b.get("on_zip",false) { _zip_grab(b) }
@@ -808,42 +840,38 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    ;; Sweep the upper cap before standing. The foot anchor stays fixed.
    def f64 speed2=float(b["vx"])*float(b["vx"])+float(b["vz"])*float(b["vz"])
    b["roll_wait"]=high(0.0,float(b["roll_wait"])-dt)
-   ;; Accept a roll just before landing. Commit its direction at takeoff.
-   def f64 queued=b.get("roll_press",false) ? 0.16 : high(0.0,float(b.get("roll_queue",0.0))-dt)
+   ;; Keep a short tap through jump takeoff, including Space + Z on one frame.
+   def bool free_turn=float(b.get("flip",0.0))==0.0 && float(b["roll"])==0.0
+   def f64 queued=b.get("roll_press",false) && free_turn ? 0.16 : high(0.0,float(b.get("roll_queue",0.0))-dt)
    b["roll_queue"]=queued
-   if queued>0.0 && floor && !crawl && !b["low"] && float(b["roll_wait"])<=0.0 {
+   if queued>0.0 && floor && float(b["jump"])<=0.0 && !crawl && !b["low"] && float(b["roll_wait"])<=0.0 {
       b["roll_queue"]=0.0
       b["roll"]=0.0001 b["roll_wait"]=0.94
       def bool directed=wx*wx+wz*wz>0.5
       b["roll_x"]=directed ? wx : sin(float(b["yaw"])*rad)
       b["roll_z"]=directed ? wz : -cos(float(b["yaw"])*rad)
    }
-   ;; Z in the air without wings: a tucked flip, front by default, back on
-   ;; S, sideways on A or D. Landing mid-flip finishes it as a roll.
-   if b.get("roll_press",false) && !floor && float(b.get("flip",0.0))==0.0 && float(b["mantle"])==0.0 &&
-   !b.get("swimming",false) && float(b.get("air",0.0))>0.08 {
+   if queued>0.0 && !floor && free_turn && float(b["mantle"])==0.0 &&
+   !b.get("swimming",false) && float(b.get("air",0.0))>0.035 {
       b["roll_queue"]=0.0
       b["flip"]=0.0001
-      b["flip_kind"]=float(b.get("flip_want",0.0))
-      ;; Tucking throws the hips up: a little extra air for the turn.
+      def f64 kind=float(b.get("flip_want",0.0))
+      b["flip_kind"]=kind
+      ;; The impulse, pelvis and landing all use the same world direction.
+      def f64 a=float(b["yaw"])*rad+(kind==1.0 ? 180.0 : (kind==2.0 ? -90.0 : (kind==3.0 ? 90.0 : 0.0)))*rad
+      def f64 dx=sin(a),dz= -cos(a),boost=kind==0.0 ? 0.0 : (kind==1.0 ? 1.4 : 1.8)
+      b["flip_x"]=dx b["flip_z"]=dz
       b["vy"]=float(b["vy"])+2.2
-      ;; A side or back flip carries the body the way it turns.
-      def f64 kind=float(b["flip_kind"])
-      if kind>0.0 {
-         def f64 a=float(b["yaw"])*0.01745329252
-         def f64 rx=cos(a),rz=sin(a),fx=sin(a),fz= -cos(a)
-         def f64 push=kind==1.0 ? -1.4 : 1.8
-         def f64 ux=kind==1.0 ? fx : (kind==2.0 ? -rx : rx),uz=kind==1.0 ? fz : (kind==2.0 ? -rz : rz)
-         b["vx"]=float(b["vx"])+push*ux b["vz"]=float(b["vz"])+push*uz
-      }
+      b["vx"]=float(b["vx"])+boost*dx b["vz"]=float(b["vz"])+boost*dz
    }
    if float(b.get("flip",0.0))>0.0 {
-      def f64 t=float(b["flip"])+dt/0.46
+      def f64 t=float(b["flip"])+dt/0.52
       b["flip"]=t>=1.0 || floor ? 0.0 : t
-      ;; Landing early in a front flip carries on as a ground roll.
-      if floor && t<0.7 && float(b.get("flip_kind",0.0))==0.0 && float(b["roll"])==0.0 {
-         b["roll"]=0.3 b["roll_wait"]=0.94
-         b["roll_x"]=sin(float(b["yaw"])*rad) b["roll_z"]= -cos(float(b["yaw"])*rad)
+      ;; Enter the ground turn at the matching angle. Late touches open
+      ;; straight into the landing instead of triggering a second roll.
+      if floor && t<0.72 {
+         b["roll"]=t*0.86 b["roll_wait"]=0.94
+         b["roll_x"]=b["flip_x"] b["roll_z"]=b["flip_z"]
       }
    }
    b["roll_press"]=false
@@ -877,7 +905,10 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    if continue_slide && float(b["slide"])>0.0 && high(_downhill(b),stairs)>0.0 { b["slide"]=high(float(b["slide"]),0.2) }
    elif continue_slide && float(b["slide"])>0.0 && speed2>42.25 { b["slide"]=high(float(b["slide"]),0.1) }
    def bool sliding=float(b["slide"])>0.0
-   b["slide_pose"]=_approach(float(b.get("slide_pose",0.0)),sliding && !prone ? 1.0 : 0.0,16.0,dt)
+   ;; On the same spring as the crouch: a first-order chase dropped the hips
+   ;; 12 cm in one frame, and both hands with them.
+   def slid=_settle(float(b.get("slide_pose",0.0)),float(b.get("slide_v",0.0)),sliding && !prone ? 1.0 : 0.0,20.0,dt)
+   b["slide_pose"]=low(1.0,high(0.0,slid[0])) b["slide_v"]=slid[1]
    b["low"]=prone b["duck"]=short
    b["prone"]=_approach(b["prone"],prone ? 1.0 : 0.0,prone ? 13.0 : 9.0,dt)
    ;; Crouch on a critically damped spring (omega 20, exact step): the eye
@@ -886,11 +917,8 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    ;; keeps the old chase for comparison.
    if _crouch_snap() { b["crouch"]=_approach(b["crouch"],short ? 1.0 : 0.0,17.0,dt) }
    else {
-      def f64 goal=short ? 1.0 : 0.0,w=20.0
-      def f64 e0=float(b["crouch"])-goal,v0=float(b.get("crouch_v",0.0))
-      def f64 k=exp(-w*dt),lin=v0+w*e0
-      b["crouch"]=low(1.0,high(0.0,goal+(e0+lin*dt)*k))
-      b["crouch_v"]=(v0-w*lin*dt)*k
+      def down=_settle(float(b["crouch"]),float(b.get("crouch_v",0.0)),short ? 1.0 : 0.0,20.0,dt)
+      b["crouch"]=low(1.0,high(0.0,down[0])) b["crouch_v"]=down[1]
    }
    ;; Height is the distance between cap centres. Keep the lower one
    ;; fixed and sweep only newly occupied space while expanding.
@@ -928,7 +956,7 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    ;; has released movement. Held ascent remains available from depth.
    def bool swimming=b.get("swimming",false)
    def bool haul=swimming && !duck && float(b["water_depth"])<=1.50 &&
-      (b["held"] || float(b["clock"])-float(b.get("press_at",-9.0))<0.20)
+   (b["held"] || float(b["clock"])-float(b.get("press_at",-9.0))<0.20)
    if haul {
       def bool moving=wx*wx+wz*wz>0.04
       def f64 inv=moving ? 1.0/sqrt(wx*wx+wz*wz) : 0.0
@@ -939,10 +967,10 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    float(b["vy"])>0.0 && wx*float(b.get("wall_x",0.0))+wz*float(b.get("wall_z",0.0))< -0.74
    if !swimming && ((launch && floor) || catch_edge || crest) && wx*wx+wz*wz>0.8 && _ledge(b,q,tree,wx,wz) { _climb(b,dt) return }
    if floor && !launch && !prone && !short && !rolling && !sliding && !b.get("swimming",false) && !b.get("hook",false) &&
-   wx*wx+wz*wz>0.8 && speed2<1.0 && _curb(b,q,tree,wx,wz) { _step_up(b,dt) return }
+   wx*wx+wz*wz>0.8 && _curb(b,q,tree,wx,wz) { _step_up(b,dt) return }
    ;; Each takeoff leads with the other leg: the pose splits into a long
    ;; bound, landing on the lead foot and pushing off it the next time.
-   if launch { b["launched"]=true b["lead"]=1-int(b.get("lead",0)) }
+   if launch { b["launched"]=true b["lead"]=1-int(b.get("lead",0)) b["air_jumps"]=0 b["space_fresh"]=false b["jump_at"]=float(b["clock"]) }
    ;; Bunny hop: a jump within 0.14 s of touching down after real airtime
    ;; skips ground friction (the launch path below) and adds 5% speed, up to
    ;; 9.5 m/s or the flow sprint pace, so timed hops chain and build.
@@ -963,6 +991,7 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    b["jump"]=launch ? 0.0 : high(0.0,float(b["jump"])-dt)
    def f64 water=bound_depth(b)
    def bool afloat=b["swimming"] && !prone
+   if afloat { b["air_jumps"]=0 }
    ;; Flow: an unbroken sprint keeps building pace for two seconds, and
    ;; jumps, slides and wall runs carry it. Stopping, aiming, crouching or
    ;; running into something spends it.
@@ -975,11 +1004,11 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    def f64 speed=afloat ? (sprint ? 3.1 : 1.9)*float(b["swim_speed"]) : (prone ? 0.86 : short ? 1.46 : aim ? 1.65 : (sprint ? 5.4+2.0*flow : 2.85))*(1.0-0.60*water)*float(b.get("pace_scale",1.0))*
    (1.0-(sprint ? 0.28 : 0.24)*high(0.0,float(b.get("treads",0.0)))-(sprint ? 0.10 : 0.40)*high(0.0,-float(b.get("treads",0.0))))
    def f64 traction=low(1.5,high(0.07,float(b.get("traction",1.0))))
-   if floor { b["wall_time"]=0.0 b["scramble_time"]=0.0 b["wall_last"]=[] }
+   if floor { b["wall_time"]=0.0 b["scramble_time"]=0.0 b["wall_last"]=[] b["air_jumps"]=0 }
    b["wall_grace"]=floor ? 0.0 : high(0.0,float(b.get("wall_grace",0.0))-dt)
    def bool push=!floor && float(b["wall_grace"])>0.0 && float(b["jump"])>0.0
    def f64 wall_limit=float(b.get("wall_limit",WALL_RUN))
-   if push { b["wall_grace"]=0.0 b["jump"]=0.0 b["wall_time"]=wall_limit b["leaps"]=int(b.get("leaps",0))+1 }
+   if push { b["wall_grace"]=0.0 b["jump"]=0.0 b["wall_time"]=wall_limit b["leaps"]=int(b.get("leaps",0))+1 b["air_jumps"]=0 b["space_fresh"]=false }
    def f64 pace_now=sqrt(speed2)
    def f64 ux=pace_now>0.1 ? float(b["vx"])/pace_now : wx,uz=pace_now>0.1 ? float(b["vz"])/pace_now : wz
    def bool along=!push && !floor && !afloat && sprint && !aim && !short && !prone && speed2>9.0 && float(b["air"])>0.10 &&
@@ -998,7 +1027,7 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    ;; Head on with the jump held: run up the face instead.
    def bool up=wall==0.0 && !floor && !afloat && !push && !short && !prone && b["held"] && float(b["air"])>0.04 &&
    float(b.get("scramble_time",0.0))<SCRAMBLE && float(b["vy"])> -2.0 && wx*wx+wz*wz>0.8 && _scramble(b,q,tree,wx,wz)
-   if up { b["scramble_time"]=float(b.get("scramble_time",0.0))+dt b["wall_grace"]=0.095 }
+   if up { b["scramble_time"]=float(b.get("scramble_time",0.0))+dt b["wall_grace"]=0.095 b["air_jumps"]=0 }
    ;; Wall bounce: a fresh Space in the air while facing a wall, neither
    ;; running along it nor pressing in to climb, kicks off it along the look
    ;; reflected by the face. Another bounce needs a different face; landing
@@ -1015,7 +1044,7 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    }
    if bounce {
       b["jump"]=0.0 b["bounce_last"]=[float(b["bounce_x"]),float(b["bounce_z"])]
-      b["leaps"]=int(b.get("leaps",0))+1
+      b["leaps"]=int(b.get("leaps",0))+1 b["air_jumps"]=0 b["space_fresh"]=false
    }
    ;; The wall probes can miss for a frame mid-climb: hold the pose 0.15 s
    ;; past the last hit so the limbs do not snap back and forth.
@@ -1026,6 +1055,7 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    if wall!=0.0 {
       b["contact"]=0.075
       b["wall_grace"]=0.095
+      b["air_jumps"]=0
    }
    elif along && !up && float(b["wall_time"])<wall_limit && float(b.get("contact",0.0))>0.0 {
       b["contact"]=float(b["contact"])-dt
@@ -1035,6 +1065,16 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    def bool fresh=wall!=0.0 && float(b["wall"])==0.0 && float(b["wall_time"])<0.02
    b["wall"]=wall
    b["bank"]=_approach(b["bank"],wall,12.0,dt)
+   ;; Second jump tap in air: a responsive mid-air jump that does not open
+   ;; the wings; a third jump tap initiates flight when wings are equipped.
+   def bool air_jump=!floor && !launch && !push && !up && !bounce && !afloat && !rolling && !prone && !short &&
+   wall==0.0 && !b.get("on_rope",false) && b.get("space_fresh",false) && float(b["jump"])>0.0 &&
+   int(b.get("air_jumps",0))==0
+   if air_jump {
+      b["air_jumps"]=1 b["jump"]=0.0 b["launched"]=true b["lead"]=1-int(b.get("lead",0))
+      b["air_jump_at"]=float(b["clock"])
+   }
+   b["space_fresh"]=false
    if wall!=0.0 {
       b["wall_time"]=float(b["wall_time"])+dt
       ;; Advance by tangential travel. A planted foot covers half a
@@ -1059,8 +1099,13 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    b["coast"]=coast
    def bool keeping=floor && coast>0.0 && driven && !reversing && !aim && progress>0.0 && speed2>speed*speed
    def f64 accel=(b.get("hook",false) && !reversing ? 2.6 : reversing ? 17.0 : sliding ? 1.65 : !floor ? 3.2 : keeping ? 2.2 : !driven ? 15.0 : aim ? 19.0 : 14.0)*traction
-   mut f64 vx=_approach(b["vx"],wx*speed,accel,dt)
-   mut f64 vz=_approach(b["vz"],wz*speed,accel,dt)
+   ;; Make small steering errors recoverable. A deliberate strafe can
+   ;; still leave the beam, and a jump keeps its takeoff momentum.
+   def bool beam=floor && b.get("on_beam",false) && !rolling && !sliding
+   def f64 pace_cap=beam ? low(speed,sprint ? 2.8 : 1.65) : speed
+   def f64 across=beam && abs(wx)<0.36 ? wx*0.26+5.0*(float(b["beam_x"])-x) : wx*pace_cap
+   mut f64 vx=_approach(b["vx"],across,accel,dt)
+   mut f64 vz=_approach(b["vz"],wz*pace_cap,accel,dt)
    ;; A slide down a slope keeps its momentum and gathers more: gravity
    ;; along the ground (g sin cos, horizontal part) less light friction,
    ;; with the wish only turning the motion, up to 13 m/s.
@@ -1086,18 +1131,20 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    ;; Preserve takeoff momentum. Air control supplies a bounded change
    ;; in velocity instead of applying ground friction to the entire jump.
    if afloat {
-      vx=_approach(b["vx"],wx*speed,2.6,dt)
-      vz=_approach(b["vz"],wz*speed,2.6,dt)
+      vx=_approach(b["vx"],wx*speed+low(5.0,high(-5.0,float(b.get("current_x",0.0)))),2.6,dt)
+      vz=_approach(b["vz"],wz*speed+low(5.0,high(-5.0,float(b.get("current_z",0.0)))),2.6,dt)
    } elif (!floor || launch) && !rolling && wall==0.0 {
       ;; Steer the momentum, never shrink it: above run speed the wish
       ;; only turns the vector, so air strafing keeps a slide's or kick's pace.
-      def f64 keep=low(13.0,high(speed,sqrt(float(b["vx"])*float(b["vx"])+float(b["vz"])*float(b["vz"]))))
+      ;; A swing or its release may be faster still (tether.ny keeps `fling`).
+      def f64 keep=low(high(13.0,float(b.get("fling",0.0))),high(speed,sqrt(float(b["vx"])*float(b["vx"])+float(b["vz"])*float(b["vz"]))))
       def f64 dx=wx*keep-float(b["vx"]),dz=wz*keep-float(b["vz"])
       def f64 steer=driven ? low(1.0,8.5*dt/high(0.0001,sqrt(dx*dx+dz*dz))) : 0.0
       vx=float(b["vx"])+dx*steer
       vz=float(b["vz"])+dz*steer
    }
-   def f64 vertical=launch ? 5.25*float(b.get("jump_scale",1.0)) : float(b["vy"])
+   def f64 jump_scale=float(b.get("jump_scale",1.0))
+   def f64 vertical=launch ? 5.25*jump_scale : (air_jump ? high(float(b["vy"]),5.0*jump_scale) : float(b["vy"]))
    def f64 gravity=vertical<0.0 ? 18.0 : b["launched"] && !b["held"] && vertical>0.0 ? 30.0 : 15.0
    mut f64 vy=high(-25.0,vertical-gravity*dt)
    if afloat {
@@ -1188,22 +1235,20 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    }
    ;; A line on a loose body drags the body (training owns that), not you.
    if b.get("hook",false) && int(b.get("hook_item",0))==0 && !afloat && !rolling && !prone {
-      ;; On a rope W and S climb, so only the sideways part of the wish
-      ;; pumps the swing.
-      mut f64 px=wx,pz=wz
-      if b.get("on_rope",false) {
-         def f64 a=float(b["yaw"])*0.0174532925
-         def f64 fx=sin(a),fz=-cos(a),along=wx*fx+wz*fz
-         px=wx-fx*along pz=wz-fz*along
-      }
-      def impulse=tether.pull(b,vx,vy,vz,dt,px,pz)
+      ;; The tether projects the full movement input onto the swing plane.
+      def impulse=tether.pull(b,vx,vy,vz,dt,wx,wz)
       vx=float(impulse[0]) vy=float(impulse[1]) vz=float(impulse[2])
    }
    ;; Add external acceleration in world units once per physics substep.
    vx+=float(b.get("force_x",0.0))*dt
    vy+=float(b.get("force_y",0.0))*dt
    vz+=float(b.get("force_z",0.0))*dt
-   mut bool landed=mover.move(q,tree,x,y,z,vx*dt,vy*dt,vz*dt,0.18,height,prone ? 0.055 : 0.19)
+   if floor && !b.get("hook",false) { b["fling"]=0.0 }
+   ;; Let the swept capsule climb a single block without interrupting
+   ;; the stride. Jumping, sliding and prone movement retain their limits.
+   def bool block_stride=b.get("voxel_ground",false) && floor && !prone && !short && !rolling && !sliding && !afloat && !launch && !b.get("hook",false) && vy<=0.0
+   def f64 riser=block_stride ? 0.52 : STEP_H
+   mut bool landed=mover.move(q,tree,x,y,z,vx*dt,vy*dt,vz*dt,0.18,height,prone ? 0.055 : riser,block_stride ? riser : 0.21)
    def f64 nx=cast.position(q,0),ny=cast.position(q,1),nz=cast.position(q,2)
    ;; Walking down steps: the rounded foot rolls over each edge, the snap
    ;; refuses the tilted contact and the body fell 0.17 s per riser, playing
@@ -1222,11 +1267,20 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    ;; of steps reads as one smooth climb instead of a hop per riser. The
    ;; offset was once added with the wrong sign, which doubled each step.
    def f64 rise=ny-y
-   def f64 stair=landed && floor && abs(rise)>0.025 && abs(rise)<0.22 ? rise : 0.0
-   mut f64 lag=low(0.30,high(-0.30,float(b.get("stair",0.0))+stair))
+   def f64 stair=landed && floor && abs(rise)>0.025 && abs(rise)<riser+0.03 ? rise : 0.0
+   ;; On a flight the lens takes the whole height change, in every frame:
+   ;; going down, the body is let onto each tread over a few frames and the
+   ;; view used to nod with it. Off the stairs the share fades with `treads`.
+   def f64 flight=abs(float(b.get("treads",0.0)))
+   def f64 moved=stair!=0.0 ? stair : (landed && floor && (stepping || flight>0.0) && abs(rise)<riser+0.03 ? rise*(stepping ? 1.0 : flight) : 0.0)
+   def f64 limit_step=block_stride ? 0.56 : 0.45
+   mut f64 lag=low(limit_step,high(-limit_step,float(b.get("stair",0.0))+moved))
    mut f64 lag_v=float(b.get("stair_v",0.0))
    if dt>0.0 {
-      def f64 w=15.0
+      ;; Softer over a flight than over one odd kerb.
+      ;; A fast climb tightens it: the lag of 2v/w must stay under its limit,
+      ;; and the treads then come too quickly to be told apart anyway.
+      def f64 w=high(15.0-4.5*flight,4.4*flight*sqrt(vx*vx+vz*vz))
       lag_v+=(-w*w*lag-2.0*w*lag_v)*dt
       lag+=lag_v*dt
    }
@@ -1251,9 +1305,13 @@ fn _step(dict b,ptr q,ptr tree,f64 dt,f64 wx,f64 wz,bool sprint,bool aim,f64 lea
    b["vy"]=stepping ? low(vy,-(1.2+0.7*sqrt(vx*vx+vz*vz))) : (landed || (vy>0.0 && ny<y+vy*dt-0.0001) ? 0.0 : vy)
    if landed && !floor { b["impact_speed"]=high(0.0,-vy) b["touchdown"]=high(0.0,-vy) }
    b["land"]=landed && !floor ? low(1.0,-vy*0.13) : _approach(b["land"],0.0,12.0,dt)
+   ;; The view dips after the blow, not with it: added straight to the eye
+   ;; `land` cut the camera 5 cm down in the frame of the landing.
+   def dip=_settle(float(b.get("dip",0.0)),float(b.get("dip_v",0.0)),float(b["land"]),25.0,dt)
+   b["dip"]=dip[0] b["dip_v"]=dip[1]
    if landed && !floor && float(b["air"])>0.10 { b["landing"]=0.0 }
    else { b["landing"]=low(1.0,float(b["landing"])+dt) }
-   if landed { b["launched"]=false }
+   if landed { b["launched"]=false b["air_jumps"]=0 }
    b["air"]=landed ? 0.0 : float(b["air"])+dt
    if _step_trace { print("[step] y",ny,"landed",landed,"air",float(b["air"]),"vy",float(b["vy"]),"speed",sqrt(vx*vx+vz*vz),"slide",float(b["slide"]),"x",nx) }
    b["ground"]=landed
@@ -1418,15 +1476,17 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    ;; crossing must not use the preceding frame's swimming state.
    b["water_level"]=float(input.get("water_level",-100000.0))
    if !b.get("gliding",false) { _=bound_depth(b) }
+   if b.get("swimming",false) { b["air_jumps"]=0 }
    def f64 hook_reach=low(150.0,high(5.0,float(input.get("hook_range",24.0))))
    ;; A fresh grapple press in flight folds the wings and hooks at once.
    if b.get("gliding",false) && input.get("grapple",false) && !b.get("hook_down",false) { glider.land(b) }
    mut f64 climb=0.0
    if input.get("key_w",false) { climb+=1.0 }
    if input.get("key_s",false) { climb-=1.0 }
-   ;; The stick climbs too (move_y is negative forward).
+   ;; The stick climbs too: move_y is positive when it is pushed forward, as
+   ;; for walking.
    def f64 stick_y=float(input.get("move_y",0.0))
-   if stick_y< -0.3 || stick_y>0.3 { climb-=stick_y }
+   if stick_y< -0.3 || stick_y>0.3 { climb+=stick_y }
    if climb>1.0 { climb=1.0 }
    if climb< -1.0 { climb= -1.0 }
    b["pole_src"]=input.get("poles",[])
@@ -1440,10 +1500,16 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    b["climb_in"]=climb
    b["space_fresh"]=input.get("key_space",false) && !b["held"]
    b["ladder_wait"]=high(0.0,float(b.get("ladder_wait",0.0))-elapsed)
+   b["bars"]=input.get("bars",[])
+   b["has_bars"]=b["bars"].len>0
+   def beams=input.get("beams",[])
+   if beams.len>0 || float(b.get("balance",0.0))>0.0 { parkour.balance(b,beams,low(0.1,elapsed)) }
    b["zip_list"]=input.get("zips",[])
    b["zip_hold"]=input.get("key_space",false)
    b["zip_wait"]=high(0.0,float(b.get("zip_wait",0.0))-elapsed)
-   if !_ropes(b,input.get("ropes",[]),input.get("key_space",false),climb,elapsed) { tether.sample(b,q,tree,input.get("grapple",false),hook_reach,input.get("hook_latch",false),input.get("reel",false)) }
+   ;; E/Q are the signed lean axis on foot. Keep ladder input independent.
+   def f64 rope_axis=float(input.get("lean",0.0))
+   if !b.get("on_bar",false) && !_ropes(b,input.get("ropes",[]),input.get("key_space",false),rope_axis,elapsed) { tether.sample(b,q,tree,input.get("grapple",false),hook_reach,input.get("hook_latch",false),input.get("reel",false)) }
    ;; With the hook in hand, show where a press would land. Recast every
    ;; third step: 25 long casts each frame is more than a marker is worth.
    if input.get("hook_ready",false) && !b.get("hook",false) && !b.get("gliding",false) && !b.get("swimming",false) {
@@ -1457,7 +1523,7 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    if fresh_jump && b["ground"] { b["jump_at"]=float(b["clock"]) }
    b["held"]=jump
    b["glide_trace"]=_glide_trace
-   if fresh_jump && _glide_trace { print("[glide] jump wings",b.get("wings",false),"ground",b["ground"],"air",float(b.get("air",0.0)),"wall",float(b.get("wall",0.0)),"gliding",b.get("gliding",false),"y",float(b["y"])) }
+   if fresh_jump && _glide_trace { print("[glide] jump wings",b.get("wings",false),"ground",b["ground"],"air",float(b.get("air",0.0)),"air_jumps",int(b.get("air_jumps",0)),"wall",float(b.get("wall",0.0)),"gliding",b.get("gliding",false),"y",float(b["y"])) }
    ;; Two separate presses at the surface open the wings. A held ascent
    ;; cannot count twice, and underwater taps never carry a launch to land.
    def bool surface=b.get("swimming",false) && float(b.get("water_depth",9.0))<=1.42 && !b["ground"] &&
@@ -1472,7 +1538,7 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
       b["surface_jump_at"]=water_launch ? -9.0 : float(b["clock"])
       b["jump"]=0.0
    }
-   ;; Wings: a second jump in the air, or a double tap at the waterline.
+   ;; Wings: a third jump tap in the air (after the air double-jump), or a double tap at the waterline.
    if !b.get("gliding",false) && float(b.get("fly_w",0.0))>0.0 { b["fly_w"]=high(0.0,float(b["fly_w"])-elapsed*5.0) }
    if b.get("gliding",false) {
       ;; In flight Space fires a rocket; a crouch key folds the wings.
@@ -1480,7 +1546,7 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
       ;; Flying into a wall folds the wings so the hands can take a ledge
       ;; or start a run along it, instead of grinding the glider on it.
       def bool into=float(b.get("fly_w",0.0))>0.9 && _wall_close(b,q,tree,float(b["vx"]),float(b["vz"]),0.75,0.55)
-      if fold || into || !b.get("wings",false) { glider.land(b) b["jump"]=0.0 }
+      if fold || into || !b.get("wings",false) { glider.land(b) b["jump"]=0.0 b["space_fresh"]=false b["air_jumps"]=0 }
       else {
          if fresh_jump { glider.rocket(b) b["jump"]=0.0 }
          ;; Holding Space keeps the burn lit: it is topped up while held
@@ -1492,10 +1558,16 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
          glider.fly(b,q,tree,input,elapsed)
          return
       }
-   } elif b.get("wings",false) && fresh_jump && !b["ground"] &&
-   (water_launch || (!b.get("swimming",false) && (float(b.get("air",0.0))>0.12 || float(b["vy"])<4.4 || float(b["clock"])-float(b.get("jump_at",-9.0))>0.2))) &&
+   } elif !b.get("on_bar",false) && !b.get("on_ladder",false) && !b.get("on_zip",false) && !b.get("on_rope",false) &&
+   b.get("wings",false) && fresh_jump && !b["ground"] &&
+   !input.get("key_ctrl",false) && !input.get("key_c",false) &&
+   (water_launch || (!b.get("swimming",false) && int(b.get("air_jumps",0))>=1 &&
+         float(b.get("grace",0.0))<=0.0 && float(b.get("wall_grace",0.0))<=0.0)) &&
    float(b["mantle"])==0.0 && float(b.get("wall",0.0))==0.0 && !_wings_blocked(b,q,tree) {
       b["hook"]=false
+      b["air_jumps"]=0
+      b["space_fresh"]=false
+      b["flip"]=0.0 b["roll_queue"]=0.0
       glider.takeoff(b,water_launch)
       glider.latch_keys(b,input)
       b["jump"]=0.0
@@ -1504,7 +1576,6 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    }
    def bool roll=input.get("key_z",false)
    b["roll_press"]=roll && !b.get("roll_held",false)
-   b["flip_want"]=input.get("key_s",false) ? 1.0 : (input.get("key_a",false) ? 2.0 : (input.get("key_d",false) ? 3.0 : 0.0))
    b["roll_held"]=roll
    ;; Ctrl is held. Only prone has a tap latch. A scripted stoop never
    ;; counts as a crouch press and cannot start a slide.
@@ -1535,6 +1606,9 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
          side=sx*gain forward=sy*gain
       }
    }
+   if b["roll_press"] {
+      b["flip_want"]=forward< -0.25 ? 1.0 : (abs(side)>0.25 && abs(side)>forward ? (side<0.0 ? 2.0 : 3.0) : 0.0)
+   }
    def f64 norm=1.0/high(1.0,sqrt(side*side+forward*forward))
    def f64 sx=sin(yaw*rad)*norm,cz=cos(yaw*rad)*norm
    def f64 duration=low(0.1,elapsed)
@@ -1561,14 +1635,14 @@ fn advance(dict b,ptr q,ptr tree,dict input,f64 elapsed) {
    b["wall_limit"]=low(3.0,high(0.5,float(input.get("wall_limit",WALL_RUN))))
    b["traction"]=input.get("traction",1.0)
    def int n=1+int(duration*120.0-0.000001)
-   def f64 lean=low(1.0,high(-1.0,float(input.get("lean",0.0))))
+   def f64 lean=b.get("on_rope",false) ? 0.0 : low(1.0,high(-1.0,rope_axis))
    ;; With no keys held, a pickup may steer the walk toward what it reaches for.
    mut f64 wish_x=forward*sx+side*cz,wish_z=side*sx-forward*cz
    def list steer=b.get("approach",[])
    if steer.len==3 && wish_x*wish_x+wish_z*wish_z<0.01 {
       wish_x=float(steer[0])*float(steer[2]) wish_z=float(steer[1])*float(steer[2])
    }
-   _dash(b,input,sx,cz,norm,forward,side)
+   if !b.get("on_bar",false) && !b.get("on_beam",false) { _dash(b,input,sx,cz,norm,forward,side) }
    for i in range(n) {
       _step(b,q,tree,duration/float(n),wish_x,wish_z,
          input.get("key_shift",false),input.get("aim",false),lean,crawl,duck)
@@ -1640,7 +1714,7 @@ fn head_eye(dict b) list {
    def f64 height=float(b.get("eye_height",1.42)),hips=float(b.get("hip_height",0.69))
    def frame=swim_frame(b)
    def f64 swimming_drop=(height-hips)*(1.0-cos(float(frame[0])*rad))-float(frame[2])
-   mut f64 dy=bob-0.06*abs(float(b["lean"]))-float(b.get("stair",0.0))-0.09*float(b["land"])+0.045*float(b["kick"])
+   mut f64 dy=bob-0.06*abs(float(b["lean"]))-float(b.get("stair",0.0))-0.20*float(b.get("dip",0.0))+0.045*float(b["kick"])
    def f64 breath=float(b.get("breath_amp",0.0))
    if breath>0.0 { dy+=breath*(1.0+1.5*float(b.get("puff",0.0)))*high(0.0,1.0-2.0*float(b["stride"]))*(1.0-0.6*aim)*sin(float(b.get("breathe",0.0))*6.283185307) }
    [float(b["x"])+side*cos(yaw),float(b["y"])+height-drop+dy-swimming_drop,float(b["z"])+side*sin(yaw)]

@@ -57,4 +57,3 @@ print(result.get("stderr", ""))
 assert(int(result.get("code", 127)) == 0, "pong native, JIT, and VM replay pass")
 NY
 }
-

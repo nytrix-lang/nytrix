@@ -87,7 +87,7 @@ Prerequisites: basic [Nytrix syntax](start.md#tour).
 | Choose a literal or range | `match` arms, ranges, and guards | [Control flow](../spec/control-flow.md) |
 | Precompute a table | `comptime table` and a typed lookup | [Comptime](comptime.md) |
 | Check an index | `assert_compile_range` and `assert_compile_index` | [Proofs](proofs.md) |
-| Return resource ownership | `@returns_owned` and a narrow owner | [Ownership](safety.md#ownership) |
+| Return resource ownership | `@returns_owned` and a narrow owner | [Ownership](debugging.md#ownership) |
 | Attach methods or traits | `impl`, `trait`, `law`, operators | [Traits and impl](../spec/traits.md) |
 | Cross a C boundary | `@repr(c) struct`, `extern`, and a typed wrapper | [Native compilation](native.md) |
 | Run independent work | async task plus `parallel_map` | [Effects](effect.md) |
@@ -444,5 +444,5 @@ Next:
 
 - [Tour](#tour) — revisit the first complete program.
 - [Programs](programs.md) — organize scripts, modules, and imports.
-- [Testing](testing.md) — turn a program into an executable check.
+- [Testing](debugging.md#testing) — turn a program into an executable check.
 - [Build](build.md) — build from source or diagnose a toolchain.

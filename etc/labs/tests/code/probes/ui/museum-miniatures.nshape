@@ -15,12 +15,13 @@ use core.math.physics.trace as trace
 use core.math.physics.storage as arena
 use core.math.physics.world as worlds
 use core.math.physics.controller as controller
-use core.os.render.viewer.engine.world.blocks as blocks
-use core.os.render.viewer.engine.world.training as training
-use core.os.render.viewer.engine.world.loose as loose
+use core.os.render.viewer.engine.world.parts.blocks as blocks
+use core.os.render.viewer.engine.world.range.training as training
+use core.os.render.viewer.engine.world.player.mining as mining
+use core.os.render.viewer.engine.world.weapons.loose as loose
 use core.os.render.viewer.engine.runtime as runtime
-use core.os.render.viewer.voxel.construction as construction
-use core.os.render.viewer.museum.game as museum_game
+use core.os.render.viewer.graphics.voxel.construction as construction
+use core.os.render.viewer.play.museum.game as museum_game
 
 ;; Route the pre-movement input sample through the same hooks as editor.ny.
 museum_game.register()
@@ -98,7 +99,7 @@ assert(drill["mine_ready"] && int(input["mine_action"])==0,"release arms the vis
 input["mine_primary"]=true input["fire"]=true edit["trigger"]=true
 runtime._mine_context_input(scene,input)
 assert(int(input["mine_action"])==1 && !input["fire"],"fresh construction edge cannot also fire")
-assert(training.mine_context(edit,edit["player"],input,[0.825,12.0,-0.625],down,true)==0 && !drill["mine_active"] &&
+assert(mining.mine_context(edit,edit["player"],input,[0.825,12.0,-0.625],down,true)==0 && !drill["mine_active"] &&
    !blocks.edit(edit,false,17),"movement beyond reach invalidates the sampled edit before it runs")
 assert(int(drill["held"])==1 && int(drill["mode"])==1 && int(drill["tools"][1]["rounds"])==24,
    "acquisition and loss preserve the equipped receiver, mode and ammunition")
@@ -118,7 +119,7 @@ runtime._mine_context_input(scene,input)
 assert(int(input["mine_action"])==1,"reacquisition requires release and a fresh edit edge")
 def dict target=drill["mine_aim"]
 assert(target["name"]=="yard" && target["can_break"] && target["can_place"] && target["can_reset"],"context aims at the exact roof cell")
-assert(training.mine_context(edit,edit["player"],input,eye,down,true)==1,"post-movement refresh preserves one accepted edge")
+assert(mining.mine_context(edit,edit["player"],input,eye,down,true)==1,"post-movement refresh preserves one accepted edge")
 assert(blocks.edit(edit,false,17) && construction.get(yard,13,8,8)==0,"aimed break changes one cell")
 assert(trace.ray(q,blocks.collision(edit),0.825,5.75,-0.625,0.0,-3.0,0.0) &&
    trace.fraction(q)>original_fraction+0.049,"breaking updates actual player collision immediately")
@@ -161,8 +162,8 @@ controls["mine_primary"]=true controls["fire"]=true edit["trigger"]=true
 training.update(edit,body,lens,q,blocks.collision(edit),controls,1.0/60.0)
 assert(int(drill["tools"][1]["rounds"])==23 && drill["queued_shot"],"fresh press after release fires the preserved rifle normally")
 controls["mine_primary"]=false controls["fire"]=false
-_=training.mine_context(edit,body,controls,eye,down)
-_=training.mine_context(edit,body,controls,eye,down)
+_=mining.mine_context(edit,body,controls,eye,down)
+_=mining.mine_context(edit,body,controls,eye,down)
 loose.destroy(drill["loose"])
 drill.remove("loose")
 

@@ -9,7 +9,7 @@ shape viewer_env_cache {
   expect_message "VIEWER-ENV-CACHE-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.diagnostics.dump as p
+use core.os.render.viewer.base.diagnostics.dump as p
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 fn put(str name,str value) {
    assert(setenv(cstr(name),cstr(value),1)==0,"set process environment")
@@ -131,7 +131,7 @@ shape viewer_frame_flags_hash {
   expect_message "VIEWER-FRAME-FLAGS-HASH-OK"
   source ny <<'NY'
 use core
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 extern "" { fn setenv(ptr name,ptr value,i32 overwrite) i32 }
 
 assert(setenv(cstr("NY_TRACE"),cstr("0"),1)==0,"explicit trace baseline")
@@ -304,8 +304,8 @@ shape viewer-text-context {
 use core
 use core.os.render.viewer as viewer
 use core.os.render as render
-use core.os.render.viewer.text as text
-use core.os.render.viewer.geometry.mesh as mesh
+use core.os.render.viewer.interface.text as text
+use core.os.render.viewer.graphics.geometry.mesh as mesh
 assert(text.FONT_FILTER_DEFAULT == render.FONT_FILTER_DEFAULT, "text API compatibility")
 def destroy_mesh = mesh.mesh_destroy
 assert(destroy_mesh != nil, "mesh API export")
@@ -335,7 +335,7 @@ shape viewer-trace-sink {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.render.viewer.host.trace as trace
+use core.os.render.viewer.base.host.trace as trace
 mut captured = dict(4)
 fn capture(any record) int {
    captured = record

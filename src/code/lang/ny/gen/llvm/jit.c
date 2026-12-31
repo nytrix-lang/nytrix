@@ -2590,9 +2590,11 @@ bool ny_orc_jit_execute(codegen_t *cg, LLVMModuleRef module,
   if (script_addr)
     *script_addr = (uint64_t)addr;
 
-  /* Do not resolve a declaration through the process-symbol generator: the
+  /*
+   * Do not resolve a declaration through the process-symbol generator: the
    * host compiler also exports C main(int,char **), which is not the Ny main
-   * entry ABI and must never be invoked as a zero-argument JIT function. */
+   * entry ABI and must never be invoked as a zero-argument JIT function.
+   */
   if (has_defined_main) {
     addr = 0;
     err = LLVMOrcLLJITLookup(jit, &addr, "main");

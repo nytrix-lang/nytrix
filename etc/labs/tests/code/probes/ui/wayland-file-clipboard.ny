@@ -277,6 +277,7 @@ fn run_test() int {
    def gnome_copy = "copy\n" + url
    def steps = [
       ["key-a", "key 30"],
+      ["hover-a", "move 240 200"],
       ["click-a", "click 240 200"],
       ["key-b", "key 30"],
       ["key-a-again", "key 30"],
@@ -308,6 +309,20 @@ fn run_test() int {
    trigger("key-a", a, "key")
    expect(a, "set-text", "true")
    paste(TEXT_MIME, "Nytrix text ü")
+   trigger("hover-a")
+   ;; Sway applies a new layout only once the clients repaint, or after 200 ms.
+   ;; A press before that hit the desktop, so wait until the pointer is where
+   ;; it belongs in A: under the title bar of a window at 40, 80.
+   def hover = monotonic_ns()
+   while true {
+      def at = str.split(read_bytes(path.join(a, "pointer")), " ")
+      if at.len == 2 {
+         def int x = str.atoi(to_str(at[0])), y = str.atoi(to_str(at[1]))
+         if x >= 195 && x <= 200 && y >= 85 && y <= 100 { break }
+      }
+      if (monotonic_ns() - hover) / 1000000000 > 30 { die("timeout: pointer over a, at " + repr(at)) }
+      msleep(25)
+   }
    trigger("click-a", a, "release")
    expect(a, "set-cut", "true")
    paste(TEXT_MIME, "Nytrix file text")

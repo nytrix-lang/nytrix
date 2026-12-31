@@ -55,7 +55,7 @@ fn check(dict data) {
    st.destroy(w)
 }
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 def path = museum.lab
 mut compact = session.load(path)
 compact["scene_index"] = museum.embedded_scene

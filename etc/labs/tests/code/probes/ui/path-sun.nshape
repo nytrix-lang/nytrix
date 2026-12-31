@@ -1,0 +1,52 @@
+shape path_sun {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "PATH-SUN-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.graphics.trace.buckets as bucket
+use core.math.physics.bvh as tri
+
+;; The lower edge of the occluder casts a straight shadow at y=0.
+def tree=tri.create(3)
+assert(tri.add(tree,-2.0,-2.0,-0.5,2.0,-2.0,-0.5,2.0,2.0,-0.5,0xffffff),"receiver")
+assert(tri.add(tree,-2.0,-2.0,-0.5,2.0,2.0,-0.5,-2.0,2.0,-0.5,0xffffff),"receiver")
+assert(tri.add(tree,-0.8,0.4,-0.26,0.8,0.4,-0.26,0.0,1.4,-0.26,0xffffff),"caster")
+assert(tri.build(tree,false),"build")
+def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,0.0,1.0]
+mut list values=[]
+for order in range(3) {
+   def job=bucket.create(tree,m,32,32,8,order,32,6,0,false,[],false,false,true,false,order==0 ? 0.0 : 6.0)
+   assert(job,"create")
+   while bucket.next(job) {}
+   def raw=bucket.linear(job)
+   mut int partial=0
+   for y in range(14,18) {
+      for x in range(10,21) {
+         def int p=4*(y*32+x)
+         def f64 v=tri.read_f(raw,p)
+         if v>0.02 && v<0.46 { partial+=1 }
+         if order==1 { values=values.append(v) }
+         if order==2 { assert(float(values[(y-14)*11+x-10])==v,"stable under tile reordering") }
+      }
+   }
+   print("partial",order,partial)
+   assert(order==0 ? partial<3 : partial>=10,"sun disk widens the shadow edge")
+   bucket.release(job)
+}
+for key in [[0.0,0.0,0.0,0.0,0.0,0.0],[0.0,0.0,2.0,1.0,0.35,0.1]] {
+   def job=bucket.create(tree,m,8,8,4,0,2,6,0,false,[],false,false,true,false,0.53,key)
+   assert(job,"keyed light")
+   while bucket.next(job) {}
+   def raw=bucket.linear(job)
+   def f64 red=tri.read_f(raw,0),blue=tri.read_f(raw,2)
+   assert(float(key[2])==0.0 ? red==0.0 : (red>0.9 && blue>0.08 && blue<0.12),"key colour and off")
+   bucket.release(job)
+}
+tri.destroy(tree)
+print("PATH-SUN-OK")
+NY
+}

@@ -110,13 +110,14 @@ fn _finish(list p,list n,list uv,list ix) dict {
    {"positions":p,"normals":n,"indices":ix,"uv":uv,"min":lo,"max":hi}
 }
 
-fn _cb_face(list p0,list n0,list uv0,list ix0,list pts,list out,list half) list {
+fn _cb_face(list p0,list n0,list uv0,list ix0,list pts,list out,list half,bool flat_base) list {
    ;; One flat face: its corners in any order around it, the outward
    ;; direction, and the box half extents for the face-relative UVs.
-   mut f64 cx=0.0,cy=0.0,cz=0.0
-   for q in pts { cx+=float(q[0]) cy+=float(q[1]) cz+=float(q[2]) }
-   def f64 k=float(pts.len)
-   cx/=k cy/=k cz/=k
+   ;; Seat the bottom ring on the floor before computing the face normal.
+   ;; The four bevels and corner triangles now close a flat octagonal base.
+   if flat_base {
+      for q in pts { if float(q[1])<0.0 { q[1]= -float(half[1]) } }
+   }
    def list a=pts[0],b=pts[1],c=pts[2]
    def f64 ux=float(b[0])-float(a[0]),uy=float(b[1])-float(a[1]),uz=float(b[2])-float(a[2])
    def f64 vx=float(c[0])-float(a[0]),vy=float(c[1])-float(a[1]),vz=float(c[2])-float(a[2])
@@ -147,7 +148,7 @@ fn _cb_face(list p0,list n0,list uv0,list ix0,list pts,list out,list half) list 
    [p,n,uv,ix]
 }
 
-fn chamfer_box(f64 w,f64 h,f64 d,f64 c) dict {
+fn chamfer_box(f64 w,f64 h,f64 d,f64 c,bool flat_base=false) dict {
    "Box of w x h x d metres centred at the origin, every edge chamfered by c, flat shaded: 6 faces, 12 bevels, 8 corners."
    def list half=[w*0.5,h*0.5,d*0.5]
    def f64 cc=min(c,0.45*min(w,min(h,d)))
@@ -166,7 +167,7 @@ fn chamfer_box(f64 w,f64 h,f64 d,f64 c) dict {
          }
          mut list out=[0.0,0.0,0.0]
          out[axis]=s
-         def r=_cb_face(p,n,uv,ix,pts,out,half)
+         def r=_cb_face(p,n,uv,ix,pts,out,half,flat_base)
          p=r[0] n=r[1] uv=r[2] ix=r[3]
       }
    }
@@ -187,7 +188,7 @@ fn chamfer_box(f64 w,f64 h,f64 d,f64 c) dict {
             }
             mut list out=[0.0,0.0,0.0]
             out[i]=si out[j]=sj
-            def r=_cb_face(p,n,uv,ix,pts,out,half)
+            def r=_cb_face(p,n,uv,ix,pts,out,half,flat_base)
             p=r[0] n=r[1] uv=r[2] ix=r[3]
          }
       }
@@ -197,7 +198,7 @@ fn chamfer_box(f64 w,f64 h,f64 d,f64 c) dict {
          for sz in [-1.0,1.0] {
             def f64 x=sx*float(half[0]),y=sy*float(half[1]),z=sz*float(half[2])
             def f64 xi=sx*(float(half[0])-cc),yi=sy*(float(half[1])-cc),zi=sz*(float(half[2])-cc)
-            def r=_cb_face(p,n,uv,ix,[[x,yi,zi],[xi,y,zi],[xi,yi,z]],[sx,sy,sz],half)
+            def r=_cb_face(p,n,uv,ix,[[x,yi,zi],[xi,y,zi],[xi,yi,z]],[sx,sy,sz],half,flat_base)
             p=r[0] n=r[1] uv=r[2] ix=r[3]
          }
       }

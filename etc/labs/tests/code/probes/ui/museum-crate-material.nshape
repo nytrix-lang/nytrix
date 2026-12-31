@@ -9,11 +9,11 @@ shape museum_crate_material {
   source ny <<'NY'
 use core
 use core.math (abs,sin,cos)
-use core.os.render.viewer.shared (store_vertex64_typed)
-use core.os.render.viewer.geometry.clusters as planes
-use core.os.render.viewer.engine.world.solid as solid
-use core.os.render.viewer.engine.world.vault as vault
-use core.os.render.viewer.engine.world.island as island
+use core.os.render.viewer.base.shared (store_vertex64_typed)
+use core.os.render.viewer.graphics.geometry.clusters as planes
+use core.os.render.viewer.engine.world.parts.solid as solid
+use core.os.render.viewer.engine.world.range.vault as vault
+use core.os.render.viewer.engine.world.ground.island as island
 
 def list origin=[0.0,0.0,0.0],right=[1.0,0.0,0.0],up=[0.0,1.0,0.0],ahead=[0.0,0.0,1.0]
 def list tint=[0.8,0.3,0.1,1.0]

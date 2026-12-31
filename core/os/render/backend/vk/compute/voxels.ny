@@ -8,7 +8,7 @@ use core.os.render.backend.vk.vulkan
 use core.os.render.backend.vk.state (_device,_graphics_queue)
 use core.os.render.backend.vk.buffers (mapped_commands,_ensure_upload_cb,_begin_upload_cb,_submit_upload_cb)
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source)
-use core.os.render.viewer.voxel.rays as ray
+use core.os.render.viewer.graphics.voxel.rays as ray
 
 fn available() bool { bool(_device) }
 

@@ -1791,7 +1791,9 @@ static bool sr_recover_signed_abs_max(const nyr_func_t *f,
   int next_all = n_all + 1;
   if (d->op == NYIR_MUL_I64) {
     uint64_t ma = 0, mb = 0;
-    /* Clear phi_vis (n_phi = 0) across arithmetic so any cycle hits all_vis. */
+    /*
+     * Clear phi_vis (n_phi = 0) across arithmetic so any cycle hits all_vis.
+     */
     if (sr_recover_signed_abs_max(f, facts, fact_count, d->a, all_vis,
                                   next_all, phi_vis, 0, &ma, depth + 1) &&
         sr_recover_signed_abs_max(f, facts, fact_count, d->b, all_vis,

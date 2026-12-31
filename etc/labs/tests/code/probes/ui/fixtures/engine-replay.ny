@@ -1,11 +1,12 @@
 #!/usr/bin/env ny
+
 ;; Minimal engine host for `ny-test ui-replay --apps engine`: the scene viewer
 ;; without the editor shell or the Museum game, so the native, JIT and VM
 ;; routes stay small. etc/labs/editor.ny --engine is the full launcher.
 use core
 use core.common as common
 use core.os (exit)
-use core.os.render.viewer.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.gui as gui
 use core.os.render.viewer.engine.runtime as engine
 
 #main {

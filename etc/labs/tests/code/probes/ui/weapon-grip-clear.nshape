@@ -8,18 +8,19 @@ shape weapon_grip_clear {
   expect_message "GRIP-CLEAR-OK"
   source ny <<'NY'
 use core
-use core.os.path as path
-use core.os.render.viewer.player.trigger as finger
+use core.os.render.viewer.play.player.trigger as finger
+use core.os.render.viewer.play.player.rig.player as player
 use core.math.parse.3d.gltf as gltf
 use core.math.parse.3d.gltf.geometry as geometry
 use core.math.physics.grasp as grasp
 use core.math.physics.bvh as tri
-use core.os.render.viewer.engine.world.grips as grips
+use core.os.render.viewer.engine.world.weapons.grips as grips
+use core.os.render.viewer.play.props as props
 
 ;; Solved holds leave no finger bone inside the tool. The Mk18's trigger
 ;; finger used to sit in the receiver: the index reach fitted the pad to
 ;; the trigger and ignored the mesh (grasp._hand_reach).
-def body=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/Player.glb"))
+def body=player.load()
 def nodes=body["gltf"]["nodes"]
 mut int a= -1
 mut int b= -1
@@ -36,8 +37,8 @@ assert(shot==1.0 && finger.pressure(shot,0.016,1.0,0.0,true,false)==0.8,"shot an
 assert(finger.pressure(0.8,0.1,1.0,0.0,false,false)<0.02,"release on target")
 assert(finger.pressure(shot,0.1,1.0,0.0,true,true)< -0.95,"clear the guard during reload")
 def f64 SLACK=0.0065
-for name in ["Mk18.glb","Mk23.glb","FAL.glb","Katana.glb","Ak12.glb"] {
-   def model=gltf.load_gltf_file(path.resolve_repo_asset("etc/assets/models/"+name))
+for name in ["Mk18","Mk23","FAL","Katana","Ak12"] {
+   def model=props.load(name)
    def s=geometry.soup(model)
    def ptr tree=geometry.collide(s)
    def g=grasp.spec_hold(right,left,tree,grips.hold_specs(name))
@@ -56,11 +57,11 @@ for name in ["Mk18.glb","Mk23.glb","FAL.glb","Katana.glb","Ak12.glb"] {
    assert(caught>0,name+" over-closed fingers are caught")
    def support=g["left"]["position"],firing=g["right"]["position"]
    ;; Two hands on a pistol bring the firing wrist in behind the backstrap.
-   assert(support[0]< -0.019 && firing[0]>(name=="Mk23.glb" ? 0.0 : 0.009),name+" wrists stay on their respective sides")
-   if name=="Katana.glb" { assert(firing[2]<support[2]-0.08,"right at guard, left at pommel") }
-   elif name!="Mk23.glb" { assert(support[2]<firing[2]-0.20,name+" left under handguard, right on trigger") }
+   assert(support[0]< -0.019 && firing[0]>(name=="Mk23" ? 0.0 : 0.009),name+" wrists stay on their respective sides")
+   if name=="Katana" { assert(firing[2]<support[2]-0.08,"right at guard, left at pommel") }
+   elif name!="Mk23" { assert(support[2]<firing[2]-0.20,name+" left under handguard, right on trigger") }
    assert(r==0 && l==0,name+" hold clear")
-   if name=="Katana.glb" {
+   if name=="Katana" {
       assert(!g["right"].contains("trigger"),"sword keeps its two-handed grip")
    } else {
       def poses=g["right"]["trigger"]
@@ -98,19 +99,21 @@ shape weapon_motion {
 ;; Exercise both cameras, the reload, alternating cuts and looking down.
 use core
 use core.math (abs,acos,sqrt)
-use core.os.render.viewer.player.locomotion as body
-use core.os.render.viewer.engine.world.loose as loose
-use core.os.render.viewer.geometry.quaternion (qrotate,qinverse,qmul,bound)
-use core.os.path as path
+use core.os.render.viewer.play.player.locomotion as body
+use core.os.render.viewer.engine.world.weapons.loose as loose
+use core.os.render.viewer.graphics.geometry.quaternion (qrotate,qinverse,qmul,bound)
+use core.os.render.viewer.play.player.rig.player as player
 use core.math.parse.3d.gltf as gltf
 use core.math.physics.controller as controller
 use core.math.physics.bvh as tri
 use core.math.physics.trace as cast
-use core.os.render.viewer.engine.world.training as drill
-use core.os.render.viewer.engine.world.service as service
-use core.os.render.viewer.engine.world.grips as grips
-use core.os.render.viewer.player.rig.gait as gait
-use core.os.render.viewer.geometry.vector as vec
+use core.os.render.viewer.engine.world.range.training as drill
+use core.os.render.viewer.engine.world.weapons.muzzle as muzzle
+use core.os.render.viewer.engine.world.weapons.service as service
+use core.os.render.viewer.engine.world.weapons.grips as grips
+use core.os.render.viewer.play.props as props
+use core.os.render.viewer.play.player.rig.gait as gait
+use core.os.render.viewer.graphics.geometry.vector as vec
 fn swing(dict pose,list nodes,list ids,int j) f64 {
    def id=ids[j],n=nodes[id]
    def rest=n.get("rotation",[0.0,0.0,0.0,1.0])
@@ -118,8 +121,7 @@ fn swing(dict pose,list nodes,list ids,int j) f64 {
    def delta=qmul(qinverse(rest),pose.get(id)["R"])
    acos(bound(vec.vdot(axis,qrotate(delta,axis)),-1.0,1.0))*57.29578
 }
-def rig=path.resolve_repo_asset("etc/assets/models/Player.glb")
-def data=gltf.load_gltf_file(rig)
+def data=player.load()
 def q=cast.query()
 def pad=tri.create(2)
 tri.add(pad,69.0,0.10,17.0,69.0,0.10,22.0,75.0,0.10,22.0)
@@ -134,9 +136,9 @@ def models=["Mk23","Mk18","FAL","FAL","Katana","Ak12"]
 def GUARD=[0.0,-0.00171,-0.00993,-0.00993,0.0,-0.021]
 assert(models.len==belt.len,"every belt slot has a motion fixture")
 for index in range(belt.len) {
-   def file=path.resolve_repo_asset("etc/assets/models/"+models[index]+".glb")
-   def gun=gltf.load_gltf_file(file)
-   belt[index]["hold"]=grips.load(file,rig,gun,[0.0,0.0,0.0],1.0)
+   def file=models[index]
+   def gun=props.load(file)
+   belt[index]["hold"]=grips.load(file,gun,[0.0,0.0,0.0],1.0)
    belt[index]["imported"]=true
    if index==5 {
       def a=belt[index]["hold"]["anatomy"]
@@ -152,22 +154,35 @@ for view in [0,1] {
    for index in range(belt.len) {
       mut bool moved=false
       mut bool carried=false
+      mut int drops=0
+      mut int cuts=0
+      mut list last_tip=[]
+      mut int strikes=int(d.get("swings",0))
       mut list seat=[0.0,0.0,0.0]
       mut list bent=[[],[]]
       def int relay=int(belt[1]["rounds"])
       state["slot"]=index state["action"]="select"
-      for i in range(244) {
-         b["clock"]=float(i+index*244)/60.0
+      def int look_down=index==4 ? 260 : 166
+      for i in range(look_down+78) {
+         b["clock"]=float(i+index*244+(index>4 ? 94 : 0))/60.0
          b["aim"]=i>=32 && i<72 ? 1.0 : 0.0
          if i==60 || (index==4 && i==108) { state["trigger"]=true }
          if i==84 && index!=4 { state["action"]="reload" }
-         if i>166 { b["pitch"]= -0.75*float(i-166) }
+         if i>look_down { b["pitch"]= -0.75*float(i-look_down) }
          else { b["pitch"]=0.0 }
          _=controller.view(b,q,pad,view)
-         drill.update(state,b,[71.8,1.7,19.0],q,pad,{"fire":index==5 && i>=60 && i<80},1.0/60.0)
+         drill.update(state,b,[71.8,1.7,19.0],q,pad,{"fire":(index==5 && i>=60 && i<80) || (index==4 && i>=154 && i<200)},1.0/60.0)
          if index==5 && i==80 {
             assert(int(belt[5]["rounds"])<=27 && int(belt[1]["rounds"])==relay,"SMG automatic fire uses its own magazine")
             assert(drill._pattern(d,b,5).len==1 && drill._falloff(5,50.0)>0.5 && drill._falloff(5,50.0)<drill._falloff(1,50.0),"AK-12 rifle-range fire profile")
+         }
+         if d.get("cues",[]).contains("spill") {
+            drops+=1
+            def items=d["loose"]["items"]
+            def spent=items[items.len-1]
+            assert(spent["kind"]=="mag"+to_str(muzzle.model_mesh(index)),"released the held magazine")
+            def speed=loose.motion(d["loose"],int(spent["id"]))[1]
+            assert(float(speed[1])<0.0,"magazine leaves the receiver downward")
          }
          def pose=gait.player_pose(bind,b,data)
          def job=d.get("job",{})
@@ -182,6 +197,19 @@ for view in [0,1] {
          def axes=b.get("grip",[])
          assert(axes.len==4 && b.get("tracked",false),"model provides both contact frames")
          assert(abs(vec.vdot(axes[1],axes[3]))<0.0001 && abs(vec.vdot(axes[3],axes[3])-1.0)<0.0001,"unit blade or barrel frame")
+         if index==4 {
+            def tip=vec.vmad(axes[0],axes[3],0.75)
+            if int(d.get("swings",0))!=strikes {
+               strikes=int(d["swings"])
+               def delta=vec.vunit(vec.vsub(tip,last_tip))
+               def f64 side=vec.vdot(delta,d["right"])
+               if cuts==2 { assert(abs(side)<0.15 && float(delta[1])< -0.80,"charged cut drives straight down") }
+               else { assert((cuts==0 ? side< -0.25 : side>0.25) && float(delta[1])< -0.25,"alternating diagonal cuts") }
+               assert(vec.vdot(delta,axes[2])< -0.80,"edge leads at contact")
+               cuts+=1
+            }
+            last_tip=tip
+         }
          if float(b.get(index!=4 ? "service" : "katana_phase",0.0))>0.1 { moved=true }
          for hand in [7,11] {
             ;; Check the actual Hand.L / Hand.R after all IK, including
@@ -271,11 +299,83 @@ for view in [0,1] {
       if index==5 { assert(int(belt[5]["rounds"])==30,"SMG reload completes") }
       assert(index==4 || carried,"exercise the spare handoff")
       assert(moved,"exercise magazine exchange and sword cuts")
+      assert(index==4 ? cuts==3 : drops==1,"one drop per reload and one strike per cut "+to_str([index,view,cuts,drops]))
    }
 }
 loose.destroy(d["loose"])
 tri.destroy(pad)
 gltf.gltf_free_data(data)
 print("WEAPON-MOTION-OK")
+NY
+}
+
+shape spent_magazine {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 120
+  expect compile_and_run
+  expect_message "SPENT-MAGAZINE-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.math (abs)
+use core.os.render as gfx
+use core.os.render.viewer.engine.world.range.rangeview as rv
+use core.os.render.viewer.engine.world.weapons.service as service
+use core.os.render.viewer.base.shared (VERTEX_STRIDE)
+use core.math.parse.3d.gltf.geometry as geometry
+use core.tbuf (i32buf_load)
+for i in [0,1,2,20] {
+   def group=rv._load(i)
+   def hold=group["hold"],a=hold["anatomy"]
+   def job={"shown":false,"mag":service.seated(),"closed":false}
+   def weapon={"hold":hold,"rounds":0}
+   rv._animate(group,weapon,i,{"job":job,"flash":0.0},true)
+   ;; At release the held skin must have no magazine surface left, even
+   ;; when a joint spans multiple material groups or carries a cartridge.
+   def soup=geometry.soup(group["clip"])
+   def pick=geometry.part(group["clip"],soup,a["mag"])
+   mut int first=0,checked=0
+   mut list anchor=[]
+   mut f64 spread=0.0
+   for part in group["parts"] {
+      def int size=int(part["vcnt"])
+      def ptr points=part["vptr"]
+      for j in range(int(pick[1])*3) {
+         def int k=i32buf_load(pick[0],j)-first
+         if k<0 || k>=size { continue }
+         if anchor.len==0 { for axis in range(3) { anchor=anchor.append(load32_f32(points,k*VERTEX_STRIDE+axis*4)) } }
+         for axis in range(3) {
+            def f64 delta=abs(load32_f32(points,k*VERTEX_STRIDE+axis*4)-float(anchor[axis]))
+            if delta>spread { spread=delta }
+         }
+         checked+=1
+      }
+      first+=size
+   }
+   print("hidden magazine",i,checked,spread)
+   assert(checked==int(pick[1])*3 && checked>0 && spread<0.00001,"no duplicate magazine left in the well")
+   free(pick[0]) geometry.release(soup)
+   def meshes=rv._spare(group,i)
+   mut int n=0
+   mut list extent=[0.0,0.0,0.0]
+   for mesh in meshes {
+      def ptr points=mesh["ptr"]
+      def int size=int(mesh.get("count",mesh.get("vcnt",0)))
+      n+=size
+      for j in range(size) { for k in range(3) {
+         def f64 v=abs(load32_f32(points,j*VERTEX_STRIDE+4*k))
+         if v>float(extent[k]) { extent[k]=v }
+      } }
+      _=gfx.mesh_destroy(mesh)
+   }
+   assert(n>0,"visible spent magazine")
+   for k in range(3) { assert(abs(float(extent[k])-float(a["half"][k]))<0.00001,"hidden live magazine must not flatten the dropped one") }
+   gltf.gltf_free_data(group["clip"])
+   gfx.mesh_group_destroy(group)
+}
+print("SPENT-MAGAZINE-OK")
 NY
 }

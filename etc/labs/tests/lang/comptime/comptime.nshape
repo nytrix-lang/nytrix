@@ -77,7 +77,7 @@ assert(is_nil(ast_parse_code("fn good() int { return 1 }\ndef bad =")),
        "parse_code rejects malformed source without partial declarations")
 for malformed_source in [
    "fn broken(",
-   "layout Broken { int value",
+   "@repr(c) struct Broken { int value",
    "enum Broken { First",
    "@inline fn decorated_broken() int { return 1"
 ] {

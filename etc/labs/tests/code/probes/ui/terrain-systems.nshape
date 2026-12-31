@@ -1,0 +1,389 @@
+shape terrain_bricks {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "BRICKS-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.graphics.voxel.bricks as b
+def ptr cols=zalloc(55488)
+def ptr cells=zalloc(1156*11)
+def ptr dst=zalloc(1156*11)
+for i in range(1156*11) { store8(cells,i<4800 ? 2 : (i<8000 ? 0 : (i*31)%27),i) }
+def ptr p=b.pack(cells,cols,-4,11)
+b.restore(p,dst,cols)
+for i in range(1156*11) {
+   assert(load8(cells,i)==load8(dst,i),"page round trip "+to_str(i))
+   def int x=i%34,z=(i/34)%34
+   if x>0 && x<33 && z>0 && z<33 { assert(b.material(p,x-1,i/1156-4,z-1)==load8(cells,i),"mask "+to_str(i)) }
+}
+def int size=load64(p,0)
+b.limit(2*size)
+b.put(1,p) b.put(2,b.pack(cells,cols,-4,11))
+b.put(1,b.take(1)) b.put(3,b.pack(cells,cols,-4,11))
+assert(!b.take(2) && int(b.stats()[0])==2*size,"least recently used")
+b.clear()
+free(cols) free(cells) free(dst)
+print("BRICKS-OK")
+NY
+}
+
+shape terrain_creative {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "CREATIVE-OK"
+  source ny <<'NY'
+use core
+use core.math.physics.bvh as tri
+use core.os.render.viewer.graphics.voxel.terrain as terrain
+use core.os.render.viewer.graphics.voxel.stamps as stamps
+
+def origin=[-2,0,-1],side=[-3,0,-1]
+assert(stamps.tools.len==stamps.hints.len,"every tool has a palette hint")
+for size in [1,2,3] {
+   def int n=2*size+1
+   def cube=stamps.cells("Cube",true,origin,side,size)
+   def outline=stamps.edges(cube)
+   assert(cube.len==n*n*n && outline.len==12,"merge straight creases")
+   for edge in outline { assert(edge[2]==n,"full edge length") }
+   assert(stamps.cells("Shell",true,origin,side,size).len==n*n*n-(n-2)*(n-2)*(n-2),"one cell wall")
+   assert(stamps.cells("Frame",false,origin,side,size).len==4*(n-1),"square frame")
+   def pipe=stamps.cells("Tube",false,origin,side,size)
+   assert(pipe.len==n*stamps.cells("Ring",true,origin,side,size).len,"tube cross section")
+   for q in pipe { assert(q[0]>=-2 && q[0]<n-2 && (q[1]!=0 || q[2]!=-1),"tunnel inward, hollow centre") }
+   assert(stamps.cells("Cylinder",true,origin,side,size).len>pipe.len,"solid cylinder")
+}
+assert(stamps.cells("Pyramid",true,origin,side,2).len==35,"five three one")
+
+def ptr root=tri.create(4)
+_=tri.add(root,0.0,-900.0,0.0,1.0,-900.0,0.0,0.0,-900.0,1.0)
+_=tri.build(root)
+terrain.step(root,0.0,0.0)
+def dict far={"x":0.0,"y":900.0,"z":0.0}
+def list down=[0.0,-1.0,0.0]
+def dict a=terrain.aim([0.25,3.0,0.25],down)
+assert(a["cell"]==[0,15,0],"level court")
+assert(terrain.voxel(0,15,0)>0 && terrain.voxel(0,16,0)==0,"static lookup")
+assert(terrain.brush("Paint",true,14,far),"wood")
+_=terrain.aim([-0.25,3.0,0.25],down)
+assert(terrain.brush("Paint",true,14,far),"adjacent wood")
+assert(terrain.brush("Ignite",true,14,far),"ignite")
+assert(terrain.fire_step(1.0).len>0 && terrain.voxel(0,15,0)==23,"spread across seam")
+_=terrain.fire_step(0.9)
+assert(terrain.voxel(-1,15,0)==0,"consumed")
+_=terrain.fire_step(1.0)
+assert(terrain.voxel(0,15,0)==0,"burnt out")
+_=terrain.aim([1.25,3.0,0.25],down)
+assert(terrain.brush("Pillar",true,3,far),"stamp")
+assert(terrain.voxel(2,20,0)==22 && terrain.voxel(2,19,0)==3,"lit pillar")
+assert(!terrain.strike(root,0,[1.25,2.5,0.25],[0.0,1.0,0.0]),"foreign owner")
+assert(terrain.strike(root,1048576,[1.25,2.5,0.25],[0.0,1.0,0.0]),"resolved shot")
+assert(terrain.voxel(2,20,0)==0,"removed the hit cell")
+_=terrain.aim([0.25,3.0,1.25],down)
+assert(terrain.brush("Sphere",false,1,far),"spherical brush")
+assert(terrain.voxel(0,13,2)==0 && terrain.voxel(2,13,4)!=0,"preserve outer corner")
+assert(terrain.brush("Cube",false,1,far) && terrain.voxel(2,13,4)==0,"box brush")
+_=terrain.aim([-1.25,3.0,-1.25],down)
+def stamp=terrain.selection("Ring",true,3,far,1)
+assert(stamp.len==8 && terrain.voxel(-3,16,-3)==0,"ring preview leaves world intact")
+assert(terrain.brush("Ring",true,3,far,1),"ring builds")
+for p in stamp { assert(terrain.voxel(p[0],p[1],p[2])==3,"preview equals placement") }
+assert(terrain.voxel(-3,16,-3)==0,"hollow centre")
+assert(terrain.selection("Panel",true,3,far,1).len==1,"skip occupied cells")
+assert(terrain.selection("Block",true,3,{"x":-1.25,"y":0.2,"z":-1.25}).len==0,"keep capsule free")
+assert(terrain.selection("Beam",true,3,far,1).len==3,"face normal beam")
+_=terrain.aim([4.25,3.0,4.25],down)
+def tunnel=terrain.selection("Tube",false,1,far,2)
+assert(tunnel.len>0 && terrain.brush("Tube",false,1,far,2),"tunnel cut")
+for q in tunnel { assert(terrain.voxel(q[0],q[1],q[2])==0,"preview equals cut") }
+assert(terrain.voxel(8,15,8)>0,"tunnel centre intact")
+terrain.forget()
+terrain.release()
+tri.destroy(root)
+print("CREATIVE-OK")
+NY
+}
+
+shape terrain_continental {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "RELIEF-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.engine.world.ground.island as island
+use core.os.render.viewer.graphics.voxel.terrain as blocks
+mut int sea=0,ridge=0,field=0
+mut f64 highest=0.0
+for j in range(128) { for i in range(128) {
+   def f64 x=float(i-64)*56.0,z=float(j-64)*56.0
+   def f64 h=island.ground(x,z)
+   if h>highest { highest=h }
+   if h<island.sea { sea+=1 } elif h>110.0 { ridge+=1 } else { field+=1 }
+} }
+print("survey",sea,ridge,field,highest)
+assert(sea>1800 && ridge>200 && field>2200 && highest>200.0,"varied continental relief")
+mut int streams=0
+for j in range(512) { for i in range(512) {
+   def f64 x=float(i-256)*2.0+0.25,z=float(j-256)*2.0+0.25
+   def f64 y=blocks.cascade(x,z)
+   if y> -900.0 {
+      def f64 level=blocks.sea_level(x,z,y+1.0)
+      if level>y+8.0 {
+         streams+=1
+         if streams==1 { print("waterfall",x,y,z,level) }
+         assert(blocks.sea_level(x,z,level-1.0)==level,"swimmable to the top")
+      }
+   }
+} }
+print("streams",streams)
+assert(streams>0,"falling water")
+print("RELIEF-OK")
+NY
+}
+
+shape terrain_waves {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "WAVES-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.graphics.environment.spectrum as s
+use core.os.render.viewer.graphics.environment.weather as weather
+for x in [-745.0,-0.01,0.0,193.0] {
+   for t in [0.0,5.1,250.0] {
+      def f64 g=weather.gust(float(x),-43.0,float(t))
+      def f64 dx=0.8*0.34/0.055,dz=0.42*0.34/0.055
+      assert(g>=0.0 && g<=1.0,"bounded wind")
+      assert(abs(g-weather.gust(float(x)+dx,-43.0+dz,float(t)+1.0))<0.000001,"gust travels with meadow wind")
+   }
+}
+assert(abs(weather.gust(0.0,0.0,0.0)-weather.gust(0.0,0.0,4.0))>0.01,"gust varies over time")
+def f64 layer=weather.snow_step(0.0,true,0.81,10.0)
+mut int bolts=0
+for i in range(1024*10) {
+   def f64 now=float(i)*0.1
+   if weather.strike(now-0.1,now,1.0).len>0 {
+      assert(weather.flash(now,1.0)>0.2 && weather.flash(now,0.7)==0.0,"sky and water strike")
+      assert(abs(weather.flash(now,1.0)-weather.flash(now+1024.0,1.0))<0.00001,"loop")
+      bolts+=1
+   }
+}
+assert(bolts>50 && bolts<128,"varied storm slots")
+assert(layer>0.25 && layer<0.5,"settling")
+assert(weather.snow_step(layer,true,0.81,0.0)==layer,"paused")
+assert(weather.snow_step(layer,true,1.0,100.0)==1.0,"saturation")
+assert(weather.snow_step(layer,false,1.0,10.0)==0.0,"rain thaw")
+assert(weather.snow_step(layer,false,0.0,10.0)>0.0,"slow thaw")
+def ptr p=s.generate()
+for i in range(4) {
+   mut int lo=255,hi=0,sum=0
+   for j in range(4096) {
+      def int k=load8(p,j*4+i)
+      if k<lo { lo=k }
+      if k>hi { hi=k }
+      sum+=k
+   }
+   print(i,lo,hi,sum/4096)
+   assert(hi-lo>170 && sum/4096==127,"centred spectrum")
+}
+free(p)
+print("WAVES-OK")
+NY
+}
+
+shape terrain_sculpt {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "SCULPT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.viewer.graphics.geometry.relief as relief
+use core.os.render.viewer.engine.world.ground.sculpt as sculpt
+use core.os (file_remove,pid)
+use core.os.render.viewer.engine.world.ground.island as island
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+def ptr root=tri.create(512)
+for j in range(-8,8) { for i in range(-8,8) {
+   def f64 x=float(i*2),z=float(j*2-1)
+   def f64 a=island.ground(x,z),b=island.ground(x+2.0,z),c=island.ground(x,z+2.0),d=island.ground(x+2.0,z+2.0)
+   _=tri.add(root,x,a,z,x,c,z+2.0,x+2.0,b,z)
+   _=tri.add(root,x+2.0,b,z,x,c,z+2.0,x+2.0,d,z+2.0)
+} }
+assert(tri.build(root),"meadow collision")
+relief.enable(true)
+def target=sculpt.aim(root,[-2.0,3.0,-1.0],[0.0,-1.0,0.0],4.0)
+assert(target.get("sculpt",false),"reachable ground")
+def f64 y=island.ground(-2.0,-1.0)
+def ptr q=cast.query()
+for d in [0.55,-0.55,-0.55,0.0] {
+   assert(sculpt.apply(root,target,float(d)),"sculpt stroke")
+   assert(cast.ray(q,root,-2.0,3.0,-1.0,0.0,-9.0,0.0),"moved floor")
+   assert(abs(3.0-9.0*cast.fraction(q)-island.ground(-2.0,-1.0))<0.0001,"collision follows surface")
+}
+assert(island.ground(-2.0,-1.0)==y,"restored")
+def journal={"record":true}
+target["mirror"]=1 target["mode"]="Cliff"
+assert(sculpt.apply(root,target,0.55,journal),"cliff")
+assert(abs(relief.sample(2.0,-1.0)-0.55)<0.00001,"mirrored across X")
+assert(cast.ray(q,root,2.0,3.0,-1.0,0.0,-9.0,0.0) && abs(3.0-9.0*cast.fraction(q)-island.ground(2.0,-1.0))<0.0001,"mirrored collision")
+assert(sculpt.history(root,journal,false) && relief.rows().len==0,"undo both halves")
+assert(sculpt.history(root,journal,true),"redo")
+def samples=relief.rows()
+assert(samples.len>0 && !relief.replace_rows([[1,1,2143289344]]),"reject NaN")
+assert(!relief.replace_rows([samples[0],samples[0]]),"reject duplicates")
+assert(abs(relief.sample(-2.0,-1.0)-0.55)<0.00001,"failed import is atomic")
+assert(sculpt.apply(root,target,0.0,journal),"clear cliff")
+target["mirror"]=2 target["mode"]="River"
+assert(sculpt.apply(root,target,-0.55,journal),"channel")
+assert(abs(relief.sample(-2.0,1.0)+0.55)<0.00001,"mirrored across Z")
+assert(relief.replace_rows(relief.rows()),"round trip")
+assert(!sculpt.history(root,journal,false),"stale undo")
+def file="/tmp/ny-sculpt-"+to_str(pid())+".json"
+assert(sculpt.save(file) && sculpt.apply(root,target,0.0),"save channel and clear")
+assert(sculpt.load(root,file),"reload edits")
+_=file_remove(file)
+assert(cast.ray(q,root,-2.0,3.0,-1.0,0.0,-9.0,0.0),"loaded floor")
+assert(abs(3.0-9.0*cast.fraction(q)-y+0.55)<0.0001,"collision after reload")
+assert(sculpt.apply(root,target,0.0,journal),"restore river")
+target["mirror"]=0 target["mode"]="Sculpt"
+assert(sculpt.apply(root,target,0.55,journal),"rough ground")
+target["mode"]="Road"
+assert(sculpt.apply(root,target,0.55,journal),"grade road")
+assert(sculpt.history(root,journal,false),"undo road")
+assert(sculpt.history(root,journal,false) && relief.rows().len==0,"undo rough ground")
+target["mode"]="Sculpt"
+def body={"x":-2.0,"y":y+0.185,"z":-1.0,"vy":-1.0}
+assert(!sculpt.carry(root,body),"level ground leaves the player alone")
+;; On the summit, then on the mound's steep flank and at its foot.
+for side in [0.0,1.3,2.7,3.9] {
+   assert(sculpt.apply(root,target,0.0) || side==0.0,"flatten")
+   body["x"]= -2.0+float(side) body["y"]=island.ground(float(body["x"]),-1.0)+0.185
+   for i in range(12) {
+      assert(sculpt.apply(root,target,0.55),"raise")
+      _=sculpt.carry(root,body)
+      ;; The feet must meet the mound from above, not start inside it.
+      assert(cast.capsule(q,root,float(body["x"]),float(body["y"]),-1.0,0.0,-0.6,0.0,0.18,1.42),"solid underfoot "+to_str(side)+" "+to_str(i))
+   }
+   if side==0.0 { assert(float(body["y"])>y+6.0 && float(body["vy"])==0.0,"carried up") }
+}
+;; Three strokes share the same footprint and retain independent histories.
+assert(sculpt.apply(root,target,0.0),"clear mound")
+target["layer"]=0
+assert(sculpt.apply(root,target,0.55,journal),"ground layer")
+target["layer"]=1
+assert(sculpt.apply(root,target,-0.25,journal),"detail layer")
+target["layer"]=2
+assert(sculpt.apply(root,target,0.9,journal),"paint grass")
+assert(abs(relief.sample(-2.0,-1.0)-0.30)<0.0001 && relief.layer_at(-1,0,2)>0.89,"foliage leaves elevation alone")
+assert(sculpt.history(root,journal,false,0) && abs(relief.sample(-2.0,-1.0)+0.25)<0.0001,"remove only ground")
+assert(sculpt.history(root,journal,false,2) && relief.layer_at(-1,0,2)==0.0,"undo foliage")
+assert(sculpt.history(root,journal,true,0) && sculpt.history(root,journal,true,2),"redo both")
+assert(sculpt.history(root,journal,false,1) && abs(relief.sample(-2.0,-1.0)-0.55)<0.0001,"undo detail")
+assert(sculpt.history(root,journal,true,1) && sculpt.save(file),"save layers")
+assert(sculpt.apply(root,target,0.0,journal) && relief.layer_at(-1,0,2)==0.0,"erase grass")
+assert(sculpt.load(root,file) && relief.layer_at(-1,0,2)>0.89 && relief.layer_at(-1,0,1)< -0.24,"reload layers")
+assert(!relief.replace_rows([[1,1,0,0,2143289344]]) && relief.layer_at(-1,0,2)>0.89,"invalid grass rejected atomically")
+_=file_remove(file)
+relief.reset()
+tri.destroy(root)
+print("SCULPT-OK")
+NY
+}
+
+shape pad_sprint {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PAD-SPRINT-OK"
+  source ny <<'NY'
+use core
+use core.math (abs,sqrt)
+use core.math.physics.bvh as tri
+use core.math.physics.trace as cast
+use core.math.physics.controller as controller
+use core.os.render.viewer.engine.world.player.pad as pad
+
+fn frame(bool click,f64 y,int n) bool {
+   mut bool on=false
+   for i in range(n) {
+      mut list b=[]
+      for k in range(15) { b=b.append(k==pad.L3 && click) }
+      _=pad.poll(true,[b,[0.0,0.0-y,0.0,0.0,0.0,0.0]])
+      def move=pad.stick(0)
+      on=pad.run(pad.pressed(pad.L3),float(move[0])*float(move[0])+float(move[1])*float(move[1]),0.016)
+   }
+   on
+}
+assert(!frame(false,1.0,5),"full stick walks")
+assert(frame(true,1.0,3),"click while pushing sprints")
+assert(frame(false,1.0,60),"sprint is kept after the click")
+assert(!frame(false,0.0,5) && frame(false,1.0,3),"a short slip to centre keeps it")
+assert(!frame(false,0.0,40) && !frame(false,1.0,3),"rest ends it")
+assert(!frame(true,0.0,3) && !frame(false,0.0,8) && frame(false,1.0,3),"click just before pushing")
+print("PAD-SPRINT-OK")
+NY
+}
+
+shape pad_digital_triggers {
+  family "runtime-ui"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_message "PAD-SEAT-OK"
+  source ny <<'NY'
+use core
+use core.os.render.window.platform.linux.joystick as js
+use core.os.render.window.platform.gamepad as gamepad_map
+
+;; Seat the evdev button codes a pad reports, as _open_device does.
+fn seat(list codes,str guid) ptr {
+   def ptr map=malloc(512*4)
+   memset(map,255,512*4)
+   for i in range(codes.len) { store32(map,i,(int(codes[i])-256)*4) }
+   _=js._seat_digital_triggers(map,codes.len,gamepad_map.find_mapping(guid,"Linux"))
+   map
+}
+fn at(ptr map,int code) int { load32(map,(code-256)*4) }
+
+def str xbox="030000005e0400008e02000014010000"
+def list wide=[304,305,307,308,310,311,312,313,314,315,316,317,318]
+def list plain=[304,305,307,308,310,311,314,315,316,317,318]
+;; A real Xbox pad: Back 6, Start 7, Guide 8, L3 9, R3 10.
+def ptr real=seat(plain,xbox)
+;; The same mapping on a virtual one whose triggers are buttons as well.
+def ptr virtual=seat(wide,xbox)
+for code in plain { assert(at(virtual,int(code))==at(real,int(code)),"virtual pad button "+to_str(code)) }
+assert(at(virtual,317)==9 && at(virtual,315)==7,"L3 is a stick click and Start is Start")
+assert(at(virtual,312)==11 && at(virtual,313)==12,"trigger buttons are numbered last")
+;; A DualSense maps its triggers in place and must stay as it is.
+def ptr sony=seat(wide,"050000004c050000e60c000000810000")
+assert(at(sony,317)==11 && at(sony,315)==9 && at(sony,313)==7,"DualSense order is kept")
+free(real) free(virtual) free(sony)
+print("PAD-SEAT-OK")
+NY
+}

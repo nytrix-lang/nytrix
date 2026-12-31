@@ -18,7 +18,7 @@ use core.math.physics.ragdoll as rig
 use core.math.physics.solver as solver
 use core.math.physics.bvh (write_f,read_f)
 use core.os.render.viewer.engine.assets.museum as museum
-use core.os.render.viewer.museum.session as session
+use core.os.render.viewer.play.museum.session as session
 use core.math.physics.sdf as sdf
 use core.math.physics.bvh as tri
 use core.math.physics.collider as collider

@@ -5,11 +5,11 @@
 use core
 use core.os (exit)
 use core.os.render as gfx
-use core.os.render.viewer.scene as scene
-use core.os.render.viewer.geometry.matrix as mat
+use core.os.render.viewer.graphics.scene as scene
+use core.os.render.viewer.graphics.geometry.matrix as mat
 use core.os.render.backend.vk.renderer as vk
 use core.os.render.viewer.engine.editor.inspect.distance as detail
-use core.os.render.viewer.world.lightmap as imported
+use core.os.render.viewer.graphics.world.lightmap as imported
 
 def int W=320,H=240
 def str path="etc/labs/tests/code/probes/ui/fixtures/world-light-room"

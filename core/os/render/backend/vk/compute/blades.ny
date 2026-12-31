@@ -16,12 +16,14 @@
 ;; through the address at bytes 248..255, with the sun key at 224..239.
 module core.os.render.backend.vk.compute.blades(ready,record,record_sky_only,address,probes,buffer,push_meadow,release,tree_templates,voxel_trees_active,gi_buffer,inst_offset,vox_far_cmd_offset,vox_merged_cmd_offset)
 use core
+use core.os.render.viewer.graphics.geometry.relief as relief
 use core.os.render.backend.vk.vulkan
-use core.os.render.backend.vk.state (_device,_bda_enabled)
-use core.os.render.backend.vk.buffers (create_gpu_storage_buffer,_destroy_bound_buffer)
+use core.os.render.backend.vk.state (_device,_bda_enabled,_current_frame,MAX_FRAMES_IN_FLIGHT)
+use core.os.render.backend.vk.buffers (create_gpu_storage_buffer,_destroy_bound_buffer,mapped_commands,buffer_device_address)
 use core.os.render.backend.vk.pipeline (create_shader_module_from_source,_shader_ui_source_text)
-use core.os.render.viewer.diagnostics.dump as profile
+use core.os.render.viewer.base.diagnostics.dump as profile
 use core.os.render.backend.vk.compute.tree_lod as tree_lod
+use core.os.render.backend.vk.compute.queues as async_compute
 
 ;; Capacities match the shader's NEAR_CAP and the mid band's 616 x 616 cells.
 def int NEAR_CAP=62500
@@ -50,11 +52,11 @@ def int TPL_CAPTURE=15*4152
 
 ;; Six vec4s at the tail hold per-frame sky/sun/light constants (meadow.glsl FRAME_SKY).
 ;; Followed by Chlorophyll-style voxel tree templates (15 x 36 vec4), far individual
-;; voxel instances (2048 x 2 vec4), merged hillside voxel clusters (2048 x 2 vec4),
+;; voxel instances (2048 x 2 vec4), horizon crowns (16384 x 2 vec4),
 ;; and unified GI voxel tree records (884 x 2 vec4).
 def int VOX_VEC4=640 ;; meadow.glsl VOX_W*VOX_H*VOX_W/64 (32 x 40 x 32 voxels)
 def int VOX_FAR_CAP=2048
-def int VOX_MERGED_CAP=2048
+def int VOX_MERGED_CAP=16384
 def int VOX_FLAG_VEC4=GI_PROBES*4+884*2+CELL_RECORDS*2+1+32+32*1024*2+98304*3+TPL_CAPTURE*3+6
 def int VOX_FAR_CMDS_VEC4=VOX_FLAG_VEC4+1+15*VOX_VEC4
 def int VOX_MERGED_CMDS_VEC4=VOX_FAR_CMDS_VEC4+1
@@ -90,6 +92,11 @@ mut f64 _gi_sx=0.0
 mut f64 _gi_sy=0.0
 mut f64 _gi_sz=0.0
 mut bool _gi_pos_valid=false
+
+;; Slices traced since the light last changed, and the storm they were lit by.
+mut int _gi_still=0
+mut f64 _gi_sweeps=0.0
+mut f64 _gi_storm=0.0
 mut ?ptr _bl_sun=0
 mut int _bl_frame=0
 mut int _bl_rebuild_cells=1
@@ -177,7 +184,10 @@ fn _create() bool {
    def ptr zero=zalloc(GI_BYTES)
    if !zero { return false }
    ;; Indirect source for the voxel/template draws; transfer source for tree_lod's readback.
-   def gi=create_gpu_storage_buffer(zero,GI_BYTES,0x100|0x1)
+   ;; Share with the async compute family when available so steady-state GI (mode 98)
+   ;; overlaps with graphics passes instead of stalling the graphics queue.
+   def int share_fam=async_compute.available() ? async_compute.queue_family() : -1
+   def gi=create_gpu_storage_buffer(zero,GI_BYTES,0x100|0x1,share_fam)
    free(zero)
    if !is_dict(gi) { return false }
    _gi_buf=gi.get("handle",0) _gi_mem=gi.get("memory",0)
@@ -192,6 +202,32 @@ fn _barrier(any cb,int src,int dst,int a,int b) {
    cmd_pipeline_barrier(cb,src,dst,0,1,p,0,0,0,0)
 }
 
+;; Each frame slot has its own coherent copy. The slot fence has
+;; completed before recording, so an edit cannot race a previous draw.
+mut ptr _relief_map=0
+mut int _relief_addr=0
+mut list _versions=[-1,-1,-1,-1]
+
+fn _relief_buffer() int {
+   if !_bda_enabled { return 0 }
+   if !_relief_map {
+      _relief_map=mapped_commands(MAX_FRAMES_IN_FLIGHT*relief.bytes,0x20000)
+      if !_relief_map { return 0 }
+      _relief_addr=buffer_device_address(load64_h(_relief_map,0))
+      relief.enable(_relief_addr!=0)
+   }
+   if !_relief_addr || !relief.data() { return 0 }
+   def int frame=int(_current_frame)
+   if frame<0 || frame>=MAX_FRAMES_IN_FLIGHT { return 0 }
+   def int off=frame*relief.bytes
+   if int(_versions[frame])!=relief.revision {
+      memcpy(load64(_relief_map,16)+off,relief.data(),relief.bytes)
+      _versions[frame]=relief.revision
+      _cell_valid=false _gi_warm=0 _gi_proxies_built=false
+   }
+   _relief_addr+off
+}
+
 fn _stage(ptr pc) {
    memcpy(_bl_scratch,pc,256)
    memcpy(_bl_scratch+224,_bl_sun,16)
@@ -199,6 +235,7 @@ fn _stage(ptr pc) {
    store32(_bl_scratch,_bl_rebuild_cells,132)
    store32(_bl_scratch,4,136)
    store32(_bl_scratch,_bl_voxel_on ? 1 : 0,140)
+   store64(_bl_scratch,_relief_buffer(),144)
    store64(_bl_scratch,_bl_addr,240)
    store64(_bl_scratch,_gi_addr,248)
 }
@@ -206,12 +243,14 @@ fn _stage(ptr pc) {
 fn push_meadow(any cb,?handle pipe_layout,ptr lights) bool {
    "Push the meadow draw's sun key and record/probe addresses (bytes 224..255)."
    if !cb || !pipe_layout || !lights { return false }
-   if !_bl_push_buf { _bl_push_buf=zalloc(32) }
+   if !_bl_push_buf { _bl_push_buf=zalloc(40) }
    if !_bl_push_buf { return false }
    def ptr p=_bl_push_buf
    memcpy(p,lights+480,16)
    store64(p,_bl_addr,16)
    store64(p,probes(),24)
+   store64(p,_relief_buffer(),32)
+   cmd_push_constants(cb,pipe_layout,1|16,144,8,p+32)
    cmd_push_constants(cb,pipe_layout,1|16,224,32,p)
    true
 }
@@ -226,6 +265,7 @@ fn record(any cb,ptr near,ptr mid,ptr sun,int frame) bool {
    def int cells_near=int(load32_f32(near,92))&1023
    def int cells_mid=int(load32_f32(mid,92))&1023
    if cells_near==0 || cells_mid==0 || cells_near*cells_near>NEAR_CAP || cells_mid*cells_mid>MID_CAP { return false }
+   _=_relief_buffer()
    ;; Determine whether CELL_RECS/TPL_DRAWS and GI need updating this frame.
    def f64 ex=load32_f32(near,64),ey=load32_f32(near,68),ez=load32_f32(near,72)
    def f64 fx=load32_f32(near,96),fy=load32_f32(near,100),fz=load32_f32(near,104)
@@ -248,11 +288,24 @@ fn record(any cb,ptr near,ptr mid,ptr sun,int frame) bool {
    def f64 gdist2=gdx*gdx+gdy*gdy+gdz*gdz
    def f64 sdist2=dsx*dsx+dsy*dsy+dsz*dsz
    if _gi_pos_valid && gdist2>64.0 { _gi_warm=0 }
-   if _gi_warm>=8 && !profile.env_truthy_cached("NY_GI_ALWAYS") &&
+   ;; Each trace keeps 0.82 of the old light, so 24 full rounds settle it
+   ;; (<1% residual). Once steady (camera, sun and storm unchanged), trace at
+   ;; stride 16 every 32nd frame on async compute; when fully converged, stop
+   ;; until something moves.
+   def f64 storm=load32_f32(near,108),dst=storm-_gi_storm
+   if gdist2>=0.01 || sdist2>=0.0000001 || dst*dst>=0.000001 || _gi_warm<8 || !_gi_proxies_built {
+      _gi_still=0
+      _gi_sweeps=0.0
+   }
+   if _gi_sweeps>=24.0 && !profile.env_truthy_cached("NY_GI_ALWAYS") {
+      gi_stride=16
+      run_gi=false
+   } elif _gi_warm>=8 && !profile.env_truthy_cached("NY_GI_ALWAYS") &&
    gdist2<1.0 && sdist2<0.000004 {
       gi_stride=16
-      run_gi=(frame&7)==0
+      run_gi=(frame&31)==0
    }
+   def bool gi_on=!profile.env_present_cached("NY_MEADOW_GI") || profile.env_truthy_cached("NY_MEADOW_GI")
    ;; The previous frame's draws read the records, the indirect commands
    ;; and (in fragments) the probes.
    _barrier(cb,0x2|0x8|0x80|0x800,0x800,0x1|0x20|0x40,0x20|0x40)
@@ -263,7 +316,7 @@ fn record(any cb,ptr near,ptr mid,ptr sun,int frame) bool {
    cmd_push_constants(cb,_bl_layout,32,0,256,_bl_scratch)
    cmd_dispatch(cb,1,1,1)
    _barrier(cb,0x800,0x800,0x40,0x20|0x40)
-   def bool gi_on=!profile.env_present_cached("NY_MEADOW_GI") || profile.env_truthy_cached("NY_MEADOW_GI")
+   _sky_live=true
    ;; Bake voxel tree templates (mode 92) and tree envelopes/voxel records (mode 97)
    ;; BEFORE blade cull (modes 1/2) so frame 0 reads initialized VOX_FLAG/GI_VOX_TREES
    ;; with no WAR/WAW race against mode 92/97.
@@ -336,10 +389,28 @@ fn record(any cb,ptr near,ptr mid,ptr sun,int frame) bool {
          store32(_bl_scratch,_gi_slice,128)
          store32(_bl_scratch,gi_stride,136)
          store32_f32(_bl_scratch,98.0,84)
-         cmd_push_constants(cb,_bl_layout,32,0,256,_bl_scratch)
-         cmd_dispatch(cb,(GI_PROBES/gi_stride+63)/64,1,1)
+         def int gi_groups=(GI_PROBES/gi_stride+63)/64
+         mut bool sent_async=false
+         if _gi_warm>=8 && async_compute.available() && relief.revision==0 && !profile.env_truthy_cached("NY_VK_NO_ASYNC_GI") {
+            def int slot=int(_current_frame)
+            def ?handle acb=async_compute.begin(slot)
+            if acb {
+               store64(_bl_scratch,0,144)
+               cmd_bind_pipeline(acb,1,_bl_pipe)
+               cmd_push_constants(acb,_bl_layout,32,0,256,_bl_scratch)
+               cmd_dispatch(acb,gi_groups,1,1)
+               sent_async=async_compute.submit(slot,false)
+            }
+         }
+         if !sent_async {
+            cmd_push_constants(cb,_bl_layout,32,0,256,_bl_scratch)
+            cmd_dispatch(cb,gi_groups,1,1)
+         }
          _gi_slice+=1
          _gi_warm+=1
+         _gi_still+=1
+         _gi_sweeps+=1.0/float(gi_stride)
+         _gi_storm=storm
          _gi_ex=ex _gi_ey=ey _gi_ez=ez
          _gi_sx=sx _gi_sy=sy _gi_sz=sz
          _gi_pos_valid=true
@@ -393,6 +464,15 @@ fn record_sky_only(any cb,ptr near,ptr sun,int frame) bool {
 }
 
 fn release() {
+   if async_compute.available() {
+      for i in range(MAX_FRAMES_IN_FLIGHT) { _=async_compute.wait(i) }
+   }
+   relief.enable(false)
+   if _relief_map {
+      unmap_memory(_device,load64_h(_relief_map,8))
+      _=_destroy_bound_buffer(load64_h(_relief_map,0),load64_h(_relief_map,8))
+      free(_relief_map) _relief_map=0 _relief_addr=0 _versions=[-1,-1,-1,-1]
+   }
    if _bl_pipe { destroy_pipeline(_device,_bl_pipe,0) _bl_pipe=0 }
    if _bl_layout { destroy_pipeline_layout(_device,_bl_layout,0) _bl_layout=0 }
    if _bl_buf { _destroy_bound_buffer(_bl_buf,_bl_mem) _bl_buf=0 _bl_mem=0 }
@@ -401,6 +481,6 @@ fn release() {
    if _bl_push_buf { free(_bl_push_buf) _bl_push_buf=0 }
    if _bl_sun { free(_bl_sun) _bl_sun=0 }
    _gi_addr=0 _gi_live=false _sky_live=false _gi_proxies_built=false _vox_baked=false _bl_voxel_on=false _tpl_state=0
-   _gi_warm=0 _gi_slice=0 _gi_pos_valid=false _cell_valid=false _cell_tpl= -1
+   _gi_warm=0 _gi_slice=0 _gi_pos_valid=false _cell_valid=false _cell_tpl= -1 _gi_still=0 _gi_sweeps=0.0
    _bl_addr=0 _bl_failed=false
 }

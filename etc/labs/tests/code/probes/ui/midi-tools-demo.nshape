@@ -9,8 +9,8 @@ shape midi_tools_demo {
   source ny <<'NY'
 use core
 use core.os.render as gfx
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.midi as tools
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.midi as tools
 use core.os.sound.midi as midi
 
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(1000,1000,"Simulated MIDI tools"),"mock renderer only")

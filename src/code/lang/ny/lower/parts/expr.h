@@ -828,7 +828,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
           global = NULL; /* over-deep/cyclic def chain: stop recursing */
         } else {
           const char *owner_mod =
-              b->prog ? nyr_module_for_initializer_expr(b->prog, global) : NULL;
+              b->prog ? nyr_module_for_initializer_expr_cached(b, global) : NULL;
           const char *saved_mod = b->module_name;
           const char *saved_fn = b->current_fn_name;
           if (owner_mod && owner_mod[0]) {
@@ -5517,7 +5517,10 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
     char qualified[512];
     if (!nyr_qualified_expr(e->as.memcall.target, qualified,
                             sizeof(qualified))) {
-      const stmt_t *method_fn = nyr_find_user_function(b, e->as.memcall.name);
+      /* Indexed values and call results need the same receiver-inclusive
+       * arity check as named receivers in the UFCS path below. */
+      const stmt_t *method_fn = nyr_find_ufcs_method_for_arity(
+          b, e->as.memcall.name, e->as.memcall.args.len + 1);
       if (method_fn) {
         call_arg_t args[NYIR_CALL_MAX_ARGS] = {{.val = e->as.memcall.target}};
         for (size_t i = 0;
@@ -5535,7 +5538,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         call.semantic = (ny_expr_semantic_t){0};
         call.semantic.member_call_kind = NY_SEM_CALL_NONE;
         call.semantic.canonical_callee = NULL;
-        call.semantic.canonical_callee_stmt = NULL;
+        call.semantic.canonical_callee_stmt = (stmt_t *)method_fn;
         call.as.call.callee = &callee;
         call.as.call.args.data = args;
         call.as.call.args.len = e->as.memcall.args.len + 1;
@@ -6083,7 +6086,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       char canonical_name[1024];
       canonical_name[0] = '\0';
       const char *module_owner =
-          nyr_module_for_initializer_expr(b->prog, resolved_member);
+          nyr_module_for_initializer_expr_cached(b, resolved_member);
       if (module_owner) {
         int n = snprintf(canonical_name, sizeof(canonical_name), "%s.%s",
                          module_owner, e->as.member.name);
@@ -6174,7 +6177,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
     }
     if (resolved_member && resolved_member != e) {
       const char *owner_mod =
-          b->prog ? nyr_module_for_initializer_expr(b->prog, resolved_member)
+          b->prog ? nyr_module_for_initializer_expr_cached(b, resolved_member)
                   : NULL;
       const char *saved_mod = b->module_name;
       const char *saved_fn = b->current_fn_name;
@@ -6211,7 +6214,7 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         nyr_find_imported_value(b, e->as.member.name);
     if (imported_member && imported_member != e) {
       const char *owner_mod =
-          b->prog ? nyr_module_for_initializer_expr(b->prog, imported_member)
+          b->prog ? nyr_module_for_initializer_expr_cached(b, imported_member)
                   : NULL;
       const char *saved_mod = b->module_name;
       const char *saved_fn = b->current_fn_name;

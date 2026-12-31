@@ -5,10 +5,10 @@ use core.str as str
 use core.math (abs)
 use core.os.render as gfx
 use core.os.render.window.consts
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.calendar as cal
-use core.os.render.viewer.toolkit.vector as vector
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.calendar as cal
+use core.os.render.viewer.interface.toolkit.vector as vector
 
 def W=900
 def H=720

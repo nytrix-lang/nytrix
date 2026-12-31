@@ -7,12 +7,12 @@ use core.math.parse.img.svg as svg
 use core.os.render as gfx
 use core.os.render.window as window
 use core.os.render.window.consts
-use core.os.render.viewer.assets.viewer as assets
-use core.os.render.viewer.toolkit.gui as gui
-use core.os.render.viewer.toolkit.icons as icons
-use core.os.render.viewer.toolkit.dials as dials
-use core.os.render.viewer.toolkit.textselect as textselect
-use core.os.render.viewer.daw.actions as actions
+use core.os.render.viewer.graphics.assets.viewer as assets
+use core.os.render.viewer.interface.toolkit.gui as gui
+use core.os.render.viewer.interface.toolkit.icons as icons
+use core.os.render.viewer.interface.toolkit.dials as dials
+use core.os.render.viewer.interface.toolkit.textselect as textselect
+use core.os.render.viewer.apps.daw.actions as actions
 
 def W=860
 def H=650

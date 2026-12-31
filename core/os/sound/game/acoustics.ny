@@ -14,10 +14,11 @@
 ;;   almost dry, the concrete halls ring).
 ;; Materials use Steam Audio's published presets, chosen from the hit:
 ;; concrete below the meadow, ground on upward faces, rock elsewhere.
-module core.os.sound.game.acoustics(listen,play,play_local,move,stop,update,close,room)
+module core.os.sound.game.acoustics(listen,play,play_local,move,stop,update,close,room,submerge,immersion,liquid,response)
 use core
 use core.math (sqrt,abs,min,max,log,exp,cos,sin,acos)
 use core.os.sound.backend as audio
+use core.os.sound.buses as buses
 use core.os.sound.spatial as spatial
 use core.math.physics.trace as trace
 use core.common as cmn
@@ -39,6 +40,7 @@ mut list _ac_fwd=[0.0,0.0,-1.0]
 mut list _ac_right=[1.0,0.0,0.0]
 mut list _ac_voices=[]
 mut int _ac_ray=0
+mut f64 _ac_under=0.0
 mut int _ac_frames=0
 
 ;; Rolling room statistics: path length, hits, escapes, absorption x3.
@@ -53,6 +55,28 @@ mut int _ac_swept=0
 mut int _ac_nocache=-1
 
 fn _material(f64 y,f64 ny) list { y< -1.6 ? CONCRETE : (ny>0.7 ? GROUND : ROCK) }
+
+fn immersion() f64 { _ac_under }
+
+fn submerge(bool under,f64 dt,f64 metres= -1.0) {
+   "Ears under water: highs vanish, mids sink, the low end stays."
+   if dt<=0.0 { return }
+   ;; The surface attenuates immediately. The deeper column progressively
+   ;; absorbs the remaining top end. Legacy boolean callers retain full wet.
+   def f64 target=!under ? 0.0 : (metres<0.0 ? 1.0 : 1.0-0.34*exp(-0.45*metres))
+   _ac_under+=(target-_ac_under)*(1.0-exp(-14.0*dt))
+   if !under && _ac_under<0.000001 { _ac_under=0.0 }
+   buses.water(_ac_under)
+   _apply_room()
+}
+
+fn liquid(dict sample,f64 dt) {
+   "WaterVolume listener result in metres. Outside beats stale depth."
+   def f64 depth=float(sample.get("depth",0.0))
+   submerge(bool(sample.get("inside",false)) && depth>0.0,dt,max(0.0,depth))
+}
+
+fn _dull(int band) f64 { 1.0-_ac_under*(band==0 ? 0.25 : (band==1 ? 0.80 : 0.985)) }
 
 fn _query() ptr {
    if !_ac_q { _ac_q=trace.query() }
@@ -135,7 +159,7 @@ fn _params(dict v) {
    def f64 front=d>0.001 ? (dx*float(_ac_fwd[0])+dy*float(_ac_fwd[1])+dz*float(_ac_fwd[2]))*inv : 1.0
    ;; Reflections fall off slower than the direct sound and survive walls.
    def f64 send=float(v.get("send",1.0))*sqrt(att)
-   spatial.set(v["slab"],float(v["gain"])*att,float(band[0]),float(band[1]),float(band[2]),side,front,send)
+   spatial.set(v["slab"],float(v["gain"])*att,float(band[0])*_dull(0),float(band[1])*_dull(1),float(band[2])*_dull(2),side,front,send)
 }
 
 fn _bounce_room() {
@@ -207,7 +231,6 @@ fn _estimate(f64 dt) {
    def f64 k=1.0-exp(-1.5*dt)
    for i in range(3) { _ac_room[i]=float(_ac_room[i])+(float(t[i])-float(_ac_room[i]))*k }
    _ac_room[3]=float(_ac_room[3])+(wet-float(_ac_room[3]))*k
-   spatial.reverb_set(float(_ac_room[0]),float(_ac_room[1]),float(_ac_room[2]),float(_ac_room[3]))
 }
 
 fn room() list {
@@ -215,11 +238,24 @@ fn room() list {
    _ac_room
 }
 
+fn response() list {
+   "Effective low, mid and high decay times, followed by wet gain."
+   def f64 dry=1.0-_ac_under
+   [dry*float(_ac_room[0])+1.65*_ac_under,dry*float(_ac_room[1])+0.58*_ac_under,
+      dry*float(_ac_room[2])+0.12*_ac_under,dry*float(_ac_room[3])+0.32*_ac_under]
+}
+
+fn _apply_room() {
+   def list r=response()
+   spatial.reverb_set(float(r[0]),float(r[1]),float(r[2]),float(r[3]))
+}
+
 fn listen(?ptr tree,list eye,list forward,list right,f64 dt) {
    "Move the ear and refresh every live source and the room estimate."
    _ac_tree=tree _ac_eye=eye _ac_fwd=forward _ac_right=right
    _bounce_room()
    _estimate(dt)
+   _apply_room()
    update()
    _ac_frames+=1
    if _ac_frames%120==0 && cmn.env_truthy("NY_ACOUSTICS_TRACE") {
@@ -236,19 +272,21 @@ fn update() {
          free(v["slab"])
          continue
       }
-      if !v.get("local",false) { _params(v) }
+      if v.get("local",false) {
+         spatial.set(v["slab"],float(v["gain"]),_dull(0),_dull(1),_dull(2),float(v["side"]),1.0,float(v["send"]))
+      } else { _params(v) }
       keep=keep.append(v)
    }
    _ac_voices=keep
 }
 
-fn play(any clip,list pos,f64 gain,f64 pitch=1.0,f64 radius=0.25,f64 send=1.0,bool looping=false,f64 near=3.0) any {
+fn play(any clip,list pos,f64 gain,f64 pitch=1.0,f64 radius=0.25,f64 send=1.0,bool looping=false,f64 near=3.0,int bus=0) any {
    "Play a clip at a world point through occlusion, air, head cues and the room. Returns a handle for move/stop."
    def ptr slab=spatial.new()
    if !slab { return 0 }
    def dict v={"slab":slab,"pos":pos,"gain":gain,"radius":radius,"send":send,"loop":looping,"near":near}
    _params(v)
-   def voice=audio.play_spatial(clip,slab,pitch,looping)
+   def voice=audio.play_spatial(clip,slab,pitch,looping,bus)
    if !voice { free(slab) return 0 }
    v["voice"]=voice
    _ac_voices=_ac_voices.append(v)
@@ -259,10 +297,10 @@ fn play_local(any clip,f64 gain,f64 pitch=1.0,f64 side=0.0,f64 send=1.0) any {
    "Play a clip at the ear (the player's own weapon and body) with the room's reverb."
    def ptr slab=spatial.new()
    if !slab { return 0 }
-   spatial.set(slab,gain,1.0,1.0,1.0,side,1.0,send)
+   spatial.set(slab,gain,_dull(0),_dull(1),_dull(2),side,1.0,send)
    def voice=audio.play_spatial(clip,slab,pitch,false)
    if !voice { free(slab) return 0 }
-   def dict v={"slab":slab,"pos":_ac_eye,"gain":gain,"loop":false,"local":true,"voice":voice}
+   def dict v={"slab":slab,"pos":_ac_eye,"gain":gain,"loop":false,"local":true,"side":side,"send":send,"voice":voice}
    _ac_voices=_ac_voices.append(v)
    v
 }
@@ -281,10 +319,11 @@ fn close() {
    _ac_voices=[]
    if _ac_q { free(_ac_q) _ac_q=0 }
    _ac_tree=0 _ac_last_tree=0 _ac_swept_valid=false
-   _ac_swept=0 _ac_frames=0 _ac_ray=0
+   _ac_swept=0 _ac_frames=0 _ac_ray=0 _ac_under=0.0
    _ac_stats=[0.0,0.0,0.0,0.0,0.0,0.0]
    _ac_room=[0.5,0.4,0.3,0.0]
    _ac_eye=[0.0,0.0,0.0] _ac_fwd=[0.0,0.0,-1.0] _ac_right=[1.0,0.0,0.0]
    spatial.reverb_set(0.5,0.4,0.3,0.0)
+   buses.water(0.0)
    spatial.reverb_clear()
 }

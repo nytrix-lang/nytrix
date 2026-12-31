@@ -6,7 +6,7 @@ use core.math
 use core.os (file_exists)
 use core.math.parse.3d.gltf.cameras as writer
 use core.math.parse.3d.gltf.source as source
-use core.os.render.viewer.scene.camera as camera
+use core.os.render.viewer.graphics.scene.camera as camera
 use core.math.parse.3d.gltf as gltf
 
 fn _caption(str name) str {

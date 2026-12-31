@@ -1,0 +1,78 @@
+shape shadow_steady {
+  family "runtime-ui"
+  generator "regression"
+  features ["ny", "render", "shadow"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 180
+  expect compile_and_run
+  expect_stdout "SHADOW-STEADY-OK"
+  source ny <<'NY'
+;; Shadow edges stay still while the camera turns, walks or the sun moves:
+;; a tile keeps its texel size, and its grid stays put under fixed points.
+use core
+use core.math
+use core.os.render.viewer.graphics.geometry.matrix as mat
+use core.os.render.viewer.graphics.lighting.cascades as cascades
+
+def f64 U=0.0727
+def int SIZE=2048
+def list LOW=[-36.0,-2.0,-36.0]
+def list HIGH=[36.0,8.0,36.0]
+
+fn sun_at(f64 az,f64 el) list {
+   cascades.fit_sun(LOW,HIGH,sin(az)*cos(el),sin(el),cos(az)*cos(el))
+}
+
+fn view_at(f64 x,f64 z,f64 yaw,f64 pitch) list {
+   def view=mat.mat4_identity()
+   mat.mat4_look_at_into_xyz(x,0.12,z,x+sin(yaw)*cos(pitch),0.12+sin(pitch),z+cos(yaw)*cos(pitch),0.0,1.0,0.0,view)
+   mat.mat4_mul(mat.mat4_perspective(1.2,1.6,0.04*U,1500.0*U),view)
+}
+
+fn texel_size(list m) f64 { 1.0/sqrt(float(m[2])*float(m[2])+float(m[6])*float(m[6])+float(m[10])*float(m[10])) }
+
+;; Distance to the nearest whole texel of the change between two lookups.
+fn slip(list a,list b,list p) f64 {
+   mut f64 worst=0.0
+   def qa=mat.mat4_mul_vec4(a,p),qb=mat.mat4_mul_vec4(b,p)
+   for i in range(2) {
+      def f64 d=(float(qa[i])-float(qb[i]))*0.5*float(SIZE)
+      worst=float(max(worst,abs(d-floor(d+0.5))))
+   }
+   worst
+}
+
+;; [size changes, largest grid slip in texels] over a camera and sun path.
+fn walk(str tile,f64 speed,f64 turn,f64 sun_step) list {
+   mut int changes=0
+   mut f64 worst=0.0,x=20.0,z=-14.0
+   mut any last=0
+   for i in range(240) {
+      def f64 t=float(i)
+      def f64 yaw=0.3+turn*t
+      x+=sin(yaw)*speed*U z+=cos(yaw)*speed*U
+      def plan=cascades.plan(sun_at(0.7+sun_step*t,0.8),view_at(x,z,yaw,-0.1+0.2*sin(0.05*t)),LOW,HIGH,SIZE,SIZE,true)
+      def m=plan[tile]
+      if is_list(last) {
+         if abs(texel_size(m)/texel_size(last)-1.0)>0.0001 { changes+=1 }
+         else { worst=float(max(worst,slip(m,last,[x+0.2,0.0,z+0.2,1.0]))) }
+      }
+      last=m
+   }
+   [changes,worst]
+}
+
+mut bool ok=true
+for tile in ["near","mid","far"] {
+   def turned=walk(tile,0.0,0.02,0.0)
+   def walked=walk(tile,0.05,0.0,0.0)
+   def lit=walk(tile,0.0,0.0,0.00007)
+   print("STEADY",tile,"turn",turned,"walk",walked,"sun",lit)
+   if int(turned[0])>0 || int(walked[0])>0 || int(lit[0])>0 { ok=false }
+   if float(turned[1])>0.02 || float(lit[1])>0.35 { ok=false }
+}
+assert(ok,"shadow grid stays still under fixed points")
+print("SHADOW-STEADY-OK")
+NY
+}
