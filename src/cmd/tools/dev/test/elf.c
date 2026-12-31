@@ -97,6 +97,32 @@ typedef struct {
   uint16_t st_shndx;
 } ny_test_elf32_sym_t;
 
+#ifdef __linux__
+/*
+ * Native decoders retain ownership of all ranges and relocations. Never
+ * use an index from the worker until it agrees with the checked object.
+ */
+static void test_elf_read_sections(const unsigned char *obj, size_t size,
+                                   int *text, int *sym, int *str, int *rel, int *data) {
+  FILE *batch = size <= NY_READ_LIMIT ? ny_read_begin() : NULL;
+  if (!batch) return;
+  int *ids = fwrite(obj, 1, size, batch) == size
+               ? ny_read_numbers(batch, "test-elf-sections", 5) : NULL;
+  fclose(batch);
+  if (!ids) return;
+  int *indices[] = {text, sym, str, rel, data};
+  for (int i = 0; i < 5; ++i) {
+    if (indices[i] && ids[i] - 1 != *indices[i]) {
+      free(ids);
+      return;
+    }
+  }
+  for (int i = 0; i < 5; ++i)
+    if (indices[i]) *indices[i] = ids[i] - 1;
+  free(ids);
+}
+#endif
+
 static bool ny_test_elf_range_u64(uint64_t offset, uint64_t size,
                                   uint64_t file_size) {
   return offset <= file_size && size <= file_size - offset;
@@ -256,18 +282,18 @@ static void test_remove_temp_dir(const char *dir) {
 static void run_child_under_headless_weston(const char *bin,
                                             char *const argv[]) {
   if (!test_has_executable_in_path("weston")) {
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   char rt_dir[PATH_MAX];
   int rt_n = snprintf(rt_dir, sizeof(rt_dir), "%s/ny-wl-XXXXXX", nyt_temp_dir());
   if (rt_n < 0 || (size_t)rt_n >= sizeof(rt_dir) || !mkdtemp(rt_dir)) {
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   if (chmod(rt_dir, 0700) != 0) {
     test_remove_temp_dir(rt_dir);
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   char sock[64];
@@ -276,7 +302,7 @@ static void run_child_under_headless_weston(const char *bin,
   if (sock_n <= 0 || (size_t)sock_n >= sizeof(sock) ||
       rt_len + 1 + (size_t)sock_n >= PATH_MAX) {
     test_remove_temp_dir(rt_dir);
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   char sock_path[PATH_MAX];
@@ -309,7 +335,7 @@ static void run_child_under_headless_weston(const char *bin,
   }
   if (wl_pid < 0) {
     test_remove_temp_dir(rt_dir);
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   int ready = 0;
@@ -334,14 +360,16 @@ static void run_child_under_headless_weston(const char *bin,
       }
     }
     test_remove_temp_dir(rt_dir);
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   ny_setenv("XDG_RUNTIME_DIR", rt_dir, 1);
   ny_setenv("WAYLAND_DISPLAY", sock, 1);
-  /* Weston's noop renderer offers no dma-buf, so a hardware Vulkan driver
+  /*
+   * Weston's noop renderer offers no dma-buf, so a hardware Vulkan driver
    * cannot create a swapchain on it. The software driver presents through
-   * shared memory. */
+   * shared memory.
+   */
   if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
     static const char *const software[] = {
         "/usr/share/vulkan/icd.d/lvp_icd.json",
@@ -355,7 +383,7 @@ static void run_child_under_headless_weston(const char *bin,
   }
   pid_t test_pid = fork();
   if (test_pid == 0) {
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   int test_status = 0;
@@ -542,7 +570,7 @@ static ny_test_proc_t run_one_start(const char *bin, const char *path,
     if (test_path_needs_headless_wayland(path))
       run_child_under_headless_weston(bin, argv);
 #endif
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
   if (pid > 0)
@@ -1856,8 +1884,22 @@ static bool test_ar_read_symtab(const unsigned char *data, size_t size,
   uint32_t *offsets = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
   if (!offsets)
     return false;
-  for (uint32_t i = 0; i < count; ++i)
-    offsets[i] = __builtin_bswap32(*(uint32_t *)(sym_data + 4 + i * 4));
+  int *worker_offsets = NULL;
+  FILE *batch = count && count <= 100000 && sym_payload <= NY_READ_LIMIT
+                    ? ny_read_begin() : NULL;
+  if (batch) {
+    if (fwrite(sym_data, 1, sym_payload, batch) == sym_payload)
+      worker_offsets = ny_read_numbers(batch, "test-ar-offsets", count);
+    fclose(batch);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t word;
+    memcpy(&word, sym_data + 4 + i * 4, sizeof(word));
+    uint32_t native = __builtin_bswap32(word);
+    offsets[i] = worker_offsets && (uint32_t)worker_offsets[i] == native
+                     ? (uint32_t)worker_offsets[i] : native;
+  }
+  free(worker_offsets);
   char *names = (char *)malloc(names_len);
   if (!names) {
     free(offsets);
@@ -2303,7 +2345,8 @@ static int test_internal_elf32_link_run(const char *obj_path,
   int text_i = -1, sym_i = -1, str_i = -1, rel_i = -1;
   for (int i = 0; i < eh.e_shnum; ++i) {
     const char *name =
-        sh[i].sh_name < sh[eh.e_shstrndx].sh_size ? shstr + sh[i].sh_name : "";
+        sh[i].sh_name < sh[eh.e_shstrndx].sh_size &&
+        shstr[sh[eh.e_shstrndx].sh_size - 1] == 0 ? shstr + sh[i].sh_name : "";
     if (strcmp(name, ".text") == 0)
       text_i = i;
     else if (strcmp(name, ".symtab") == 0)
@@ -2313,6 +2356,7 @@ static int test_internal_elf32_link_run(const char *obj_path,
     else if (strcmp(name, ".rel.text") == 0)
       rel_i = i;
   }
+  test_elf_read_sections(obj, (size_t)st.st_size, &text_i, &sym_i, &str_i, &rel_i, NULL);
   if (text_i < 0 || sym_i < 0 || str_i < 0 ||
       !ny_test_elf_range_u64(sh[text_i].sh_offset, sh[text_i].sh_size,
                              (uint64_t)st.st_size) ||
@@ -2964,7 +3008,8 @@ static int test_internal_aarch64_elf64_link_run(
   ny_test_elf64_ehdr_t eh;
   memmove(&eh, obj, sizeof(eh));
   if (eh.e_ident[0] != 0x7f || eh.e_ident[1] != 'E' || eh.e_ident[2] != 'L' ||
-      eh.e_ident[3] != 'F' || eh.e_machine != 183 ||
+      eh.e_ident[3] != 'F' || eh.e_ident[4] != 2 || eh.e_ident[5] != 1 ||
+      eh.e_type != 1 || eh.e_machine != 183 ||
       eh.e_shentsize != sizeof(ny_test_elf64_shdr_t) ||
       !ny_test_elf_range_u64(
           eh.e_shoff, (uint64_t)eh.e_shnum * sizeof(ny_test_elf64_shdr_t),
@@ -2983,7 +3028,8 @@ static int test_internal_aarch64_elf64_link_run(
   int text_i = -1, sym_i = -1, str_i = -1, rela_i = -1;
   for (int i = 0; i < eh.e_shnum; ++i) {
     const char *name =
-        sh[i].sh_name < sh[eh.e_shstrndx].sh_size ? shstr + sh[i].sh_name : "";
+        sh[i].sh_name < sh[eh.e_shstrndx].sh_size &&
+        shstr[sh[eh.e_shstrndx].sh_size - 1] == 0 ? shstr + sh[i].sh_name : "";
     if (strcmp(name, ".text") == 0)
       text_i = i;
     else if (strcmp(name, ".symtab") == 0)
@@ -2993,6 +3039,7 @@ static int test_internal_aarch64_elf64_link_run(
     else if (strcmp(name, ".rela.text") == 0)
       rela_i = i;
   }
+  test_elf_read_sections(obj, (size_t)st.st_size, &text_i, &sym_i, &str_i, &rela_i, NULL);
   if (text_i < 0 || sym_i < 0 || str_i < 0 ||
       !ny_test_elf_range_u64(sh[text_i].sh_offset, sh[text_i].sh_size,
                              (uint64_t)st.st_size) ||
@@ -3317,7 +3364,8 @@ static int test_internal_elf64_link_run(const char *obj_path,
   int text_i = -1, data_i = -1, sym_i = -1, str_i = -1, rela_i = -1;
   for (int i = 0; i < eh.e_shnum; ++i) {
     const char *name =
-        sh[i].sh_name < sh[eh.e_shstrndx].sh_size ? shstr + sh[i].sh_name : "";
+        sh[i].sh_name < sh[eh.e_shstrndx].sh_size &&
+        shstr[sh[eh.e_shstrndx].sh_size - 1] == 0 ? shstr + sh[i].sh_name : "";
     if (strcmp(name, ".text") == 0)
       text_i = i;
     else if (strcmp(name, ".data") == 0)
@@ -3329,6 +3377,7 @@ static int test_internal_elf64_link_run(const char *obj_path,
     else if (strcmp(name, ".rela.text") == 0)
       rela_i = i;
   }
+  test_elf_read_sections(obj, (size_t)st.st_size, &text_i, &sym_i, &str_i, &rela_i, &data_i);
   if (text_i < 0 || sym_i < 0 || str_i < 0 ||
       !ny_test_elf_range_u64(sh[text_i].sh_offset, sh[text_i].sh_size,
                              (uint64_t)st.st_size) ||

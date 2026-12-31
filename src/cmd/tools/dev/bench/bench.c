@@ -7,6 +7,7 @@
 #endif
 
 #include "perf.h"
+#include "../../execute.h"
 #ifdef _WIN32
 #include "base/ui.h"
 
@@ -38,6 +39,8 @@ int ny_perf_bench_main(int argc, char **argv) {
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include "timed.h"
+#include "cmd/tools/read.h"
 #include <time.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -49,7 +52,7 @@ int ny_perf_bench_main(int argc, char **argv) {
 typedef struct {
     char route[16];
     char fixture[256];
-    char argv[1024];
+    char *argv_json;
     int exit_code;
     double seconds;
     char log[PATH_MAX];
@@ -63,11 +66,67 @@ typedef struct {
     size_t cap;
 } BenchPackRecords;
 
+static void pack_quote(FILE *out, const char *text) {
+    fputc('"', out);
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        char escaped[7];
+        size_t n = ny_json_escape_byte(*p, escaped);
+        fwrite(escaped, 1, n, out);
+    }
+    fputc('"', out);
+}
+
+/*
+ * A validated plan owns the strings used by argv until the command is recorded.
+ */
+static char *pack_command(char **argv, int argc, const char **fields, size_t count) {
+    char *plan = NULL;
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (reference) {
+        int ok = 1;
+        for (size_t i = 0; ok && i < count; ++i)
+            ok = !strchr(fields[i], '\n') && ny_read_field(batch, fields[i]);
+        for (int i = 0; i < argc; ++i) fprintf(reference, "%s\n", argv[i]);
+        if (ok) plan = ny_read_verified(batch, "bench-pack-argv", reference);
+        fclose(reference);
+    }
+    if (batch) fclose(batch);
+    if (plan) {
+        char *next = plan;
+        for (int i = 0; i < argc; ++i) {
+            argv[i] = next;
+            if (i + 1 < argc) {
+                char *end = strchr(next, '\n');
+                *end = 0;
+                next = end + 1;
+            }
+        }
+    }
+
+    return plan;
+}
+
+static char *pack_argv_json(char *const argv[]) {
+    char *data = NULL;
+    size_t size = 0;
+    FILE *f = open_memstream(&data, &size);
+    if (!f) return NULL;
+    fputc('[', f);
+    for (int i = 0; argv[i]; ++i) {
+        if (i) fputs(", ", f);
+        pack_quote(f, argv[i]);
+    }
+    fputc(']', f);
+    if (fclose(f)) { free(data); return NULL; }
+    return data;
+}
+
 static void records_push(BenchPackRecords *r, const BenchPackRecord *rec) {
     if (r->len == r->cap) {
         size_t nc = r->cap ? r->cap * 2 : 64;
         BenchPackRecord *p = realloc(r->items, nc * sizeof(BenchPackRecord));
-        if (!p) return;
+        if (!p) { free(rec->argv_json); return; }
         r->items = p;
         r->cap = nc;
     }
@@ -79,6 +138,7 @@ static int compare_fixture_names(const void *a, const void *b) {
 }
 
 static void records_free(BenchPackRecords *r) {
+    for (size_t i = 0; i < r->len; ++i) free(r->items[i].argv_json);
     free(r->items);
     r->items = NULL;
     r->len = r->cap = 0;
@@ -103,7 +163,7 @@ typedef struct {
     int timeout_sec;
     const char *cache_root;
     int asm_refresh;
-    BenchPackRecords *records;
+    BenchPackRecords *results;
     pthread_mutex_t mutex;
     char **selection;
     size_t selection_count;
@@ -132,12 +192,11 @@ static void *asm_worker(void *arg) {
                          NULL, args->cache_root, args->asm_refresh, &local);
 
         pthread_mutex_lock(&args->mutex);
-        for (size_t i = 0; i < local.len; ++i)
-            records_push(args->records, &local.items[i]);
+        args->results[idx] = local;
         size_t completed = ++args->completed_count;
         nyt_msg("ASM", NYT_CYAN, "%zu/%zu %s", completed, args->selection_count, args->selection[idx]);
         pthread_mutex_unlock(&args->mutex);
-        records_free(&local);
+
     }
     return NULL;
 }
@@ -172,12 +231,13 @@ static void run_assembly_parallel(const char *fixtures_dir, char **selection, si
         .timeout_sec = timeout_sec,
         .cache_root = cache_root,
         .asm_refresh = asm_refresh,
-        .records = records,
+        .results = calloc(selection_count, sizeof(BenchPackRecords)),
         .selection = selection,
         .selection_count = selection_count,
     };
-    if (!threads || pthread_mutex_init(&args.mutex, NULL) != 0) {
+    if (!threads || !args.results || pthread_mutex_init(&args.mutex, NULL) != 0) {
         free(threads);
+        free(args.results);
         run_assembly_parallel(fixtures_dir, selection, selection_count, out_dir,
                               ny_bin, nyc_bin, objdump, timeout_sec, cache_root,
                               asm_refresh, 1, records);
@@ -194,6 +254,16 @@ static void run_assembly_parallel(const char *fixtures_dir, char **selection, si
     asm_worker(&args);
     for (int i = 0; i < started; ++i)
         pthread_join(threads[i], NULL);
+    /*
+     * Publish records in plan order, independent of thread completion.
+     */
+    for (size_t i = 0; i < selection_count; ++i) {
+        BenchPackRecords *local = &args.results[i];
+        for (size_t j = 0; j < local->len; ++j)
+            records_push(records, &local->items[j]);
+        free(local->items); /* strings moved into records */
+    }
+    free(args.results);
     pthread_mutex_destroy(&args.mutex);
     free(threads);
 }
@@ -233,11 +303,11 @@ static int copy_file(const char *src, const char *dst) {
 
 static int run_cmd_capture(char *const argv[], const char *log_path,
                            int timeout_sec, char *const envp[], double *elapsed_ms) {
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    pid_t pid = fork();
+    BenchClock timer;
+    pid_t pid = bench_fork(&timer);
     if (pid < 0) return 1;
     if (pid == 0) {
+        if (setpgid(0, 0) != 0) _exit(127);
         int fd = open(log_path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
         if (fd >= 0) {
             dup2(fd, STDOUT_FILENO);
@@ -257,35 +327,10 @@ static int run_cmd_capture(char *const argv[], const char *log_path,
         for (int i = 0; argv[i]; i++) {
             if (strpbrk(argv[i], ";|&$`\n")) _exit(127);
         }
-        execvp(argv[0], argv);
+        bench_exec(&timer, argv[0], argv, NY_PATH);
         _exit(127);
     }
-    int status = 0;
-    for (;;) {
-        pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid) break;
-        if (r < 0) return 1;
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        double elapsed_s = (double)(now.tv_sec - t0.tv_sec) +
-                           (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
-        if (elapsed_s >= (double)timeout_sec) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-            if (elapsed_ms) *elapsed_ms = elapsed_s * 1000.0;
-            return 2;
-        }
-        struct timespec ts = {0, 1000000L};
-        nanosleep(&ts, NULL);
-    }
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    if (elapsed_ms) {
-        *elapsed_ms = ((double)(t1.tv_sec - t0.tv_sec) * 1000.0) +
-                      ((double)(t1.tv_nsec - t0.tv_nsec) / 1000000.0);
-    }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return 1;
+    return bench_wait(&timer, pid, timeout_sec, elapsed_ms);
 }
 
 static char *sha256_hex(const void *data, size_t len) {
@@ -418,8 +463,8 @@ static int assemble_fixture(const char *fixtures_dir,
         snprintf(asm_path, sizeof(asm_path), "%s/%s.asm", dest_dir_ptr, specs[i].route);
         snprintf(log_path, sizeof(log_path), "%s/%s.compile.log", dest_dir_ptr, specs[i].route);
 
-        struct stat compiler_st;
-        stat(specs[i].compiler, &compiler_st);
+        struct stat compiler_st = {0};
+        (void)stat(specs[i].compiler, &compiler_st);
 
         const char *source = strcmp(specs[i].route, "nyc") == 0
                         ? c_src : ny_src;
@@ -433,11 +478,38 @@ static int assemble_fixture(const char *fixtures_dir,
                                source_hash ? source_hash : "", objdump ? objdump : "");
         free(source_hash);
 
-        char *key_hash = sha256_hex(key_input, key_len);
+        if (key_len < 0 || (size_t)key_len >= sizeof(key_input)) return 1;
+        char *key_hash = sha256_hex(key_input, (size_t)key_len);
+        if (!key_hash) return 1;
         char cache_dir[PATH_MAX];
         snprintf(cache_dir, sizeof(cache_dir), "%s/%s", cache_root, key_hash);
         free(key_hash);
 
+        char *compile_argv[16];
+        int argc = 0;
+        bool is_nyc = strcmp(specs[i].route, "nyc") == 0;
+        bool is_nyr = strcmp(specs[i].route, "nyr") == 0;
+        compile_argv[argc++] = (char *)specs[i].compiler;
+        compile_argv[argc++] = "-O3";
+        if (is_nyc) {
+            compile_argv[argc++] = "--all";
+            compile_argv[argc++] = c_src;
+            compile_argv[argc++] = obj_path;
+        } else {
+            compile_argv[argc++] = "--no-progress";
+            compile_argv[argc++] = is_nyr
+                ? "--native-backend=x86_64"
+                : "--native-backend=llvm";
+            if (is_nyr)
+                compile_argv[argc++] = "--native-only";
+            compile_argv[argc++] = "--run=none";
+            compile_argv[argc++] = "--output";
+            compile_argv[argc++] = obj_path;
+            compile_argv[argc++] = ny_src;
+        }
+        compile_argv[argc] = NULL;
+        const char *fields[] = {specs[i].route, specs[i].compiler, source, obj_path};
+        char *compile_plan = pack_command(compile_argv, argc, fields, 4);
         int cached = 0;
         if (!asm_refresh) {
             char cached_asm[PATH_MAX], cached_log[PATH_MAX];
@@ -453,15 +525,7 @@ static int assemble_fixture(const char *fixtures_dir,
                 BenchPackRecord rec = {0};
                 snprintf(rec.route, sizeof(rec.route), "%s", specs[i].route);
                 snprintf(rec.fixture, sizeof(rec.fixture), "%s", name);
-                if (strcmp(specs[i].route, "nyc") == 0) {
-                    snprintf(rec.argv, sizeof(rec.argv), "%s --all -O3 %s -o %s",
-                             specs[i].compiler, c_src, obj_path);
-                } else {
-                    snprintf(rec.argv, sizeof(rec.argv), "%s %s -O3 %s --output=%s %s",
-                             specs[i].compiler, specs[i].flags,
-                             strcmp(specs[i].route, "nyr") == 0 ? "--native-only" : "",
-                             obj_path, has_ny ? ny_src : c_src);
-                }
+                rec.argv_json = pack_argv_json(compile_argv);
                 rec.exit_code = 0;
                 rec.seconds = 0;
                 snprintf(rec.log, sizeof(rec.log), "%s", log_path);
@@ -473,47 +537,13 @@ static int assemble_fixture(const char *fixtures_dir,
         }
 
         if (!cached) {
-            char *compile_argv[16];
-            int argc = 0;
-            bool is_nyc = strcmp(specs[i].route, "nyc") == 0;
-            bool is_nyr = strcmp(specs[i].route, "nyr") == 0;
-
-            compile_argv[argc++] = (char *)specs[i].compiler;
-            compile_argv[argc++] = "-O3";
-
-            if (is_nyc) {
-                compile_argv[argc++] = "--all";
-                compile_argv[argc++] = c_src;
-                compile_argv[argc++] = obj_path;
-            } else {
-                compile_argv[argc++] = "--no-progress";
-                compile_argv[argc++] = is_nyr
-                    ? "--native-backend=x86_64"
-                    : "--native-backend=llvm";
-                if (is_nyr)
-                    compile_argv[argc++] = "--native-only";
-                compile_argv[argc++] = "--run=none";
-                compile_argv[argc++] = "--output";
-                compile_argv[argc++] = obj_path;
-                compile_argv[argc++] = ny_src;
-            }
-            compile_argv[argc] = NULL;
-
             double elapsed = 0;
             int rc = run_cmd_capture(compile_argv, log_path, timeout_sec, envp, &elapsed);
 
             BenchPackRecord rec = {0};
             snprintf(rec.route, sizeof(rec.route), "%s", specs[i].route);
             snprintf(rec.fixture, sizeof(rec.fixture), "%s", name);
-            size_t argv_used = 0;
-            for (int j = 0; compile_argv[j]; j++) {
-                size_t remaining = sizeof(rec.argv) - argv_used;
-                int written = snprintf(rec.argv + argv_used, remaining,
-                                       "%s ", compile_argv[j]);
-                if (written < 0 || (size_t)written >= remaining)
-                    break;
-                argv_used += (size_t)written;
-            }
+            rec.argv_json = pack_argv_json(compile_argv);
             rec.exit_code = rc;
             rec.seconds = round(elapsed / 1000.0 * 1000) / 1000.0;
             snprintf(rec.log, sizeof(rec.log), "%s", log_path);
@@ -524,7 +554,10 @@ static int assemble_fixture(const char *fixtures_dir,
                 char disasm_log[PATH_MAX];
                 snprintf(disasm_log, sizeof(disasm_log), "%s/%s.disasm.log", dest_dir_ptr, specs[i].route);
                 char *disasm_argv[] = {(char *)objdump, "-dr", "-Mintel", obj_path, NULL};
+                const char *disasm_fields[] = {"objdump", objdump, obj_path, ""};
+                char *disasm_plan = pack_command(disasm_argv, 4, disasm_fields, 4);
                 int drc = run_cmd_capture(disasm_argv, asm_path, timeout_sec, NULL, NULL);
+                free(disasm_plan);
                 if (drc != 0) {
                     /*
                      * keep asm path empty on failure; log retained
@@ -542,8 +575,37 @@ static int assemble_fixture(const char *fixtures_dir,
             }
             unlink(obj_path);
         }
+        free(compile_plan);
     }
     return 1;
+}
+
+static int pack_string(FILE *batch, const char *value) {
+    char *data = NULL;
+    size_t size = 0;
+    FILE *stream = open_memstream(&data, &size);
+    if (!stream) return 0;
+    pack_quote(stream, value);
+    int ok = !fclose(stream) && data && ny_read_field(batch, data);
+    free(data);
+    return ok;
+}
+
+static void pack_publish(FILE *output, FILE *reference, FILE *batch, int ok, const char *mode) {
+    if (reference) {
+        char *text = ok ? ny_read_verified(batch, mode, reference) : NULL;
+        if (text) {
+            fprintf(output, "%s\n", text);
+            free(text);
+        } else {
+            rewind(reference);
+            char buf[8192];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), reference)) > 0) fwrite(buf, 1, n, output);
+        }
+        fclose(reference);
+    }
+    if (batch) fclose(batch);
 }
 
 static void write_manifest(const char *out_dir, BenchPackRecords *records,
@@ -552,8 +614,11 @@ static void write_manifest(const char *out_dir, BenchPackRecords *records,
                            int asm_all, const char *asm_cache) {
     char manifest_path[PATH_MAX];
     snprintf(manifest_path, sizeof(manifest_path), "%s/manifest.json", out_dir);
-    FILE *f = fopen(manifest_path, "w");
-    if (!f) return;
+    FILE *output = fopen(manifest_path, "w");
+    if (!output) return;
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    FILE *f = reference ? reference : output;
 
     time_t now = time(NULL);
     struct tm tmv;
@@ -579,13 +644,13 @@ static void write_manifest(const char *out_dir, BenchPackRecords *records,
     fprintf(f, "  \"settings\": {\n");
     fprintf(f, "    \"runs\": %d,\n", runs);
     fprintf(f, "    \"timeout\": %d,\n", timeout);
-    fprintf(f, "    \"pattern\": \"%s\",\n", pattern ? pattern : "");
+    fputs("    \"pattern\": ", f); pack_quote(f, pattern ? pattern : ""); fputs(",\n", f);
     fprintf(f, "    \"opt\": 3,\n");
     fprintf(f, "    \"jobs\": %d,\n", jobs);
     fprintf(f, "    \"asm_jobs\": %d,\n", asm_jobs);
     fprintf(f, "    \"asm_all\": %s,\n", asm_all ? "true" : "false");
-    fprintf(f, "    \"asm_cache\": \"%s\",\n", asm_cache);
-    fprintf(f, "    \"concurrent_asm\": true\n");
+    fputs("    \"asm_cache\": ", f); pack_quote(f, asm_cache); fputs(",\n", f);
+    fprintf(f, "    \"concurrent_asm\": false\n");
     fprintf(f, "  },\n");
     fprintf(f, "  \"routes\": {\n");
     fprintf(f, "    \"native\": \"NYR benchmark runner with LLVM/C/NYC comparisons\",\n");
@@ -595,42 +660,53 @@ static void write_manifest(const char *out_dir, BenchPackRecords *records,
     fprintf(f, "  },\n");
     fprintf(f, "  \"commands\": [\n");
 
+    int ok = reference && pack_string(batch, timestamp) && pack_string(batch, platform) &&
+             pack_string(batch, machine) && ny_read_decimal(batch, runs) &&
+             ny_read_decimal(batch, timeout) && pack_string(batch, pattern ? pattern : "") &&
+             ny_read_decimal(batch, jobs) && ny_read_decimal(batch, asm_jobs) &&
+             ny_read_field(batch, asm_all ? "true" : "false") && pack_string(batch, asm_cache);
     for (size_t i = 0; i < records->len; i++) {
         BenchPackRecord *r = &records->items[i];
-        fprintf(f, "    {\n");
-        fprintf(f, "      \"route\": \"%s\",\n", r->route);
-        if (r->fixture[0]) fprintf(f, "      \"fixture\": \"%s\",\n", r->fixture);
-        fprintf(f, "      \"argv\": [");
-        char *argv_copy = strdup(r->argv);
-        char *token = strtok(argv_copy, " ");
-        int first = 1;
-        while (token) {
-            if (!first) fprintf(f, ", ");
-            fprintf(f, "\"%s\"", token);
-            first = 0;
-            token = strtok(NULL, " ");
+        if (ok) {
+            char seconds[64];
+            snprintf(seconds, sizeof(seconds), "%.3f", r->seconds);
+            ok = pack_string(batch, r->route) && pack_string(batch, r->fixture) &&
+                 ny_read_field(batch, r->argv_json ? r->argv_json : "[]") &&
+                 ny_read_decimal(batch, r->exit_code) && ny_read_field(batch, seconds) &&
+                 pack_string(batch, r->log) && ny_read_decimal(batch, !!r->cached) &&
+                 pack_string(batch, r->error);
         }
-        free(argv_copy);
-        fprintf(f, "],\n");
+        fprintf(f, "    {\n");
+        fputs("      \"route\": ", f);
+        pack_quote(f, r->route);
+        if (r->fixture[0]) {
+            fputs(",\n      \"fixture\": ", f);
+            pack_quote(f, r->fixture);
+        }
+        fprintf(f, ",\n      \"argv\": %s,\n", r->argv_json ? r->argv_json : "[]");
         fprintf(f, "      \"exit_code\": %d,\n", r->exit_code);
         fprintf(f, "      \"seconds\": %.3f,\n", r->seconds);
-        fprintf(f, "      \"log\": \"%s\"", r->log);
+        fputs("      \"log\": ", f); pack_quote(f, r->log);
         if (r->cached) fprintf(f, ",\n      \"cached\": true");
-        if (r->error[0]) fprintf(f, ",\n      \"error\": \"%s\"", r->error);
+        if (r->error[0]) { fputs(",\n      \"error\": ", f); pack_quote(f, r->error); }
         fprintf(f, "\n    }%s\n", (i + 1 < records->len) ? "," : "");
     }
 
     fprintf(f, "  ]\n");
     fprintf(f, "}\n");
-    fclose(f);
+    pack_publish(output, reference, batch, ok, "bench-pack-manifest");
+    fclose(output);
 }
 
 static void write_readme(const char *out_dir, BenchPackRecords *records) {
     char readme_path[PATH_MAX];
     snprintf(readme_path, sizeof(readme_path), "%s/README.md", out_dir);
-    FILE *f = fopen(readme_path, "w");
-    if (!f) return;
-
+    FILE *output = fopen(readme_path, "w");
+    if (!output) return;
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    FILE *f = reference ? reference : output;
+    bool ok = reference != NULL;
     int failures = 0;
     for (size_t i = 0; i < records->len; i++) {
         if (records->items[i].exit_code) failures++;
@@ -639,7 +715,7 @@ static void write_readme(const char *out_dir, BenchPackRecords *records) {
     fprintf(f, "# Nytrix benchmark evidence\n\n");
     fprintf(f, "These results describe the build host, not the recipient host.\n");
     fprintf(f, "Compare checksums and failures before performance. Do not compare unvalidated timings.\n");
-    fprintf(f, "Assembly generation may run concurrently with benchmarks and perturb timings.\n");
+    fprintf(f, "Assembly generation finishes before benchmark timing begins.\n");
     fprintf(f, "The native benchmark report already compares NYR, LLVM, C, and NYC.\n");
     fprintf(f, "The NYC artifacts are compile/disassembly evidence, not NYC runtime speed measurements.\n\n");
     fprintf(f, "## Summary\n\n");
@@ -653,6 +729,8 @@ static void write_readme(const char *out_dir, BenchPackRecords *records) {
     int has_failures = 0;
     for (size_t i = 0; i < records->len; i++) {
         BenchPackRecord *r = &records->items[i];
+        ok = ok && ny_read_field(batch, r->route) && ny_read_field(batch, r->fixture) &&
+             ny_read_decimal(batch, r->exit_code) && ny_read_field(batch, r->log);
         if (r->exit_code) {
             has_failures = 1;
             fprintf(f, "- `%s` %s: exit %d, `%s`\n",
@@ -661,7 +739,8 @@ static void write_readme(const char *out_dir, BenchPackRecords *records) {
         }
     }
     if (!has_failures) fprintf(f, "None\n");
-    fclose(f);
+    pack_publish(output, reference, batch, ok, "bench-pack-report");
+    fclose(output);
 }
 
 int ny_perf_bench_main(int argc, char **argv) {
@@ -813,16 +892,20 @@ int ny_perf_bench_main(int argc, char **argv) {
         }
     }
 
-    qsort(asm_selection, asm_selection_count, sizeof(char *),
-          compare_fixture_names);
+    ny_read_sort_paths(asm_selection, asm_selection_count, compare_fixture_names);
 
     char *objdump = getenv("OBJDUMP");
     if (!objdump) objdump = "objdump";
-    if (!shutil_which(objdump)) objdump = "llvm-objdump";
-    if (!shutil_which(objdump)) objdump = NULL;
+    char *resolved = shutil_which(objdump);
+    if (!resolved) {
+        objdump = "llvm-objdump";
+        resolved = shutil_which(objdump);
+    }
+    if (!resolved) objdump = NULL;
+    free(resolved);
 
     nyt_msg("BENCH", NYT_CYAN, "%d workers · %d runs · assembly saved to archive", jobs, runs);
-    nyt_msg("ASM", NYT_CYAN, "%zu fixtures · %d workers · cached; starting alongside benchmarks",
+    nyt_msg("ASM", NYT_CYAN, "%zu fixtures · %d workers · assembly before benchmarks",
             asm_selection_count, asm_jobs < (int)asm_selection_count ? asm_jobs : (int)asm_selection_count);
 
     BenchPackRecords records = {0};
@@ -883,6 +966,10 @@ int ny_perf_bench_main(int argc, char **argv) {
     }
     bench_argv[bargc] = NULL;
 
+    const char *fields[] = {ny_test_bin, ny_bin, jobs_s, runs_s, timeout_s,
+                            json_out, csv_out, md_out, pattern};
+    char *plan = pack_command(bench_argv, bargc, fields, 9);
+
     char log_path[PATH_MAX];
     snprintf(log_path, sizeof(log_path), "%s/run.log", native_dir);
     double bench_elapsed = 0;
@@ -890,18 +977,8 @@ int ny_perf_bench_main(int argc, char **argv) {
 
     BenchPackRecord bench_rec = {0};
     snprintf(bench_rec.route, sizeof(bench_rec.route), "native");
-    char *argv_str = bench_rec.argv;
-    size_t argv_used = 0;
-    for (int j = 0; bench_argv[j] && argv_used + 1 < sizeof(bench_rec.argv); j++) {
-        int n = snprintf(argv_str + argv_used, sizeof(bench_rec.argv) - argv_used,
-                         "%s%s", j ? " " : "", bench_argv[j]);
-        if (n < 0) break;
-        if ((size_t)n >= sizeof(bench_rec.argv) - argv_used) {
-            argv_used = sizeof(bench_rec.argv) - 1;
-            break;
-        }
-        argv_used += (size_t)n;
-    }
+    bench_rec.argv_json = pack_argv_json(bench_argv);
+    free(plan);
     bench_rec.exit_code = rc;
     bench_rec.seconds = round(bench_elapsed / 1000.0 * 1000.0) / 1000.0;
     snprintf(bench_rec.log, sizeof(bench_rec.log), "%s", log_path);
@@ -950,9 +1027,9 @@ static void discover_fixtures_recursive(const char *dir, const char *base, char 
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
             continue;
         char path[PATH_MAX];
-        snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+        int size = snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
         struct stat st;
-        if (stat(path, &st) != 0) continue;
+        if (size < 0 || (size_t)size >= sizeof(path) || lstat(path, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
             char new_base[PATH_MAX];
             if (base[0]) {

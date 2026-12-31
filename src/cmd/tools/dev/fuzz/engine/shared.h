@@ -77,6 +77,16 @@ static inline void fuzz_file_hash_hex(const char *path, char *out,
   free(f.data);
 }
 
+static inline const char *fuzz_canonical_failure_kind(const char *kind) {
+  static const char *const names[] = {
+      "timeout", "prepare_error", "output_diff", "compiler_crash",
+      "compile_error", "runtime_error"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+    if (kind && strcmp(kind, names[i]) == 0)
+      return names[i];
+  return NULL;
+}
+
 static inline const char *
 fuzz_canonical_generator_method(const char *generator) {
   if (!generator || !*generator || strcmp(generator, "mixed") == 0 ||

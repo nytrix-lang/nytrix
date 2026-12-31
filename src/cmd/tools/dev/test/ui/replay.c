@@ -4,6 +4,7 @@
 #define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 #include "replay.h"
+#include "../../../execute.h"
 
 #ifdef _WIN32
 #include <stdio.h>
@@ -257,7 +258,7 @@ static pid_t child_start(const char *compiler, const char *app,
     dup2(fd, STDERR_FILENO);
     close(fd);
     chdir(root);
-    execv(compiler, args);
+    ny_tool_exec(compiler, args, NY_EXACT);
     _exit(127);
   }
   return pid;

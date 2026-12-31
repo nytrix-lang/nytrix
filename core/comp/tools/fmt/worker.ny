@@ -1,4 +1,5 @@
 ;; Ny-owned structural analysis command; the C launcher supplies source paths.
+module core.comp.tools.fmt.worker()
 use core
 use core.comp.tools.fmt.structure (analyze_structure)
 use core.comp.tools.fmt.analysis (analyze_source)
@@ -29,7 +30,7 @@ fn _render_diagnostic(str path, dict issue) {
    if hint.len > 0 { print("  hint: " + hint) }
 }
 
-fn main() int {
+fn _main() int {
    def arguments = positionals()
    mut json = false
    mut analysis = false
@@ -68,4 +69,4 @@ fn main() int {
    failures > 0 ? 1 : 0
 }
 
-exit(main())
+#main { exit(_main()) }

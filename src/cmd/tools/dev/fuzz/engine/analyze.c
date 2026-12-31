@@ -3,6 +3,9 @@
  * call-stack signature, and anomaly classification from fuzzer output.
  */
 #include "core.h"
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+#endif
 
 static bool line_has_call_symbol(const char *line, size_t len, const char *symbol) {
   if (!ny_memmem(line, len, "call", 4)) return false;
@@ -130,6 +133,41 @@ static void print_blockers(FILE *out, int hot_runtime_calls, int user_reflective
 #undef ADD_BLOCKER_STR
 }
 
+static void native_blockers(FILE *out, const int *m) {
+  print_blockers(out, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
+                 m[8], m[9], m[10], m[11]);
+}
+
+static void emit_blockers(const int *metrics) {
+#ifdef NY_TOOL_READ_WORKER
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    FILE *reference = tmpfile();
+    bool ok = reference != NULL;
+    for (size_t i = 0; ok && i < 12; ++i) {
+      char value[32];
+      snprintf(value, sizeof(value), "%d", metrics[i]);
+      ok = ny_read_field(batch, value);
+    }
+    char *result = NULL;
+    if (ok) {
+      native_blockers(reference, metrics);
+      if (fputc('\n', reference) != EOF)
+        result = ny_read_verified(batch, "fuzz-ir-blockers", reference);
+    }
+    if (reference)
+      fclose(reference);
+    fclose(batch);
+    if (result) {
+      fputs(result, stdout);
+      free(result);
+      return;
+    }
+  }
+#endif
+  native_blockers(stdout, metrics);
+}
+
 int cmd_analyze_ir(const char *path) {
   file_buf_t f = {0};
   if (!read_file(path, &f)) {
@@ -236,10 +274,12 @@ int cmd_analyze_ir(const char *path) {
          list_new_calls, list_store_helper_calls, list_set_len_calls,
          list_mutation_helper_calls, vector_markers, loop_markers,
          vector_markers ? "true" : "false");
-  print_blockers(stdout, hot_runtime_calls, reflective_calls, rt_mod_calls, std_core_mod_calls,
-                 rt_is_float_obj_calls + rt_flt_to_int_calls, reflect_arith_calls,
-                 vector_markers, list_new_calls, list_store_helper_calls,
-                 list_mutation_helper_calls, tagged_ops, top_entry_string_inits);
+  const int metrics[] = {
+      hot_runtime_calls, reflective_calls, rt_mod_calls, std_core_mod_calls,
+      rt_is_float_obj_calls + rt_flt_to_int_calls, reflect_arith_calls,
+      vector_markers, list_new_calls, list_store_helper_calls,
+      list_mutation_helper_calls, tagged_ops, top_entry_string_inits};
+  emit_blockers(metrics);
   printf("]}\n");
   free(f.data);
   return 0;

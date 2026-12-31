@@ -807,7 +807,7 @@ static void collect_stmt_symbols(lsp_doc_t *doc, ny_stmt_list *body) {
       break;
     }
     case NY_S_LAYOUT: {
-      char *detail = build_layout_detail("layout", s->as.layout.name,
+      char *detail = build_layout_detail("@repr(c) struct", s->as.layout.name,
                                          &s->as.layout.fields);
       doc_add_symbol(
           doc, s->as.layout.name, detail, NULL, LSP_SK_STRUCT, s->tok,
@@ -2733,7 +2733,7 @@ static int semantic_token_type(const char *text, size_t start, size_t len,
     return 19;
   const char *keywords[] = {
       "use",   "module", "fn",       "extern", "def",    "mut",      "if",
-      "elif",  "else",   "while",    "for",    "return", "layout",   "struct",
+      "elif",  "else",   "while",    "for",    "return", "struct",
       "enum",  "impl",   "operator", "match",  "case",   "comptime", "true",
       "false", "nil",    "and",      "or",     "not"};
   for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {

@@ -2,6 +2,8 @@
  * ny-fuzz: seeded differential fuzzer and test-case reducer, reference C compiler versus NYC.
  */
 #include <errno.h>
+#include <dirent.h>
+#include "../../execute.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -22,7 +24,7 @@
 extern char **environ;
 #ifdef NY_TOOL_READ_WORKER
 #include "cmd/tools/read.h"
-int ny_use_read_worker;
+_Atomic int ny_use_read_worker;
 #endif
 
 /*
@@ -72,25 +74,59 @@ static void sb_free(sb_t *b) {
   *b = (sb_t){0};
 }
 
+/*
+ * Generator and compiler outputs cross a process boundary. Never consume a
+ * symlink, pipe, device or hard link as a private case artifact.
+ */
+static bool private_artifact(const char *path, bool allow_missing) {
+  struct stat st;
+  if (lstat(path, &st) != 0)
+    return allow_missing && errno == ENOENT;
+  return S_ISREG(st.st_mode) && st.st_nlink == 1;
+}
+
+static FILE *open_artifact(const char *path, bool writing) {
+  int flags = writing ? O_WRONLY | O_CREAT : O_RDONLY;
+  int fd = open(path, flags | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return NULL;
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+      (writing && ftruncate(fd, 0))) {
+    close(fd);
+    return NULL;
+  }
+  FILE *file = fdopen(fd, writing ? "wb" : "rb");
+  if (!file) close(fd);
+  return file;
+}
+
 static bool read_file(const char *path, sb_t *out) {
-  FILE *f = fopen(path, "rb");
-  if (!f)
-    return false;
+  FILE *f = open_artifact(path, false);
+  if (!f) return false;
   char chunk[4096];
   size_t n;
   while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+    if (out->len + n > 16u * 1024 * 1024) {
+      fclose(f);
+      sb_free(out);
+      return false;
+    }
     sb_reserve(out, n);
     memcpy(out->data + out->len, chunk, n);
     out->len += n;
   }
-  fclose(f);
+  bool failed = ferror(f);
+  if (fclose(f) || failed) {
+    sb_free(out);
+    return false;
+  }
   sb_reserve(out, 0);
   out->data[out->len] = '\0';
   return true;
 }
 
 static bool write_file(const char *path, const char *data, size_t len) {
-  FILE *f = fopen(path, "wb");
+  FILE *f = open_artifact(path, true);
   if (!f)
     return false;
   bool ok = fwrite(data, 1, len, f) == len;
@@ -104,13 +140,27 @@ static void make_dir(const char *path) {
   }
 }
 
-static void remove_tree(const char *path) {
-  char *argv[] = {"rm", "-rf", (char *)path, NULL};
-  pid_t pid;
-  if (posix_spawnp(&pid, "rm", NULL, NULL, argv, environ) == 0) {
-    int status = 0;
-    (void)waitpid(pid, &status, 0);
+/*
+ * Descend only through directory descriptors, never through links.
+ */
+static void remove_case_at(int parent, const char *name) {
+  int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    (void)unlinkat(parent, name, 0);
+    return;
   }
+  DIR *dir = fdopendir(fd);
+  if (!dir) {
+    close(fd);
+    return;
+  }
+  struct dirent *entry;
+  while ((entry = readdir(dir))) {
+    if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, ".."))
+      remove_case_at(fd, entry->d_name);
+  }
+  closedir(dir);
+  (void)unlinkat(parent, name, AT_REMOVEDIR);
 }
 
 /*
@@ -154,25 +204,67 @@ static int run_cmd(char *const argv[], const char *out_path,
                    const char *err_path, int timeout_s) {
   g_child_cpu_ms = 0;
   g_child_rss_kb = 0;
+  if ((out_path && !private_artifact(out_path, true)) ||
+      (err_path && !private_artifact(err_path, true)))
+    return RUN_SPAWN_FAILED;
+  /*
+   * Only the fixed compiler and generator argument lists below use -o.
+   */
+  for (int i = 1; argv[i] && argv[i+1]; ++i)
+    if ((!strcmp(argv[i], "-o") || !strcmp(argv[i], "--output")) &&
+        !private_artifact(argv[i+1], true))
+      return RUN_SPAWN_FAILED;
   posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, 1, out_path ? out_path : "/dev/null",
-                                   O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  posix_spawn_file_actions_addopen(&actions, 2, err_path ? err_path : "/dev/null",
-                                   O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (posix_spawn_file_actions_init(&actions))
+    return RUN_SPAWN_FAILED;
+  posix_spawnattr_t attr;
+  if (posix_spawnattr_init(&attr)) {
+    posix_spawn_file_actions_destroy(&actions);
+    return RUN_SPAWN_FAILED;
+  }
+  int flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW;
+  int rc = posix_spawnattr_setpgroup(&attr, 0) ||
+           posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) ||
+           posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0) ||
+           posix_spawn_file_actions_addopen(&actions, 1, out_path ? out_path : "/dev/null", flags, 0644) ||
+           posix_spawn_file_actions_addopen(&actions, 2, err_path ? err_path : "/dev/null", flags, 0644);
   pid_t pid;
-  int rc = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
+  if (!rc) {
+#ifdef NY_TOOL_EXEC_WORKER
+    char helper[PATH_MAX], *args[4100];
+    if (ny_exec_args(argv[0], argv, NY_PATH, helper, args) &&
+        !posix_spawn(&pid, helper, &actions, &attr, args, environ))
+      rc = 0;
+    else
+#endif
+      rc = posix_spawnp(&pid, argv[0], &actions, &attr, argv, environ);
+  }
+  posix_spawnattr_destroy(&attr);
   posix_spawn_file_actions_destroy(&actions);
   if (rc != 0)
     return RUN_SPAWN_FAILED;
   struct timespec nap = {0, 5 * 1000 * 1000};
-  long waited_ms = 0;
+  struct timespec start, now;
+  clock_gettime(CLOCK_MONOTONIC, &start);
   for (;;) {
     int status = 0;
     struct rusage usage;
     memset(&usage, 0, sizeof(usage));
+#ifdef __linux__
+    /*
+     * Keep the leader unreaped until its descendants have been stopped.
+     */
+    siginfo_t info = {0};
+    pid_t done = waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT);
+    if (!done && info.si_pid == pid) {
+      (void)kill(-pid, SIGKILL);
+      do {
+        done = wait4(pid, &status, 0, &usage);
+      } while (done < 0 && errno == EINTR);
+    }
+#else
     pid_t done = wait4(pid, &status, WNOHANG, &usage);
+#endif
     if (done == pid) {
       g_child_cpu_ms = usage.ru_utime.tv_sec * 1000 + usage.ru_utime.tv_usec / 1000 +
                        usage.ru_stime.tv_sec * 1000 + usage.ru_stime.tv_usec / 1000;
@@ -185,13 +277,17 @@ static int run_cmd(char *const argv[], const char *out_path,
     }
     if (done < 0 && errno != EINTR)
       return RUN_SPAWN_FAILED;
-    if (waited_ms > (long)timeout_s * 1000) {
-      kill(pid, SIGKILL);
-      (void)waitpid(pid, &status, 0);
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec - start.tv_sec > timeout_s ||
+        (now.tv_sec - start.tv_sec == timeout_s && now.tv_nsec >= start.tv_nsec)) {
+      (void)kill(-pid, SIGKILL);
+      (void)kill(pid, SIGKILL);
+      while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
       return RUN_TIMEOUT;
     }
     nanosleep(&nap, NULL);
-    waited_ms += 5;
+
   }
 }
 
@@ -209,6 +305,7 @@ typedef struct {
   const char *ref2;     /* second reference compiler used as a tie-breaker */
   const char *baseline; /* file holding the compile-cost baseline */
   bool save_baseline;
+  bool sandbox;
   int routes;           /* bit 0 object, 1 direct encoder, 2 assembly */
   int profile;          /* -1 all, 0 integer ... 7 atomic-supported */
   long seed_lo;
@@ -222,6 +319,28 @@ typedef struct {
   char opts[4][8];
   int opt_count;
 } config_t;
+
+/*
+ * Compilers run in the host workspace. Generated executables receive a
+ * private filesystem, PID and network namespace, and no host environment.
+ */
+static int run_generated(const config_t *cfg, char *const argv[],
+                         const char *output) {
+  if (!private_artifact(argv[0], false)) return RUN_SPAWN_FAILED;
+  if (!cfg->sandbox)
+    return run_cmd(argv, output, NULL, cfg->timeout_s);
+  char binary[PATH_MAX];
+  if (!realpath(argv[0], binary))
+    return RUN_SPAWN_FAILED;
+  char *isolated[] = {
+      "/usr/bin/bwrap", "--unshare-all", "--die-with-parent",
+      "--clearenv", "--setenv", "PATH", "/usr/bin",
+      "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib",
+      "--ro-bind-try", "/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc",
+      "--tmpfs", "/tmp", "--chdir", "/tmp", "--ro-bind", binary, "/case",
+      "--", "/case", NULL};
+  return run_cmd(isolated, output, NULL, cfg->timeout_s);
+}
 
 /*
  * Builtin generator: undefined-behaviour-free integer programs
@@ -547,9 +666,11 @@ static void gen_bits(uint64_t seed, sb_t *out) {
   for (int i = 0; i < nf; ++i)
     sb_addf(out, "  b.f%d = %uu;\n", i, rng_below(&r, 1u << 30));
   unsigned calls = 3 + rng_below(&r, 6);
-  for (unsigned c = 0; c < calls; ++c)
-    sb_addf(out, "  b = u%u(b, %uu);\n  mix_bits(b);\n",
-            rng_below(&r, (unsigned)nfun), rng_below(&r, 1u << 20));
+  for (unsigned c = 0; c < calls; ++c) {
+    unsigned fn = rng_below(&r, (unsigned)nfun);
+    unsigned arg = rng_below(&r, 1u << 20);
+    sb_addf(out, "  b = u%u(b, %uu);\n  mix_bits(b);\n", fn, arg);
+  }
   gen_epilogue(out);
 }
 
@@ -599,9 +720,11 @@ static void gen_atomic(uint64_t seed, sb_t *out) {
   gen_preamble(out);
   static const char *const types[] = {"uint8_t", "uint16_t", "uint32_t", "uint64_t"};
   int n = 3 + (int)rng_below(&r, 4);
-  for (int i = 0; i < n; ++i)
-    sb_addf(out, "static %s a%d = %uu;\n", types[rng_below(&r, 4)], i,
-            rng_below(&r, 1u << 20));
+  for (int i = 0; i < n; ++i) {
+    const char *ty = types[rng_below(&r, 4)];
+    unsigned value = rng_below(&r, 1u << 20);
+    sb_addf(out, "static %s a%d = %uu;\n", ty, i, value);
+  }
   sb_addf(out, "static __attribute__((noinline)) void step(unsigned k) {\n");
   unsigned stmts = 5 + rng_below(&r, 8);
   for (unsigned i = 0; i < stmts; ++i) {
@@ -649,7 +772,12 @@ static void gen_alias(uint64_t seed, sb_t *out) {
     case 0: sb_addf(out, "  p[%u] = (unsigned char)(p[%u] + k);\n", a, (a * 5 + 3) % 64 ? (a * 5 + 3) % 64 : 1); break;
     case 1: sb_addf(out, "  u.q = buf[%u]; u.w[%u] ^= k; buf[%u] = u.q;\n", b, rng_below(&r, 2), (b + 1) % 8); break;
     case 2: sb_addf(out, "  memcpy(&t, p + %u, sizeof t); t += k; memcpy(p + %u, &t, sizeof t);\n", a % 61, (a + 7) % 61 ? (a + 7) % 61 : 1); break;
-    case 3: sb_addf(out, "  u.q = buf[%u]; u.h[%u] = (uint16_t)(u.h[%u] * 3 + k); buf[%u] = u.q;\n", b, rng_below(&r, 4), rng_below(&r, 4), b); break;
+    case 3: {
+      unsigned h0 = rng_below(&r, 4);
+      unsigned h1 = rng_below(&r, 4);
+      sb_addf(out, "  u.q = buf[%u]; u.h[%u] = (uint16_t)(u.h[%u] * 3 + k); buf[%u] = u.q;\n", b, h0, h1, b);
+      break;
+    }
     case 4: sb_addf(out, "  buf[%u] = (buf[%u] << (k & 31)) | (buf[%u] >> 7);\n", b, (b + 3) % 8, (b + 5) % 8); break;
     default: sb_addf(out, "  { unsigned char *q = p + %u; q[0] ^= (unsigned char)k; q[1] += q[0]; }\n", a % 62);
     }
@@ -691,10 +819,12 @@ static void gen_gnu(uint64_t seed, sb_t *out) {
   }
   sb_addf(out, "  return r + gp.a + gp.d;\n}\nint main(void) {\n");
   unsigned calls = 3 + rng_below(&r, 5);
-  for (unsigned c = 0; c < calls; ++c)
-    sb_addf(out, "  mix(f(%lluull, %uu));\n",
-            ((unsigned long long)rng_below(&r, 1u << 30) << 20) | rng_below(&r, 1u << 20),
-            rng_below(&r, 1u << 24));
+  for (unsigned c = 0; c < calls; ++c) {
+    unsigned long long hi = rng_below(&r, 1u << 30);
+    unsigned long long lo = rng_below(&r, 1u << 20);
+    unsigned third = rng_below(&r, 1u << 24);
+    sb_addf(out, "  mix(f(%lluull, %uu));\n", (hi << 20) | lo, third);
+  }
   sb_addf(out, "  for (int i = 0; i < 4; ++i) mix(tab[i]);\n  mix(gp.b); mix(gp.c);\n");
   gen_epilogue(out);
 }
@@ -767,10 +897,11 @@ static void gen_atomic_supported(uint64_t seed, sb_t *out) {
     sb_addf(out, "  mix(__atomic_load_n(&a%d, 0));\n", i);
   }
   sb_addf(out, "  __sync_synchronize();\n}\nint main(void) {\n");
-  for (unsigned i = 0; i < 5; ++i)
-    sb_addf(out, "  step(%lluull);\n",
-            ((unsigned long long)rng_below(&r, 1u << 30) << 32) |
-            rng_below(&r, 1u << 30));
+  for (unsigned i = 0; i < 5; ++i) {
+    unsigned long long hi = rng_below(&r, 1u << 30);
+    unsigned long long lo = rng_below(&r, 1u << 30);
+    sb_addf(out, "  step(%lluull);\n", (hi << 32) | lo);
+  }
   for (int i = 0; i < 4; ++i)
     sb_addf(out, "  mix(a%d);\n", i);
   gen_epilogue(out);
@@ -861,6 +992,9 @@ typedef struct {
 } case_t;
 
 static outcome_t check_case(const config_t *cfg, const case_t *c) {
+  for (int i = 0; i < 3 && c->ref_inputs[i]; ++i)
+    if (!private_artifact(c->ref_inputs[i], false))
+      return outcome(ST_INVALID, "invalid generator output");
   char ref_exe[PATH_MAX], want_out[PATH_MAX], err[PATH_MAX], inc[PATH_MAX];
   path_in(ref_exe, sizeof(ref_exe), c->dir, "ref");
   path_in(want_out, sizeof(want_out), c->dir, "ref.out");
@@ -876,7 +1010,7 @@ static outcome_t check_case(const config_t *cfg, const case_t *c) {
   ref_argv[n++] = inc;
   if (c->model)
     ref_argv[n++] = (char *)c->model;
-  for (int i = 0; c->ref_inputs[i] && i < 3; ++i)
+  for (int i = 0; i < 3 && c->ref_inputs[i]; ++i)
     ref_argv[n++] = (char *)c->ref_inputs[i];
   ref_argv[n++] = "-o";
   ref_argv[n++] = ref_exe;
@@ -889,11 +1023,11 @@ static outcome_t check_case(const config_t *cfg, const case_t *c) {
     return outcome(ST_INVALID, "reference compile failed: %s", why);
   }
   char *run_ref[] = {ref_exe, NULL};
-  int want_rc = run_cmd(run_ref, want_out, NULL, cfg->timeout_s);
+  int want_rc = run_generated(cfg, run_ref, want_out);
   if (want_rc >= 128)
     return outcome(ST_INVALID, "reference run died with status %d", want_rc);
   sb_t want = {0};
-  read_file(want_out, &want);
+  if (!read_file(want_out, &want)) return outcome(ST_INVALID, "invalid or oversized reference output");
   if (cfg->ref2) {
     /*
      * A second compiler settles disputes about what the program means.
@@ -909,10 +1043,9 @@ static outcome_t check_case(const config_t *cfg, const case_t *c) {
         argv2[i] = ref2_exe;
     if (run_cmd(argv2, NULL, err, cfg->timeout_s * 4) == 0) {
       char *run2[] = {ref2_exe, NULL};
-      int rc2 = run_cmd(run2, ref2_out, NULL, cfg->timeout_s);
+      int rc2 = run_generated(cfg, run2, ref2_out);
       sb_t other = {0};
-      read_file(ref2_out, &other);
-      bool agree = rc2 == want_rc && other.len == want.len &&
+      bool agree = read_file(ref2_out, &other) && rc2 == want_rc && other.len == want.len &&
                    (!want.len || memcmp(other.data, want.data, want.len) == 0);
       sb_free(&other);
       if (!agree) {
@@ -945,6 +1078,7 @@ static outcome_t check_case(const config_t *cfg, const case_t *c) {
                             (char *)c->nyc_unit, "-o", asm_path, NULL};
         rc = run_cmd(asm_argv, NULL, err, cfg->timeout_s * 4);
         note_nyc_compile();
+        if (!rc && !private_artifact(asm_path, false)) rc = RUN_SPAWN_FAILED;
         if (rc == 0) {
           char *as_argv[] = {(char *)cfg->ref, "-w", "-c", asm_path, "-o", obj, NULL};
           rc = run_cmd(as_argv, NULL, err, cfg->timeout_s * 4);
@@ -964,6 +1098,10 @@ static outcome_t check_case(const config_t *cfg, const case_t *c) {
         char why[160];
         first_line(err, why, sizeof(why));
         result = outcome(ST_UNSUPPORTED, "nyc %s rejected: %s", label, why);
+        break;
+      }
+      if (!private_artifact(obj, false)) {
+        result = outcome(ST_INVALID, "invalid object output");
         break;
       }
       char *link_argv[11];
@@ -988,9 +1126,12 @@ static outcome_t check_case(const config_t *cfg, const case_t *c) {
         break;
       }
       char *run_n[] = {exe, NULL};
-      rc = run_cmd(run_n, got_out, NULL, cfg->timeout_s);
+      rc = run_generated(cfg, run_n, got_out);
       sb_t got = {0};
-      read_file(got_out, &got);
+      if (!read_file(got_out, &got)) {
+        result = outcome(ST_INVALID, "invalid or oversized program output");
+        break;
+      }
       bool same = rc == want_rc && got.len == want.len &&
                   (!want.len || memcmp(got.data, want.data, want.len) == 0);
       if (!same) {
@@ -1105,6 +1246,7 @@ typedef struct {
   long next;
   long total;
   int gen_list[3];
+  int *plan;
   int gen_count;
   long counts[ST_COUNT];
   pthread_mutex_t lock;
@@ -1118,10 +1260,11 @@ static const char *gen_name(int gen) {
  * Everything needed to rebuild a failing case: versions, checksum, commands.
  */
 static void tool_first_line(char *const argv[], char *out, size_t cap) {
-  char tmp[PATH_MAX];
-  snprintf(tmp, sizeof(tmp), "/tmp/ny-fuzz-ver-%d-%lu", (int)getpid(),
-           (unsigned long)pthread_self());
-  out[0] = '\0';
+  char tmp[] = "/tmp/ny-fuzz-ver-XXXXXX";
+  out[0] = 0;
+  int fd = mkstemp(tmp);
+  if (fd < 0) return;
+  close(fd);
   if (run_cmd(argv, tmp, NULL, 20) == 0)
     first_line(tmp, out, cap);
   unlink(tmp);
@@ -1130,22 +1273,19 @@ static void tool_first_line(char *const argv[], char *out, size_t cap) {
 static void write_repro(const config_t *cfg, const char *dir, int gen, long seed,
                         const outcome_t *o) {
   char path[PATH_MAX], ref_version[200], nyc_version[200], sum[200] = "";
+  char seed_b[32], next_b[32];
+  snprintf(seed_b, sizeof(seed_b), "%ld", seed);
+  snprintf(next_b, sizeof(next_b), "%ld", seed + 1);
   path_in(path, sizeof(path), dir, "repro.txt");
   char *ref_v[] = {(char *)cfg->ref, "--version", NULL};
   char *nyc_v[] = {(char *)cfg->nyc, "--version", NULL};
   tool_first_line(ref_v, ref_version, sizeof(ref_version));
   tool_first_line(nyc_v, nyc_version, sizeof(nyc_version));
-  char tmp[PATH_MAX];
-  snprintf(tmp, sizeof(tmp), "/tmp/ny-fuzz-sum-%d-%lu", (int)getpid(),
-           (unsigned long)pthread_self());
   char *sha_v[] = {"sha256sum", (char *)cfg->nyc, NULL};
-  if (run_cmd(sha_v, tmp, NULL, 20) == 0) {
-    first_line(tmp, sum, sizeof(sum));
-    char *space = strchr(sum, ' ');
-    if (space)
-      *space = '\0';
-  }
-  unlink(tmp);
+  tool_first_line(sha_v, sum, sizeof(sum));
+  char *space = strchr(sum, ' ');
+  if (space)
+    *space = 0;
   sb_t b = {0};
   sb_addf(&b, "generator: %s\nseed: %ld\nstatus: %s\ndetail: %s\n",
           gen_name(gen), seed, k_status_names[o->status], o->detail);
@@ -1166,7 +1306,48 @@ static void write_repro(const config_t *cfg, const char *dir, int gen, long seed
   for (int i = 0; i < cfg->opt_count; ++i)
     sb_addf(&b, "%s%s", i ? "," : "", cfg->opts[i]);
   sb_addf(&b, "\n");
-  write_file(path, b.data, b.len);
+  int wrote = 0;
+#ifdef NY_TOOL_READ_WORKER
+  FILE *reference = tmpfile();
+  if (reference) {
+    int ok = b.data && fwrite(b.data, 1, b.len, reference) == b.len;
+    FILE *batch = ok ? ny_read_begin() : NULL;
+    if (batch) {
+      char gen_s[16], profile_s[32], opt_s[32], small_s[2];
+      snprintf(gen_s, sizeof(gen_s), "%d", gen);
+      snprintf(profile_s, sizeof(profile_s), "%d", cfg->profile);
+      snprintf(opt_s, sizeof(opt_s), "%d", cfg->opt_count);
+      snprintf(small_s, sizeof(small_s), "%d", cfg->small ? 1 : 0);
+      ok = ny_read_field(batch, gen_s) && ny_read_field(batch, seed_b) &&
+           ny_read_field(batch, next_b) &&
+           ny_read_field(batch, k_status_names[o->status]) &&
+           ny_read_field(batch, o->detail) && ny_read_field(batch, cfg->ref) &&
+           ny_read_field(batch, ref_version) && ny_read_field(batch, cfg->nyc) &&
+           ny_read_field(batch, nyc_version) && ny_read_field(batch, sum) &&
+           ny_read_field(batch, profile_s) && ny_read_field(batch, small_s) &&
+           ny_read_field(batch, opt_s);
+      for (int i = 0; ok && i < cfg->opt_count; ++i)
+        ok = ny_read_field(batch, cfg->opts[i]);
+      char *validated = ok ? ny_read_verified(batch, "fuzz-repro", reference) : NULL;
+      if (validated) {
+        size_t n = strlen(validated);
+        char *copy = malloc(n + 2);
+        if (copy) {
+          memcpy(copy, validated, n);
+          copy[n] = '\n';
+          copy[n + 1] = '\0';
+          wrote = write_file(path, copy, n + 1);
+          free(copy);
+        }
+        free(validated);
+      }
+      fclose(batch);
+    }
+    fclose(reference);
+  }
+#endif
+  if (!wrote)
+    write_file(path, b.data, b.len);
   sb_free(&b);
 }
 
@@ -1175,15 +1356,25 @@ static void *worker(void *arg) {
   const config_t *cfg = pool->cfg;
   for (;;) {
     pthread_mutex_lock(&pool->lock);
-    long index = pool->next++;
+    long index = pool->next;
+    if (index < pool->total) ++pool->next;
     pthread_mutex_unlock(&pool->lock);
     if (index >= pool->total)
       return NULL;
-    int gen = pool->gen_list[index % pool->gen_count];
-    long seed = cfg->seed_lo + index / pool->gen_count;
+    int gen = pool->plan ? pool->plan[index] % 8 : pool->gen_list[index % pool->gen_count];
+    long seed = cfg->seed_lo + (pool->plan ? pool->plan[index] / 8 : index / pool->gen_count);
     char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "%s/%s-%ld", cfg->outdir, gen_name(gen), seed);
-    make_dir(dir);
+    int n = snprintf(dir, sizeof(dir), "%s/%s-%ld", cfg->outdir, gen_name(gen), seed);
+    if (n <= 0 || (size_t)n + sizeof(".XXXXXX") > sizeof(dir)) {
+      fprintf(stderr, "ny-fuzz: case path too long\n");
+      exit(2);
+    }
+    if (mkdir(dir, 0700)) {
+      if (errno != EEXIST || !mkdtemp(strcat(dir, ".XXXXXX"))) {
+        fprintf(stderr, "ny-fuzz: cannot create case directory: %s\n", strerror(errno));
+        exit(2);
+      }
+    }
     outcome_t o = gen == GEN_BUILTIN   ? run_builtin_seed(cfg, seed, dir)
                   : gen == GEN_YARPGEN ? run_yarpgen_seed(cfg, seed, dir)
                                        : run_csmith_seed(cfg, seed, dir);
@@ -1200,7 +1391,7 @@ static void *worker(void *arg) {
         o.status == ST_DISPUTE)
       write_repro(cfg, dir, gen, seed, &o);
     if (!keep)
-      remove_tree(dir);
+      remove_case_at(AT_FDCWD, dir);
   }
 }
 
@@ -1227,16 +1418,57 @@ static int command_run(config_t *cfg) {
     fputs("ny-fuzz: no generator is available\n", stderr);
     return 2;
   }
+  if (cfg->seed_lo < 0 || cfg->seed_hi <= cfg->seed_lo ||
+      cfg->seed_hi - cfg->seed_lo > LONG_MAX / pool.gen_count ||
+      cfg->jobs > 1024) {
+    fputs("ny-fuzz: invalid campaign size or job count\n", stderr);
+    return 2;
+  }
   make_dir(cfg->outdir);
+  struct stat root;
+  if (lstat(cfg->outdir, &root) || !S_ISDIR(root.st_mode)) {
+    fputs("ny-fuzz: expected an output directory, not a link\n", stderr);
+    return 2;
+  }
   long seeds = cfg->seed_hi - cfg->seed_lo;
   pool.total = seeds * pool.gen_count;
-  int jobs = cfg->jobs > 0 ? cfg->jobs : 1;
+  int jobs = cfg->jobs > pool.total ? (int)pool.total : cfg->jobs;
+#ifdef NY_TOOL_READ_WORKER
+  FILE *campaign_batch = pool.total < 100000 ? ny_read_begin() : NULL;
+  if (campaign_batch) {
+    int ok = ny_read_decimal(campaign_batch, cfg->jobs) &&
+             ny_read_decimal(campaign_batch, seeds);
+    for (int i = 0; ok && i < pool.gen_count; ++i)
+      ok = ny_read_decimal(campaign_batch, pool.gen_list[i]);
+    if (ok) {
+      int *plan = ny_read_numbers(campaign_batch, "fuzz-pool", (size_t)pool.total + 1);
+      if (plan && plan[0] > 0 && plan[0] <= jobs) {
+        jobs = plan[0];
+        pool.plan = memmove(plan, plan + 1, (size_t)pool.total * sizeof(*plan));
+      } else {
+        free(plan);
+      }
+    }
+    fclose(campaign_batch);
+    for (long i = 0; pool.plan && i < pool.total; ++i) {
+      if (pool.plan[i] != (i / pool.gen_count) * 8 + pool.gen_list[i % pool.gen_count]) {
+        free(pool.plan);
+        pool.plan = NULL;
+      }
+    }
+  }
+#endif
   pthread_t *threads = calloc((size_t)jobs, sizeof(*threads));
-  for (int i = 0; i < jobs; ++i)
-    pthread_create(&threads[i], NULL, worker, &pool);
-  for (int i = 0; i < jobs; ++i)
+  int launched = 0;
+  while (threads && launched < jobs &&
+         !pthread_create(&threads[launched], NULL, worker, &pool))
+    ++launched;
+  if (!launched)
+    worker(&pool);
+  for (int i = 0; i < launched; ++i)
     pthread_join(threads[i], NULL);
   free(threads);
+  free(pool.plan);
   long compiles = g_nyc_compiles ? g_nyc_compiles : 1;
   long per_compile_ms = g_nyc_cpu_ms / compiles;
   char summary[512];
@@ -1267,7 +1499,7 @@ static int command_run(config_t *cfg) {
                 (cfg->strict && pool.counts[ST_UNSUPPORTED]);
   if (cfg->baseline) {
     long base_ms = 0, base_kb = 0;
-    FILE *f = fopen(cfg->baseline, "r");
+    FILE *f = open_artifact(cfg->baseline, false);
     if (f && fscanf(f, "%ld %ld", &base_ms, &base_kb) == 2 && !cfg->save_baseline) {
       /*
        * Generous bounds: this guards against regressions, not noise.
@@ -1286,11 +1518,10 @@ static int command_run(config_t *cfg) {
     if (f)
       fclose(f);
     if (cfg->save_baseline) {
-      FILE *out = fopen(cfg->baseline, "w");
-      if (out) {
-        fprintf(out, "%ld %ld\n", per_compile_ms, g_nyc_rss_kb);
-        fclose(out);
-      }
+      char baseline[96];
+      int len = snprintf(baseline, sizeof(baseline), "%ld %ld\n", per_compile_ms, g_nyc_rss_kb);
+      if (len <= 0 || (size_t)len >= sizeof(baseline) ||
+          !write_file(cfg->baseline, baseline, (size_t)len)) return 2;
     }
   }
   return failed ? 1 : 0;
@@ -1305,7 +1536,7 @@ typedef struct {
   size_t count;
 } lines_t;
 
-static lines_t split_lines(const char *text) {
+static lines_t split_lines_c(const char *text) {
   lines_t l = {0};
   size_t cap = 0;
   const char *p = text;
@@ -1322,6 +1553,45 @@ static lines_t split_lines(const char *text) {
   return l;
 }
 
+static lines_t split_lines(const char *text) {
+  lines_t l = split_lines_c(text);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && l.count > 0 && l.count <= 100000) {
+    size_t limit = strlen(text) + l.count * 24 + 256;
+    FILE *batch = limit <= (size_t)4 * NY_READ_LIMIT ? ny_read_begin() : NULL;
+    if (batch) {
+      bool ok = ny_read_field(batch, text);
+      char **blocks = ok ? calloc(l.count, sizeof(*blocks)) : NULL;
+      char *raw = ok && blocks ? ny_read_blocks(batch, "fuzz-split-lines",
+                                                blocks, l.count, limit)
+                               : NULL;
+      if (raw) {
+        bool match = true;
+        for (size_t i = 0; i < l.count; ++i) {
+          if (strcmp(blocks[i], l.line[i]) != 0) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          for (size_t i = 0; i < l.count; ++i) {
+            char *copy = strdup(blocks[i]);
+            if (!copy)
+              break;
+            free(l.line[i]);
+            l.line[i] = copy;
+          }
+        }
+        free(raw);
+      }
+      free(blocks);
+      fclose(batch);
+    }
+  }
+#endif
+  return l;
+}
+
 static void free_lines(lines_t *l) {
   for (size_t i = 0; i < l->count; ++i)
     free(l->line[i]);
@@ -1329,9 +1599,9 @@ static void free_lines(lines_t *l) {
   *l = (lines_t){0};
 }
 
-static char *join_lines(char *const *line, size_t count, size_t skip_from,
-                        size_t skip_len, size_t replace_at,
-                        const char *replacement) {
+static char *join_lines_c(char *const *line, size_t count, size_t skip_from,
+                          size_t skip_len, size_t replace_at,
+                          const char *replacement) {
   sb_t b = {0};
   for (size_t i = 0; i < count; ++i) {
     if (i >= skip_from && i < skip_from + skip_len)
@@ -1342,6 +1612,49 @@ static char *join_lines(char *const *line, size_t count, size_t skip_from,
   if (!b.data)
     b.data = strdup("");
   return b.data;
+}
+
+static char *join_lines(char *const *line, size_t count, size_t skip_from,
+                        size_t skip_len, size_t replace_at,
+                        const char *replacement) {
+  char *fallback = join_lines_c(line, count, skip_from, skip_len, replace_at,
+                                replacement);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && fallback && count > 0 && count <= 100000) {
+    size_t limit = strlen(fallback) + 128;
+    FILE *batch = limit <= (size_t)4 * NY_READ_LIMIT ? ny_read_begin() : NULL;
+    if (batch) {
+      char skip_from_b[32], skip_len_b[32], replace_at_b[32];
+      snprintf(skip_from_b, sizeof(skip_from_b), "%lld",
+               skip_from == SIZE_MAX ? -1LL : (long long)skip_from);
+      snprintf(skip_len_b, sizeof(skip_len_b), "%lld", (long long)skip_len);
+      snprintf(replace_at_b, sizeof(replace_at_b), "%lld",
+               replace_at == SIZE_MAX ? -1LL : (long long)replace_at);
+      bool ok = ny_read_field(batch, skip_from_b) &&
+                ny_read_field(batch, skip_len_b) &&
+                ny_read_field(batch, replace_at_b) &&
+                ny_read_field(batch, replacement ? replacement : "");
+      for (size_t i = 0; ok && i < count; ++i)
+        ok = ny_read_field(batch, line[i]);
+      char *blocks[1] = {0};
+      char *raw = ok ? ny_read_blocks(batch, "fuzz-join-lines", blocks, 1,
+                                      limit)
+                     : NULL;
+      if (raw) {
+        if (strcmp(blocks[0], fallback) == 0) {
+          char *copy = strdup(blocks[0]);
+          if (copy) {
+            free(fallback);
+            fallback = copy;
+          }
+        }
+        free(raw);
+      }
+      fclose(batch);
+    }
+  }
+#endif
+  return fallback;
 }
 
 typedef struct {
@@ -1355,6 +1668,33 @@ typedef struct {
 /*
  * GCC must accept the program cleanly and NYC must still differ.
  */
+static bool reducer_trial(int status, bool reject, const char *a, size_t n,
+                          const char *b, size_t m) {
+  if (status == RUN_TIMEOUT || status == RUN_SPAWN_FAILED) return false;
+#ifdef NY_TOOL_READ_WORKER
+  if (status >= 0 && status <= 255 && n + m + 6 <= NY_READ_LIMIT) {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      unsigned char header[] = {reject, status, n, n >> 8, n >> 16, n >> 24};
+      if (fwrite(header, 1, sizeof(header), batch) == sizeof(header) &&
+          (!n || fwrite(a, 1, n, batch) == n) && (!m || fwrite(b, 1, m, batch) == m)) {
+        int *result = ny_read_numbers(batch, "fuzz-trial", 1);
+        if (result && (*result == 0 || *result == 1)) {
+          bool keep = *result;
+          free(result);
+          fclose(batch);
+          return keep;
+        }
+        free(result);
+      }
+      fclose(batch);
+    }
+  }
+#endif
+  return reject ? (status != 0 && b && strstr(b, a))
+                         : (status != 0 || n != m || (n && memcmp(a, b, n)));
+}
+
 static bool still_bad(const reducer_t *rd, const char *text) {
   char src[PATH_MAX], exe_ref[PATH_MAX], exe_n[PATH_MAX], obj[PATH_MAX],
       out_ref[PATH_MAX], out_n[PATH_MAX];
@@ -1372,7 +1712,7 @@ static bool still_bad(const reducer_t *rd, const char *text) {
   if (run_cmd(ref_argv, NULL, NULL, rd->cfg->timeout_s * 4) != 0)
     return false;
   char *run_ref[] = {exe_ref, NULL};
-  if (run_cmd(run_ref, out_ref, NULL, rd->cfg->timeout_s) != 0)
+  if (run_generated(rd->cfg, run_ref, out_ref) != 0)
     return false;
   char *nyc_argv[] = {(char *)rd->cfg->nyc, "-c", (char *)rd->opt, src, "-o", obj,
                       NULL};
@@ -1381,8 +1721,9 @@ static bool still_bad(const reducer_t *rd, const char *text) {
     path_in(err_path, sizeof(err_path), rd->dir, "r.err");
     int status = run_cmd(nyc_argv, NULL, err_path, rd->cfg->timeout_s * 4);
     sb_t text = {0};
-    read_file(err_path, &text);
-    bool match = status != 0 && text.data && strstr(text.data, rd->reject);
+    bool match = read_file(err_path, &text) && text.data &&
+                 reducer_trial(status, true, rd->reject, strlen(rd->reject),
+                               text.data, strlen(text.data));
     sb_free(&text);
     return match;
   }
@@ -1393,6 +1734,7 @@ static bool still_bad(const reducer_t *rd, const char *text) {
                         asm_path, NULL};
     if (run_cmd(asm_argv, NULL, NULL, rd->cfg->timeout_s * 4) != 0)
       return false;
+    if (!private_artifact(asm_path, false)) return false;
     char *as_argv[] = {(char *)rd->cfg->ref, "-w", "-c", asm_path, "-o", obj,
                        NULL};
     if (run_cmd(as_argv, NULL, NULL, rd->cfg->timeout_s * 4) != 0)
@@ -1405,51 +1747,124 @@ static bool still_bad(const reducer_t *rd, const char *text) {
   } else if (run_cmd(nyc_argv, NULL, NULL, rd->cfg->timeout_s * 4) != 0) {
     return false;
   }
+  if (!private_artifact(obj, false)) return false;
   char *link_argv[] = {(char *)rd->cfg->ref, obj, "-o", exe_n, NULL};
   if (run_cmd(link_argv, NULL, NULL, rd->cfg->timeout_s * 4) != 0)
     return false;
   char *run_n[] = {exe_n, NULL};
-  int rc = run_cmd(run_n, out_n, NULL, rd->cfg->timeout_s);
+  int rc = run_generated(rd->cfg, run_n, out_n);
   sb_t a = {0}, b = {0};
-  read_file(out_ref, &a);
-  read_file(out_n, &b);
-  bool differ = rc != 0 || a.len != b.len ||
-                (a.len && memcmp(a.data, b.data, a.len) != 0);
+  bool differ = rc != RUN_SPAWN_FAILED && rc != RUN_TIMEOUT &&
+                read_file(out_ref, &a) && read_file(out_n, &b) &&
+                reducer_trial(rc, false, a.data, a.len, b.data, b.len);
   sb_free(&a);
   sb_free(&b);
   return differ;
 }
 
-static bool is_temp_line(const char *line, char **prefix_out) {
+static char *temp_line_prefix(const char *line) {
   /*
    * "  uint64_t eNN = <expr>;"
    */
   const char *p = line;
   if (strncmp(p, "  uint64_t e", 12) != 0)
-    return false;
+    return NULL;
   const char *eq = strstr(p, " = ");
   if (!eq)
-    return false;
+    return NULL;
   size_t len = strlen(line);
   if (len < 2 || line[len - 1] != ';')
-    return false;
-  *prefix_out = strndup(line, (size_t)(eq - line) + 3);
-  return true;
+    return NULL;
+  return strndup(line, (size_t)(eq - line) + 3);
+}
+
+static void free_prefixes(char **prefix, size_t count) {
+  if (!prefix)
+    return;
+  for (size_t i = 0; i < count; ++i)
+    free(prefix[i]);
+  free(prefix);
+}
+
+static char **temp_prefixes(char *const *line, size_t count) {
+  char **prefix = calloc(count ? count : 1, sizeof(*prefix));
+  if (!prefix)
+    return NULL;
+  for (size_t i = 0; i < count; ++i)
+    prefix[i] = temp_line_prefix(line[i]);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && count > 0 && count <= 100000) {
+    size_t limit = count * 8 + 64;
+    for (size_t i = 0; i < count; ++i) {
+      if (prefix[i])
+        limit += strlen(prefix[i]);
+    }
+    FILE *batch = limit <= (size_t)4 * NY_READ_LIMIT ? ny_read_begin() : NULL;
+    if (batch) {
+      bool ok = true;
+      for (size_t i = 0; ok && i < count; ++i)
+        ok = ny_read_field(batch, line[i]);
+      char **blocks = ok ? calloc(count, sizeof(*blocks)) : NULL;
+      char *raw = ok && blocks ? ny_read_blocks(batch, "fuzz-temp-lines",
+                                                blocks, count, limit)
+                               : NULL;
+      if (raw) {
+        bool match = true;
+        for (size_t i = 0; i < count; ++i) {
+          if (strcmp(blocks[i], prefix[i] ? prefix[i] : "") != 0) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          for (size_t i = 0; i < count; ++i) {
+            char *copy = strdup(blocks[i]);
+            if (!copy)
+              break;
+            free(prefix[i]);
+            if (copy[0]) {
+              prefix[i] = copy;
+            } else {
+              free(copy);
+              prefix[i] = NULL;
+            }
+          }
+        }
+        free(raw);
+      }
+      free(blocks);
+      fclose(batch);
+    }
+  }
+#endif
+  return prefix;
 }
 
 static int command_reduce(const config_t *cfg, const char *dir, const char *opt,
                           const char *reject, int route) {
+  struct stat st;
+  if (lstat(dir, &st) || !S_ISDIR(st.st_mode))
+    return 2;
   char path[PATH_MAX];
   path_in(path, sizeof(path), dir, "p.c");
   sb_t text = {0};
-  if (!read_file(path, &text) || !text.data) {
+  if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size > 16 * 1024 * 1024 ||
+      !read_file(path, &text) || !text.data || memchr(text.data, 0, text.len)) {
+    sb_free(&text);
     fprintf(stderr, "ny-fuzz: cannot read %s\n", path);
     return 2;
   }
-  reducer_t rd = {.cfg = cfg, .dir = dir, .opt = opt, .reject = reject, .route = route};
+  char scratch[PATH_MAX];
+  path_in(scratch, sizeof(scratch), dir, ".reduce-XXXXXX");
+  if (!mkdtemp(scratch)) {
+    sb_free(&text);
+    return 2;
+  }
+  reducer_t rd = {.cfg = cfg, .dir = scratch, .opt = opt, .reject = reject, .route = route};
   if (!still_bad(&rd, text.data)) {
     fprintf(stderr, "ny-fuzz: %s does not differ at %s\n", path, opt);
     sb_free(&text);
+    remove_case_at(AT_FDCWD, scratch);
     return 1;
   }
   lines_t lines = split_lines(text.data);
@@ -1462,8 +1877,25 @@ static int command_reduce(const config_t *cfg, const char *dir, const char *opt,
     bool changed = true;
     while (changed) {
       changed = false;
-      for (long i = (long)lines.count - (long)chunk; i >= 0; i -= (long)chunk) {
-        char *trial = join_lines(lines.line, lines.count, (size_t)i, chunk,
+      const size_t initial = lines.count, trials = initial / chunk;
+      int *plan = NULL;
+#ifdef NY_TOOL_READ_WORKER
+      FILE *batch = trials && initial <= 100000 ? ny_read_begin() : NULL;
+      if (batch) {
+        if (ny_read_decimal(batch, initial) && ny_read_decimal(batch, chunk))
+          plan = ny_read_numbers(batch, "fuzz-deletions", trials);
+        fclose(batch);
+      }
+#endif
+      for (size_t k = 0; plan && k < trials; ++k) {
+        if ((size_t)plan[k] != initial - (k + 1) * chunk) {
+          free(plan);
+          plan = NULL;
+        }
+      }
+      for (size_t index = 0; index < trials; ++index) {
+        size_t i = plan ? (size_t)plan[index] : initial - (index + 1) * chunk;
+        char *trial = join_lines(lines.line, lines.count, i, chunk,
                                  SIZE_MAX, NULL);
         if (still_bad(&rd, trial)) {
           free_lines(&lines);
@@ -1471,9 +1903,8 @@ static int command_reduce(const config_t *cfg, const char *dir, const char *opt,
           changed = true;
         }
         free(trial);
-        if ((size_t)i >= lines.count)
-          i = (long)lines.count;
       }
+      free(plan);
     }
     if (chunk == 1)
       break;
@@ -1484,9 +1915,11 @@ static int command_reduce(const config_t *cfg, const char *dir, const char *opt,
   bool changed = true;
   while (changed) {
     changed = false;
+    size_t prefix_count = lines.count;
+    char **prefixes = temp_prefixes(lines.line, prefix_count);
     for (size_t i = 0; i < lines.count; ++i) {
-      char *prefix = NULL;
-      if (!is_temp_line(lines.line[i], &prefix))
+      char *prefix = prefixes ? prefixes[i] : NULL;
+      if (!prefix)
         continue;
       for (int v = 0; v < 2; ++v) {
         char replacement[256];
@@ -1504,19 +1937,26 @@ static int command_reduce(const config_t *cfg, const char *dir, const char *opt,
         }
         free(trial);
       }
-      free(prefix);
       if (changed)
         break;
     }
+    free_prefixes(prefixes, prefix_count);
   }
   char *final_text = join_lines(lines.line, lines.count, SIZE_MAX, 0, SIZE_MAX, NULL);
   char min_path[PATH_MAX];
   path_in(min_path, sizeof(min_path), dir, "min.c");
-  write_file(min_path, final_text, strlen(final_text));
-  fputs(final_text, stdout);
+  char staged[PATH_MAX];
+  path_in(staged, sizeof(staged), scratch, "min.c");
+  int ok = final_text && write_file(staged, final_text, strlen(final_text)) &&
+           !rename(staged, min_path);
+  remove_case_at(AT_FDCWD, scratch);
+  if (ok)
+    fputs(final_text, stdout);
+  else
+    fprintf(stderr, "ny-fuzz: could not publish %s\n", min_path);
   free(final_text);
   free_lines(&lines);
-  return 0;
+  return ok ? 0 : 2;
 }
 
 /*
@@ -1542,12 +1982,14 @@ static void usage(void) {
       "  --opts LIST    NYC optimization levels (default -O0,-O2)\n"
       "  --jobs N       parallel workers (default: half the CPUs, at most 4)\n"
       "  --timeout S    per-command timeout in seconds (default 30)\n"
+      "  --file-mib N   per-file output limit in MiB (default 64)\n"
       "  --memory-mib N inherited per-process address-space limit in MiB\n"
       "  --profile P    builtin program shape: all (default), int, struct, bits, va, atomic, alias, gnu, atomic-supported\n"
       "  --routes LIST  NYC code routes: object (default), direct, asm\n"
       "  --ref2 CC      second reference compiler; disagreements are oracle disputes\n"
       "  --baseline F   compare compile cost with F (--save-baseline writes it)\n"
       "  --small        smaller builtin programs\n"
+      "  --sandbox      run generated executables in Linux bubblewrap namespaces\n"
       "  --keep         keep passing cases\n"
       "  --strict       count programs NYC rejects as failures\n"
       "\n"
@@ -1578,9 +2020,21 @@ static int parse_gens(const char *list) {
 static void parse_opts(config_t *cfg, const char *list) {
   cfg->opt_count = 0;
   char *copy = strdup(list);
-  for (char *tok = strtok(copy, ","); tok && cfg->opt_count < 4;
-       tok = strtok(NULL, ","))
-    snprintf(cfg->opts[cfg->opt_count++], sizeof(cfg->opts[0]), "%s", tok);
+  if (!copy) exit(2);
+  for (char *tok = strtok(copy, ","); tok; tok = strtok(NULL, ",")) {
+    if (cfg->opt_count >= 4 || strlen(tok) >= sizeof(cfg->opts[0]) ||
+        strncmp(tok, "-O", 2) || !tok[2] ||
+        strspn(tok + 2, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != strlen(tok + 2)) {
+      fputs("ny-fuzz: expected up to four optimization levels such as -O0,-O2\n", stderr);
+      free(copy);
+      exit(2);
+    }
+    strcpy(cfg->opts[cfg->opt_count++], tok);
+  }
+  if (!cfg->opt_count) {
+    free(copy);
+    exit(2);
+  }
   free(copy);
 }
 
@@ -1588,26 +2042,62 @@ static void parse_opts(config_t *cfg, const char *list) {
  * Set an address-space ceiling before spawning workers. All compiler,
  * linker, oracle and test processes inherit it, including grandchildren.
  */
-static bool limit_address_space(const char *arg) {
-#ifdef RLIMIT_AS
+static bool parse_nonnegative(const char *s, long *value, char **end) {
+  if (*s < '0' || *s > '9')
+    return false;
+  errno = 0;
+  char *tail;
+  long n = strtol(s, &tail, 10);
+  if (errno || (!end && *tail))
+    return false;
+  if (end)
+    *end = tail;
+  *value = n;
+  return true;
+}
+
+/*
+ * Seeds keep the historical signed range; only the spelling is strict.
+ */
+static bool parse_seed(const char *s, long *value) {
+  if (!s || !*s)
+    return false;
+  const char *digits = s[0] == '-' ? s + 1 : s;
+  if (*digits < '0' || *digits > '9')
+    return false;
+  errno = 0;
+  char *tail;
+  long n = strtol(s, &tail, 10);
+  if (errno || *tail)
+    return false;
+  *value = n;
+  return true;
+}
+
+static int parse_count(const char *s) {
+  long n;
+  return parse_nonnegative(s, &n, NULL) && n <= INT_MAX ? (int)n : -2;
+}
+
+static bool limit_resource(int resource, const char *option, const char *arg) {
   char *end;
   errno = 0;
   unsigned long long mib = strtoull(arg, &end, 10);
   const unsigned long long unit = 1024ull * 1024ull;
   if (arg[0] < '0' || arg[0] > '9' || *end || errno || !mib ||
       mib > ULLONG_MAX / unit) {
-    fprintf(stderr, "ny-fuzz: invalid --memory-mib value '%s'\n", arg);
+    fprintf(stderr, "ny-fuzz: invalid %s value '%s'\n", option, arg);
     return false;
   }
   unsigned long long bytes = mib * unit;
   rlim_t limit = (rlim_t)bytes;
   struct rlimit limits;
   if ((unsigned long long)limit != bytes || limit == RLIM_INFINITY) {
-    fprintf(stderr, "ny-fuzz: --memory-mib value is out of range\n");
+    fprintf(stderr, "ny-fuzz: %s value is out of range\n", option);
     return false;
   }
-  if (getrlimit(RLIMIT_AS, &limits) != 0) {
-    perror("ny-fuzz: getrlimit(RLIMIT_AS)");
+  if (getrlimit(resource, &limits) != 0) {
+    perror(option);
     return false;
   }
   if (limits.rlim_max != RLIM_INFINITY && limits.rlim_max <= limit)
@@ -1615,16 +2105,11 @@ static bool limit_address_space(const char *arg) {
   limits.rlim_max = limit;
   if (limits.rlim_cur == RLIM_INFINITY || limits.rlim_cur > limit)
     limits.rlim_cur = limit;
-  if (setrlimit(RLIMIT_AS, &limits) != 0) {
-    perror("ny-fuzz: setrlimit(RLIMIT_AS)");
+  if (setrlimit(resource, &limits) != 0) {
+    perror(option);
     return false;
   }
   return true;
-#else
-  (void)arg;
-  fputs("ny-fuzz: --memory-mib is unavailable on this host\n", stderr);
-  return false;
-#endif
 }
 
 int main(int argc, char **argv) {
@@ -1654,7 +2139,7 @@ int main(int argc, char **argv) {
   const char *reduce_opt = "-O0";
   const char *reduce_reject = NULL;
   long gen_seed = 0;
-  const char *memory_mib = NULL;
+  const char *memory_mib = NULL, *file_mib = "64";
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
     const char *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -1696,21 +2181,29 @@ int main(int argc, char **argv) {
                     : !strcmp(name, "alias")  ? 5
                     : !strcmp(name, "gnu")    ? 6
                     : !strcmp(name, "atomic-supported") ? 7
-                                              : atoi(name);
+                                              : parse_count(name);
+      if (cfg.profile < -1 || cfg.profile > 7)
+        return 2;
     } else if (!strcmp(a, "--save-baseline"))
       cfg.save_baseline = true;
     else if (!strcmp(a, "--opts") && v)
       parse_opts(&cfg, argv[++i]);
     else if (!strcmp(a, "--jobs") && v)
-      cfg.jobs = atoi(argv[++i]);
+      cfg.jobs = parse_count(argv[++i]);
     else if (!strcmp(a, "--timeout") && v)
-      cfg.timeout_s = atoi(argv[++i]);
+      cfg.timeout_s = parse_count(argv[++i]);
+    else if (!strcmp(a, "--file-mib") && v)
+      file_mib = argv[++i];
     else if (!strcmp(a, "--memory-mib") && v)
       memory_mib = argv[++i];
-    else if (!strcmp(a, "--seed") && v)
-      gen_seed = atol(argv[++i]);
-    else if (!strcmp(a, "--seeds") && v) {
-      if (sscanf(argv[++i], "%ld:%ld", &cfg.seed_lo, &cfg.seed_hi) != 2) {
+    else if (!strcmp(a, "--seed") && v) {
+      if (!parse_seed(argv[++i], &gen_seed))
+        return 2;
+    } else if (!strcmp(a, "--seeds") && v) {
+      char *sep;
+      if (!parse_nonnegative(argv[++i], &cfg.seed_lo, &sep) || *sep != ':' ||
+          !parse_nonnegative(sep + 1, &cfg.seed_hi, NULL) ||
+          cfg.seed_hi <= cfg.seed_lo) {
         usage();
         return 2;
       }
@@ -1722,6 +2215,8 @@ int main(int argc, char **argv) {
       }
     } else if (!strcmp(a, "--small"))
       cfg.small = true;
+    else if (!strcmp(a, "--sandbox"))
+      cfg.sandbox = true;
     else if (!strcmp(a, "--keep"))
       cfg.keep = true;
     else if (!strcmp(a, "--strict"))
@@ -1731,8 +2226,26 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  if (memory_mib && !limit_address_space(memory_mib))
+  if (!limit_resource(RLIMIT_FSIZE, "--file-mib", file_mib))
     return 2;
+#ifdef RLIMIT_AS
+  if (memory_mib && !limit_resource(RLIMIT_AS, "--memory-mib", memory_mib))
+    return 2;
+#else
+  if (memory_mib) {
+    fputs("ny-fuzz: --memory-mib is unavailable on this host\n", stderr);
+    return 2;
+  }
+#endif
+  if (cfg.timeout_s <= 0 || cfg.timeout_s > INT_MAX / 4 || cfg.jobs <= 0)
+    return 2;
+  if (cfg.sandbox) {
+    char *probe[] = {"/usr/bin/true", NULL};
+    if (run_generated(&cfg, probe, NULL)) {
+      fputs("ny-fuzz: --sandbox requires working Linux bubblewrap namespaces\n", stderr);
+      return 2;
+    }
+  }
   if (!strcmp(command, "run"))
     return command_run(&cfg);
   if (!strcmp(command, "gen")) {
@@ -1740,13 +2253,21 @@ int main(int argc, char **argv) {
     gen_builtin((uint64_t)gen_seed, cfg.small, cfg.profile, &src);
     char *generated = NULL;
 #ifdef NY_TOOL_READ_WORKER
-    if (cfg.profile == 3 || (cfg.profile < 0 && (uint64_t)gen_seed % 8 == 3)) {
+    static const char *const modes[] = {
+        "fuzz-int", "fuzz-struct", "fuzz-bits", "fuzz-va",
+        "fuzz-atomic", "fuzz-alias", "fuzz-gnu", "fuzz-atomic-supported"};
+    int pick = cfg.profile >= 0 ? cfg.profile : (int)((uint64_t)gen_seed % 8);
+    if (pick >= 0 && pick < 8) {
+      const char *mode = modes[pick];
       FILE *batch = ny_read_begin();
       if (batch) {
         char hex[17];
         snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)gen_seed);
-        if (ny_read_field(batch, hex))
-          generated = ny_read_run(batch, "fuzz-va", src.len + 1);
+        int ok = ny_read_field(batch, hex);
+        if (ok && pick == 0)
+          ok = ny_read_field(batch, cfg.small ? "small" : "wide");
+        if (ok)
+          generated = ny_read_run(batch, mode, src.len + 1);
         fclose(batch);
       }
     }

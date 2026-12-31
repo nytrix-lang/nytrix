@@ -39,7 +39,7 @@ def shape_source =
    "   def g = input.get(\"eta\")\n   def h = input.get(\"theta\")\n" +
    "   if is_dict(input) { return a }\n   if is_list(input) { return b }\n" +
    "   if is_str(input) { return c }\n   return nil\n}\n" +
-   "layout shape Input derive(load) { i64: alpha = 0 }\n" +
+   "@repr(c) struct shape Input derive(load) { i64: alpha = 0 }\n" +
    "fn allocate() ptr {\n   def a = malloc(__layout_size(Input))\n" +
    "   store_layout(a, 1)\n   def b = malloc(__layout_size(Input))\n" +
    "   store_layout(b, 2)\n   return a\n}\n" +
@@ -60,7 +60,7 @@ def shape_source =
    "def fake_guard = \"if (__main()) { fake() }\"\n" +
    "fn translate_x() int { return 1 }\nfn translate_y() int { return 2 }\n" +
    "fn translate_z() int { return 3 }\n" +
-   "layout record Probe derive(load) { i64: value = 0 }\n" +
+   "@repr(c) struct record Probe derive(load) { i64: value = 0 }\n" +
    "fn Probe_to_str() str { return \"probe\" }\n" +
    "fn Probe_eq(a, b) bool { return true }\n"
 assert(is_ok(file_write(shape_path, shape_source)), "write boundary source")

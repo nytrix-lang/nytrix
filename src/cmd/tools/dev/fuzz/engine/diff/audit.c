@@ -7430,8 +7430,8 @@ static void status_git_snapshot(const char *cwd, const char *repo, char *head,
     *ok = head_ok && status_ok;
 }
 
-static bool process_cmdline_is_old_nytrix_output_writer(const char *cmdline,
-                                                        const char *cwd) {
+static bool process_cmdline_is_old_nytrix_output_writer_fallback(
+    const char *cmdline, const char *cwd) {
   if (!cmdline || !*cmdline)
     return false;
   if (strstr(cmdline, "fuzz all old-paths") ||
@@ -7461,6 +7461,35 @@ static bool process_cmdline_is_old_nytrix_output_writer(const char *cmdline,
     return false;
   return cmdline_mentions_relative_path(cmdline, "build/cache/test/probe") ||
          cmdline_mentions_relative_path(cmdline, "build/cache");
+}
+
+static bool process_cmdline_is_old_nytrix_output_writer(const char *cmdline,
+                                                        const char *cwd) {
+  bool fallback =
+      process_cmdline_is_old_nytrix_output_writer_fallback(cmdline, cwd);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker)
+    return fallback;
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return fallback;
+  FILE *reference = tmpfile();
+  bool ok = reference && ny_read_field(batch, cmdline) &&
+            ny_read_field(batch, cwd) &&
+            fprintf(reference, "%d\n", fallback ? 1 : 0) > 0;
+  char *validated =
+      ok ? ny_read_verified(batch, "fuzz-old-writer", reference) : NULL;
+  if (reference)
+    fclose(reference);
+  fclose(batch);
+  if (!validated)
+    return fallback;
+  bool result = validated[0] == '1';
+  free(validated);
+  return result;
+#else
+  return fallback;
+#endif
 }
 
 static bool status_find_old_nytrix_output_writer(char *out, size_t out_sz) {
@@ -7889,32 +7918,62 @@ static bool old_path_artifact_live_cockpit_report(const char *path) {
          strcmp(name, "old-paths.md") == 0;
 }
 
-static bool old_path_artifact_contains_stale_reference(const char *path) {
+static bool old_path_artifact_contains_stale_reference_fallback(
+    const char *path, const char *data) {
   if (!old_path_artifact_candidate_file(path))
     return false;
   if (old_path_artifact_live_cockpit_report(path))
     return false;
-  file_buf_t f = {0};
-  if (!read_file(path, &f) || !f.data)
-    return false;
   bool stale_cockpit_command =
-      strstr(f.data, "selftest run --only fuzz_all_help --only "
-                     "fuzz_all_default_pressure") ||
-      strstr(f.data, "--only fuzz_all_full_pressure_remediation --only "
-                     "fuzz_all_plan_coverage_next") ||
-      strstr(f.data, "--only fuzz_all_full_pressure_remediation --only "
-                     "fuzz_all_old_paths");
+      strstr(data, "selftest run --only fuzz_all_help --only "
+                   "fuzz_all_default_pressure") ||
+      strstr(data, "--only fuzz_all_full_pressure_remediation --only "
+                   "fuzz_all_plan_coverage_next") ||
+      strstr(data, "--only fuzz_all_full_pressure_remediation --only "
+                   "fuzz_all_old_paths");
   bool stale_revision_run_good =
       old_path_artifact_revision_snapshot(path) &&
-      (strstr(f.data, "NYTRIX_RUN_REPEAT=good ./build/fuzz/all/run-next.sh") ||
-       strstr(f.data, "NYTRIX_RUN_DRY_RUN=1 NYTRIX_RUN_REPEAT=good"));
-  bool hit = strstr(f.data, "/home/e/nytrix/fuzz") ||
-             strstr(f.data, "../nytrix/fuzz") ||
-             strstr(f.data, "/home/e/nytrix/build/cache") ||
-             strstr(f.data, "../nytrix/build/cache") || stale_cockpit_command ||
-             stale_revision_run_good;
+      (strstr(data, "NYTRIX_RUN_REPEAT=good ./build/fuzz/all/run-next.sh") ||
+       strstr(data, "NYTRIX_RUN_DRY_RUN=1 NYTRIX_RUN_REPEAT=good"));
+  return strstr(data, "/home/e/nytrix/fuzz") ||
+         strstr(data, "../nytrix/fuzz") ||
+         strstr(data, "/home/e/nytrix/build/cache") ||
+         strstr(data, "../nytrix/build/cache") || stale_cockpit_command ||
+         stale_revision_run_good;
+}
+
+static bool old_path_artifact_contains_stale_reference(const char *path) {
+  const bool candidate =
+      old_path_artifact_candidate_file(path) &&
+      !old_path_artifact_live_cockpit_report(path);
+  file_buf_t f = {0};
+  if (candidate && (!read_file(path, &f) || !f.data)) {
+    free(f.data);
+    return false;
+  }
+  const char *data = f.data ? f.data : "";
+  bool fallback = old_path_artifact_contains_stale_reference_fallback(path, data);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    bool ok = reference && ny_read_field(batch, path) &&
+              ny_read_field(batch, data) &&
+              fprintf(reference, "%d\n", fallback ? 1 : 0) > 0;
+    char *validated =
+        ok ? ny_read_verified(batch, "fuzz-artifact-stale", reference) : NULL;
+    if (reference)
+      fclose(reference);
+    if (batch)
+      fclose(batch);
+    if (validated) {
+      fallback = validated[0] == '1';
+      free(validated);
+    }
+  }
+#endif
   free(f.data);
-  return hit;
+  return fallback;
 }
 
 static fuzz_all_old_path_item_t *

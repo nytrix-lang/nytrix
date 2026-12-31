@@ -433,7 +433,9 @@ static int report_entry_cmp(const void *aa, const void *bb) {
     return order;
   if (a->candidate != b->candidate)
     return a->candidate ? 1 : -1;
-  /* Ties within one report retain source order, like the Ny stable sort. */
+  /*
+   * Ties within one report retain source order, like the Ny stable sort.
+   */
   return (a->row > b->row) - (a->row < b->row);
 }
 
@@ -455,8 +457,10 @@ static bool comparison_fields(FILE *batch, const char *name, const BenchRow *a,
   return true;
 }
 
-/* Gate and diagnostics stay independent of the worker. Buffer only opt-in
- * rows, then compare the complete table before sending it to stdout. */
+/*
+ * Gate and diagnostics stay independent of the worker. Buffer only opt-in
+ * rows, then compare the complete table before sending it to stdout.
+ */
 static void print_comparison(FILE *batch, FILE *reference) {
   char *out = ny_read_verified(batch, "bench-row", reference);
   if (out) {
@@ -468,6 +472,39 @@ static void print_comparison(FILE *batch, FILE *reference) {
   char buf[8192];
   size_t got;
   while ((got = fread(buf, 1, sizeof(buf), reference))) fwrite(buf, 1, got, stdout);
+}
+
+static bool config_write_report(FILE *out, JsonSpan before_env,
+                                JsonSpan after_env, bool write_match) {
+  bool config_diff = false;
+  for (size_t i = 0; i < sizeof(config_keys) / sizeof(config_keys[0]); ++i) {
+    JsonSpan a = object_field(before_env, config_keys[i]);
+    JsonSpan b = object_field(after_env, config_keys[i]);
+    if (!config_equal(a, b)) {
+      if (!config_diff)
+        fputs("CONFIGURATION MISMATCH\n", out);
+      config_diff = true;
+      fprintf(out, "  %s: baseline=%.*s candidate=%.*s\n", config_keys[i],
+              a.begin ? (int)(a.end - a.begin) : 4,
+              a.begin ? a.begin : "null",
+              b.begin ? (int)(b.end - b.begin) : 4,
+              b.begin ? b.begin : "null");
+    }
+  }
+  if (config_diff)
+    fputs("Use reports with matching target, engine, workers, samples and toolchains.\n",
+          out);
+  else if (write_match)
+    fputs("MATCH\n", out);
+  return config_diff;
+}
+
+static bool config_batch_span(FILE *batch, JsonSpan span) {
+  size_t n = (size_t)(span.end - span.begin);
+  long at = ftell(batch);
+  return at >= 0 && n <= NY_READ_LIMIT &&
+         (size_t)at <= NY_READ_LIMIT - n - 1 &&
+         fwrite(span.begin, 1, n, batch) == n && fputc(0, batch) != EOF;
 }
 
 static int compare_reports(const char *before_path, const char *after_path,
@@ -493,7 +530,9 @@ static int compare_reports(const char *before_path, const char *after_path,
     goto done;
 
   size_t total = before.len + after.len;
-  /* One permutation supports duplicate detection and the two-way merge. */
+  /*
+   * One permutation supports duplicate detection and the two-way merge.
+   */
   keys = calloc(total ? total : 1, sizeof(*keys));
   if (!keys) {
     fprintf(stderr, "error: out of memory comparing reports\n");
@@ -517,8 +556,10 @@ static int compare_reports(const char *before_path, const char *after_path,
   if (!sorted)
     qsort(keys, total, sizeof(*keys), report_entry_cmp);
 
-  /* Preserve the original diagnostic order even if the first duplicate
-   * appears late in the sorted output. Only compare offsets in one array. */
+  /*
+   * Preserve the original diagnostic order even if the first duplicate
+   * appears late in the sorted output. Only compare offsets in one array.
+   */
   const BenchRow *duplicate[2] = {NULL, NULL};
   for (size_t i = 1; i < total; ++i) {
     const ReportEntry *prev = &keys[i - 1], *cur = &keys[i];
@@ -536,23 +577,42 @@ static int compare_reports(const char *before_path, const char *after_path,
   }
 
   bool config_diff = false;
-  for (size_t i = 0; i < sizeof(config_keys) / sizeof(config_keys[0]); ++i) {
-    JsonSpan a = object_field(before_env, config_keys[i]);
-    JsonSpan b = object_field(after_env, config_keys[i]);
-    if (!config_equal(a, b)) {
-      if (!config_diff)
-        puts("CONFIGURATION MISMATCH");
-      config_diff = true;
-      printf("  %s: baseline=%.*s candidate=%.*s\n", config_keys[i],
-             a.begin ? (int)(a.end - a.begin) : 4,
-             a.begin ? a.begin : "null", b.begin ? (int)(b.end - b.begin) : 4,
-             b.begin ? b.begin : "null");
+  FILE *config_reference = tmpfile();
+  if (!config_reference) {
+    config_diff = config_write_report(stdout, before_env, after_env, false);
+  } else {
+    config_diff = config_write_report(config_reference, before_env, after_env, true);
+    if (config_diff) {
+      char *config_out = NULL;
+      FILE *config_batch = ny_read_begin();
+      if (config_batch) {
+        char count[32];
+        size_t key_count = sizeof(config_keys) / sizeof(config_keys[0]);
+        snprintf(count, sizeof(count), "%zu", key_count);
+        bool ok = ny_read_field(config_batch, count);
+        for (size_t i = 0; ok && i < key_count; ++i)
+          ok = ny_read_field(config_batch, config_keys[i]);
+        if (ok)
+          ok = config_batch_span(config_batch, before_env) &&
+               config_batch_span(config_batch, after_env);
+        if (ok)
+          config_out = ny_read_verified(config_batch, "bench-config", config_reference);
+        fclose(config_batch);
+      }
+      if (config_out) {
+        puts(config_out);
+        free(config_out);
+      } else {
+        rewind(config_reference);
+        char buf[8192];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof(buf), config_reference)))
+          fwrite(buf, 1, got, stdout);
+      }
     }
+    fclose(config_reference);
   }
-  if (config_diff) {
-    puts("Use reports with matching target, engine, workers, samples and toolchains.");
-    goto done;
-  }
+  if (config_diff) goto done;
 
   printf("baseline:  %s\ncandidate: %s\nmetric: %s · regression limit %.2f%%\n",
          before_path, after_path, metrics[metric].label, max_regression);

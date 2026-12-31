@@ -10,6 +10,10 @@ typedef struct {
   size_t cap;
 } cny_sb_t;
 
+/* Accept worker output only when it matches the native emission. */
+void ny_convert_verified(const char *mode, const char *input, size_t len,
+                         cny_sb_t *output);
+
 /* Appends a NUL-terminated string. */
 void cny_sb_add(cny_sb_t *b, const char *s);
 

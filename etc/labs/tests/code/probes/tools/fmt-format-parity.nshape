@@ -102,7 +102,7 @@ def analysis =
    "fn opaque(value) { return value }\n" +
    "fn sqrt(x) { return x }\nfn factorial(n) { return n }\n" +
    ";; audit: type-infer intentional\nfn inferred(value) { return value }\n" +
-   "use core *\nuse core(name)\nlayout Point { center_x: f32, }\n" +
+   "use core *\nuse core(name)\n@repr(c) struct Point { center_x: f32, }\n" +
    "fn sample() {\n   def value = 1   \n\t// TODO resolve this\n" +
    "// Long analyzer probe: this line stays intentionally longer than one hundred and twenty visual columns to exercise Ny-owned width counting.\n" +
    "   def marker = \"TODO\"\n   if (ready){ return(value) }\n" +

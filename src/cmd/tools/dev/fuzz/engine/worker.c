@@ -5,6 +5,9 @@
 #include "core.h"
 #include "json.h"
 #include "shared.h"
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+#endif
 
 typedef struct {
   const char *tool;
@@ -245,6 +248,43 @@ static const char *classify_failure_kind(const char *phase, int rc,
   return crashed ? "compiler_crash" : "prepare_error";
 }
 
+static const char *classify_failure_kind_checked(
+    const char *phase, int rc, bool timed_out, const char *stderr_text,
+    const char *stdout_text) {
+  const char *fallback =
+      classify_failure_kind(phase, rc, timed_out, stderr_text, stdout_text);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker)
+    return fallback;
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return fallback;
+  char rc_text[32];
+  snprintf(rc_text, sizeof(rc_text), "%d", rc);
+  bool ok = ny_read_field(batch, phase) && ny_read_field(batch, rc_text) &&
+            ny_read_field(batch, timed_out ? "1" : "0") &&
+            ny_read_field(batch, stderr_text) &&
+            ny_read_field(batch, stdout_text);
+  FILE *reference = ok ? tmpfile() : NULL;
+  if (!reference) {
+    fclose(batch);
+    return fallback;
+  }
+  ok = fprintf(reference, "%s\n", fallback) > 0;
+  char *validated =
+      ok ? ny_read_verified(batch, "fuzz-classify", reference) : NULL;
+  fclose(reference);
+  fclose(batch);
+  if (!validated)
+    return fallback;
+  const char *kind = fuzz_canonical_failure_kind(validated);
+  free(validated);
+  return kind ? kind : fallback;
+#else
+  return fallback;
+#endif
+}
+
 static void add_failure(compare_state_t *st, const char *tool,
                         const char *phase, const char *flavor, int rc,
                         bool timed_out, const char *stderr_text,
@@ -257,8 +297,8 @@ static void add_failure(compare_state_t *st, const char *tool,
   f->tool = tool;
   f->phase = phase;
   f->flavor = flavor;
-  f->failure_kind =
-      classify_failure_kind(phase, rc, timed_out, stderr_text, stdout_text);
+  f->failure_kind = classify_failure_kind_checked(phase, rc, timed_out,
+                                                  stderr_text, stdout_text);
   f->rc = rc;
   f->timed_out = timed_out;
   f->stderr_text = strdup(stderr_text ? stderr_text : "");
@@ -873,7 +913,7 @@ int cmd_replay_corpus_entry(int argc, char **argv) {
   double timeout_s = atof(arg_value(argc, argv, "--timeout-s", "60"));
   int runs = atoi(arg_value(argc, argv, "--runs", "1"));
   int warmup = atoi(arg_value(argc, argv, "--warmup", "0"));
-  if (!corpus_dir || !*corpus_dir || !entry_id || !*entry_id) {
+  if (!corpus_dir || !*corpus_dir || !fuzz_entry_id_valid(entry_id)) {
     printf("{\"ok\":false,\"error\":\"unsupported\",\"reason\":\"missing-"
            "corpus-entry\"}\n");
     return 3;

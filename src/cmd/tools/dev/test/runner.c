@@ -17,6 +17,7 @@
 
 #include "base/repo.h"
 #include "cmd/tools/read.h"
+#include "../../execute.h"
 #include "base/args.h"
 #include "base/json.h"
 #include "base/strbuf.h"
@@ -1030,8 +1031,10 @@ static int test_path_is_benchmark(const char *path) {
 static size_t shape_names_in_file(const char *path, StrVec *names) {
   if (!path || !names)
     return 0;
-  /* Shape names, metadata and embedded sources can occur beyond the
-   * diagnostic excerpt limit in read_small_file. */
+  /*
+   * Shape names, metadata and embedded sources can occur beyond the
+   * diagnostic excerpt limit in read_small_file.
+   */
   char *data = read_whole_file(path);
   if (!data)
     return 0;
@@ -2073,7 +2076,7 @@ static void test_collect_archive_sibling_sources(const char *archive_path,
   }
   closedir(d);
   if (out->len > 1)
-    qsort(out->items, out->len, sizeof(out->items[0]), path_lex_cmp);
+    ny_read_sort_paths(out->items, out->len, path_lex_cmp);
 }
 
 /*
@@ -2144,7 +2147,7 @@ static void test_collect_fixture_archive_sources(const char *archive_path,
   }
   closedir(dir);
   if (out->len > 1)
-    qsort(out->items, out->len, sizeof(out->items[0]), path_lex_cmp);
+    ny_read_sort_paths(out->items, out->len, path_lex_cmp);
 }
 
 static int test_archive_sources_newer_than_archive(const char *archive_path,
@@ -2321,8 +2324,10 @@ static int test_merge_link_archives(const StrVec *links, char *out,
   int len = snprintf(dir, sizeof(dir), "%s/ny-link-XXXXXX", nyt_temp_dir());
   if (len < 0 || (size_t)len + 32 >= sizeof(dir) || !mkdtemp(dir))
     return 0;
-  /* MRI has its own command syntax. Only feed it generated relative names,
-   * even when a source path has spaces, quotes or a line break. */
+  /*
+   * MRI has its own command syntax. Only feed it generated relative names,
+   * even when a source path has spaces, quotes or a line break.
+   */
   FILE *script = tmpfile();
   int ok = script && snprintf(out, out_len, "%s/merged.a", dir) < (int)out_len;
   size_t linked = 0;
@@ -3219,7 +3224,7 @@ static char *shape_meta_file_cached(const char *path, int *cached) {
   return data;
 }
 
-static char *shape_meta_string(const char *shape_path, const char *key) {
+static char *shape_meta_string_c(const char *shape_path, const char *key) {
   if (!shape_path || !key || !*key)
     return NULL;
   char file[PATH_MAX];
@@ -3248,6 +3253,124 @@ static char *shape_meta_string(const char *shape_path, const char *key) {
   }
   if (!cached)
     free(data);
+  return found;
+}
+
+#ifdef NY_TOOL_READ_WORKER
+/*
+ * Selection and execution look up the same metadata keys repeatedly. Keep a
+ * bounded copy of values already validated against the C reference so each
+ * unique fixture/key pair pays for at most one worker invocation.
+ */
+typedef struct {
+  char *path;
+  char *key;
+  char *value;
+} ShapeMetaValueCacheEntry;
+
+static ShapeMetaValueCacheEntry
+    shape_meta_value_cache[1 << 13];
+static size_t shape_meta_value_cache_count;
+
+static int shape_meta_value_cache_lookup(const char *path, const char *key,
+                                         char **out) {
+  for (size_t i = 0; i < shape_meta_value_cache_count; ++i) {
+    ShapeMetaValueCacheEntry *entry = &shape_meta_value_cache[i];
+    if (strcmp(entry->path, path) == 0 && strcmp(entry->key, key) == 0) {
+      *out = entry->value ? strdup(entry->value) : NULL;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void shape_meta_value_cache_store(const char *path, const char *key,
+                                         const char *value) {
+  if (shape_meta_value_cache_count ==
+      sizeof(shape_meta_value_cache) / sizeof(shape_meta_value_cache[0]))
+    return;
+  char *path_copy = strdup(path);
+  char *key_copy = strdup(key);
+  char *value_copy = value ? strdup(value) : NULL;
+  if (!path_copy || !key_copy || (value && !value_copy)) {
+    free(path_copy);
+    free(key_copy);
+    free(value_copy);
+    return;
+  }
+  shape_meta_value_cache[shape_meta_value_cache_count++] =
+      (ShapeMetaValueCacheEntry){.path = path_copy,
+                                 .key = key_copy,
+                                 .value = value_copy};
+}
+#endif
+
+static char *shape_meta_string(const char *shape_path, const char *key) {
+  if (!shape_path || !key || !*key)
+    return NULL;
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char *cached_value = NULL;
+    if (shape_meta_value_cache_lookup(shape_path, key, &cached_value))
+      return cached_value;
+  }
+#endif
+  char *found = shape_meta_string_c(shape_path, key);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char file[PATH_MAX];
+    const char *shape = NULL;
+    shape_path_split(shape_path, file, sizeof(file), &shape);
+    int cached = 0;
+    char *data = shape_meta_file_cached(file, &cached);
+    if (!data) {
+      free(found);
+      return NULL;
+    }
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = found ? fprintf(reference, "1\n%s\n", found) > 0
+                          : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, data) &&
+          ny_read_field(batch, shape ? shape : "") && ny_read_field(batch, key))
+        validated = ny_read_verified(batch, "shape-meta", reference);
+      fclose(reference);
+      fclose(batch);
+      if (!cached)
+        free(data);
+      if (validated) {
+        int valid = 0;
+        char *result = found;
+        if (validated[0] == '1' && validated[1] == '\n') {
+          char *copy = strdup(validated + 2);
+          if (copy) {
+            free(result);
+            result = copy;
+            valid = 1;
+          }
+        } else if (validated[0] == '0' && validated[1] == '\0') {
+          free(result);
+          result = NULL;
+          valid = 1;
+        }
+        free(validated);
+        if (!valid)
+          return found;
+        shape_meta_value_cache_store(shape_path, key, result);
+        return result;
+      }
+      return found;
+    }
+    if (reference)
+      fclose(reference);
+    if (batch)
+      fclose(batch);
+    if (!cached)
+      free(data);
+  }
+#endif
   return found;
 }
 
@@ -3617,6 +3740,26 @@ static int test_host_audio_service_available(void) {
 #endif
 }
 
+static int test_host_services(void) {
+#if defined(__linux__) && defined(NY_TOOL_READ_WORKER)
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    const char *pulse = getenv("PULSE_SERVER");
+    int *mask = NULL;
+    if (ny_read_field(batch, getenv("XDG_RUNTIME_DIR")) &&
+        ny_read_decimal(batch, pulse && *pulse))
+      mask = ny_read_numbers(batch, "test-host", 1);
+    fclose(batch);
+    if (mask) {
+      int result = *mask;
+      free(mask);
+      if (result >= 0 && result <= 3) return result;
+    }
+  }
+#endif
+  return test_host_loopback_bind_available() | (test_host_audio_service_available() << 1);
+}
+
 #include "named.h"
 
 static char *materialize_shape_ny_source(const char *shape_path) {
@@ -3927,9 +4070,9 @@ static int test_run_io(char *const argv[], int timeout_sec, int use_path_lookup,
       close(out_fd);
     apply_test_child_mem_limit();
     if (use_path_lookup)
-      execvp(argv[0], argv);
+      ny_tool_exec(argv[0], argv, NY_PATH);
     else
-      execv(argv[0], argv);
+      ny_tool_exec(argv[0], argv, NY_EXACT);
     _exit(127);
   }
   if (pid <= 0)
@@ -4536,6 +4679,7 @@ static int run_debugger_replay(const char *debugger, char *const trace_argv[],
     }
     append_arg(argv, &argc, 192, "--args");
   }
+  int prefix_end = argc;
 #ifdef _WIN32
   /*
    * _spawnv leaves the launcher waiting outside the compiler process.
@@ -4553,11 +4697,8 @@ static int run_debugger_replay(const char *debugger, char *const trace_argv[],
   }
   int debug_timeout = timeout_sec;
   if (test_debug_verbose()) {
-    debug_timeout *= 3;
-    if (debug_timeout < 30)
-      debug_timeout = 30;
-    if (debug_timeout > 120)
-      debug_timeout = 120;
+    debug_timeout = timeout_sec > 40 ? 120 : timeout_sec < 10 ? 30 : timeout_sec * 3;
+
   } else {
     /*
      * Compact crash replay is a bounded hint, not a second full test run.
@@ -4567,7 +4708,33 @@ static int run_debugger_replay(const char *debugger, char *const trace_argv[],
     if (debug_timeout > 15)
       debug_timeout = 15;
   }
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  char *plan = NULL;
+  if (reference) {
+    fprintf(reference, "%d\n", debug_timeout);
+    for (int i = 1; i < prefix_end; ++i) fprintf(reference, "%s\n", argv[i]);
+    if (ny_read_field(batch, is_lldb ? "lldb" : "gdb") &&
+        ny_read_decimal(batch, !!test_debug_verbose()) &&
+        ny_read_decimal(batch, timeout_sec))
+      plan = ny_read_verified(batch, "test-debugger", reference);
+    fclose(reference);
+  }
+  if (batch) fclose(batch);
+  if (plan) {
+    debug_timeout = atoi(plan);
+    char *start = strchr(plan, '\n') + 1;
+    for (int i = 1; i < prefix_end; ++i) {
+      argv[i] = start;
+      if (i + 1 < prefix_end) {
+        char *end = strchr(start, '\n');
+        *end = 0;
+        start = end + 1;
+      }
+    }
+  }
   int rc = run_debug_argv_capture(argv, debug_timeout, 1, output_path);
+  free(plan);
   return rc;
 }
 
@@ -4976,7 +5143,7 @@ static pid_t repl_spawn_pty(char *const argv[], int *master_fd) {
     if (slave > STDERR_FILENO)
       close(slave);
     close(master);
-    execv(argv[0], argv);
+    ny_tool_exec(argv[0], argv, NY_EXACT);
     _exit(127);
   }
   if (pid < 0) {
@@ -5496,7 +5663,7 @@ static int run_error_case(const char *bin, const char *path,
       ny_setenv("NYTRIX_OWNERSHIP_STRICT", "1", 1);
     }
     apply_test_child_mem_limit();
-    execv(bin, argv);
+    ny_tool_exec(bin, argv, NY_EXACT);
     _exit(127);
   }
 
@@ -5667,7 +5834,9 @@ static int *test_filter_batch(const StrVec *files, const StrVec *patterns) {
   int *mask = ok ? ny_read_numbers(batch, "pattern", files->len) : NULL;
   fclose(batch);
   for (size_t i = 0; mask && i < files->len; ++i) {
-    /* Never allow a worker error to silently drop a matching fixture. */
+    /*
+     * Never allow a worker error to silently drop a matching fixture.
+     */
     if (mask[i] > 1 || mask[i] != (int)test_filter_one(files->items[i], patterns)) {
       free(mask);
       return NULL;
@@ -5696,7 +5865,7 @@ static int run_error_suite(StrVec *files, const char *bin, const char *std_path,
     sv_free(&selected);
     return 0;
   }
-  qsort(selected.items, selected.len, sizeof(char *), path_lex_cmp);
+  ny_read_sort_paths(selected.items, selected.len, path_lex_cmp);
 
   StrVec parallel = {0};
   StrVec legacy = {0};
@@ -5952,7 +6121,8 @@ static bool test_sig_inputs(const char *path, const char *bin,
   static uint64_t std_path_hash = 0;
   static uint64_t std_bc_hash = 0;
   if (!bin_hash_ready) {
-    bin_hash = file_content_hash(bin);
+    uint64_t bin_content = file_content_hash(bin);
+    bin_hash = bin_content;
     /*
      * `bin` is usually the launcher, which stays byte-identical across a
      * compiler-only rebuild.  The fixture result depends on ny-full, so fold
@@ -5994,6 +6164,8 @@ static bool test_sig_inputs(const char *path, const char *bin,
     }
     uint64_t worker_hash = file_content_hash(worker);
     bin_hash = fnv1a_update(bin_hash, &worker_hash, sizeof(worker_hash));
+    bin_hash = test_signature_bin_fold(bin_content, full_hash, fmt_hash,
+                                       worker_hash, bin_hash);
     bin_hash_ready = true;
   }
   if (std_path_key != std_path) {
@@ -6030,16 +6202,25 @@ static uint64_t test_sig(const char *path, const char *bin,
   uint64_t hashes[4];
   const char *mode;
   if (!test_sig_inputs(path, bin, std_path, std_bc, hashes, &mode)) return 0;
-  return test_input_signature(path, test_sig_prefix(hashes, mode));
+  uint64_t prefix = test_sig_prefix(hashes, mode);
+  return test_input_signature(
+      path, test_signature_prefix_worker(path, hashes, mode, prefix));
 }
 
-/* Validate all prefixes before trusting a cache hit. The live dependency
- * graph is still walked at lookup and again when each fixture starts. */
+/*
+ * Validate all prefixes before trusting a cache hit. The live dependency
+ * graph is still walked at lookup and again when each fixture starts.
+ */
 static uint64_t *test_sig_batch(const StrVec *files, const char *bin,
                                 const char *std_path, const char *std_bc) {
   if (!files->len || files->len > 25000) return NULL;
   FILE *batch = ny_read_begin();
   if (!batch) return NULL;
+  FILE *reference = tmpfile();
+  if (!reference) {
+    fclose(batch);
+    return NULL;
+  }
   uint64_t *prefix = calloc(files->len, sizeof(*prefix));
   int ok = prefix != NULL;
   for (size_t i = 0; ok && i < files->len; ++i) {
@@ -6050,31 +6231,45 @@ static uint64_t *test_sig_batch(const StrVec *files, const char *bin,
       break;
     }
     prefix[i] = test_sig_prefix(hashes, mode);
-    unsigned char input[sizeof(hashes) + sizeof("native:x86_64")];
-    memcpy(input, hashes, sizeof(hashes));
-    memcpy(input + sizeof(hashes), mode, strlen(mode));
-    char hex[2 * sizeof(input)];
-    size_t n = sizeof(hashes) + strlen(mode);
-    for (size_t j = 0; j < n; ++j) {
-      hex[j * 2] = "0123456789abcdef"[input[j] >> 4];
-      hex[j * 2 + 1] = "0123456789abcdef"[input[j] & 15];
+    if (fprintf(reference, "%016" PRIx64 "\n", prefix[i]) <= 0) {
+      ok = 0;
+      break;
     }
-    hex[2 * n] = 0;
-    ok = ny_read_field(batch, hex);
+    char bin_hex[17], std_path_hex[17], std_bc_hex[17];
+    test_format_hex16(hashes[1], bin_hex, sizeof(bin_hex));
+    test_format_hex16(hashes[2], std_path_hex, sizeof(std_path_hex));
+    test_format_hex16(hashes[3], std_bc_hex, sizeof(std_bc_hex));
+    ok = ny_read_field(batch, files->items[i]) &&
+         ny_read_field(batch, bin_hex) &&
+         ny_read_field(batch, std_path_hex) &&
+         ny_read_field(batch, std_bc_hex) &&
+         ny_read_field(batch, mode);
   }
-  int *words = ok ? ny_read_numbers(batch, "test-signature", files->len * 4) : NULL;
+  char *validated =
+      ok ? ny_read_verified(batch, "test-sig-batch", reference) : NULL;
+  fclose(reference);
   fclose(batch);
-  ok = words != NULL;
-  for (size_t i = 0; ok && i < files->len; ++i) {
-    uint64_t key = 0;
-    for (size_t j = 0; j < 4; ++j) {
-      unsigned word = (unsigned)words[4 * i + j];
-      if (word > 65535) ok = 0;
-      key = (key << 16) | word;
+  if (validated) {
+    const char *p = validated;
+    for (size_t i = 0; ok && i < files->len; ++i) {
+      const char *end = strchr(p, '\n');
+      if (!end) end = p + strlen(p);
+      if ((size_t)(end - p) != 16) {
+        ok = 0;
+        break;
+      }
+      char line[17];
+      memcpy(line, p, 16);
+      line[16] = 0;
+      uint64_t key = 0;
+      if (!test_parse_hex16(line, &key) || key != prefix[i]) ok = 0;
+      p = *end ? end + 1 : end;
     }
-    if (key != prefix[i]) ok = 0;
+    if (p && *p) ok = 0;
+    free(validated);
+  } else {
+    ok = 0;
   }
-  free(words);
   if (!ok) {
     free(prefix);
     return NULL;
@@ -6107,23 +6302,60 @@ static void cache_load(CacheDb *db, const char *path) {
 
 static void cache_save(CacheDb *db, const char *path) {
   char tmp_path[PATH_MAX];
-  if (!db || !path || !*path ||
-      snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path,
-               (long)getpid()) >= (int)sizeof(tmp_path))
-    return;
-  FILE *f = fopen(tmp_path, "w");
-  if (!f)
-    return;
+  if (!db || !path || !*path) return;
+#ifdef _WIN32
+  if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path,
+               (long)getpid()) >= (int)sizeof(tmp_path)) return;
+  FILE *f = fopen(tmp_path, "wx");
+#else
+  if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path) >=
+      (int)sizeof(tmp_path)) return;
+  int fd = mkstemp(tmp_path);
+  if (fd < 0) return;
+  FILE *f = fdopen(fd, "w");
+  if (!f) { close(fd); remove(tmp_path); return; }
+#endif
+  if (!f) return;
+  FILE *batch = db->len <= 100000 ? ny_read_begin() : NULL;
+  FILE *reference = batch ? tmpfile() : NULL;
+  bool use_worker = reference != NULL;
   for (size_t i = 0; i < db->len; i++) {
     CacheRow *r = &db->items[i];
     char row[32748];
-    if (r->pending || !r->inputs || strpbrk(r->path, "\t\r\n")) continue;
+    if (r->pending || !r->inputs || !*r->path || strpbrk(r->path, "\t\r\n") ||
+        strpbrk(r->inputs, "\r\n") || r->dur_ms < 0 || r->dur_ms > 999999999)
+      continue;
     int n = snprintf(row, sizeof(row), "%016" PRIx64 "\t%d\t%d\t%s\t%s",
                      r->sig, r->ok, r->dur_ms, r->path, r->inputs);
-    if (n > 0 && (size_t)n < sizeof(row))
-      fprintf(f, "%016" PRIx64 "\t%s\n", ny_hash64_cstr(row), row);
+    if (n <= 0 || (size_t)n >= sizeof(row)) continue;
+    char sum[17], sig[17];
+    snprintf(sum, sizeof(sum), "%016" PRIx64, ny_hash64_cstr(row));
+    fprintf(reference ? reference : f, "%s\t%s\n", sum, row);
+    if (use_worker) {
+      snprintf(sig, sizeof(sig), "%016" PRIx64, r->sig);
+      use_worker = ny_read_field(batch, sum) && ny_read_field(batch, sig) &&
+                   ny_read_decimal(batch, r->ok) && ny_read_decimal(batch, r->dur_ms) &&
+                   ny_read_field(batch, r->path) && ny_read_field(batch, r->inputs);
+    }
   }
-  bool io_error = ferror(f);
+  bool failed = false;
+  if (reference) {
+    char *verified = use_worker ? ny_read_verified(batch, "test-cache-row", reference) : NULL;
+    if (verified) {
+      fprintf(f, "%s\n", verified);
+      free(verified);
+    } else {
+      failed = ferror(reference) || fseek(reference, 0, SEEK_SET) != 0;
+      char buf[8192];
+      size_t n;
+      while (!failed && (n = fread(buf, 1, sizeof(buf), reference)) > 0)
+        failed = fwrite(buf, 1, n, f) != n;
+      failed = failed || ferror(reference);
+    }
+    fclose(reference);
+  }
+  if (batch) fclose(batch);
+  bool io_error = failed || ferror(f);
   if (fclose(f) != 0 || io_error) {
     remove(tmp_path);
     return;
@@ -7112,14 +7344,26 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
                  !(split_env && (*split_env == '0' || *split_env == 'n'));
     size_t extra = 0;
     int *rows = calloc(selected.len ? selected.len : 1, sizeof(int));
+    FILE *variants = split && rows && selected.len <= 100000 ? ny_read_begin() : NULL;
+    bool valid = variants != NULL;
     for (size_t k = 0; rows && split && k < selected.len; ++k) {
       const char *p = selected.items[k];
       CacheRow *row = cache ? cache_find(cache, p) : NULL;
       int count = p ? test_flag_matrix_count(p) : 1;
+      valid = valid && ny_read_decimal(variants, count) &&
+              ny_read_decimal(variants, row ? row->dur_ms : 0);
       if (count > 1 && row && row->dur_ms >= 20000) {
         rows[k] = count;
         extra += (size_t)count - 1;
       }
+    }
+    if (variants) {
+      int *plan = valid ? ny_read_numbers(variants, "test-variants", selected.len) : NULL;
+      fclose(variants);
+      if (plan && !memcmp(plan, rows, selected.len * sizeof(int))) {
+        free(rows);
+        rows = plan;
+      } else free(plan);
     }
     size_t n = selected.len + extra;
     variant_of = malloc((n ? n : 1) * sizeof(int));
@@ -7168,13 +7412,37 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
   double last_heartbeat_ms = now_ms();
   double heartbeat_interval_ms = NY_TEST_WAIT_HEARTBEAT_MS;
   uint64_t *prefixes = use_cache ? test_sig_batch(&selected, bin, std_path, std_bc) : NULL;
+  FILE *hits = use_cache && selected.len <= 100000 ? ny_read_begin() : NULL;
+  int *expected = hits ? calloc(selected.len, sizeof(int)) : NULL;
+  bool valid_hits = expected != NULL;
+  if (valid_hits) {
+    for (size_t i = 0; i < selected.len; ++i) {
+      const char *p = selected.items[i];
+      CacheRow *row = cache_find(cache, p);
+      uint64_t sig = prefixes ? test_input_signature(p, prefixes[i])
+                              : test_sig(p, bin, std_path, std_bc);
+      char current[24], saved[24];
+      snprintf(current, sizeof(current), "%llx", (unsigned long long)sig);
+      snprintf(saved, sizeof(saved), "%llx", (unsigned long long)(row ? row->sig : 0));
+      bool forced = sig && row && row->ok == 1 && row->sig == sig && test_forced(p);
+      expected[i] = sig && row && row->ok == 1 && row->sig == sig && !forced;
+      valid_hits = valid_hits && ny_read_field(hits, current) && ny_read_field(hits, saved) &&
+                   ny_read_decimal(hits, row ? row->ok : 0) && ny_read_decimal(hits, forced);
+    }
+    int *plan = valid_hits ? ny_read_numbers(hits, "test-cache-hit", selected.len) : NULL;
+    if (plan && !memcmp(plan, expected, selected.len * sizeof(int))) {
+      free(expected);
+      expected = plan;
+    } else free(plan);
+  }
+  if (hits) fclose(hits);
   for (size_t i = 0; i < selected.len; i++) {
     const char *p = selected.items[i];
-    uint64_t sig = prefixes ? test_input_signature(p, prefixes[i])
-                            : test_sig(p, bin, std_path, std_bc);
     if (use_cache) {
       CacheRow *row = cache_find(cache, p);
-      if (sig && row && row->ok == 1 && row->sig == sig && !test_forced(p)) {
+      uint64_t sig = expected ? 0 : (prefixes ? test_input_signature(p, prefixes[i])
+                                              : test_sig(p, bin, std_path, std_bc));
+      if (expected ? expected[i] : (sig && row && row->ok == 1 && row->sig == sig && !test_forced(p))) {
         ++test_hits;
         SuiteStats *row_stats =
             stats_for_path(p, stats, benchmark_stats, runtime_stats,
@@ -7201,6 +7469,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
       }
     }
   }
+  free(expected);
   free(prefixes);
   if (jobs < 1)
     jobs = 1;
@@ -7240,6 +7509,26 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
     return 1;
   }
 
+  /*
+   * Resolve static slot costs once. Live memory pressure is sampled below.
+   */
+  int *resources = NULL;
+  FILE *resource_batch = total <= 100000 ? ny_read_begin() : NULL;
+  if (resource_batch) {
+    int ok = 1;
+    for (size_t k = 0; ok && k < total; ++k)
+      ok = ny_read_field(resource_batch, selected.items[k]);
+    if (ok)
+      resources = ny_read_numbers(resource_batch, "test-resources", total);
+    fclose(resource_batch);
+    for (size_t k = 0; resources && k < total; ++k) {
+      const char *path = selected.items[k];
+      if (resources[k] != test_heavy_weight(path) + 4 * test_requires_host_exclusive(path)) {
+        free(resources);
+        resources = NULL;
+      }
+    }
+  }
   int max_heavy = test_max_heavy_jobs(jobs);
   const bool ram_guard = !getenv("NYTRIX_TEST_NO_RAM_GUARD");
 #ifdef __linux__
@@ -7273,10 +7562,10 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
         const char *queued = selected.items[k];
         if (!queued || started[k])
           continue;
-        int exclusive = test_requires_host_exclusive(queued);
+        int exclusive = resources ? resources[k] & 4 : test_requires_host_exclusive(queued);
         if (exclusive_active || (exclusive && active_count > 0))
           continue;
-        const int hw = test_heavy_weight(queued);
+        const int hw = resources ? resources[k] & 3 : test_heavy_weight(queued);
         if (hw > 0 && heavy_active > 0 && heavy_active + hw > max_heavy)
           continue;
         candidate_gib = hw > 0 ? NY_TEST_HEAVY_WORKER_MEMORY_GIB * (double)hw
@@ -7764,6 +8053,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
     }
   }
   free(run);
+  free(resources);
   free(started);
   free(variant_of);
   free(variant_total);
@@ -8147,7 +8437,7 @@ static bool test_collect_native(const char *dir, StrVec *out,
   if (!test_collect_tree(dir, out, 0, &entries, benchmarks_only))
     return false;
   if (out->len > 1)
-    qsort(out->items, out->len, sizeof(out->items[0]), path_lex_cmp);
+    ny_read_sort_paths(out->items, out->len, path_lex_cmp);
   return true;
 }
 
@@ -8166,7 +8456,7 @@ static int run_list_bench(const char *root_dir) {
     sv_free(&shapes);
     return 1;
   }
-  qsort(shapes.items, shapes.len, sizeof(char *), path_lex_cmp);
+  ny_read_sort_paths(shapes.items, shapes.len, path_lex_cmp);
   for (size_t i = 0; i < shapes.len; ++i) {
     const char *base = test_path_basename(shapes.items[i]);
     char stem[128];
@@ -8190,13 +8480,67 @@ static int run_list_meta(const char *root_dir) {
     sv_free(&shapes);
     return 1;
   }
-  for (size_t i = 0; i < shapes.len; ++i) {
-    char *m = shape_meta_string(shapes.items[i], "meta");
-    if (m && *m) {
-      printf("%s: %s\n", shapes.items[i], m);
+  FILE *reference = tmpfile();
+  if (!reference) {
+    for (size_t i = 0; i < shapes.len; ++i) {
+      char *m = shape_meta_string_c(shapes.items[i], "meta");
+      if (m && *m)
+        printf("%s: %s\n", shapes.items[i], m);
+      free(m);
     }
-    free(m);
+    sv_free(&shapes);
+    return 0;
   }
+  FILE *batch = ny_read_begin();
+  int batch_ok = batch != NULL;
+  for (size_t i = 0; i < shapes.len; ++i) {
+    char *m = shape_meta_string_c(shapes.items[i], "meta");
+    if (m && *m)
+      fprintf(reference, "%s: %s\n", shapes.items[i], m);
+    free(m);
+    if (batch_ok) {
+      char file[PATH_MAX];
+      const char *shape = NULL;
+      shape_path_split(shapes.items[i], file, sizeof(file), &shape);
+      const char *shape_s = shape ? shape : "";
+      char *data = read_whole_file(file);
+      long used = ftell(batch);
+      size_t need = strlen(shapes.items[i]) + strlen(shape_s) + 3;
+      if (data)
+        need += strlen(data) + 1;
+      if (!data || used < 0 || need > NY_READ_LIMIT ||
+          (size_t)used > NY_READ_LIMIT - need) {
+        batch_ok = 0;
+      } else if (!ny_read_field(batch, shapes.items[i]) ||
+                 !ny_read_field(batch, shape_s) || !ny_read_field(batch, data)) {
+        batch_ok = 0;
+      }
+      free(data);
+    }
+  }
+  long ref_size = ftell(reference);
+  char *out = NULL;
+  if (batch) {
+    if (batch_ok && ref_size > 0)
+      out = ny_read_verified(batch, "shape-list-meta", reference);
+    fclose(batch);
+  }
+  if (ref_size <= 0) {
+    fclose(reference);
+    sv_free(&shapes);
+    return 0;
+  }
+  if (out) {
+    puts(out);
+    free(out);
+  } else {
+    rewind(reference);
+    char buf[8192];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), reference)))
+      fwrite(buf, 1, got, stdout);
+  }
+  fclose(reference);
   sv_free(&shapes);
   return 0;
 }
@@ -8281,7 +8625,7 @@ static void print_test_help(void) {
          "selects pass-dump function (default rt_main)%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s        --bench-compare-llvm --bench-no-compare-llvm "
-         "--bench-compare-gcc --bench-no-compare-gcc%s\n",
+         "--bench-compare-gcc --with-gcc --bench-no-compare-gcc%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   nyt_subheading("Benchmark reports");
   printf("  %s--bench-out-csv PATH --bench-out-json PATH --bench-out-md "
@@ -8350,7 +8694,7 @@ static int ny_test_exec_live(char *const argv[]) {
 #else
   pid_t pid = fork();
   if (pid == 0) {
-    execvp(argv[0], argv);
+    ny_tool_exec(argv[0], argv, NY_PATH);
     _exit(127);
   }
   if (pid < 0)
@@ -8560,11 +8904,11 @@ static void bench_spill_keep_top(bench_spill_row_t *top, size_t *count,
   top[slot].reloads = reloads;
 }
 
-static void bench_spill_split_text(const char *text, size_t len,
-                                   unsigned long long *prog_spills,
-                                   unsigned long long *core_spills,
-                                   unsigned long long *prog_reloads,
-                                   unsigned long long *core_reloads) {
+static void bench_spill_split_text_c(const char *text, size_t len,
+                                     unsigned long long *prog_spills,
+                                     unsigned long long *core_spills,
+                                     unsigned long long *prog_reloads,
+                                     unsigned long long *core_reloads) {
   *prog_spills = *core_spills = *prog_reloads = *core_reloads = 0;
   static const char marker[] = "function_regalloc name=";
   const char *end_of_buf = text + len;
@@ -8592,6 +8936,54 @@ static void bench_spill_split_text(const char *text, size_t len,
     }
     p = line_end;
   }
+}
+
+static void bench_spill_split_text(const char *text, size_t len,
+                                   unsigned long long *prog_spills,
+                                   unsigned long long *core_spills,
+                                   unsigned long long *prog_reloads,
+                                   unsigned long long *core_reloads) {
+  unsigned long long ps = 0, cs = 0, pr = 0, cr = 0;
+  bench_spill_split_text_c(text, len, &ps, &cs, &pr, &cr);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && text) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written =
+          fprintf(reference, "%llu %llu %llu %llu\n", ps, cs, pr, cr) > 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, text))
+        validated = ny_read_verified(batch, "bench-spill-split", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        unsigned long long a = 0, b = 0, c = 0, d = 0;
+        if (sscanf(validated, "%llu %llu %llu %llu", &a, &b, &c, &d) == 4) {
+          ps = a;
+          cs = b;
+          pr = c;
+          cr = d;
+        }
+        free(validated);
+        *prog_spills = ps;
+        *core_spills = cs;
+        *prog_reloads = pr;
+        *core_reloads = cr;
+        return;
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  *prog_spills = ps;
+  *core_spills = cs;
+  *prog_reloads = pr;
+  *core_reloads = cr;
 }
 
 static int bench_spill_split_main(int argc, char **argv) {
@@ -9087,7 +9479,7 @@ int ny_test_main(int argc, char **argv) {
   int bench_show_passes = 0;
   int bench_profile = 0;
   int bench_compare_llvm = 1;
-  int bench_compare_gcc = 1;
+  int bench_compare_gcc = 0;
   int bench_correctness = 0;
   int bench_skip_optional_code_metrics = 0;
   const char *bench_output_csv = NULL;
@@ -9469,7 +9861,7 @@ int ny_test_main(int argc, char **argv) {
       bench_compare_llvm = 1;
     else if (!strcmp(a, "--bench-no-compare-llvm"))
       bench_compare_llvm = 0;
-    else if (!strcmp(a, "--bench-compare-gcc"))
+    else if (!strcmp(a, "--bench-compare-gcc") || !strcmp(a, "--with-gcc"))
       bench_compare_gcc = 1;
     else if (!strcmp(a, "--bench-no-compare-gcc"))
       bench_compare_gcc = 0;
@@ -9695,7 +10087,7 @@ int ny_test_main(int argc, char **argv) {
     return discovery;
   }
   if (files.len > 1)
-    qsort(files.items, files.len, sizeof(char *), path_lex_cmp);
+    ny_read_sort_paths(files.items, files.len, path_lex_cmp);
 
   if (jobs <= 0) {
     const char *ej = getenv("NYTRIX_TEST_JOBS");
@@ -9799,8 +10191,9 @@ int ny_test_main(int argc, char **argv) {
   const int include_ci_probes = test_env_truthy("NYTRIX_TEST_INCLUDE_CI");
   const int skip_system_stdlib =
       test_env_truthy("NYTRIX_TEST_SKIP_SYSTEM_STDLIB");
-  const int loopback_bind_available = test_host_loopback_bind_available();
-  const int audio_service_available = test_host_audio_service_available();
+  const int services = test_host_services();
+  const int loopback_bind_available = services & 1;
+  const int audio_service_available = services & 2;
   SuiteStats sb = {0}, sr = {0}, sn = {0}, si = {0}, srepl = {0}, sp = {0},
              se = {0}, ss = {0};
   char cache_path[PATH_MAX];
@@ -9830,6 +10223,7 @@ int ny_test_main(int argc, char **argv) {
      */
     if (!loopback_bind_available &&
         (test_path_eq(p, "etc/labs/tests/lang/modules/http-server-request-reading.nshape") ||
+         test_path_eq(p, "etc/labs/tests/code/probes/os/lan-game.ny") ||
          test_path_eq(p, "etc/labs/tests/code/probes/os/remote-socket.nshape"))) {
       skipped_loopback++;
       timings_push(&timings, p, 0, "Skipped", "skip");
@@ -9925,7 +10319,9 @@ int ny_test_main(int argc, char **argv) {
       skipped_native_host++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else {
-      /* A wrong but in-range result could send a test to a different runner. */
+      /*
+       * A wrong but in-range result could send a test to a different runner.
+       */
       TestDomain expected = test_fixture_route(p);
       TestDomain route = routes && routes[i] == (int)expected
                              ? (TestDomain)routes[i] : expected;
@@ -10002,7 +10398,7 @@ int ny_test_main(int argc, char **argv) {
       sv_push(&selected_all, std.items[i]);
   }
   if (selected_all.len > 1)
-    qsort(selected_all.items, selected_all.len, sizeof(char *), path_lex_cmp);
+    ny_read_sort_paths(selected_all.items, selected_all.len, path_lex_cmp);
 
   if (jobs > 1 && !fail_fast) {
     if (selected_all.len > 0)
@@ -10502,9 +10898,21 @@ static const char *bench_elapsed_marker(const char *out, const char *label) {
   return NULL;
 }
 
-static double bench_parse_elapsed(const char *out) {
-  if (!out)
+static double bench_elapsed_token_value(const char *token, size_t len,
+                                        int is_ns) {
+  double v = 0.0;
+  for (size_t i = 0; i < len; ++i)
+    v = v * 10.0 + (double)(token[i] - '0');
+  v = is_ns ? v / 1e6 : v;
+  if (v > BENCH_SAMPLE_MAX_MS)
     return -1.0;
+  return v;
+}
+
+static int bench_elapsed_parts(const char *out, const char **token,
+                               size_t *token_len, int *is_ns) {
+  if (!out)
+    return 0;
   const char *ns = bench_elapsed_marker(out, "bench_elapsed_ns=");
   if (!ns)
     ns = bench_elapsed_marker(out, "elapsed_ns=");
@@ -10517,30 +10925,86 @@ static double bench_parse_elapsed(const char *out) {
     ns = bench_elapsed_marker(out, "bench_process_elapsed_ns=");
   const char *k = ns ? ns : (ms ? ms : NULL);
   if (!k)
-    return -1.0;
+    return 0;
   k = strchr(k, '=');
   if (!k)
-    return -1.0;
+    return 0;
   k++;
   while (*k && isspace((unsigned char)*k))
     k++;
   if (!*k || !isdigit((unsigned char)*k))
-    return -1.0;
-  double v = 0.0;
+    return 0;
+  const char *start = k;
   while (*k && isdigit((unsigned char)*k))
-    v = v * 10.0 + (double)(*k++ - '0');
-  v = ns ? v / 1e6 : v;
-  if (v > BENCH_SAMPLE_MAX_MS)
+    k++;
+  *token = start;
+  *token_len = (size_t)(k - start);
+  *is_ns = ns != NULL;
+  return 1;
+}
+
+static double bench_parse_elapsed_c(const char *out) {
+  const char *token = NULL;
+  size_t token_len = 0;
+  int is_ns = 0;
+  if (!bench_elapsed_parts(out, &token, &token_len, &is_ns))
     return -1.0;
-  return v;
+  return bench_elapsed_token_value(token, token_len, is_ns);
+}
+
+static double bench_parse_elapsed(const char *out) {
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && out) {
+    const char *token = NULL;
+    size_t token_len = 0;
+    int is_ns = 0;
+    int parts = bench_elapsed_parts(out, &token, &token_len, &is_ns);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written =
+          parts
+              ? fprintf(reference, "1\n%s\n%.*s\n", is_ns ? "ns" : "ms",
+                        (int)token_len, token) > 0
+              : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, out))
+        validated = ny_read_verified(batch, "bench-elapsed", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        if (validated[0] == '0' && validated[1] == '\0') {
+          free(validated);
+          return -1.0;
+        }
+        const char *mode = validated + 2;
+        const char *nl = strchr(mode, '\n');
+        if (validated[0] == '1' && validated[1] == '\n' && nl) {
+          int parsed_ns = (nl - mode == 2 && mode[0] == 'n');
+          double v =
+              bench_elapsed_token_value(nl + 1, strlen(nl + 1), parsed_ns);
+          free(validated);
+          return v;
+        }
+        free(validated);
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  return bench_parse_elapsed_c(out);
 }
 /*
  * Copy a line-oriented result marker such as `checksum=...` without
  * interpreting its payload.  Checksums are intentionally compared as text:
  * fixtures choose their own scalar/string representation.
  */
-static int bench_parse_marker(const char *out, const char *label, char *dst,
-                              size_t cap) {
+static int bench_parse_marker_c(const char *out, const char *label, char *dst,
+                                size_t cap) {
   if (!out || !label || !dst || cap == 0)
     return 0;
   const char *p = out;
@@ -10582,6 +11046,61 @@ static int bench_parse_marker(const char *out, const char *label, char *dst,
   return 1;
 }
 
+static int bench_parse_marker(const char *out, const char *label, char *dst,
+                              size_t cap) {
+  if (!out || !label || !dst || cap == 0)
+    return 0;
+  char *tmp = (char *)malloc(cap);
+  if (!tmp)
+    return 0;
+  int ok = bench_parse_marker_c(out, label, tmp, cap);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      char cap_s[32];
+      snprintf(cap_s, sizeof(cap_s), "%zu", cap);
+      int written = ok ? fprintf(reference, "1\n%s\n", tmp) > 0
+                       : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, out) &&
+          ny_read_field(batch, label) && ny_read_field(batch, cap_s))
+        validated = ny_read_verified(batch, "bench-marker", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        if (validated[0] == '1' && validated[1] == '\n') {
+          size_t n = strlen(validated + 2);
+          if (n < cap) {
+            memcpy(tmp, validated + 2, n + 1);
+            ok = 1;
+          } else {
+            ok = 0;
+          }
+        } else if (validated[0] == '0' && validated[1] == '\0') {
+          ok = 0;
+        }
+        free(validated);
+        if (ok)
+          memcpy(dst, tmp, strlen(tmp) + 1);
+        free(tmp);
+        return ok;
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  if (ok)
+    memcpy(dst, tmp, strlen(tmp) + 1);
+  free(tmp);
+  return ok;
+}
+
 static const char *bench_cache_state(void) {
   const char *result = getenv("NYTRIX_TEST_CACHE");
   const char *native = getenv("NYTRIX_TEST_NO_NATIVE_CACHE");
@@ -10599,24 +11118,82 @@ static const char *bench_cache_state(void) {
 /*
  * Parse a compiler timing line such as `Optimization: 0.0123s`.
  */
-static double bench_parse_phase_ms(const char *out, const char *label) {
+static int bench_phase_parts(const char *out, const char *label,
+                             const char **token, size_t *token_len,
+                             double *value) {
   if (!out || !label)
-    return -1.0;
+    return 0;
   const char *p = strstr(out, label);
   if (!p)
-    return -1.0;
+    return 0;
   p += strlen(label);
   while (*p && isspace((unsigned char)*p))
     p++;
   char *end = NULL;
   double seconds = strtod(p, &end);
   if (end == p || seconds < 0.0)
-    return -1.0;
+    return 0;
+  const char *num_end = end;
   while (*end && isspace((unsigned char)*end))
     end++;
   if (*end != 's')
-    return -1.0;
-  return seconds * 1000.0;
+    return 0;
+  *token = p;
+  *token_len = (size_t)(num_end - p);
+  *value = seconds * 1000.0;
+  return 1;
+}
+
+static double bench_parse_phase_ms_c(const char *out, const char *label) {
+  const char *token = NULL;
+  size_t token_len = 0;
+  double value = 0.0;
+  return bench_phase_parts(out, label, &token, &token_len, &value) ? value
+                                                                   : -1.0;
+}
+
+static double bench_parse_phase_ms(const char *out, const char *label) {
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && out && label) {
+    const char *token = NULL;
+    size_t token_len = 0;
+    double value = 0.0;
+    int parts = bench_phase_parts(out, label, &token, &token_len, &value);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written =
+          parts ? fprintf(reference, "1\n%.*s\n", (int)token_len, token) > 0
+                : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, out) && ny_read_field(batch, label))
+        validated = ny_read_verified(batch, "bench-phase-ms", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        if (validated[0] == '0' && validated[1] == '\0') {
+          free(validated);
+          return -1.0;
+        }
+        if (validated[0] == '1' && validated[1] == '\n') {
+          char *end = NULL;
+          double seconds = strtod(validated + 2, &end);
+          if (end != validated + 2) {
+            free(validated);
+            return seconds * 1000.0;
+          }
+        }
+        free(validated);
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  return bench_parse_phase_ms_c(out, label);
 }
 
 static double bench_median(double *xs, int n) {
@@ -10814,7 +11391,7 @@ static int bench_run_capture_usage(char *const argv[], int timeout_sec,
       }
     }
     apply_test_child_mem_limit();
-    execvp(argv[0], argv);
+    ny_tool_exec(argv[0], argv, NY_PATH);
     _exit(127);
   }
   if (pid <= 0)
@@ -12296,8 +12873,24 @@ static int run_bench_c_wrapper_selftest(void) {
   return 0;
 }
 
-static int bench_parse_size_value(const char *text, const char *key,
-                                  size_t *out) {
+static int bench_size_result(const char *validated, size_t *out) {
+  if (validated[0] == '0' && validated[1] == '\0')
+    return 0;
+  if (validated[0] == '1' && validated[1] == '\n') {
+    char *end = NULL;
+    errno = 0;
+    unsigned long long value = strtoull(validated + 2, &end, 10);
+    if (errno == 0 && end != validated + 2 && *end == '\0' &&
+        value <= (unsigned long long)SIZE_MAX) {
+      *out = (size_t)value;
+      return 1;
+    }
+  }
+  return -1;
+}
+
+static int bench_parse_size_value_c(const char *text, const char *key,
+                                    size_t *out) {
   if (!text || !key || !*key || !out)
     return 0;
   const char *p = strstr(text, key);
@@ -12315,12 +12908,53 @@ static int bench_parse_size_value(const char *text, const char *key,
   return 1;
 }
 
+static int bench_parse_size_value(const char *text, const char *key,
+                                  size_t *out) {
+  if (!text || !key || !*key || !out)
+    return 0;
+  size_t value = 0;
+  int ok = bench_parse_size_value_c(text, key, &value);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char max_s[32];
+    snprintf(max_s, sizeof(max_s), "%zu", (size_t)SIZE_MAX);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = ok ? fprintf(reference, "1\n%zu\n", value) > 0
+                       : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, text) && ny_read_field(batch, key) &&
+          ny_read_field(batch, max_s))
+        validated = ny_read_verified(batch, "bench-size-value", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        int result = bench_size_result(validated, out);
+        free(validated);
+        if (result >= 0)
+          return result;
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  if (ok)
+    *out = value;
+  return ok;
+}
+
 /*
  * Parse key=value from one named report line so repeated field names such as
  * spilled=/reloads= can be attributed to the intended metric family.
  */
-static int bench_parse_report_size(const char *text, const char *line_prefix,
-                                   const char *key, size_t *out) {
+static int bench_parse_report_size_c(const char *text,
+                                     const char *line_prefix, const char *key,
+                                     size_t *out) {
   if (!text || !line_prefix || !*line_prefix || !key || !*key || !out)
     return 0;
   const char *line = text;
@@ -12356,6 +12990,47 @@ static int bench_parse_report_size(const char *text, const char *line_prefix,
   return 0;
 }
 
+static int bench_parse_report_size(const char *text, const char *line_prefix,
+                                   const char *key, size_t *out) {
+  if (!text || !line_prefix || !*line_prefix || !key || !*key || !out)
+    return 0;
+  size_t value = 0;
+  int ok = bench_parse_report_size_c(text, line_prefix, key, &value);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char max_s[32];
+    snprintf(max_s, sizeof(max_s), "%zu", (size_t)SIZE_MAX);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = ok ? fprintf(reference, "1\n%zu\n", value) > 0
+                       : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, text) &&
+          ny_read_field(batch, line_prefix) && ny_read_field(batch, key) &&
+          ny_read_field(batch, max_s))
+        validated = ny_read_verified(batch, "bench-report-size", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        int result = bench_size_result(validated, out);
+        free(validated);
+        if (result >= 0)
+          return result;
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  if (ok)
+    *out = value;
+  return ok;
+}
+
 static int bench_runtime_counters_requested(void) {
   const char *v = getenv("NYTRIX_BENCH_RUNTIME_COUNTERS");
   if (!v || !*v)
@@ -12386,8 +13061,8 @@ static bool bench_counter_checksum_matches(const char *out,
  * `perf stat -r` runs a binary repeatedly. Validate each execution, rather
  * than accepting only the first checksum as the regular one-run path does.
  */
-static bool bench_isolate_checksums_match(const char *out,
-                                         const bench_stats_t *stats) {
+static bool bench_isolate_checksums_match_c(const char *out,
+                                           const bench_stats_t *stats) {
   if (!out || !stats || !stats->checksum_seen)
     return false;
   size_t checks = 0;
@@ -12407,6 +13082,47 @@ static bool bench_isolate_checksums_match(const char *out,
     cursor = end;
   }
   return checks == (size_t)bench_isolate_perf_runs;
+}
+
+static bool bench_isolate_checksums_match(const char *out,
+                                         const bench_stats_t *stats) {
+  if (!out || !stats || !stats->checksum_seen)
+    return false;
+  bool ok = bench_isolate_checksums_match_c(out, stats);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char runs_s[32];
+    snprintf(runs_s, sizeof(runs_s), "%d", bench_isolate_perf_runs);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written =
+          ok ? fputs("1\n", reference) >= 0 : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, out) &&
+          ny_read_field(batch, stats->checksum) &&
+          ny_read_field(batch, runs_s))
+        validated = ny_read_verified(batch, "bench-isolate-checksums",
+                                     reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        if (validated[0] == '1' && validated[1] == '\0')
+          ok = true;
+        else if (validated[0] == '0' && validated[1] == '\0')
+          ok = false;
+        free(validated);
+        return ok;
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  return ok;
 }
 
 static void bench_measure_runtime_counters(const char *exe_path,
@@ -12484,8 +13200,8 @@ static void bench_isolate_source(const char *name, const char *source) {
     (void)shape_write_tree_file(path, source);
 }
 
-static int bench_parse_perf_counter(const char *text, const char *event,
-                                    uint64_t *out) {
+static int bench_parse_perf_counter_c(const char *text, const char *event,
+                                      uint64_t *out) {
   if (!text || !event || !*event || !out)
     return 0;
   const char *line = text;
@@ -12521,6 +13237,54 @@ static int bench_parse_perf_counter(const char *text, const char *event,
     line = next ? next + 1 : NULL;
   }
   return 0;
+}
+
+static int bench_parse_perf_counter(const char *text, const char *event,
+                                    uint64_t *out) {
+  if (!text || !event || !*event || !out)
+    return 0;
+  uint64_t value = 0;
+  int ok = bench_parse_perf_counter_c(text, event, &value);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = ok ? fprintf(reference, "1\n%" PRIu64 "\n", value) > 0
+                       : fputs("0\n", reference) >= 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, text) && ny_read_field(batch, event))
+        validated = ny_read_verified(batch, "bench-perf-counter", reference);
+      fclose(reference);
+      fclose(batch);
+      if (validated) {
+        if (validated[0] == '0' && validated[1] == '\0') {
+          free(validated);
+          return 0;
+        }
+        if (validated[0] == '1' && validated[1] == '\n') {
+          char *end = NULL;
+          errno = 0;
+          unsigned long long v = strtoull(validated + 2, &end, 10);
+          if (errno == 0 && end != validated + 2 && *end == '\0') {
+            *out = (uint64_t)v;
+            free(validated);
+            return 1;
+          }
+        }
+        free(validated);
+      }
+    } else {
+      if (reference)
+        fclose(reference);
+      if (batch)
+        fclose(batch);
+    }
+  }
+#endif
+  if (ok)
+    *out = value;
+  return ok;
 }
 
 static void bench_measure_hw_counters(const char *exe_path, int timeout_sec,
@@ -14784,22 +15548,76 @@ static int bench_live_floor_pair(const bench_stats_t *a,
          b->median > 0.0;
 }
 
-static void bench_ratio_text(char *out, size_t cap, double ratio) {
+static void bench_ratio_text_c(char *out, size_t cap, double ratio) {
   if (ratio > 0.0 && ratio < 0.01)
     snprintf(out, cap, "<0.01x");
   else
     snprintf(out, cap, "%.2fx", ratio);
 }
 
-static void bench_geomean_text(char *out, size_t cap, double log_sum,
-                               size_t count) {
+static void bench_ratio_text(char *out, size_t cap, double ratio) {
+  bench_ratio_text_c(out, cap, ratio);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char value[64];
+    snprintf(value, sizeof(value), "%.17g", ratio);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = fprintf(reference, "%s\n", out) > 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, value))
+        validated = ny_read_verified(batch, "bench-ratio", reference);
+      if (validated && strlen(validated) < cap)
+        snprintf(out, cap, "%s", validated);
+      free(validated);
+      fclose(reference);
+      fclose(batch);
+    } else {
+      if (reference) fclose(reference);
+      if (batch) fclose(batch);
+    }
+  }
+#endif
+}
+
+static void bench_geomean_text_c(char *out, size_t cap, double log_sum,
+                                 size_t count) {
   if (!count) {
     snprintf(out, cap, "—");
     return;
   }
   char ratio[32];
-  bench_ratio_text(ratio, sizeof(ratio), exp(log_sum / (double)count));
+  bench_ratio_text_c(ratio, sizeof(ratio), exp(log_sum / (double)count));
   snprintf(out, cap, "%s (n=%zu)", ratio, count);
+}
+
+static void bench_geomean_text(char *out, size_t cap, double log_sum,
+                               size_t count) {
+  bench_geomean_text_c(out, cap, log_sum, count);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    char sum[64], n[32];
+    snprintf(sum, sizeof(sum), "%.17g", log_sum);
+    snprintf(n, sizeof(n), "%zu", count);
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = fprintf(reference, "%s\n", out) > 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, sum) && ny_read_field(batch, n))
+        validated = ny_read_verified(batch, "bench-geomean", reference);
+      if (validated && strlen(validated) < cap)
+        snprintf(out, cap, "%s", validated);
+      free(validated);
+      fclose(reference);
+      fclose(batch);
+    } else {
+      if (reference) fclose(reference);
+      if (batch) fclose(batch);
+    }
+  }
+#endif
 }
 
 static const char *bench_engine_label(const char *engine) {
@@ -16558,29 +17376,114 @@ static const char *bench_row_class(const BenchRow *r, char *out, size_t cap) {
  */
 static size_t bench_grid_skip = SIZE_MAX;
 
-static void bench_grid_rule(const size_t *widths, size_t count) {
-  printf("  +");
+static void bench_grid_rule_c(FILE *f, const size_t *widths, size_t count) {
+  fputs("  +", f);
   for (size_t col = 0; col < count; ++col) {
     if (col == bench_grid_skip)
       continue;
     for (size_t i = 0; i < widths[col] + 2; ++i)
-      putchar('-');
-    putchar('+');
+      fputc('-', f);
+    fputc('+', f);
   }
-  putchar('\n');
+  fputc('\n', f);
+}
+
+static void bench_grid_row_c(FILE *f, const char *const *cells,
+                             const size_t *widths, size_t count) {
+  fputs("  |", f);
+  for (size_t col = 0; col < count; ++col) {
+    if (col == bench_grid_skip)
+      continue;
+    fputc(' ', f);
+    int pad = (int)widths[col] - (int)bench_disp_width(cells[col] ? cells[col] : "");
+    if (pad < 0) pad = 0;
+    fputs(cells[col] ? cells[col] : "", f);
+    while (pad-- > 0) fputc(' ', f);
+    fputs(" |", f);
+  }
+  fputc('\n', f);
+}
+
+static void bench_grid_emit(const char *mode, FILE *reference, FILE *batch) {
+  char *validated = NULL;
+  if (reference && batch)
+    validated = ny_read_verified(batch, mode, reference);
+  if (validated) {
+    fputs(validated, stdout);
+    fputc('\n', stdout);
+    free(validated);
+  } else if (reference) {
+    if (fseek(reference, 0, SEEK_SET) == 0) {
+      char buf[4096];
+      size_t got = 0;
+      while ((got = fread(buf, 1, sizeof(buf), reference)) > 0)
+        (void)fwrite(buf, 1, got, stdout);
+    }
+  }
+  if (reference) fclose(reference);
+  if (batch) fclose(batch);
+}
+
+static void bench_grid_rule(const size_t *widths, size_t count) {
+  if (!ny_use_read_worker) {
+    bench_grid_rule_c(stdout, widths, count);
+    return;
+  }
+  FILE *reference = tmpfile();
+  if (!reference) return;
+  bench_grid_rule_c(reference, widths, count);
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    char skip[32];
+    if (bench_grid_skip == SIZE_MAX)
+      snprintf(skip, sizeof(skip), "-1");
+    else
+      snprintf(skip, sizeof(skip), "%zu", bench_grid_skip);
+    int ok = ny_read_field(batch, skip);
+    for (size_t i = 0; ok && i < count; ++i) {
+      char width[32];
+      snprintf(width, sizeof(width), "%zu", widths[i]);
+      ok = ny_read_field(batch, width);
+    }
+    if (!ok) {
+      fclose(batch);
+      batch = NULL;
+    }
+  }
+  bench_grid_emit("bench-grid-rule", reference, batch);
 }
 
 static void bench_grid_row(const char *const *cells, const size_t *widths,
                            size_t count) {
-  printf("  |");
-  for (size_t col = 0; col < count; ++col) {
-    if (col == bench_grid_skip)
-      continue;
-    putchar(' ');
-    bench_left(cells[col] ? cells[col] : "", (int)widths[col]);
-    printf(" |");
+  if (!ny_use_read_worker) {
+    bench_grid_row_c(stdout, cells, widths, count);
+    return;
   }
-  putchar('\n');
+  FILE *reference = tmpfile();
+  if (!reference) return;
+  bench_grid_row_c(reference, cells, widths, count);
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    char skip[32], n[32];
+    if (bench_grid_skip == SIZE_MAX)
+      snprintf(skip, sizeof(skip), "-1");
+    else
+      snprintf(skip, sizeof(skip), "%zu", bench_grid_skip);
+    snprintf(n, sizeof(n), "%zu", count);
+    int ok = ny_read_field(batch, skip) && ny_read_field(batch, n);
+    for (size_t i = 0; ok && i < count; ++i) {
+      char width[32];
+      snprintf(width, sizeof(width), "%zu", widths[i]);
+      ok = ny_read_field(batch, width);
+    }
+    for (size_t i = 0; ok && i < count; ++i)
+      ok = ny_read_field(batch, cells[i] ? cells[i] : "");
+    if (!ok) {
+      fclose(batch);
+      batch = NULL;
+    }
+  }
+  bench_grid_emit("bench-grid-row", reference, batch);
 }
 
 static void bench_print_compile_summary(const BenchTable *t,
@@ -17266,9 +18169,106 @@ static void bench_print_hw_counters(const BenchTable *t) {
   }
 }
 
-static void bench_write_csv(FILE *f, const BenchTable *t,
-                            const BenchEnvironment *env) {
-  fprintf(
+typedef struct {
+  FILE *f;
+  FILE *batch;
+  int ok;
+  int comma;
+} BenchCsvSink;
+
+static void bench_csv_emit(BenchCsvSink *s, int quoted, const char *text) {
+  text = text ? text : "";
+  if (s->f) {
+    if (s->comma)
+      fputc(',', s->f);
+    if (quoted)
+      bench_csv_string(s->f, text);
+    else
+      fputs(text, s->f);
+  }
+  if (s->batch && s->ok) {
+    size_t n = strlen(text) + 1;
+    char *field = (char *)malloc(n + 1);
+    if (!field) {
+      s->ok = 0;
+    } else {
+      field[0] = quoted ? 'Q' : 'R';
+      memcpy(field + 1, text, n);
+      if (!ny_read_field(s->batch, field))
+        s->ok = 0;
+      free(field);
+    }
+  }
+  s->comma = 1;
+}
+
+static void bench_csv_emit_raw(BenchCsvSink *s, const char *text) {
+  bench_csv_emit(s, 0, text);
+}
+
+static void bench_csv_emit_quoted(BenchCsvSink *s, const char *text) {
+  bench_csv_emit(s, 1, text);
+}
+
+static void bench_csv_emit_int(BenchCsvSink *s, int value) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%d", value);
+  bench_csv_emit_raw(s, buf);
+}
+
+static void bench_csv_emit_uint(BenchCsvSink *s, unsigned value) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%u", value);
+  bench_csv_emit_raw(s, buf);
+}
+
+static void bench_csv_emit_zu(BenchCsvSink *s, size_t value) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%zu", value);
+  bench_csv_emit_raw(s, buf);
+}
+
+static void bench_csv_emit_u64(BenchCsvSink *s, uint64_t value) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%" PRIu64, value);
+  bench_csv_emit_raw(s, buf);
+}
+
+static void bench_csv_emit_double(BenchCsvSink *s, const char *fmt,
+                                  double value) {
+  char buf[256];
+  snprintf(buf, sizeof(buf), fmt, value);
+  bench_csv_emit_raw(s, buf);
+}
+
+#ifdef NY_TOOL_READ_WORKER
+static char *bench_validate_multiline(FILE *batch, const char *mode,
+                                      FILE *reference) {
+  long n = ftell(reference);
+  if (n <= 0)
+    return NULL;
+  FILE *framed = tmpfile();
+  if (!framed)
+    return NULL;
+  char *validated = NULL;
+  int ok = fseek(reference, 0, SEEK_SET) == 0 && fprintf(framed, "%ld\n", n) > 0;
+  char buf[8192];
+  size_t got = 0;
+  while (ok && (got = fread(buf, 1, sizeof(buf), reference)) > 0)
+    if (fwrite(buf, 1, got, framed) != got)
+      ok = 0;
+  if (ok && fputc('\n', framed) != EOF)
+    validated = ny_read_verified(batch, mode, framed);
+  fclose(framed);
+  return validated;
+}
+#endif
+
+static void bench_write_csv_emit(BenchCsvSink *s, const BenchTable *t,
+                                 const BenchEnvironment *env) {
+  FILE *f = s->f;
+  if (f) {
+fprintf(
       f,
       "benchmark,backend,engine,cache,status,checksum,ny_checksum,llvm_"
       "checksum,c_checksum,checksum_ok,ny_native_ms,ny_compile_ms,ny_link_ms,"
@@ -17317,6 +18317,8 @@ static void bench_write_csv(FILE *f, const BenchTable *t,
       "native_llvm_confirmation_seen,native_llvm_confirmation_ratio,"
       "native_llvm_confirmation_passed,native_c_confirmation_seen,"
       "native_c_confirmation_ratio,native_c_confirmation_passed\n");
+  }
+  s->comma = 0;
   for (size_t i = 0; i < t->len; i++) {
     const BenchRow *r = &t->items[i];
     int native_ratio_valid = bench_native_c_comparable(r);
@@ -17327,55 +18329,7 @@ static void bench_write_csv(FILE *f, const BenchTable *t,
     double native_llvm_ratio =
         native_llvm_ratio_valid ? r->ny_ms / r->llvm_ms : 0.0;
     const char *status = bench_row_status(r);
-    fprintf(
-        f,
-        "%s,%s,%s,%s,%s,%s,%s,%s,%s,%d,"
-        "%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%zu,%d,%zu,%zu,%zu,%d,%zu,%d,"
-        "%.6f,%.4f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%d,"
-        "%d,%d,%d,%d,%d,%d,%d,%d,%d,"
-        "%.6f,%.6f,%.6f,%.4f,%.4f,%d,"
-        "%.6f,%.6f,%.6f,%.4f,%.4f,%d,"
-        "%.6f,%.6f,%.6f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%zu,%zu,%zu,%zu,"
-        "%d,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,"
-        "%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ","
-        "%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ","
-        "%d,%zu,%zu,"
-        "%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%d,%s,%s,%s,",
-        r->name, r->backend, r->engine, r->cache, status, r->checksum,
-        r->ny_checksum, r->llvm_checksum, r->c_checksum, r->checksum_ok,
-        r->ny_ms, r->ny_compile_ms, r->ny_link_ms, r->ny_opt_ms, r->ny_total_ms,
-        r->ny_jit_compile_ms, r->ny_jit_run_ms, r->ny_code_bytes,
-        r->ny_code_bytes_seen, r->ny_specialization_code_bytes,
-        r->ny_specialization_code_functions,
-        r->ny_specialization_max_function_bytes,
-        r->ny_specialization_metrics_seen, r->ny_peak_compiler_rss_kb,
-        r->ny_peak_compiler_rss_seen, r->llvm_ms, r->llvm_total_ms, r->c_ms,
-        r->c_total_ms, r->wall_ms, native_ratio, llvm_ratio, native_llvm_ratio,
-        native_ratio_valid, llvm_ratio_valid, native_llvm_ratio_valid, r->ny_rc,
-        r->llvm_rc, r->c_rc, r->ny_failures, r->llvm_failures, r->c_failures,
-        r->ny_runs, r->llvm_runs, r->c_runs, r->ny_min, r->ny_max, r->ny_p95,
-        r->ny_dispersion_pct, r->ny_noise_pct, r->ny_unstable, r->llvm_min,
-        r->llvm_max, r->llvm_p95, r->llvm_dispersion_pct, r->llvm_noise_pct,
-        r->llvm_unstable, r->c_min, r->c_max, r->c_p95, r->c_dispersion_pct,
-        r->c_noise_pct, r->c_unstable, r->native_c_budget,
-        r->native_llvm_budget, r->compile_ms_budget, r->code_bytes_budget,
-        r->specialization_code_bytes_budget,
-        r->specialization_function_bytes_budget, r->compiler_rss_budget_kb,
-        r->ny_static_metrics_seen, r->ny_runtime_calls, r->ny_dynamic_ops,
-        r->ny_tag_checks, r->ny_box_unbox, r->ny_heap_allocations,
-        r->ny_bounds_checks, r->ny_direct_calls, r->ny_indirect_calls,
-        r->ny_unknown_effects, r->ny_alias_unresolved, r->ny_vector_attempted,
-        r->ny_vector_rejected, r->ny_vectorized, r->ny_spills, r->ny_reloads,
-        r->ny_hw_counters_seen, r->ny_hw_cycles, r->ny_hw_instructions,
-        r->ny_hw_branches, r->ny_hw_branch_misses, r->ny_hw_cache_misses,
-        r->llvm_hw_counters_seen, r->llvm_hw_cycles, r->llvm_hw_instructions,
-        r->llvm_hw_branches, r->llvm_hw_branch_misses, r->llvm_hw_cache_misses,
-        r->ny_runtime_counters_seen, r->ny_runtime_alloc_count,
-        r->ny_runtime_realloc_count, r->static_budget_mask,
-        r->heap_allocations_budget, r->runtime_calls_budget,
-        r->bounds_checks_budget, r->indirect_calls_budget,
-        r->unknown_effects_budget, r->alias_unresolved_budget, r->spills_budget,
-        r->reloads_budget, r->budget_failed,
+    const char *ny_timing =
         r->ny_runs <= 0
             ? "unavailable"
             : (r->ny_fixture_timer
@@ -17383,7 +18337,8 @@ static void bench_write_csv(FILE *f, const BenchTable *t,
                    : (r->ny_wrapper_timer
                           ? "generated-ny-wrapper"
                           : (r->ny_timer_fallback ? "fixture_timer_fallback"
-                                                  : "ny--time"))),
+                                                  : "ny--time")));
+    const char *llvm_timing =
         r->llvm_runs <= 0
             ? "unavailable"
             : (r->llvm_fixture_timer
@@ -17391,95 +18346,257 @@ static void bench_write_csv(FILE *f, const BenchTable *t,
                    : (r->llvm_wrapper_timer
                           ? "generated-ny-wrapper"
                           : (r->llvm_timer_fallback ? "fixture_timer_fallback"
-                                                    : "ny--time"))),
+                                                    : "ny--time")));
+    const char *c_timing =
         r->c_runs <= 0 ? "unavailable"
                        : (r->c_fixture_timer ? "fixture-kernel"
-                                             : "generated-main-wrapper"));
-    bench_csv_string(f, env ? env->os : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->arch : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->cpu_model : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->target : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->target_features : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->compiler_binary : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->compiler_binary_fnv64 : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->compiler_revision : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->c_compiler : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->c_compiler_version : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->c_flags : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->opt_level : "default");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->profile : "default");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->tier : "default");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->engine : "default");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->cache : "default");
-    fprintf(f, ",%d,%d,%d,%d,%d,%.6f,%d,", env ? env->samples : 0,
-            env ? env->warmups : 0, env ? env->fixture_workers : 0,
-            env ? env->route_workers : 0,
-            env ? env->runtime_counters_enabled : 0, r->nyc_ms,
-            r->nyc_available);
-    bench_csv_string(f, r->nyc_note);
-    fprintf(f, ",%d,%d,%d,", r->nyc_runs, r->nyc_rc, r->nyc_failures);
-    bench_csv_string(f, r->nyc_checksum);
-    fputc(',', f);
-    bench_csv_string(f, r->nyc_runs == 0       ? "unavailable"
-                        : r->nyc_fixture_timer ? "fixture-kernel"
-                                               : "c-main-wrapper");
-    fprintf(f, ",%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%d,", r->nyc_total_ms,
-            r->nyc_min, r->nyc_max, r->nyc_p95, r->nyc_noise_pct,
-            r->nyc_dispersion_pct, r->nyc_unstable);
-    bench_csv_string(f, env ? env->nyc_compiler : "unknown");
-    fprintf(f, ",");
-    bench_csv_string(f, env ? env->nyc_compiler_version : "unknown");
-    fprintf(f, ",");
-    bench_csv_string(f, env ? env->nyc_flags : "unknown");
+                                             : "generated-main-wrapper");
+    const char *nyc_timing =
+        r->nyc_runs == 0       ? "unavailable"
+        : r->nyc_fixture_timer ? "fixture-kernel"
+                               : "c-main-wrapper";
+    const char *gcc_timing =
+        r->gcc_runs == 0       ? "unavailable"
+        : r->gcc_fixture_timer ? "fixture-kernel"
+                               : "generated-main-wrapper";
     int nyc_c_valid = bench_nyc_c_comparable(r);
-    fprintf(f, ",%.6f,%d", nyc_c_valid ? r->nyc_ms / r->c_ms : 0.0,
-            nyc_c_valid);
-    fprintf(f, ",%.4f,%.4f,%.4f,%.6f,%.4f,%d,", r->llvm_compile_ms,
-            r->c_compile_ms, r->nyc_compile_ms, r->gcc_ms, r->gcc_compile_ms,
-            r->gcc_available);
-    bench_csv_string(f, r->gcc_note);
-    fprintf(f, ",%d,%d,%d,", r->gcc_runs, r->gcc_rc, r->gcc_failures);
-    bench_csv_string(f, r->gcc_checksum);
-    fputc(',', f);
-    bench_csv_string(f, r->gcc_runs == 0       ? "unavailable"
-                        : r->gcc_fixture_timer ? "fixture-kernel"
-                                               : "generated-main-wrapper");
-    fprintf(f, ",%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%d,", r->gcc_total_ms,
-            r->gcc_min, r->gcc_max, r->gcc_p95, r->gcc_noise_pct,
-            r->gcc_dispersion_pct, r->gcc_unstable);
-    bench_csv_string(f, env ? env->gcc_compiler : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->gcc_compiler_version : "unknown");
-    fputc(',', f);
-    bench_csv_string(f, env ? env->gcc_flags : "unknown");
     int ny_gcc_valid = bench_native_gcc_comparable(r);
     int gcc_c_valid = bench_gcc_c_comparable(r);
-    fprintf(f, ",%.6f,%d,%.6f,%d,%d,%.6f,%d,%d,%.6f,%d",
-            ny_gcc_valid ? r->ny_ms / r->gcc_ms : 0.0, ny_gcc_valid,
-            gcc_c_valid ? r->gcc_ms / r->c_ms : 0.0, gcc_c_valid,
-            r->native_llvm_confirmation_seen,
-            r->native_llvm_confirmation_ratio,
-            r->native_llvm_confirmation_passed,
-            r->native_c_confirmation_seen,
-            r->native_c_confirmation_ratio,
-            r->native_c_confirmation_passed);
-    fputc('\n', f);
+    bench_csv_emit_raw(s, r->name);
+    bench_csv_emit_raw(s, r->backend);
+    bench_csv_emit_raw(s, r->engine);
+    bench_csv_emit_raw(s, r->cache);
+    bench_csv_emit_raw(s, status);
+    bench_csv_emit_raw(s, r->checksum);
+    bench_csv_emit_raw(s, r->ny_checksum);
+    bench_csv_emit_raw(s, r->llvm_checksum);
+    bench_csv_emit_raw(s, r->c_checksum);
+    bench_csv_emit_int(s, r->checksum_ok);
+    bench_csv_emit_double(s, "%.6f", r->ny_ms);
+    bench_csv_emit_double(s, "%.4f", r->ny_compile_ms);
+    bench_csv_emit_double(s, "%.4f", r->ny_link_ms);
+    bench_csv_emit_double(s, "%.4f", r->ny_opt_ms);
+    bench_csv_emit_double(s, "%.4f", r->ny_total_ms);
+    bench_csv_emit_double(s, "%.4f", r->ny_jit_compile_ms);
+    bench_csv_emit_double(s, "%.4f", r->ny_jit_run_ms);
+    bench_csv_emit_zu(s, r->ny_code_bytes);
+    bench_csv_emit_int(s, r->ny_code_bytes_seen);
+    bench_csv_emit_zu(s, r->ny_specialization_code_bytes);
+    bench_csv_emit_zu(s, r->ny_specialization_code_functions);
+    bench_csv_emit_zu(s, r->ny_specialization_max_function_bytes);
+    bench_csv_emit_int(s, r->ny_specialization_metrics_seen);
+    bench_csv_emit_zu(s, r->ny_peak_compiler_rss_kb);
+    bench_csv_emit_int(s, r->ny_peak_compiler_rss_seen);
+    bench_csv_emit_double(s, "%.6f", r->llvm_ms);
+    bench_csv_emit_double(s, "%.4f", r->llvm_total_ms);
+    bench_csv_emit_double(s, "%.6f", r->c_ms);
+    bench_csv_emit_double(s, "%.4f", r->c_total_ms);
+    bench_csv_emit_double(s, "%.4f", r->wall_ms);
+    bench_csv_emit_double(s, "%.4f", native_ratio);
+    bench_csv_emit_double(s, "%.4f", llvm_ratio);
+    bench_csv_emit_double(s, "%.4f", native_llvm_ratio);
+    bench_csv_emit_int(s, native_ratio_valid);
+    bench_csv_emit_int(s, llvm_ratio_valid);
+    bench_csv_emit_int(s, native_llvm_ratio_valid);
+    bench_csv_emit_int(s, r->ny_rc);
+    bench_csv_emit_int(s, r->llvm_rc);
+    bench_csv_emit_int(s, r->c_rc);
+    bench_csv_emit_int(s, r->ny_failures);
+    bench_csv_emit_int(s, r->llvm_failures);
+    bench_csv_emit_int(s, r->c_failures);
+    bench_csv_emit_int(s, r->ny_runs);
+    bench_csv_emit_int(s, r->llvm_runs);
+    bench_csv_emit_int(s, r->c_runs);
+    bench_csv_emit_double(s, "%.6f", r->ny_min);
+    bench_csv_emit_double(s, "%.6f", r->ny_max);
+    bench_csv_emit_double(s, "%.6f", r->ny_p95);
+    bench_csv_emit_double(s, "%.4f", r->ny_dispersion_pct);
+    bench_csv_emit_double(s, "%.4f", r->ny_noise_pct);
+    bench_csv_emit_int(s, r->ny_unstable);
+    bench_csv_emit_double(s, "%.6f", r->llvm_min);
+    bench_csv_emit_double(s, "%.6f", r->llvm_max);
+    bench_csv_emit_double(s, "%.6f", r->llvm_p95);
+    bench_csv_emit_double(s, "%.4f", r->llvm_dispersion_pct);
+    bench_csv_emit_double(s, "%.4f", r->llvm_noise_pct);
+    bench_csv_emit_int(s, r->llvm_unstable);
+    bench_csv_emit_double(s, "%.6f", r->c_min);
+    bench_csv_emit_double(s, "%.6f", r->c_max);
+    bench_csv_emit_double(s, "%.6f", r->c_p95);
+    bench_csv_emit_double(s, "%.4f", r->c_dispersion_pct);
+    bench_csv_emit_double(s, "%.4f", r->c_noise_pct);
+    bench_csv_emit_int(s, r->c_unstable);
+    bench_csv_emit_double(s, "%.4f", r->native_c_budget);
+    bench_csv_emit_double(s, "%.4f", r->native_llvm_budget);
+    bench_csv_emit_double(s, "%.4f", r->compile_ms_budget);
+    bench_csv_emit_zu(s, r->code_bytes_budget);
+    bench_csv_emit_zu(s, r->specialization_code_bytes_budget);
+    bench_csv_emit_zu(s, r->specialization_function_bytes_budget);
+    bench_csv_emit_zu(s, r->compiler_rss_budget_kb);
+    bench_csv_emit_int(s, r->ny_static_metrics_seen);
+    bench_csv_emit_zu(s, r->ny_runtime_calls);
+    bench_csv_emit_zu(s, r->ny_dynamic_ops);
+    bench_csv_emit_zu(s, r->ny_tag_checks);
+    bench_csv_emit_zu(s, r->ny_box_unbox);
+    bench_csv_emit_zu(s, r->ny_heap_allocations);
+    bench_csv_emit_zu(s, r->ny_bounds_checks);
+    bench_csv_emit_zu(s, r->ny_direct_calls);
+    bench_csv_emit_zu(s, r->ny_indirect_calls);
+    bench_csv_emit_zu(s, r->ny_unknown_effects);
+    bench_csv_emit_zu(s, r->ny_alias_unresolved);
+    bench_csv_emit_zu(s, r->ny_vector_attempted);
+    bench_csv_emit_zu(s, r->ny_vector_rejected);
+    bench_csv_emit_zu(s, r->ny_vectorized);
+    bench_csv_emit_zu(s, r->ny_spills);
+    bench_csv_emit_zu(s, r->ny_reloads);
+    bench_csv_emit_int(s, r->ny_hw_counters_seen);
+    bench_csv_emit_u64(s, r->ny_hw_cycles);
+    bench_csv_emit_u64(s, r->ny_hw_instructions);
+    bench_csv_emit_u64(s, r->ny_hw_branches);
+    bench_csv_emit_u64(s, r->ny_hw_branch_misses);
+    bench_csv_emit_u64(s, r->ny_hw_cache_misses);
+    bench_csv_emit_int(s, r->llvm_hw_counters_seen);
+    bench_csv_emit_u64(s, r->llvm_hw_cycles);
+    bench_csv_emit_u64(s, r->llvm_hw_instructions);
+    bench_csv_emit_u64(s, r->llvm_hw_branches);
+    bench_csv_emit_u64(s, r->llvm_hw_branch_misses);
+    bench_csv_emit_u64(s, r->llvm_hw_cache_misses);
+    bench_csv_emit_int(s, r->ny_runtime_counters_seen);
+    bench_csv_emit_zu(s, r->ny_runtime_alloc_count);
+    bench_csv_emit_zu(s, r->ny_runtime_realloc_count);
+    bench_csv_emit_uint(s, r->static_budget_mask);
+    bench_csv_emit_zu(s, r->heap_allocations_budget);
+    bench_csv_emit_zu(s, r->runtime_calls_budget);
+    bench_csv_emit_zu(s, r->bounds_checks_budget);
+    bench_csv_emit_zu(s, r->indirect_calls_budget);
+    bench_csv_emit_zu(s, r->unknown_effects_budget);
+    bench_csv_emit_zu(s, r->alias_unresolved_budget);
+    bench_csv_emit_zu(s, r->spills_budget);
+    bench_csv_emit_zu(s, r->reloads_budget);
+    bench_csv_emit_int(s, r->budget_failed);
+    bench_csv_emit_raw(s, ny_timing);
+    bench_csv_emit_raw(s, llvm_timing);
+    bench_csv_emit_raw(s, c_timing);
+    bench_csv_emit_quoted(s, env ? env->os : "unknown");
+    bench_csv_emit_quoted(s, env ? env->arch : "unknown");
+    bench_csv_emit_quoted(s, env ? env->cpu_model : "unknown");
+    bench_csv_emit_quoted(s, env ? env->target : "unknown");
+    bench_csv_emit_quoted(s, env ? env->target_features : "unknown");
+    bench_csv_emit_quoted(s, env ? env->compiler_binary : "unknown");
+    bench_csv_emit_quoted(s, env ? env->compiler_binary_fnv64 : "unknown");
+    bench_csv_emit_quoted(s, env ? env->compiler_revision : "unknown");
+    bench_csv_emit_quoted(s, env ? env->c_compiler : "unknown");
+    bench_csv_emit_quoted(s, env ? env->c_compiler_version : "unknown");
+    bench_csv_emit_quoted(s, env ? env->c_flags : "unknown");
+    bench_csv_emit_quoted(s, env ? env->opt_level : "default");
+    bench_csv_emit_quoted(s, env ? env->profile : "default");
+    bench_csv_emit_quoted(s, env ? env->tier : "default");
+    bench_csv_emit_quoted(s, env ? env->engine : "default");
+    bench_csv_emit_quoted(s, env ? env->cache : "default");
+    bench_csv_emit_int(s, env ? env->samples : 0);
+    bench_csv_emit_int(s, env ? env->warmups : 0);
+    bench_csv_emit_int(s, env ? env->fixture_workers : 0);
+    bench_csv_emit_int(s, env ? env->route_workers : 0);
+    bench_csv_emit_int(s, env ? env->runtime_counters_enabled : 0);
+    bench_csv_emit_double(s, "%.6f", r->nyc_ms);
+    bench_csv_emit_int(s, r->nyc_available);
+    bench_csv_emit_quoted(s, r->nyc_note);
+    bench_csv_emit_int(s, r->nyc_runs);
+    bench_csv_emit_int(s, r->nyc_rc);
+    bench_csv_emit_int(s, r->nyc_failures);
+    bench_csv_emit_quoted(s, r->nyc_checksum);
+    bench_csv_emit_raw(s, nyc_timing);
+    bench_csv_emit_double(s, "%.6f", r->nyc_total_ms);
+    bench_csv_emit_double(s, "%.6f", r->nyc_min);
+    bench_csv_emit_double(s, "%.6f", r->nyc_max);
+    bench_csv_emit_double(s, "%.6f", r->nyc_p95);
+    bench_csv_emit_double(s, "%.4f", r->nyc_noise_pct);
+    bench_csv_emit_double(s, "%.4f", r->nyc_dispersion_pct);
+    bench_csv_emit_int(s, r->nyc_unstable);
+    bench_csv_emit_quoted(s, env ? env->nyc_compiler : "unknown");
+    bench_csv_emit_quoted(s, env ? env->nyc_compiler_version : "unknown");
+    bench_csv_emit_quoted(s, env ? env->nyc_flags : "unknown");
+    bench_csv_emit_double(s, "%.6f", nyc_c_valid ? r->nyc_ms / r->c_ms : 0.0);
+    bench_csv_emit_int(s, nyc_c_valid);
+    bench_csv_emit_double(s, "%.4f", r->llvm_compile_ms);
+    bench_csv_emit_double(s, "%.4f", r->c_compile_ms);
+    bench_csv_emit_double(s, "%.4f", r->nyc_compile_ms);
+    bench_csv_emit_double(s, "%.6f", r->gcc_ms);
+    bench_csv_emit_double(s, "%.4f", r->gcc_compile_ms);
+    bench_csv_emit_int(s, r->gcc_available);
+    bench_csv_emit_quoted(s, r->gcc_note);
+    bench_csv_emit_int(s, r->gcc_runs);
+    bench_csv_emit_int(s, r->gcc_rc);
+    bench_csv_emit_int(s, r->gcc_failures);
+    bench_csv_emit_quoted(s, r->gcc_checksum);
+    bench_csv_emit_raw(s, gcc_timing);
+    bench_csv_emit_double(s, "%.6f", r->gcc_total_ms);
+    bench_csv_emit_double(s, "%.6f", r->gcc_min);
+    bench_csv_emit_double(s, "%.6f", r->gcc_max);
+    bench_csv_emit_double(s, "%.6f", r->gcc_p95);
+    bench_csv_emit_double(s, "%.4f", r->gcc_noise_pct);
+    bench_csv_emit_double(s, "%.4f", r->gcc_dispersion_pct);
+    bench_csv_emit_int(s, r->gcc_unstable);
+    bench_csv_emit_quoted(s, env ? env->gcc_compiler : "unknown");
+    bench_csv_emit_quoted(s, env ? env->gcc_compiler_version : "unknown");
+    bench_csv_emit_quoted(s, env ? env->gcc_flags : "unknown");
+    bench_csv_emit_double(s, "%.6f", ny_gcc_valid ? r->ny_ms / r->gcc_ms : 0.0);
+    bench_csv_emit_int(s, ny_gcc_valid);
+    bench_csv_emit_double(s, "%.6f", gcc_c_valid ? r->gcc_ms / r->c_ms : 0.0);
+    bench_csv_emit_int(s, gcc_c_valid);
+    bench_csv_emit_int(s, r->native_llvm_confirmation_seen);
+    bench_csv_emit_double(s, "%.6f", r->native_llvm_confirmation_ratio);
+    bench_csv_emit_int(s, r->native_llvm_confirmation_passed);
+    bench_csv_emit_int(s, r->native_c_confirmation_seen);
+    bench_csv_emit_double(s, "%.6f", r->native_c_confirmation_ratio);
+    bench_csv_emit_int(s, r->native_c_confirmation_passed);
+    if (f)
+      fputc('\n', f);
+    s->comma = 0;
   }
+}
+
+static void bench_write_csv(FILE *f, const BenchTable *t,
+                            const BenchEnvironment *env) {
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && t->len > 0) {
+    FILE *reference = tmpfile();
+    FILE *batch = ny_read_begin();
+    if (reference && batch) {
+      BenchCsvSink s = {reference, batch, 1, 0};
+      bench_write_csv_emit(&s, t, env);
+      long content_len = ftell(reference);
+      char *validated = NULL;
+      if (s.ok && content_len > 0)
+        validated = bench_validate_multiline(batch, "bench-csv", reference);
+      fclose(batch);
+      if (validated) {
+        const char *body = strchr(validated, '\n');
+        if (body && content_len > 0 &&
+            strlen(body + 1) == (size_t)content_len) {
+          (void)fwrite(body + 1, 1, (size_t)content_len, f);
+          free(validated);
+          fclose(reference);
+          return;
+        }
+        free(validated);
+      }
+      if (content_len > 0 && fseek(reference, 0, SEEK_SET) == 0) {
+        char buf[8192];
+        size_t got = 0;
+        while ((got = fread(buf, 1, sizeof(buf), reference)) > 0)
+          (void)fwrite(buf, 1, got, f);
+      }
+      fclose(reference);
+      return;
+    }
+    if (reference)
+      fclose(reference);
+    if (batch)
+      fclose(batch);
+  }
+#endif
+  BenchCsvSink s = {f, NULL, 1, 0};
+  bench_write_csv_emit(&s, t, env);
 }
 
 static void bench_json_string_field(FILE *f, const char *name,
@@ -17782,34 +18899,125 @@ static void bench_write_json(FILE *f, const BenchTable *t,
   fprintf(f, "  ]\n}\n");
 }
 
-static void bench_write_md(FILE *f, const BenchTable *t,
-                           const BenchEnvironment *env) {
-  fprintf(f, "# Nytrix bench\n\n");
-  if (env) {
-    fprintf(f, "```yaml\nformat: ny-bench-v2\n");
-    fprintf(f, "os: %s\narch: %s\ncpu: %s\ntarget: %s\n", env->os, env->arch, env->cpu_model, env->target);
-    fprintf(f, "target_features: %s\ncompiler: %s\ncompiler_fingerprint: %s\ncompiler_revision: %s\n",
-            env->target_features, env->compiler_binary, env->compiler_binary_fnv64, env->compiler_revision);
-    fprintf(f, "c_compiler: %s\nc_compiler_version: %s\nc_flags: %s\n", env->c_compiler, env->c_compiler_version, env->c_flags);
-    fprintf(f, "gcc_compiler: %s\ngcc_compiler_version: %s\ngcc_flags: %s\n", env->gcc_compiler, env->gcc_compiler_version, env->gcc_flags);
-    fprintf(f, "nyc_compiler: %s\nnyc_compiler_version: %s\nnyc_flags: %s\n", env->nyc_compiler, env->nyc_compiler_version, env->nyc_flags);
-    fprintf(f, "opt: %s\nprofile: %s\ntier: %s\nengine: %s\ncache: %s\n",
-            env->opt_level, env->profile, env->tier, bench_engine_label(env->engine), env->cache);
-    fprintf(f, "samples: %d\nwarmups: %d\nfixture_workers: %d\nruntime_counters: %s\nnoise_limit_pct: %.2f\n```\n\n",
-            env->samples, env->warmups, env->fixture_workers,
-            env->runtime_counters_enabled ? "true" : "false", bench_noise_limit_pct());
+typedef struct {
+  FILE *f;
+  FILE *batch;
+  int ok;
+} BenchMdSink;
+
+static void bench_md_send(BenchMdSink *s, const char *text) {
+  if (s->batch && s->ok && !ny_read_field(s->batch, text ? text : ""))
+    s->ok = 0;
+}
+
+typedef struct {
+  BenchMdSink *sink;
+  int col;
+} BenchMdRow;
+
+static void bench_md_row_start(BenchMdRow *r) {
+  if (r->sink->f)
+    fputs("| ", r->sink->f);
+  r->col = 0;
+}
+
+static void bench_md_cell(BenchMdRow *r, const char *text) {
+  text = text ? text : "";
+  if (r->sink->f) {
+    if (r->col)
+      fputs(" | ", r->sink->f);
+    fputs(text, r->sink->f);
   }
-  fprintf(f, "| benchmark | backend | engine | status | NYR compile | LLVM "
+  if (r->sink->batch && r->sink->ok &&
+      !ny_read_field(r->sink->batch, text))
+    r->sink->ok = 0;
+  r->col += 1;
+}
+
+static void bench_md_row_end(BenchMdRow *r) {
+  if (r->sink->f)
+    fputs(" |\n", r->sink->f);
+  r->col = 0;
+}
+
+static void bench_write_md_emit(BenchMdSink *s, const BenchTable *t,
+                                const BenchEnvironment *env) {
+  FILE *f = s->f;
+  if (f)
+    fputs("# Nytrix bench\n\n", f);
+  if (env) {
+    char samples_s[32], warmups_s[32], fworkers_s[32], noise_s[32];
+    snprintf(samples_s, sizeof(samples_s), "%d", env->samples);
+    snprintf(warmups_s, sizeof(warmups_s), "%d", env->warmups);
+    snprintf(fworkers_s, sizeof(fworkers_s), "%d", env->fixture_workers);
+    snprintf(noise_s, sizeof(noise_s), "%.2f", bench_noise_limit_pct());
+    if (f) {
+      fprintf(f, "```yaml\nformat: ny-bench-v2\n");
+      fprintf(f, "os: %s\narch: %s\ncpu: %s\ntarget: %s\n", env->os,
+              env->arch, env->cpu_model, env->target);
+      fprintf(f, "target_features: %s\ncompiler: %s\ncompiler_fingerprint: %s\ncompiler_revision: %s\n",
+              env->target_features, env->compiler_binary,
+              env->compiler_binary_fnv64, env->compiler_revision);
+      fprintf(f, "c_compiler: %s\nc_compiler_version: %s\nc_flags: %s\n",
+              env->c_compiler, env->c_compiler_version, env->c_flags);
+      fprintf(f, "gcc_compiler: %s\ngcc_compiler_version: %s\ngcc_flags: %s\n",
+              env->gcc_compiler, env->gcc_compiler_version, env->gcc_flags);
+      fprintf(f, "nyc_compiler: %s\nnyc_compiler_version: %s\nnyc_flags: %s\n",
+              env->nyc_compiler, env->nyc_compiler_version, env->nyc_flags);
+      fprintf(f, "opt: %s\nprofile: %s\ntier: %s\nengine: %s\ncache: %s\n",
+              env->opt_level, env->profile, env->tier,
+              bench_engine_label(env->engine), env->cache);
+      fprintf(f, "samples: %s\nwarmups: %s\nfixture_workers: %s\nruntime_counters: %s\nnoise_limit_pct: %s\n```\n\n",
+              samples_s, warmups_s, fworkers_s,
+              env->runtime_counters_enabled ? "true" : "false", noise_s);
+    }
+    bench_md_send(s, "1");
+    bench_md_send(s, env->os);
+    bench_md_send(s, env->arch);
+    bench_md_send(s, env->cpu_model);
+    bench_md_send(s, env->target);
+    bench_md_send(s, env->target_features);
+    bench_md_send(s, env->compiler_binary);
+    bench_md_send(s, env->compiler_binary_fnv64);
+    bench_md_send(s, env->compiler_revision);
+    bench_md_send(s, env->c_compiler);
+    bench_md_send(s, env->c_compiler_version);
+    bench_md_send(s, env->c_flags);
+    bench_md_send(s, env->gcc_compiler);
+    bench_md_send(s, env->gcc_compiler_version);
+    bench_md_send(s, env->gcc_flags);
+    bench_md_send(s, env->nyc_compiler);
+    bench_md_send(s, env->nyc_compiler_version);
+    bench_md_send(s, env->nyc_flags);
+    bench_md_send(s, env->opt_level);
+    bench_md_send(s, env->profile);
+    bench_md_send(s, env->tier);
+    bench_md_send(s, bench_engine_label(env->engine));
+    bench_md_send(s, env->cache);
+    bench_md_send(s, samples_s);
+    bench_md_send(s, warmups_s);
+    bench_md_send(s, fworkers_s);
+    bench_md_send(s, env->runtime_counters_enabled ? "true" : "false");
+    bench_md_send(s, noise_s);
+  } else {
+    bench_md_send(s, "0");
+  }
+  char count_s[32];
+  snprintf(count_s, sizeof(count_s), "%zu", t->len);
+  bench_md_send(s, count_s);
+  if (f) {
+fprintf(f, "| benchmark | backend | engine | status | NYR compile | LLVM "
              "compile | GCC compile | NYR time | NYR p95 "
              "| Ny noise | Ny code bytes | mono bytes | mono max fn bytes | "
              "compiler peak RSS KiB | LLVM time | LLVM p95 | LLVM noise | C "
              "time | C p95 | C noise | GCC time | GCC p95 | GCC noise | NYC "
              "time | NYC p95 | NYC noise | "
              "NYR/C | NYR/GCC | NYR/LLVM | NYC/C |\n");
-  fprintf(f, "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | "
+fprintf(f, "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | "
              "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
              "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
              "---: | ---: | ---: |\n");
+  }
   for (size_t i = 0; i < t->len; i++) {
     const BenchRow *r = &t->items[i];
     int native_ratio_valid = bench_native_c_comparable(r);
@@ -17818,6 +19026,8 @@ static void bench_write_md(FILE *f, const BenchTable *t,
     char c_ny[32], c_llvm[32], c_gcc[32];
     char native[32], llvm[32], c[32], native_p95[32], llvm_p95[32], c_p95[32];
     char gcc[32], gcc_p95[32], nyc[32], nyc_p95[32];
+    char native_ratio[32], native_gcc[32], native_llvm[32], nyc_c[32];
+    char noise_txt[32], num_txt[32];
     bench_ms_text(r->ny_compile_ms, r->ny_compile_ms > 0.0, c_ny,
                   sizeof(c_ny));
     bench_ms_text(r->llvm_compile_ms, r->llvm_compile_ms > 0.0, c_llvm,
@@ -17836,7 +19046,6 @@ static void bench_write_md(FILE *f, const BenchTable *t,
     bench_ms_text(r->nyc_ms, r->nyc_runs > 0, nyc, sizeof(nyc));
     bench_ms_text(r->nyc_p95, r->nyc_runs > 0 && r->nyc_p95 >= 0, nyc_p95,
                   sizeof(nyc_p95));
-    char native_ratio[32], native_gcc[32], native_llvm[32], nyc_c[32];
     if (native_ratio_valid)
       bench_ratio_text(native_ratio, sizeof(native_ratio), r->ny_ms / r->c_ms);
     else
@@ -17858,33 +19067,68 @@ static void bench_write_md(FILE *f, const BenchTable *t,
       snprintf(nyc_c, sizeof(nyc_c), "%s",
                bench_timer_floor_name(r->name) ? "n/a" : "—");
     const char *status = bench_row_status(r);
-    fprintf(f,
-            "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %.2f%% | %zu | "
-            "%zu | %zu | %zu | "
-            "%s | %s | %.2f%% | %s | %s | %.2f%% | %s | %s | %.2f%% | %s | %s "
-            "| %.2f%% | %s | %s | %s | %s |\n",
-            r->name, r->backend, bench_engine_label(r->engine), status, c_ny,
-            c_llvm, c_gcc, native, native_p95, r->ny_noise_pct,
-            r->ny_code_bytes_seen ? r->ny_code_bytes : 0,
-            r->ny_specialization_metrics_seen ? r->ny_specialization_code_bytes
-                                              : 0,
-            r->ny_specialization_metrics_seen
-                ? r->ny_specialization_max_function_bytes
-                : 0,
-            r->ny_peak_compiler_rss_seen ? r->ny_peak_compiler_rss_kb : 0, llvm,
-            llvm_p95, r->llvm_noise_pct, c, c_p95, r->c_noise_pct, gcc, gcc_p95,
-            r->gcc_noise_pct, nyc, nyc_p95, r->nyc_noise_pct, native_ratio,
-            native_gcc, native_llvm, nyc_c);
+    BenchMdRow row = {s, 0};
+    bench_md_row_start(&row);
+    bench_md_cell(&row, r->name);
+    bench_md_cell(&row, r->backend);
+    bench_md_cell(&row, bench_engine_label(r->engine));
+    bench_md_cell(&row, status);
+    bench_md_cell(&row, c_ny);
+    bench_md_cell(&row, c_llvm);
+    bench_md_cell(&row, c_gcc);
+    bench_md_cell(&row, native);
+    bench_md_cell(&row, native_p95);
+    snprintf(noise_txt, sizeof(noise_txt), "%.2f%%", r->ny_noise_pct);
+    bench_md_cell(&row, noise_txt);
+    snprintf(num_txt, sizeof(num_txt), "%zu",
+             r->ny_code_bytes_seen ? r->ny_code_bytes : 0);
+    bench_md_cell(&row, num_txt);
+    snprintf(num_txt, sizeof(num_txt), "%zu",
+             r->ny_specialization_metrics_seen
+                 ? r->ny_specialization_code_bytes
+                 : 0);
+    bench_md_cell(&row, num_txt);
+    snprintf(num_txt, sizeof(num_txt), "%zu",
+             r->ny_specialization_metrics_seen
+                 ? r->ny_specialization_max_function_bytes
+                 : 0);
+    bench_md_cell(&row, num_txt);
+    snprintf(num_txt, sizeof(num_txt), "%zu",
+             r->ny_peak_compiler_rss_seen ? r->ny_peak_compiler_rss_kb : 0);
+    bench_md_cell(&row, num_txt);
+    bench_md_cell(&row, llvm);
+    bench_md_cell(&row, llvm_p95);
+    snprintf(noise_txt, sizeof(noise_txt), "%.2f%%", r->llvm_noise_pct);
+    bench_md_cell(&row, noise_txt);
+    bench_md_cell(&row, c);
+    bench_md_cell(&row, c_p95);
+    snprintf(noise_txt, sizeof(noise_txt), "%.2f%%", r->c_noise_pct);
+    bench_md_cell(&row, noise_txt);
+    bench_md_cell(&row, gcc);
+    bench_md_cell(&row, gcc_p95);
+    snprintf(noise_txt, sizeof(noise_txt), "%.2f%%", r->gcc_noise_pct);
+    bench_md_cell(&row, noise_txt);
+    bench_md_cell(&row, nyc);
+    bench_md_cell(&row, nyc_p95);
+    snprintf(noise_txt, sizeof(noise_txt), "%.2f%%", r->nyc_noise_pct);
+    bench_md_cell(&row, noise_txt);
+    bench_md_cell(&row, native_ratio);
+    bench_md_cell(&row, native_gcc);
+    bench_md_cell(&row, native_llvm);
+    bench_md_cell(&row, nyc_c);
+    bench_md_row_end(&row);
   }
-  fprintf(f, "\n| benchmark | alloc sites | runtime allocs | runtime reallocs "
+  if (f) {
+fprintf(f, "\n| benchmark | alloc sites | runtime allocs | runtime reallocs "
              "| runtime helpers | bounds checks | dynamic ops | indirect calls "
              "| unknown effects | alias unresolved | spills | reloads | "
              "vectorized/attempted | NYR cycles | LLVM cycles | NYR "
              "instructions | LLVM instructions | NYR branch misses | LLVM "
              "branch misses | NYR cache misses | LLVM cache misses |\n");
-  fprintf(f, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
+fprintf(f, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
              "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
              "---: | ---: | ---: |\n");
+  }
   for (size_t i = 0; i < t->len; i++) {
     const BenchRow *r = &t->items[i];
     char runtime_allocs[32], runtime_reallocs[32];
@@ -17930,27 +19174,110 @@ static void bench_write_md(FILE *f, const BenchTable *t,
       snprintf(llvm_hw_branch_misses, sizeof(llvm_hw_branch_misses), "n/a");
       snprintf(llvm_hw_cache_misses, sizeof(llvm_hw_cache_misses), "n/a");
     }
-    if (!r->ny_static_metrics_seen)
-      fprintf(f,
-              "| %s | n/a | %s | %s | n/a | n/a | n/a | n/a | n/a | n/a | n/a "
-              "| n/a | n/a | %s | %s | %s | %s | %s | %s | %s | %s |\n",
-              r->name, runtime_allocs, runtime_reallocs, hw_cycles,
-              llvm_hw_cycles, hw_instructions, llvm_hw_instructions,
-              hw_branch_misses, llvm_hw_branch_misses, hw_cache_misses,
-              llvm_hw_cache_misses);
-    else
-      fprintf(f,
-              "| %s | %zu | %s | %s | %zu | %zu | %zu | %zu | %zu | %zu | %zu "
-              "| %zu | %zu/%zu | %s | %s | %s | %s | %s | %s | %s | %s |\n",
-              r->name, r->ny_heap_allocations, runtime_allocs, runtime_reallocs,
-              r->ny_runtime_calls, r->ny_bounds_checks, r->ny_dynamic_ops,
-              r->ny_indirect_calls, r->ny_unknown_effects,
-              r->ny_alias_unresolved, r->ny_spills, r->ny_reloads,
-              r->ny_vectorized, r->ny_vector_attempted, hw_cycles,
-              llvm_hw_cycles, hw_instructions, llvm_hw_instructions,
-              hw_branch_misses, llvm_hw_branch_misses, hw_cache_misses,
-              llvm_hw_cache_misses);
+    BenchMdRow row = {s, 0};
+    bench_md_row_start(&row);
+    bench_md_cell(&row, r->name);
+    if (!r->ny_static_metrics_seen) {
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, runtime_allocs);
+      bench_md_cell(&row, runtime_reallocs);
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, "n/a");
+      bench_md_cell(&row, hw_cycles);
+      bench_md_cell(&row, llvm_hw_cycles);
+      bench_md_cell(&row, hw_instructions);
+      bench_md_cell(&row, llvm_hw_instructions);
+      bench_md_cell(&row, hw_branch_misses);
+      bench_md_cell(&row, llvm_hw_branch_misses);
+      bench_md_cell(&row, hw_cache_misses);
+      bench_md_cell(&row, llvm_hw_cache_misses);
+    } else {
+      char tmp[64];
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_heap_allocations);
+      bench_md_cell(&row, tmp);
+      bench_md_cell(&row, runtime_allocs);
+      bench_md_cell(&row, runtime_reallocs);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_runtime_calls);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_bounds_checks);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_dynamic_ops);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_indirect_calls);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_unknown_effects);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_alias_unresolved);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_spills);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu", r->ny_reloads);
+      bench_md_cell(&row, tmp);
+      snprintf(tmp, sizeof(tmp), "%zu/%zu", r->ny_vectorized,
+               r->ny_vector_attempted);
+      bench_md_cell(&row, tmp);
+      bench_md_cell(&row, hw_cycles);
+      bench_md_cell(&row, llvm_hw_cycles);
+      bench_md_cell(&row, hw_instructions);
+      bench_md_cell(&row, llvm_hw_instructions);
+      bench_md_cell(&row, hw_branch_misses);
+      bench_md_cell(&row, llvm_hw_branch_misses);
+      bench_md_cell(&row, hw_cache_misses);
+      bench_md_cell(&row, llvm_hw_cache_misses);
+    }
+    bench_md_row_end(&row);
   }
+}
+
+static void bench_write_md(FILE *f, const BenchTable *t,
+                           const BenchEnvironment *env) {
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *reference = tmpfile();
+    FILE *batch = ny_read_begin();
+    if (reference && batch) {
+      BenchMdSink s = {reference, batch, 1};
+      bench_write_md_emit(&s, t, env);
+      long content_len = ftell(reference);
+      char *validated = NULL;
+      if (s.ok && content_len > 0)
+        validated = bench_validate_multiline(batch, "bench-md", reference);
+      fclose(batch);
+      if (validated) {
+        const char *body = strchr(validated, '\n');
+        if (body && content_len > 0 &&
+            strlen(body + 1) == (size_t)content_len) {
+          (void)fwrite(body + 1, 1, (size_t)content_len, f);
+          free(validated);
+          fclose(reference);
+          return;
+        }
+        free(validated);
+      }
+      if (content_len > 0 && fseek(reference, 0, SEEK_SET) == 0) {
+        char buf[8192];
+        size_t got = 0;
+        while ((got = fread(buf, 1, sizeof(buf), reference)) > 0)
+          (void)fwrite(buf, 1, got, f);
+      }
+      fclose(reference);
+      return;
+    }
+    if (reference)
+      fclose(reference);
+    if (batch)
+      fclose(batch);
+  }
+#endif
+  BenchMdSink s = {f, NULL, 1};
+  bench_write_md_emit(&s, t, env);
 }
 
 /*
@@ -18715,7 +20042,7 @@ static int bench_collect_shapes(const char *root, StrVec *files,
     sv_free(&all);
     return 0;
   }
-  qsort(all.items, all.len, sizeof(char *), path_lex_cmp);
+  ny_read_sort_paths(all.items, all.len, path_lex_cmp);
   if (files && files->len > 0) {
     for (size_t i = 0; i < files->len; i++) {
       const char *want = files->items[i];
@@ -18758,7 +20085,7 @@ static int bench_collect_shapes(const char *root, StrVec *files,
       if (!matches)
         nyt_err("ny-test", want, ": no matching bench fixture");
     }
-    qsort(shapes->items, shapes->len, sizeof(char *), path_lex_cmp);
+    ny_read_sort_paths(shapes->items, shapes->len, path_lex_cmp);
     for (size_t i = 1; i < shapes->len; i++) {
       if (strcmp(shapes->items[i], shapes->items[i - 1]) == 0) {
         memmove(&shapes->items[i - 1], &shapes->items[i],
@@ -19128,7 +20455,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
   /*
    * Sort for deterministic output.
    */
-  qsort(shapes.items, shapes.len, sizeof(char *), path_lex_cmp);
+  ny_read_sort_paths(shapes.items, shapes.len, path_lex_cmp);
 
   BenchJob *bench_jobs =
       (BenchJob *)calloc(shapes.len ? shapes.len : 1, sizeof(*bench_jobs));

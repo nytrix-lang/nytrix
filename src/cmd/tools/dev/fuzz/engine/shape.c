@@ -4,6 +4,9 @@
  */
 #include "core.h"
 #include "shared.h"
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+#endif
 
 int cmd_shape_count(const char *path) {
   file_buf_t f = {0};
@@ -379,12 +382,12 @@ typedef struct {
   int max_hi;
 } audit_program_range_spec_t;
 
-static void audit_program_shape(const char *path, shape_audit_t *audit,
-                                const char *data) {
+static int collect_program_errors(const char *data, char reasons[][96]) {
+  int count = 0;
   const char *block = strstr(data, "synth {");
   if (!block) {
-    audit_error(audit, path, "missing-program-synth-block");
-    return;
+    snprintf(reasons[count++], 96, "missing-program-synth-block");
+    return count;
   }
   static const audit_program_range_spec_t ranges[] = {
       {"globals", 1, 16},   {"arrays", 0, 8},       {"structs", 0, 6},
@@ -396,10 +399,11 @@ static void audit_program_shape(const char *path, shape_audit_t *audit,
     int lo = 0, hi = 0;
     bool present = false;
     if (!audit_parse_range_strict(block, ranges[i].key, &lo, &hi, &present)) {
-      audit_error_key(audit, path, "invalid-program-range", ranges[i].key);
+      snprintf(reasons[count++], 96, "invalid-program-range-%s",
+               ranges[i].key);
     } else if (present && (lo < ranges[i].min_lo || hi > ranges[i].max_hi)) {
-      audit_error_key(audit, path, "program-range-out-of-bounds",
-                      ranges[i].key);
+      snprintf(reasons[count++], 96, "program-range-out-of-bounds-%s",
+               ranges[i].key);
     }
   }
   const char *chances[] = {"call_chance", "switch_chance", "pointer_chance"};
@@ -407,27 +411,83 @@ static void audit_program_shape(const char *path, shape_audit_t *audit,
     int value = 0;
     bool present = false;
     if (!audit_parse_chance_strict(block, chances[i], &value, &present))
-      audit_error_key(audit, path, "invalid-program-chance", chances[i]);
+      snprintf(reasons[count++], 96, "invalid-program-chance-%s",
+               chances[i]);
   }
   char value[128];
   bool present = false;
   if (!audit_value_after(block, "scalar_widths", value, sizeof(value),
                          &present)) {
-    audit_error(audit, path, "invalid-program-scalar-widths");
+    snprintf(reasons[count++], 96, "invalid-program-scalar-widths");
   } else if (present && !audit_scalar_widths_ok(value)) {
-    audit_error(audit, path, "unsupported-program-scalar-widths");
+    snprintf(reasons[count++], 96, "unsupported-program-scalar-widths");
   }
   if (!audit_value_after(block, "statement_mix", value, sizeof(value),
                          &present)) {
-    audit_error(audit, path, "invalid-program-statement-mix");
+    snprintf(reasons[count++], 96, "invalid-program-statement-mix");
   } else if (present && !audit_statement_mix_ok(value)) {
-    audit_error(audit, path, "unsupported-program-statement-mix");
+    snprintf(reasons[count++], 96, "unsupported-program-statement-mix");
   }
   if (!audit_value_after(block, "helper_mix", value, sizeof(value), &present)) {
-    audit_error(audit, path, "invalid-program-helper-mix");
+    snprintf(reasons[count++], 96, "invalid-program-helper-mix");
   } else if (present && !audit_helper_mix_ok(value)) {
-    audit_error(audit, path, "unsupported-program-helper-mix");
+    snprintf(reasons[count++], 96, "unsupported-program-helper-mix");
   }
+  return count;
+}
+
+static void audit_program_shape(const char *path, shape_audit_t *audit,
+                                const char *data) {
+  char fallback[32][96];
+  int fallback_n = collect_program_errors(data, fallback);
+  if (fallback_n <= 0)
+    return;
+  char reasons[32][96];
+  memcpy(reasons, fallback, sizeof(reasons));
+  int reason_n = fallback_n;
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *reference = tmpfile();
+    if (reference) {
+      bool ok = true;
+      for (int i = 0; i < fallback_n && ok; ++i) {
+        size_t n = strlen(fallback[i]);
+        ok = fwrite(fallback[i], 1, n, reference) == n &&
+             fputc('\n', reference) != EOF;
+      }
+      FILE *batch = ok ? ny_read_begin() : NULL;
+      if (batch) {
+        ok = ny_read_field(batch, data);
+        char *validated = ok ? ny_read_verified(batch, "fuzz-program-errors",
+                                                reference)
+                             : NULL;
+        if (validated) {
+          char *p = validated;
+          int n = 0;
+          while (*p && n < 32) {
+            char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            if (len >= sizeof(reasons[0]))
+              len = sizeof(reasons[0]) - 1;
+            memcpy(reasons[n], p, len);
+            reasons[n][len] = '\0';
+            ++n;
+            if (!nl)
+              break;
+            p = nl + 1;
+          }
+          if (n == fallback_n)
+            reason_n = n;
+          free(validated);
+        }
+        fclose(batch);
+      }
+      fclose(reference);
+    }
+  }
+#endif
+  for (int i = 0; i < reason_n; ++i)
+    audit_error(audit, path, reasons[i]);
 }
 
 static bool audit_rel_path_safe(const char *rel) {
@@ -456,8 +516,11 @@ static bool audit_path_exists(const char *shape_dir, const char *rel) {
   return stat(path, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
 }
 
-static void audit_shape_fixtures(const char *shape_dir, const char *path,
-                                 shape_audit_t *audit, const char *data) {
+typedef void (*fixture_entry_fn)(void *ctx, const char *key,
+                                 const char *status, const char *rel);
+
+static void scan_fixture_entries(const char *data, fixture_entry_fn emit,
+                                 void *ctx) {
   const char *keys[] = {"fixture", "fixtures"};
   for (size_t ki = 0; ki < sizeof(keys) / sizeof(keys[0]); ++ki) {
     const char *key = keys[ki];
@@ -480,7 +543,7 @@ static void audit_shape_fixtures(const char *shape_dir, const char *path,
       while (*q == ' ' || *q == '\t' || *q == ':')
         ++q;
       if (*q != '"') {
-        audit_error_key(audit, path, "invalid-fixture", key);
+        emit(ctx, key, "invalid", "");
         p = next ? next + 1 : NULL;
         continue;
       }
@@ -489,7 +552,7 @@ static void audit_shape_fixtures(const char *shape_dir, const char *path,
       while (end && *end && *end != '"' && end != next)
         ++end;
       if (!end || *end != '"' || end == q) {
-        audit_error_key(audit, path, "invalid-fixture", key);
+        emit(ctx, key, "invalid", "");
         p = next ? next + 1 : NULL;
         continue;
       }
@@ -499,15 +562,95 @@ static void audit_shape_fixtures(const char *shape_dir, const char *path,
         n = sizeof(rel) - 1;
       memcpy(rel, q, n);
       rel[n] = '\0';
-      ++audit->fixtures;
-      if (!audit_rel_path_safe(rel)) {
-        audit_error_key(audit, path, "unsafe-fixture", key);
-      } else if (!audit_path_exists(shape_dir, rel)) {
-        audit_error_key(audit, path, "missing-fixture", key);
-      }
+      emit(ctx, key, audit_rel_path_safe(rel) ? "ok" : "unsafe", rel);
       p = next ? next + 1 : NULL;
     }
   }
+}
+
+static void audit_fixture_entry(const char *shape_dir, const char *path,
+                                shape_audit_t *audit, const char *key,
+                                const char *status, const char *rel) {
+  if (strcmp(status, "invalid") == 0) {
+    audit_error_key(audit, path, "invalid-fixture", key);
+    return;
+  }
+  ++audit->fixtures;
+  if (strcmp(status, "unsafe") == 0) {
+    audit_error_key(audit, path, "unsafe-fixture", key);
+  } else if (!audit_path_exists(shape_dir, rel)) {
+    audit_error_key(audit, path, "missing-fixture", key);
+  }
+}
+
+typedef struct {
+  const char *shape_dir;
+  const char *path;
+  shape_audit_t *audit;
+  FILE *ref;
+  bool ref_ok;
+  int count;
+} fixture_fallback_ctx_t;
+
+static void fixture_fallback_emit(void *raw, const char *key,
+                                  const char *status, const char *rel) {
+  fixture_fallback_ctx_t *ctx = (fixture_fallback_ctx_t *)raw;
+  ++ctx->count;
+  if (ctx->ref && ctx->ref_ok &&
+      fprintf(ctx->ref, "%s %s %s\n", key, status, rel) < 0)
+    ctx->ref_ok = false;
+  audit_fixture_entry(ctx->shape_dir, ctx->path, ctx->audit, key, status, rel);
+}
+
+static void audit_shape_fixtures(const char *shape_dir, const char *path,
+                                 shape_audit_t *audit, const char *data) {
+  shape_audit_t saved = *audit;
+  FILE *reference = tmpfile();
+  fixture_fallback_ctx_t ctx = {.shape_dir = shape_dir,
+                                .path = path,
+                                .audit = audit,
+                                .ref = reference,
+                                .ref_ok = reference != NULL};
+  scan_fixture_entries(data, fixture_fallback_emit, &ctx);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker && ctx.count > 0 && ctx.ref_ok) {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      bool ok = ny_read_field(batch, data);
+      char *validated = ok ? ny_read_verified(batch, "fuzz-fixture-entries",
+                                              reference)
+                           : NULL;
+      if (validated) {
+        shape_audit_t trial = saved;
+        char *p = validated;
+        int n = 0;
+        bool parsed = true;
+        while (*p) {
+          char *sp1 = strchr(p, ' ');
+          char *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
+          char *nl = sp2 ? strchr(sp2 + 1, '\n') : NULL;
+          if (!sp1 || !sp2 || !nl) {
+            parsed = false;
+            break;
+          }
+          *sp1 = '\0';
+          *sp2 = '\0';
+          *nl = '\0';
+          audit_fixture_entry(shape_dir, path, &trial, p, sp1 + 1, sp2 + 1);
+          ++n;
+          p = nl + 1;
+        }
+        if (parsed && n == ctx.count) {
+          *audit = trial;
+        }
+        free(validated);
+      }
+      fclose(batch);
+    }
+  }
+#endif
+  if (reference)
+    fclose(reference);
 }
 
 static int audit_count_source_blocks(const char *data) {
@@ -526,6 +669,104 @@ static int audit_count_source_blocks(const char *data) {
   return count;
 }
 
+typedef struct {
+  bool missing_shape;
+  bool missing_generator;
+  int embedded_sources;
+  bool typed;
+  bool optimizer;
+  bool torture;
+  bool stress;
+  bool error;
+  bool program;
+} shape_file_info_t;
+
+static shape_file_info_t collect_shape_file_info(const char *data) {
+  shape_file_info_t info = {0};
+  info.missing_shape = strstr(data, "shape ") == NULL;
+  info.missing_generator = strstr(data, "generator ") == NULL;
+  info.embedded_sources = audit_count_source_blocks(data);
+  info.typed = strstr(data, "generator \"typed\"") != NULL;
+  info.optimizer = strstr(data, "generator \"optimizer\"") != NULL;
+  info.torture = strstr(data, "generator \"torture\"") != NULL;
+  info.stress = strstr(data, "generator \"stress\"") != NULL;
+  info.error = strstr(data, "generator \"error\"") != NULL;
+  info.program = strstr(data, "generator \"program\"") != NULL;
+  return info;
+}
+
+static bool shape_file_info_from_worker(const char *data,
+                                        shape_file_info_t *out) {
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker)
+    return false;
+  shape_file_info_t fallback = collect_shape_file_info(data);
+  FILE *reference = tmpfile();
+  if (!reference)
+    return false;
+  bool ref_ok = fprintf(reference, "%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
+                        fallback.missing_shape ? 1 : 0,
+                        fallback.missing_generator ? 1 : 0,
+                        fallback.embedded_sources, fallback.typed ? 1 : 0,
+                        fallback.optimizer ? 1 : 0, fallback.torture ? 1 : 0,
+                        fallback.stress ? 1 : 0, fallback.error ? 1 : 0,
+                        fallback.program ? 1 : 0) >= 0;
+  FILE *batch = ref_ok ? ny_read_begin() : NULL;
+  if (batch) {
+    bool ok = ny_read_field(batch, data);
+    char *validated = ok ? ny_read_verified(batch, "fuzz-shape-file", reference)
+                         : NULL;
+    if (validated) {
+      int vals[9] = {0};
+      char *p = validated;
+      int n = 0;
+      bool parsed = true;
+      while (n < 9) {
+        char *nl = strchr(p, '\n');
+        if (!nl) {
+          parsed = false;
+          break;
+        }
+        *nl = '\0';
+        char *end = NULL;
+        long v = strtol(p, &end, 10);
+        if (end == p || *end != '\0' || v < 0 || v > 1000000000L) {
+          parsed = false;
+          break;
+        }
+        vals[n++] = (int)v;
+        p = nl + 1;
+      }
+      if (parsed && *p == '\0') {
+        out->missing_shape = vals[0] != 0;
+        out->missing_generator = vals[1] != 0;
+        out->embedded_sources = vals[2];
+        out->typed = vals[3] != 0;
+        out->optimizer = vals[4] != 0;
+        out->torture = vals[5] != 0;
+        out->stress = vals[6] != 0;
+        out->error = vals[7] != 0;
+        out->program = vals[8] != 0;
+        ok = true;
+      } else {
+        ok = false;
+      }
+      free(validated);
+    } else {
+      ok = false;
+    }
+    fclose(batch);
+    fclose(reference);
+    return ok;
+  }
+  fclose(reference);
+#else
+  (void)data;
+  (void)out;
+#endif
+  return false;
+}
+
 static void audit_shape_file(const char *shape_dir, const char *path,
                              shape_audit_t *audit) {
   file_buf_t f = {0};
@@ -534,25 +775,27 @@ static void audit_shape_file(const char *shape_dir, const char *path,
     audit_error(audit, path, "read-failed");
     return;
   }
-  if (!strstr(f.data, "shape "))
+  shape_file_info_t info = collect_shape_file_info(f.data);
+  (void)shape_file_info_from_worker(f.data, &info);
+  if (info.missing_shape)
     audit_error(audit, path, "missing-shape");
-  if (!strstr(f.data, "generator "))
+  if (info.missing_generator)
     audit_error(audit, path, "missing-generator");
-  if (strstr(f.data, "generator \"typed\""))
+  if (info.typed)
     ++audit->typed;
-  if (strstr(f.data, "generator \"optimizer\""))
+  if (info.optimizer)
     ++audit->optimizer;
-  if (strstr(f.data, "generator \"torture\""))
+  if (info.torture)
     ++audit->torture;
-  if (strstr(f.data, "generator \"stress\""))
+  if (info.stress)
     ++audit->stress;
-  if (strstr(f.data, "generator \"error\""))
+  if (info.error)
     ++audit->error;
-  if (strstr(f.data, "generator \"program\"")) {
+  if (info.program) {
     ++audit->program;
     audit_program_shape(path, audit, f.data);
   }
-  audit->embedded_sources += audit_count_source_blocks(f.data);
+  audit->embedded_sources += info.embedded_sources;
   audit_shape_fixtures(shape_dir, path, audit, f.data);
   free(f.data);
 }

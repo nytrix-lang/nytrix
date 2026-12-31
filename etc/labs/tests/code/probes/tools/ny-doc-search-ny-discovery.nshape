@@ -43,8 +43,9 @@ assert(rank_output == embedded_output,
 
 def expected = [
    "etc/docs/spec/syntax.md#Syntax",
-   "etc/docs/spec/errors.md#Related",
+   ;; The release note now begins its matching line with "Parser".
    "etc/docs/CHANGELOG.md#[0.2] - 2026-03-09",
+   "etc/docs/spec/errors.md#Related",
 ]
 mut previous = -1
 for expected_entry in expected {

@@ -34,6 +34,8 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 #else
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
 #include <windows.h>
 #include <winsock2.h>
@@ -74,39 +76,274 @@ static int copy_file_bytes(const char *src, const char *dst) {
 
 static int join_path(char *out, size_t out_n, const char *a, const char *b);
 
-static int copy_regular_files_in_dir(const char *src_dir, const char *dst_dir,
-                                     const char *skip_name) {
-  DIR *d = opendir(src_dir);
+/*
+ * Validate and normalize a relative output path. Unsafe paths are rejected
+ * rather than rewritten so publication cannot escape its destination.
+ */
+static char *web_relative_path_c(const char *value) {
+  if (!value || !*value)
+    return NULL;
+  size_t len = strlen(value);
+  if (len == 0 || len >= 4096)
+    return NULL;
+  if (value[0] == '/' || value[0] == '\\' || value[len - 1] == '/' ||
+      value[len - 1] == '\\')
+    return NULL;
+  char *out = (char *)malloc(len + 1);
+  if (!out)
+    return NULL;
+  size_t used = 0;
+  int pending = 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)value[i];
+    if (c == '\\')
+      c = '/';
+    if (c < 32 || c == 127) {
+      free(out);
+      return NULL;
+    }
+    if (c == '/') {
+      if (used > 0)
+        pending = 1;
+      continue;
+    }
+    if (pending) {
+      if (used + 1 >= 4096) {
+        free(out);
+        return NULL;
+      }
+      out[used++] = '/';
+      pending = 0;
+    }
+    if (used + 1 >= 4096) {
+      free(out);
+      return NULL;
+    }
+    out[used++] = (char)c;
+  }
+  out[used] = '\0';
+  if (used == 0) {
+    free(out);
+    return NULL;
+  }
+  char *component = out;
+  while (*component) {
+    char *slash = strchr(component, '/');
+    size_t n = slash ? (size_t)(slash - component) : strlen(component);
+    if ((n == 1 && component[0] == '.') ||
+        (n == 2 && component[0] == '.' && component[1] == '.')) {
+      free(out);
+      return NULL;
+    }
+    if (!slash)
+      break;
+    component = slash + 1;
+  }
+  return out;
+}
+
+static int web_cmp_cstr(const void *a, const void *b) {
+  const char *sa = *(const char *const *)a;
+  const char *sb = *(const char *const *)b;
+  return strcmp(sa, sb);
+}
+
+/*
+ * Planner modes validate and sort relative paths; C keeps the fallback and
+ * only uses the exact worker bytes it can verify against the native plan.
+ */
+static int web_relative_plan(const char *mode, const char **items,
+                             size_t count, char ***out_items,
+                             size_t *out_n);
+
+typedef struct {
+  char **items;
+  size_t len;
+  size_t cap;
+} web_rel_paths_t;
+
+static int web_rel_push(web_rel_paths_t *list, const char *rel) {
+  if (!list || !rel || list->len >= 100000)
+    return 0;
+  if (list->len == list->cap) {
+    size_t next = list->cap ? list->cap * 2 : 32;
+    if (next > 100000)
+      next = 100000;
+    char **items = (char **)realloc(list->items, next * sizeof(*items));
+    if (!items)
+      return 0;
+    list->items = items;
+    list->cap = next;
+  }
+  list->items[list->len] = strdup(rel);
+  if (!list->items[list->len])
+    return 0;
+  list->len++;
+  return 1;
+}
+
+static int web_collect_relative_files(const char *src_dir, const char *rel,
+                                      const char *skip_name,
+                                      const char *skip_dir, int depth,
+                                      web_rel_paths_t *list) {
+  if (depth > 128) return 0;
+  char dir[PATH_MAX];
+  if (rel && *rel) {
+    if (!join_path(dir, sizeof(dir), src_dir, rel))
+      return 0;
+  } else {
+    snprintf(dir, sizeof(dir), "%s", src_dir);
+  }
+  DIR *d = opendir(dir);
   if (!d)
     return 0;
-  if (!ny_mkdir_p(dst_dir)) {
-    closedir(d);
-    return 0;
-  }
   int ok = 1;
   struct dirent *ent;
-  while ((ent = readdir(d))) {
+  while (ok && (ent = readdir(d)) != NULL) {
     if (ent->d_name[0] == '.')
       continue;
     if (skip_name && strcmp(ent->d_name, skip_name) == 0)
       continue;
-    char src[PATH_MAX], dst[PATH_MAX];
-    if (!join_path(src, sizeof(src), src_dir, ent->d_name) ||
-        !join_path(dst, sizeof(dst), dst_dir, ent->d_name)) {
-      ok = 0;
+    /*
+     * Generated chapters are published atomically, never copied in place.
+     */
+    if (depth == 0 && skip_dir && strcmp(ent->d_name, skip_dir) == 0)
       continue;
+    char child_rel[PATH_MAX], child_src[PATH_MAX];
+    if (rel && *rel) {
+      if (!join_path(child_rel, sizeof(child_rel), rel, ent->d_name)) { ok = 0; break; }
+    } else if (!join_path(child_rel, sizeof(child_rel), ".", ent->d_name)) {
+      ok = 0; break;
     }
+    const char *clean_rel = child_rel;
+    while (clean_rel[0] == '.' && clean_rel[1] == '/')
+      clean_rel += 2;
+    if (!join_path(child_src, sizeof(child_src), dir, ent->d_name)) { ok = 0; break; }
     struct stat st;
-    if (stat(src, &st) != 0)
-      continue;
-    if (S_ISDIR(st.st_mode)) {
-      if (!copy_regular_files_in_dir(src, dst, skip_name))
-        ok = 0;
-    } else if (S_ISREG(st.st_mode) && !copy_file_bytes(src, dst)) {
+    if (lstat(child_src, &st) != 0 || S_ISLNK(st.st_mode)) {
       ok = 0;
+      break;
+    }
+    if (S_ISDIR(st.st_mode)) {
+      if (!web_collect_relative_files(src_dir, clean_rel, skip_name, NULL,
+                                      depth + 1, list))
+        ok = 0;
+    } else if (S_ISREG(st.st_mode)) {
+      if (!web_rel_push(list, clean_rel))
+        ok = 0;
     }
   }
   closedir(d);
+  return ok;
+}
+
+static int copy_regular_files_in_dir(const char *src_dir, const char *dst_dir,
+                                     const char *skip_name, const char *skip_dir) {
+  if (!ny_mkdir_p(dst_dir))
+    return 0;
+  web_rel_paths_t list = {0};
+  if (!web_collect_relative_files(src_dir, NULL, skip_name, skip_dir, 0,
+                                  &list)) {
+    for (size_t i = 0; i < list.len; i++)
+      free(list.items[i]);
+    free(list.items);
+    return 0;
+  }
+  if (!list.len) {
+    free(list.items);
+    return 1;
+  }
+  char **planned = NULL;
+  size_t planned_n = 0;
+  int ok = web_relative_plan("doc-asset-plan", (const char **)list.items,
+                             list.len, &planned, &planned_n);
+  for (size_t i = 0; ok && i < planned_n; i++) {
+    char src[PATH_MAX], dst[PATH_MAX];
+    if (!join_path(src, sizeof(src), src_dir, planned[i]) ||
+        !join_path(dst, sizeof(dst), dst_dir, planned[i])) {
+      ok = 0;
+      break;
+    }
+    char *slash = strrchr(dst, '/');
+    if (slash) {
+      *slash = '\0';
+      if (!ny_mkdir_p(dst))
+        ok = 0;
+      *slash = '/';
+    }
+    if (ok && !copy_file_bytes(src, dst))
+      ok = 0;
+  }
+  if (planned)
+    for (size_t i = 0; i < planned_n; i++)
+      free(planned[i]);
+  free(planned);
+  for (size_t i = 0; i < list.len; i++)
+    free(list.items[i]);
+  free(list.items);
+  return ok;
+}
+
+static int web_manifest_walk(const char *base, const char *rel,
+                             web_rel_paths_t *list) {
+  char dir[PATH_MAX];
+  if (rel && *rel) {
+    if (!join_path(dir, sizeof(dir), base, rel))
+      return 0;
+  } else {
+    snprintf(dir, sizeof(dir), "%s", base);
+  }
+  DIR *d = opendir(dir);
+  if (!d)
+    return 0;
+  int ok = 1;
+  struct dirent *ent;
+  while (ok && (ent = readdir(d)) != NULL) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+      continue;
+    char child[PATH_MAX], child_rel[PATH_MAX];
+    if (!join_path(child, sizeof(child), dir, ent->d_name)) { ok = 0; break; }
+    if (rel && *rel) {
+      if (!join_path(child_rel, sizeof(child_rel), rel, ent->d_name)) { ok = 0; break; }
+    } else if (!join_path(child_rel, sizeof(child_rel), ".", ent->d_name)) {
+      ok = 0; break;
+    }
+    const char *clean = child_rel;
+    while (clean[0] == '.' && clean[1] == '/')
+      clean += 2;
+    struct stat st;
+    if (lstat(child, &st) != 0)
+      ok = 0;
+    else if (S_ISDIR(st.st_mode))
+      ok = web_manifest_walk(base, clean, list);
+    else if (S_ISREG(st.st_mode))
+      ok = web_rel_push(list, clean);
+    else
+      ok = 0;
+  }
+  closedir(d);
+  return ok;
+}
+
+/*
+ * Validate the complete staged tree before it can replace an output dir.
+ */
+static int web_validate_publication(const char *stage_dir) {
+  web_rel_paths_t list = {0};
+  int ok = web_manifest_walk(stage_dir, NULL, &list) && list.len > 0;
+  if (ok) {
+    char **planned = NULL;
+    size_t planned_n = 0;
+    ok = web_relative_plan("doc-publish-plan", (const char **)list.items,
+                           list.len, &planned, &planned_n);
+    if (planned)
+      for (size_t i = 0; i < planned_n; i++)
+        free(planned[i]);
+    free(planned);
+  }
+  for (size_t i = 0; i < list.len; i++)
+    free(list.items[i]);
+  free(list.items);
   return ok;
 }
 
@@ -604,6 +841,102 @@ static char *strndup0(const char *s, size_t n) {
   memmove(p, s, n);
   p[n] = '\0';
   return p;
+}
+
+static int web_relative_plan(const char *mode, const char **items,
+                             size_t count, char ***out_items,
+                             size_t *out_n) {
+  if (out_items)
+    *out_items = NULL;
+  if (out_n)
+    *out_n = 0;
+  if (!count) return 1;
+  if (!items || count > 100000)
+    return 0;
+  char **planned = (char **)calloc(count, sizeof(*planned));
+  if (!planned)
+    return 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < count; i++) {
+    planned[i] = web_relative_path_c(items[i]);
+    if (!planned[i])
+      ok = 0;
+  }
+  if (ok) {
+    qsort(planned, count, sizeof(*planned), web_cmp_cstr);
+    for (size_t i = 1; ok && i < count; i++)
+      if (strcmp(planned[i - 1], planned[i]) == 0)
+        ok = 0;
+  }
+  if (!ok) {
+    for (size_t i = 0; i < count; i++)
+      free(planned[i]);
+    free(planned);
+    return 0;
+  }
+  sb_t reference = {0};
+  ok = sb_add(&reference, "1\n");
+  for (size_t i = 0; ok && i < count; i++)
+    ok = sb_add(&reference, planned[i]) && sb_add(&reference, "\n");
+  FILE *batch = ny_read_begin();
+  if (batch && ok) {
+    int wrote = 1;
+    for (size_t i = 0; wrote && i < count; i++)
+      wrote = ny_read_field(batch, items[i]);
+    if (wrote) {
+      FILE *ref = tmpfile();
+      if (ref) {
+        if (fwrite(reference.data, 1, reference.len, ref) == reference.len) {
+          char *validated = ny_read_verified(batch, mode, ref);
+          if (validated) {
+            /*
+             * Use the validated worker plan instead of the native order.
+             */
+            char **replaced = (char **)calloc(count, sizeof(*replaced));
+            int parsed = replaced != NULL;
+            const char *p = validated;
+            if (strncmp(p, "1\n", 2) != 0)
+              parsed = 0;
+            p += parsed ? 2 : 0;
+            for (size_t i = 0; parsed && i < count; i++) {
+              const char *end = strchr(p, '\n');
+              if ((i + 1 < count) != (end != NULL))
+                parsed = 0;
+              else {
+                size_t n = end ? (size_t)(end - p) : strlen(p);
+                replaced[i] = strndup0(p, n);
+                if (!replaced[i])
+                  parsed = 0;
+                p += n + (end ? 1 : 0);
+              }
+            }
+            if (parsed && *p == '\0') {
+              for (size_t i = 0; i < count; i++)
+                free(planned[i]);
+              free(planned);
+              planned = replaced;
+            } else {
+              for (size_t i = 0; replaced && i < count; i++)
+                free(replaced[i]);
+              free(replaced);
+            }
+          }
+          free(validated);
+        }
+        fclose(ref);
+      }
+    }
+    fclose(batch);
+  }
+  free(reference.data);
+  if (out_items)
+    *out_items = planned;
+  else
+    for (size_t i = 0; i < count; i++)
+      free(planned[i]);
+  if (out_items && out_n)
+    *out_n = count;
+  return 1;
 }
 
 static int starts_with_at(const char *s, size_t pos, const char *prefix) {
@@ -1933,10 +2266,71 @@ static char *expand_markdown_code_includes(const char *root, const char *md) {
   return out.data ? out.data : strdup(md);
 }
 
+typedef struct {
+  char *name;
+  char *title;
+  char *format;
+  char *overview;
+  char *html;
+} seo_manifest_entry_t;
+
+typedef struct {
+  seo_manifest_entry_t *data;
+  size_t len;
+  size_t cap;
+} seo_manifest_entries_t;
+
+static void seo_manifest_entries_push(seo_manifest_entries_t *entries,
+                                      const char *name, const char *title,
+                                      const char *format, const char *overview,
+                                      const char *html) {
+  if (entries->len == entries->cap) {
+    size_t cap = entries->cap ? entries->cap * 2 : 32;
+    seo_manifest_entry_t *next =
+        (seo_manifest_entry_t *)realloc(entries->data,
+                                        cap * sizeof(seo_manifest_entry_t));
+    if (!next)
+      return;
+    entries->data = next;
+    entries->cap = cap;
+  }
+  seo_manifest_entry_t *entry = &entries->data[entries->len];
+  entry->name = strdup(name ? name : "");
+  entry->title = strdup(title ? title : "");
+  entry->format = strdup(format ? format : "");
+  entry->overview = strdup(overview ? overview : "");
+  entry->html = strdup(html ? html : "");
+  if (!entry->name || !entry->title || !entry->format || !entry->overview ||
+      !entry->html) {
+    free(entry->name);
+    free(entry->title);
+    free(entry->format);
+    free(entry->overview);
+    free(entry->html);
+    return;
+  }
+  entries->len++;
+}
+
+static void seo_manifest_entries_free(seo_manifest_entries_t *entries) {
+  for (size_t i = 0; i < entries->len; i++) {
+    free(entries->data[i].name);
+    free(entries->data[i].title);
+    free(entries->data[i].format);
+    free(entries->data[i].overview);
+    free(entries->data[i].html);
+  }
+  free(entries->data);
+  entries->data = NULL;
+  entries->len = 0;
+  entries->cap = 0;
+}
+
 static int append_markdown_doc_json_item(sb_t *json, const char *base_dir,
                                          const char *root, const char *path,
                                          const char *overview_path, int *first,
                                          char **seen, int *seen_n,
+                                         seo_manifest_entries_t *entries,
                                          int seen_cap) {
   const char *dot = strrchr(path, '.');
   if (!dot || (strcmp(dot, ".md") != 0 && strcmp(dot, ".html") != 0))
@@ -1977,6 +2371,7 @@ static int append_markdown_doc_json_item(sb_t *json, const char *base_dir,
     free(txt);
   }
   char *title = doc_title_from_route(name);
+  int is_overview = overview_path && strcmp(path, overview_path) == 0;
   if (!*first)
     sb_add(json, ",");
   *first = 0;
@@ -1987,13 +2382,15 @@ static int append_markdown_doc_json_item(sb_t *json, const char *base_dir,
   sb_add(json, ",\"format\":");
   sb_add_json_str(json, fmt);
   sb_add(json, ",\"overview\":");
-  sb_add(json,
-         overview_path && strcmp(path, overview_path) == 0 ? "true" : "false");
+  sb_add(json, is_overview ? "true" : "false");
   sb_add(json, ",\"html\":");
   sb_add_json_str(json, body ? body : "");
   sb_add(json, "}");
   if (*seen_n < seen_cap)
     seen[(*seen_n)++] = strdup(name);
+  if (entries)
+    seo_manifest_entries_push(entries, name, title ? title : name, fmt,
+                              is_overview ? "1" : "0", body ? body : "");
   free(name);
   free(title);
   free(body);
@@ -2003,16 +2400,19 @@ static int append_markdown_doc_json_item(sb_t *json, const char *base_dir,
 static int append_markdown_docs_from_ny(sb_t *json, const char *base_dir,
                                         const char *root, const char *dir,
                                         const char *overview_path, int *first,
-                                        char **seen, int *seen_n, int seen_cap);
+                                        char **seen, int *seen_n,
+                                        seo_manifest_entries_t *entries,
+                                        int seen_cap);
 
 static void append_markdown_docs_from_dir(sb_t *json, const char *base_dir,
                                           const char *root, const char *dir,
                                           const char *overview_path, int *first,
                                           char **seen, int *seen_n,
+                                          seo_manifest_entries_t *entries,
                                           int seen_cap, int recursive) {
   if (recursive &&
       append_markdown_docs_from_ny(json, base_dir, root, dir, overview_path,
-                                   first, seen, seen_n, seen_cap))
+                                   first, seen, seen_n, entries, seen_cap))
     return;
   DIR *d = opendir(dir);
   if (!d)
@@ -2040,10 +2440,11 @@ static void append_markdown_docs_from_dir(sb_t *json, const char *base_dir,
     if (join_path(path, sizeof(path), dir, names[i])) {
       if (recursive && path_is_dir(path))
         append_markdown_docs_from_dir(json, base_dir, root, path, overview_path,
-                                      first, seen, seen_n, seen_cap, recursive);
+                                      first, seen, seen_n, entries, seen_cap,
+                                      recursive);
       else
         append_markdown_doc_json_item(json, base_dir, root, path, overview_path,
-                                      first, seen, seen_n, seen_cap);
+                                      first, seen, seen_n, entries, seen_cap);
     }
     free(names[i]);
   }
@@ -2069,31 +2470,117 @@ static void append_markdown_docs_json(sb_t *json, const char *root) {
   int first = 1;
   char *seen[1024];
   int seen_n = 0;
-  sb_add(json, "[");
+  sb_t docs = {0};
+  seo_manifest_entries_t entries = {0};
+  sb_add(&docs, "[");
   int docs_overview = docs_readme[0] && access(docs_readme, R_OK) == 0;
   if (root_readme[0])
-    append_markdown_doc_json_item(json, root, root, root_readme,
+    append_markdown_doc_json_item(&docs, root, root, root_readme,
                                   docs_overview ? NULL : root_readme, &first,
-                                  seen, &seen_n,
+                                  seen, &seen_n, &entries,
                                   (int)(sizeof(seen) / sizeof(seen[0])));
   if (docs_dir[0])
     append_markdown_docs_from_dir(
-        json, docs_dir, root, docs_dir, docs_overview ? docs_readme : NULL,
-        &first, seen, &seen_n, (int)(sizeof(seen) / sizeof(seen[0])), 1);
+        &docs, docs_dir, root, docs_dir, docs_overview ? docs_readme : NULL,
+        &first, seen, &seen_n, &entries,
+        (int)(sizeof(seen) / sizeof(seen[0])), 1);
   if (env_dir[0])
-    append_markdown_docs_from_dir(json, env_dir, root, env_dir, NULL, &first,
-                                  seen, &seen_n,
+    append_markdown_docs_from_dir(&docs, env_dir, root, env_dir, NULL, &first,
+                                  seen, &seen_n, &entries,
                                   (int)(sizeof(seen) / sizeof(seen[0])), 0);
   for (int i = 0; i < seen_n; i++)
     free(seen[i]);
-  sb_add(json, "]");
+  sb_add(&docs, "]");
+  const char *docs_c = docs.data ? docs.data : "[]";
+  {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(docs_c, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written &&
+                 ny_read_decimal(batch, (long long)entries.len);
+        for (size_t i = 0; ok && i < entries.len; i++)
+          ok = ny_read_field(batch, entries.data[i].name) &&
+               ny_read_field(batch, entries.data[i].title) &&
+               ny_read_field(batch, entries.data[i].format) &&
+               ny_read_field(batch, entries.data[i].overview) &&
+               ny_read_field(batch, entries.data[i].html);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-manifest", reference) : NULL;
+        if (validated) {
+          free(docs.data);
+          docs.data = validated;
+          docs.len = strlen(validated);
+          docs_c = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
+  sb_add(json, docs_c);
+  seo_manifest_entries_free(&entries);
+  free(docs.data);
 }
 
 static int read_file_bytes(const char *path, char **out, size_t *out_n);
 static int read_published_file(const char *root, const char *rel, char **out,
                                size_t *out_n);
 
-static void append_project_examples_json(sb_t *json, const char *root) {
+typedef struct {
+  char *name;
+  char *path;
+  char *source;
+} seo_example_entry_t;
+
+typedef struct {
+  seo_example_entry_t *data;
+  size_t len;
+  size_t cap;
+} seo_example_entries_t;
+
+static void seo_example_entries_push(seo_example_entries_t *entries,
+                                     const char *name, const char *path,
+                                     const char *source) {
+  if (entries->len == entries->cap) {
+    size_t cap = entries->cap ? entries->cap * 2 : 16;
+    seo_example_entry_t *next =
+        (seo_example_entry_t *)realloc(entries->data,
+                                       cap * sizeof(seo_example_entry_t));
+    if (!next)
+      return;
+    entries->data = next;
+    entries->cap = cap;
+  }
+  seo_example_entry_t *entry = &entries->data[entries->len];
+  entry->name = strdup(name ? name : "");
+  entry->path = strdup(path ? path : "");
+  entry->source = strdup(source ? source : "");
+  if (!entry->name || !entry->path || !entry->source) {
+    free(entry->name);
+    free(entry->path);
+    free(entry->source);
+    return;
+  }
+  entries->len++;
+}
+
+static void seo_example_entries_free(seo_example_entries_t *entries) {
+  for (size_t i = 0; i < entries->len; i++) {
+    free(entries->data[i].name);
+    free(entries->data[i].path);
+    free(entries->data[i].source);
+  }
+  free(entries->data);
+  entries->data = NULL;
+  entries->len = 0;
+  entries->cap = 0;
+}
+
+static void append_project_examples_json(sb_t *json, const char *root,
+                                         seo_example_entries_t *entries) {
   const char *examples_dir = "etc/labs/demo";
   char dir_path[PATH_MAX];
   if (!join_path(dir_path, sizeof(dir_path), root, examples_dir)) {
@@ -2147,6 +2634,8 @@ static void append_project_examples_json(sb_t *json, const char *root) {
     sb_add(json, ",\"source\":");
     sb_add_json_strn(json, source, source_n);
     sb_add(json, "}");
+    if (entries)
+      seo_example_entries_push(entries, names[i], rel, source ? source : "");
     free(source);
     free(names[i]);
   }
@@ -2157,16 +2646,51 @@ static void append_project_examples_json(sb_t *json, const char *root) {
 static void append_hero_data_json(sb_t *json, const char *root) {
   char path[PATH_MAX], *source = NULL;
   size_t source_n = 0;
-  sb_add(json, ",\"hero_source\":");
+  int has_source = 0;
+  sb_t hero = {0};
+  seo_example_entries_t examples = {0};
+  sb_add(&hero, ",\"hero_source\":");
   if (join_path(path, sizeof(path), root, "etc/assets/website/herodoc.ny") &&
       read_file_bytes(path, &source, &source_n)) {
-    sb_add_json_strn(json, source, source_n);
-    free(source);
+    has_source = 1;
+    sb_add_json_strn(&hero, source, source_n);
   } else {
-    sb_add(json, "null");
+    sb_add(&hero, "null");
   }
-  sb_add(json, ",\"project_examples\":");
-  append_project_examples_json(json, root);
+  sb_add(&hero, ",\"project_examples\":");
+  append_project_examples_json(&hero, root, &examples);
+  const char *hero_c = hero.data ? hero.data : "";
+  {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(hero_c, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written && ny_read_field(batch, has_source ? "1" : "0") &&
+                 ny_read_field(batch, has_source ? source : "") &&
+                 ny_read_decimal(batch, (long long)examples.len);
+        for (size_t i = 0; ok && i < examples.len; i++)
+          ok = ny_read_field(batch, examples.data[i].name) &&
+               ny_read_field(batch, examples.data[i].path) &&
+               ny_read_field(batch, examples.data[i].source);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-hero", reference) : NULL;
+        if (validated) {
+          free(hero.data);
+          hero.data = validated;
+          hero.len = strlen(validated);
+          hero_c = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
+  sb_add(json, hero_c);
+  seo_example_entries_free(&examples);
+  free(source);
+  free(hero.data);
 }
 
 static void append_one_import_json(sb_t *json, const char *full,
@@ -2346,7 +2870,7 @@ typedef struct {
   size_t next;
 } bundle_chunk_t;
 
-static int bundle_next_chunk(const char *bundle, size_t len, size_t start,
+static int bundle_read_chunk(const char *bundle, size_t len, size_t start,
                              bundle_chunk_t *out) {
   size_t chunk_end = len;
   char orig[PATH_MAX] = "unknown";
@@ -2401,6 +2925,32 @@ static int bundle_next_chunk(const char *bundle, size_t len, size_t start,
   memcpy(out->orig, orig, sizeof(orig));
   out->next = chunk_end;
   return 1;
+}
+
+/*
+ * A repeated source marker can leave a comments-only preamble before
+ * the actual module. Do not index it as a separate path-derived script.
+ */
+static int bundle_next_chunk(const char *bundle, size_t len, size_t start,
+                             bundle_chunk_t *out) {
+  while (bundle_read_chunk(bundle, len, start, out)) {
+    size_t marker = (size_t)(out->body - (bundle + start));
+    if (!marker || marker > len - out->next ||
+        memcmp(bundle + start, bundle + out->next, marker))
+      return 1;
+    const char *p = out->body, *end = p + out->body_n;
+    while (p < end) {
+      if (isspace((unsigned char)*p))
+        p++;
+      else if (end - p >= 2 && p[0] == ';' && p[1] == ';') {
+        while (p < end && *p != '\n')
+          p++;
+      } else
+        return 1;
+    }
+    start = out->next;
+  }
+  return 0;
 }
 
 static char *parse_docs_json(const char *bundle, const char *root,
@@ -2608,7 +3158,7 @@ static char *parse_docs_json(const char *bundle, const char *root,
         i = closep;
       }
 
-      const char *kinds[] = {"struct", "layout", "enum"};
+      const char *kinds[] = {"struct", "@repr(c) struct", "enum"};
       for (int kk = 0; kk < 3; kk++) {
         const char *kw = kinds[kk];
         size_t kwl = strlen(kw);
@@ -3097,8 +3647,10 @@ static char *markdown_heading_title(const char *line, size_t n) {
   return e > p ? strndup0(line + p, e - p) : NULL;
 }
 
-/* Validate the ordered section offsets against the original buffer before
- * adding anything. A malformed response discards the entire document batch. */
+/*
+ * Validate the ordered section offsets against the original buffer before
+ * adding anything. A malformed response discards the entire document batch.
+ */
 static char *doc_heading_rows(const char *text, size_t length) {
   if (!length || length > 1048576) return NULL;
   FILE *batch = ny_read_begin();
@@ -3429,7 +3981,7 @@ static void append_symbol_entries_from_bundle(doc_search_index_t *idx,
       i = closep;
     }
 
-    const char *kinds[] = {"struct", "layout", "enum"};
+    const char *kinds[] = {"struct", "@repr(c) struct", "enum"};
     for (int kk = 0; kk < 3; kk++) {
       const char *kw = kinds[kk];
       size_t kwl = strlen(kw);
@@ -4179,6 +4731,30 @@ static char *replace_doc_template(const char *tpl, const char *data,
       p++;
     }
   }
+  if (!out.data)
+    return NULL;
+  const char *page = out.data;
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    FILE *reference = tmpfile();
+    if (reference) {
+      int written = fputs(page, reference) >= 0 &&
+                    fputc('\n', reference) != EOF;
+      int ok = written && ny_read_field(batch, tpl) &&
+               ny_read_field(batch, data ? data : "") &&
+               ny_read_field(batch, script ? script : "") &&
+               ny_read_field(batch, css ? css : "") &&
+               ny_read_field(batch, seo_head ? seo_head : "");
+      char *validated =
+          ok ? ny_read_verified(batch, "doc-template", reference) : NULL;
+      if (validated) {
+        free(out.data);
+        return validated;
+      }
+      fclose(reference);
+    }
+    fclose(batch);
+  }
   return out.data;
 }
 
@@ -4531,6 +5107,30 @@ static char *render_site_head(const char *site, const char *root) {
                             ? root_url.data
                             : "https://github.com/nytrix-lang/nytrix";
   append_site_ld_json(&out, site, doc_url, &docs);
+  const char *head_page = out.data ? out.data : "";
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    FILE *reference = tmpfile();
+    if (reference) {
+      int written = fputs(head_page, reference) >= 0 &&
+                    fputc('\n', reference) != EOF;
+      int ok = written && ny_read_field(batch, site ? site : "");
+      for (size_t i = 0; ok && i < docs.len; i++)
+        ok = ny_read_field(batch, docs.data[i].route
+                                   ? docs.data[i].route : "") &&
+             ny_read_field(batch, docs.data[i].title
+                                   ? docs.data[i].title : "");
+      char *validated =
+          ok ? ny_read_verified(batch, "doc-site-head", reference) : NULL;
+      if (validated) {
+        free(out.data);
+        out.data = validated;
+        out.len = strlen(validated);
+      }
+      fclose(reference);
+    }
+    fclose(batch);
+  }
   ny_doc_meta_list_free(&docs);
   free(root_url.data);
   free(logo_url.data);
@@ -4655,7 +5255,7 @@ static void append_static_site_end_html(sb_t *html, const char *feed_href) {
          "</nav></footer>");
 }
 
-static int safe_route_path(char *out, size_t out_n, const char *route) {
+static int safe_route_path_c(char *out, size_t out_n, const char *route) {
   if (!out || out_n == 0)
     return 0;
   size_t j = 0;
@@ -4682,7 +5282,178 @@ static int safe_route_path(char *out, size_t out_n, const char *route) {
   return j > 0 && strstr(out, "..") == NULL;
 }
 
-static char *markdown_summary(const char *md) {
+static char *doc_dup_n(const char *p, size_t n) {
+  char *out = (char *)malloc(n + 1);
+  if (!out)
+    return NULL;
+  if (n)
+    memcpy(out, p, n);
+  out[n] = '\0';
+  return out;
+}
+
+static int safe_route_path(char *out, size_t out_n, const char *route) {
+  int ok = safe_route_path_c(out, out_n, route);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker || !out || out_n == 0)
+    return ok;
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  if (!batch || !reference) {
+    if (reference) fclose(reference);
+    if (batch) fclose(batch);
+    return ok;
+  }
+  int written = ok ? (fputs("1\n", reference) >= 0 &&
+                      fputs(out, reference) >= 0 &&
+                      fputc('\n', reference) != EOF)
+                   : (fputs("0\n", reference) >= 0);
+  char *validated = NULL;
+  if (written && ny_read_field(batch, route ? route : ""))
+    validated = ny_read_verified(batch, "doc-route-safe", reference);
+  fclose(reference);
+  fclose(batch);
+  if (!validated)
+    return ok;
+  int accepted = 0;
+  if (!ok) {
+    accepted = strcmp(validated, "0") == 0 ? 0 : ok;
+  } else if (!strncmp(validated, "1\n", 2)) {
+    const char *value = validated + 2;
+    if (strlen(value) < out_n) {
+      strcpy(out, value);
+      ok = 1;
+      accepted = 1;
+    }
+  }
+  free(validated);
+  return accepted;
+#else
+  return ok;
+#endif
+}
+
+/*
+ * Plan every documentation route and safe output path together. The worker
+ * result must match the native plan byte for byte before it is used.
+ */
+static int web_route_plan(const char *base, const char **paths, size_t count,
+                          char ***routes_out, char ***safes_out) {
+  if (routes_out)
+    *routes_out = NULL;
+  if (safes_out)
+    *safes_out = NULL;
+  if (!routes_out || !safes_out || !count || count > 100000)
+    return 0;
+  char **routes = (char **)calloc(count, sizeof(*routes));
+  char **safes = (char **)calloc(count, sizeof(*safes));
+  if (!routes || !safes) {
+    free(routes);
+    free(safes);
+    return 0;
+  }
+  int ok = 1;
+  for (size_t i = 0; ok && i < count; i++) {
+    routes[i] = doc_route_name(base, paths[i]);
+    if (!routes[i]) {
+      ok = 0;
+      break;
+    }
+    char safe[PATH_MAX];
+    if (safe_route_path_c(safe, sizeof(safe), routes[i]))
+      safes[i] = strdup(safe);
+  }
+  if (ok) {
+    int all_safe = 1;
+    for (size_t i = 0; i < count; i++)
+      if (!safes[i])
+        all_safe = 0;
+    sb_t reference = {0};
+    int ref_ok = all_safe ? 1 : sb_add(&reference, "0\n");
+    for (size_t i = 0; ref_ok && all_safe && i < count; i++)
+      ref_ok = sb_add(&reference, routes[i]) && sb_add(&reference, "\n") &&
+               sb_add(&reference, safes[i]) && sb_add(&reference, "\n");
+    FILE *batch = ny_read_begin();
+    if (batch && ref_ok) {
+      int wrote = ny_read_field(batch, base ? base : "");
+      for (size_t i = 0; wrote && i < count; i++)
+        wrote = ny_read_field(batch, paths[i] ? paths[i] : "");
+      if (wrote) {
+        FILE *ref = tmpfile();
+        if (ref) {
+          if (fwrite(reference.data ? reference.data : "", 1, reference.len,
+                     ref) == reference.len) {
+            char *validated = ny_read_verified(batch, "doc-route-plan", ref);
+            if (validated && all_safe && strcmp(validated, "0") != 0) {
+              char **new_routes = (char **)calloc(count, sizeof(*new_routes));
+              char **new_safes = (char **)calloc(count, sizeof(*new_safes));
+              int parsed = new_routes && new_safes;
+              const char *p = validated;
+              for (size_t i = 0; parsed && i < count; i++) {
+                const char *end = strchr(p, '\n');
+                if (!end) {
+                  parsed = 0;
+                  break;
+                }
+                size_t n = (size_t)(end - p);
+                new_routes[i] = strndup0(p, n);
+                p = end + 1;
+                end = strchr(p, '\n');
+                if ((i + 1 < count) != (end != NULL)) {
+                  parsed = 0;
+                  break;
+                }
+                n = end ? (size_t)(end - p) : strlen(p);
+                new_safes[i] = strndup0(p, n);
+                p += n + (end ? 1 : 0);
+                if (!new_routes[i] || !new_safes[i])
+                  parsed = 0;
+              }
+              if (parsed && *p == '\0') {
+                for (size_t i = 0; i < count; i++) {
+                  free(routes[i]);
+                  free(safes[i]);
+                }
+                free(routes);
+                free(safes);
+                routes = new_routes;
+                safes = new_safes;
+                new_routes = NULL;
+                new_safes = NULL;
+              }
+              if (new_routes) {
+                for (size_t i = 0; i < count; i++) {
+                  free(new_routes[i]);
+                  free(new_safes[i]);
+                }
+                free(new_routes);
+                free(new_safes);
+              }
+            }
+            free(validated);
+          }
+          fclose(ref);
+        }
+      }
+      fclose(batch);
+    }
+    free(reference.data);
+  }
+  if (!ok) {
+    for (size_t i = 0; i < count; i++) {
+      free(routes[i]);
+      free(safes[i]);
+    }
+    free(routes);
+    free(safes);
+    return 0;
+  }
+  *routes_out = routes;
+  *safes_out = safes;
+  return 1;
+}
+
+static char *markdown_summary_c(const char *md) {
   if (!md)
     return strdup("Nytrix documentation page.");
   int in_code = 0;
@@ -4736,6 +5507,36 @@ static char *markdown_summary(const char *md) {
   return strdup("Nytrix documentation page.");
 }
 
+static char *markdown_summary(const char *md) {
+#ifdef NY_TOOL_READ_WORKER
+  char *fallback = markdown_summary_c(md);
+  if (!fallback) return NULL;
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    FILE *reference = tmpfile();
+    if (reference) {
+      bool written = fputs(fallback, reference) >= 0 &&
+                     fputc('\n', reference) != EOF;
+      if (written && ny_read_field(batch, md ? md : "")) {
+        char *out = ny_read_verified(batch, "doc-summary", reference);
+        fclose(reference);
+        fclose(batch);
+        if (out) {
+          free(fallback);
+          return out;
+        }
+        return fallback;
+      }
+      fclose(reference);
+    }
+    fclose(batch);
+  }
+  return fallback;
+#else
+  return markdown_summary_c(md);
+#endif
+}
+
 static int href_span_is_external(const char *href, size_t len) {
   if (!href || len == 0)
     return 0;
@@ -4754,8 +5555,9 @@ static int href_is_external(const char *href) {
   return href ? href_span_is_external(href, strlen(href)) : 0;
 }
 
-static char *doc_route_from_href_static(const char *base_route,
-                                        const char *href, char **suffix_out) {
+static char *doc_route_from_href_static_c(const char *base_route,
+                                          const char *href,
+                                          char **suffix_out) {
   if (suffix_out)
     *suffix_out = NULL;
   if (!href || !*href || href_is_external(href))
@@ -4768,15 +5570,18 @@ static char *doc_route_from_href_static(const char *base_route,
     path_n = (size_t)(hash - href);
   if (query && (size_t)(query - href) < path_n)
     path_n = (size_t)(query - href);
-  if (path_n < strlen(href) && suffix_out)
-    *suffix_out = strdup(href + path_n);
-  if (path_n == 0)
-    return base_route && *base_route ? strdup(base_route) : strdup("");
-
-  char path[PATH_MAX];
-  size_t copy_n = path_n < sizeof(path) - 1 ? path_n : sizeof(path) - 1;
-  memmove(path, href, copy_n);
-  path[copy_n] = '\0';
+  char path[4096];
+  if (path_n >= sizeof(path))
+    return NULL;
+  if (!path_n) {
+    if (base_route && strlen(base_route) >= sizeof(path))
+      return NULL;
+    if (suffix_out)
+      *suffix_out = strdup(href);
+    return strdup(base_route ? base_route : "");
+  }
+  memcpy(path, href, path_n);
+  path[path_n] = 0;
   for (char *p = path; *p; p++)
     if (*p == '\\')
       *p = '/';
@@ -4796,25 +5601,23 @@ static char *doc_route_from_href_static(const char *base_route,
   if (!source_markdown && l >= 6 && strcmp(path_start + l - 6, "/index") == 0)
     path_start[l - 6] = '\0';
 
-  char combined[PATH_MAX];
-  combined[0] = '\0';
-  int root_doc_path =
-      !strncmp(path_start, "learn/", 6) || !strncmp(path_start, "spec/", 5);
-  if (href[0] != '/' && strncmp(href, "etc/docs/", 9) != 0 && !root_doc_path &&
-      base_route && *base_route) {
-    snprintf(combined, sizeof(combined), "%s", base_route);
-    char *slash = strrchr(combined, '/');
+  char buf[sizeof(path)];
+  size_t prefix = 0;
+  if (*href != '/' && strncmp(href, "etc/docs/", 9) &&
+      strncmp(path_start, "learn/", 6) && strncmp(path_start, "spec/", 5) &&
+      base_route) {
+    const char *slash = strrchr(base_route, '/');
     if (slash)
-      *slash = '\0';
-    else
-      combined[0] = '\0';
+      prefix = (size_t)(slash - base_route);
   }
-  if (combined[0] && path_start[0])
-    strncat(combined, "/", sizeof(combined) - strlen(combined) - 1);
-  strncat(combined, path_start, sizeof(combined) - strlen(combined) - 1);
-
-  char buf[PATH_MAX];
-  snprintf(buf, sizeof(buf), "%s", combined);
+  size_t sep = prefix && *path_start;
+  if (prefix >= sizeof(buf) || prefix + sep + strlen(path_start) >= sizeof(buf))
+    return NULL;
+  if (prefix)
+    memcpy(buf, base_route, prefix);
+  if (sep)
+    buf[prefix++] = '/';
+  strcpy(buf + prefix, path_start);
   char *parts[128];
   int n = 0;
   char *save = NULL;
@@ -4827,9 +5630,12 @@ static char *doc_route_from_href_static(const char *base_route,
         n--;
       continue;
     }
-    if (n < 128)
-      parts[n++] = tok;
+    if (n == 128)
+      return NULL;
+    parts[n++] = tok;
   }
+  if (suffix_out && href[path_n])
+    *suffix_out = strdup(href + path_n);
   sb_t out = {0};
   for (int i = 0; i < n; i++) {
     if (i)
@@ -4839,9 +5645,89 @@ static char *doc_route_from_href_static(const char *base_route,
   return out.data ? out.data : strdup("");
 }
 
-static char *static_href_for_doc_route(const char *from_route,
-                                       const char *to_route,
-                                       const char *suffix) {
+static char *doc_route_from_href_static(const char *base_route,
+                                        const char *href, char **suffix_out) {
+  if (suffix_out)
+    *suffix_out = NULL;
+  char *fallback_suffix = NULL;
+  char *fallback =
+      doc_route_from_href_static_c(base_route, href, &fallback_suffix);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = 0;
+      if (!fallback)
+        written = fputs("0\n", reference) >= 0;
+      else
+        written = fprintf(reference, "1\n%zu\n%zu\n%s%s\n",
+                          strlen(fallback),
+                          strlen(fallback_suffix ? fallback_suffix : ""),
+                          fallback, fallback_suffix ? fallback_suffix : "") > 0;
+      char *validated = NULL;
+      if (written &&
+          ny_read_field(batch, base_route ? base_route : "") &&
+          ny_read_field(batch, href ? href : ""))
+        validated = ny_read_verified(batch, "doc-route-href", reference);
+      if (validated) {
+        if (!fallback) {
+          if (strcmp(validated, "0") == 0) {
+            free(fallback_suffix);
+            fclose(reference);
+            fclose(batch);
+            return NULL;
+          }
+        } else {
+          const char *p = validated;
+          if (!strncmp(p, "1\n", 2)) {
+            p += 2;
+            char *end = NULL;
+            unsigned long route_len = strtoul(p, &end, 10);
+            if (end != p && *end == '\n') {
+              p = end + 1;
+              unsigned long suffix_len = strtoul(p, &end, 10);
+              if (end != p && *end == '\n') {
+                p = end + 1;
+                if (strlen(p) == route_len + suffix_len) {
+                  char *route = doc_dup_n(p, (size_t)route_len);
+                  char *suffix = doc_dup_n(p + route_len, (size_t)suffix_len);
+                  if (route && suffix) {
+                    free(fallback);
+                    free(fallback_suffix);
+                    if (suffix_out)
+                      *suffix_out = suffix;
+                    else
+                      free(suffix);
+                    free(validated);
+                    fclose(reference);
+                    fclose(batch);
+                    return route;
+                  }
+                  free(route);
+                  free(suffix);
+                }
+              }
+            }
+          }
+        }
+        free(validated);
+      }
+    }
+    if (reference) fclose(reference);
+    if (batch) fclose(batch);
+  }
+#endif
+  if (suffix_out)
+    *suffix_out = fallback_suffix;
+  else
+    free(fallback_suffix);
+  return fallback;
+}
+
+static char *static_href_for_doc_route_c(const char *from_route,
+                                         const char *to_route,
+                                         const char *suffix) {
   if (!to_route)
     return NULL;
   if (!strncmp(to_route, "src/", 4) || !strncmp(to_route, "core/", 5) ||
@@ -4881,6 +5767,60 @@ static char *static_href_for_doc_route(const char *from_route,
   if (suffix)
     sb_add(&out, suffix);
   return out.data ? out.data : strdup("#");
+}
+
+static char *static_href_for_doc_route(const char *from_route,
+                                       const char *to_route,
+                                       const char *suffix) {
+  char *fallback = static_href_for_doc_route_c(from_route, to_route, suffix);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      int written = 0;
+      if (!fallback)
+        written = fputs("0\n", reference) >= 0;
+      else
+        written = fprintf(reference, "1\n%zu\n%s\n", strlen(fallback),
+                          fallback) > 0;
+      char *validated = NULL;
+      if (written && ny_read_field(batch, to_route ? "1" : "0") &&
+          ny_read_field(batch, from_route ? from_route : "") &&
+          ny_read_field(batch, to_route ? to_route : "") &&
+          ny_read_field(batch, suffix ? "1" : "0") &&
+          ny_read_field(batch, suffix ? suffix : ""))
+        validated = ny_read_verified(batch, "doc-href", reference);
+      if (validated) {
+        if (!fallback) {
+          if (strcmp(validated, "0") == 0) {
+            fclose(reference);
+            fclose(batch);
+            return NULL;
+          }
+        } else if (!strncmp(validated, "1\n", 2)) {
+          const char *p = validated + 2;
+          char *end = NULL;
+          unsigned long n = strtoul(p, &end, 10);
+          if (end != p && *end == '\n' && strlen(end + 1) == n) {
+            char *href = doc_dup_n(end + 1, n);
+            if (href) {
+              free(fallback);
+              free(validated);
+              fclose(reference);
+              fclose(batch);
+              return href;
+            }
+          }
+        }
+        free(validated);
+      }
+    }
+    if (reference) fclose(reference);
+    if (batch) fclose(batch);
+  }
+#endif
+  return fallback;
 }
 
 static void markdown_render_inline(sb_t *out, const char *s, size_t n,
@@ -5154,6 +6094,10 @@ static void render_md_line(sb_t *out, const char *p, size_t len,
 }
 
 static int markdown_raw_block(const char *p, size_t len) {
+  if (len >= sizeof("<figure data-clip=</figure>") - 1 &&
+      !strncmp(p, "<figure data-clip=", sizeof("<figure data-clip=") - 1) &&
+      !memcmp(p + len - 9, "</figure>", 9))
+    return 1;
   static const char *const prefixes[] = {
       "<div",       "</div>",    "<img ",      "<details>",
       "</details>", "<summary>", "</summary>", "<svg"};
@@ -5391,6 +6335,9 @@ static int write_static_doc_page(const char *out_dir, const char *site,
       "background:#020203;border:1px solid #17171b}td{border-top:1px solid "
       "#17171b;padding:7px 8px;color:#c6c6ca;vertical-align:top}tr:first-child "
       "td{border-top:0;color:#f5f5f6}"
+      ".render-slideshow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px}"
+      ".render-slideshow figure{margin:0;min-width:0}.render-slideshow img{width:100%;aspect-ratio:16/9;display:block}"
+      ".render-slideshow figcaption{display:grid;gap:4px;padding-block:8px;font-size:14px}"
       "article svg{display:block;box-sizing:border-box;width:100%;height:auto;"
       "margin:18px 0;padding:12px;border:1px solid #292832;border-radius:8px;"
       "background:linear-gradient(135deg,rgba(182,160,255,.055),"
@@ -5420,6 +6367,9 @@ static int write_static_doc_page(const char *out_dir, const char *site,
       "td{border-color:#d5d5dc}tr:first-child td{color:#17171b}"
       ":root{--c1:#5b3fa0;--c2:#155d83;--c3:#9a5b00;--ok:#1d7a45;"
       "--warn:#9a5b00;--bad:#b42323;--border:#d5d5dc;--muted:#555560}"
+      ".render-slideshow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px}"
+      ".render-slideshow figure{margin:0;min-width:0}.render-slideshow img{width:100%;aspect-ratio:16/9;display:block}"
+      ".render-slideshow figcaption{display:grid;gap:4px;padding-block:8px;font-size:14px}"
       "article svg{border-color:#d5d5dc;background:linear-gradient(135deg,"
       "rgba(91,63,160,.065),rgba(21,93,131,.035))}article "
       "details{background:#fafafd;border-color:#d5d5dc}article "
@@ -5445,8 +6395,36 @@ static int write_static_doc_page(const char *out_dir, const char *site,
   append_static_site_end_html(&html, feed.data ? feed.data : "feed.xml");
   sb_add(&html, "</main></body></html>");
 
-  int ok = ny_write_file(path, html.data ? html.data : "",
-                         html.data ? strlen(html.data) : 0) == 0;
+  const char *page = html.data ? html.data : "";
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker) {
+    FILE *batch = ny_read_begin();
+    FILE *reference = batch ? tmpfile() : NULL;
+    if (batch && reference) {
+      bool ok = fputs(page, reference) >= 0 && fputc('\n', reference) != EOF &&
+                ny_read_field(batch, has_site ? "1" : "0") &&
+                ny_read_field(batch, canonical.data ? canonical.data : "") &&
+                ny_read_field(batch, app.data ? app.data : "") &&
+                ny_read_field(batch, feed.data ? feed.data : "") &&
+                ny_read_field(batch, title ? title : "") &&
+                ny_read_field(batch, summary ? summary : "") &&
+                ny_read_field(batch, body_html ? body_html : "");
+      char *validated = ok ? ny_read_verified(batch, "doc-page", reference) : NULL;
+      if (validated) {
+        free(html.data);
+        html.data = validated;
+        html.len = strlen(validated);
+        page = validated;
+      }
+      fclose(reference);
+      fclose(batch);
+    } else {
+      if (reference) fclose(reference);
+      if (batch) fclose(batch);
+    }
+  }
+#endif
+  int ok = ny_write_file(path, page, strlen(page)) == 0;
   free(canonical.data);
   free(app.data);
   free(feed.data);
@@ -5470,6 +6448,115 @@ static void append_sitemap_url(sb_t *sitemap, const char *site, const char *rel,
   sb_add(sitemap, priority ? priority : "0.7");
   sb_add(sitemap, "</priority></url>\n");
   free(loc.data);
+}
+
+typedef struct {
+  char *rel;
+  char *priority;
+} seo_sitemap_entry_t;
+
+typedef struct {
+  seo_sitemap_entry_t *data;
+  size_t len;
+  size_t cap;
+} seo_sitemap_entries_t;
+
+static void seo_sitemap_entries_push(seo_sitemap_entries_t *entries,
+                                     const char *rel, const char *priority) {
+  if (!entries)
+    return;
+  if (entries->len == entries->cap) {
+    size_t next_cap = entries->cap ? entries->cap * 2u : 32u;
+    seo_sitemap_entry_t *next = (seo_sitemap_entry_t *)realloc(
+        entries->data, next_cap * sizeof(*entries->data));
+    if (!next)
+      return;
+    entries->data = next;
+    entries->cap = next_cap;
+  }
+  char *rel_copy = strdup(rel ? rel : "");
+  char *priority_copy = strdup(priority ? priority : "0.7");
+  if (!rel_copy || !priority_copy) {
+    free(rel_copy);
+    free(priority_copy);
+    return;
+  }
+  entries->data[entries->len++] = (seo_sitemap_entry_t){rel_copy, priority_copy};
+}
+
+static void seo_sitemap_entries_free(seo_sitemap_entries_t *entries) {
+  if (!entries)
+    return;
+  for (size_t i = 0; i < entries->len; i++) {
+    free(entries->data[i].rel);
+    free(entries->data[i].priority);
+  }
+  free(entries->data);
+  memset(entries, 0, sizeof(*entries));
+}
+
+typedef struct {
+  char *route;
+  char *title;
+  char *summary;
+  char *content;
+} seo_manual_entry_t;
+
+typedef struct {
+  seo_manual_entry_t *data;
+  size_t len;
+  size_t cap;
+} seo_manual_entries_t;
+
+static void seo_manual_entries_push(seo_manual_entries_t *entries,
+                                    const char *route, const char *title,
+                                    const char *summary, const char *content) {
+  if (!entries)
+    return;
+  if (entries->len == entries->cap) {
+    size_t next_cap = entries->cap ? entries->cap * 2u : 32u;
+    seo_manual_entry_t *next = (seo_manual_entry_t *)realloc(
+        entries->data, next_cap * sizeof(*entries->data));
+    if (!next)
+      return;
+    entries->data = next;
+    entries->cap = next_cap;
+  }
+  char *route_copy = strdup(route ? route : "");
+  char *title_copy = strdup(title ? title : "");
+  char *summary_copy = strdup(summary ? summary : "");
+  char *content_copy = strdup(content ? content : "");
+  if (!route_copy || !title_copy || !summary_copy || !content_copy) {
+    free(route_copy);
+    free(title_copy);
+    free(summary_copy);
+    free(content_copy);
+    return;
+  }
+  entries->data[entries->len++] = (seo_manual_entry_t){
+      route_copy, title_copy, summary_copy, content_copy};
+}
+
+static void seo_manual_entries_free(seo_manual_entries_t *entries) {
+  if (!entries)
+    return;
+  for (size_t i = 0; i < entries->len; i++) {
+    free(entries->data[i].route);
+    free(entries->data[i].title);
+    free(entries->data[i].summary);
+    free(entries->data[i].content);
+  }
+  free(entries->data);
+  memset(entries, 0, sizeof(*entries));
+}
+
+static void append_sitemap_url_collect(sb_t *sitemap,
+                                       seo_sitemap_entries_t *entries,
+                                       const char *site, const char *rel,
+                                       const char *priority) {
+  append_sitemap_url(sitemap, site, rel, priority);
+  if (sitemap && site && *site)
+    seo_sitemap_entries_push(entries, rel, priority);
 }
 
 static void format_rss_date(time_t when, char *out, size_t out_n) {
@@ -5514,7 +6601,7 @@ static time_t doc_meta_latest_mtime(const ny_doc_meta_list_t *docs) {
   return latest > 0 ? latest : time(NULL);
 }
 
-static const char *doc_feed_category(const char *route) {
+static const char *doc_feed_category_c(const char *route) {
   if (!route)
     return "Documentation";
   if (strncmp(route, "learn/", 6) == 0)
@@ -5552,9 +6639,7 @@ static char *rss_doc_summary(const char *root, const ny_doc_meta_entry_t *doc) {
 
 static void append_rss_item(sb_t *rss, const char *title, const char *link,
                             const char *description, const char *category,
-                            time_t pub_date) {
-  char date[64];
-  format_rss_date(pub_date, date, sizeof(date));
+                            const char *date) {
   sb_add(rss, "    <item>\n      <title>");
   sb_add_xml_escaped(rss, title ? title : "Nytrix");
   sb_add(rss, "</title>\n      <link>");
@@ -5601,6 +6686,12 @@ static bool write_rss_feed(const char *out_dir, const char *site,
 
   char latest_date[64];
   format_rss_date(latest, latest_date, sizeof(latest_date));
+  FILE *batch = ny_read_begin();
+  if (batch && (!ny_read_field(batch, site ? site : "") ||
+                !ny_read_field(batch, latest_date))) {
+    fclose(batch);
+    batch = NULL;
+  }
 
   sb_add(&rss, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                "<rss version=\"2.0\" "
@@ -5628,27 +6719,57 @@ static bool write_rss_feed(const char *out_dir, const char *site,
   append_rss_item(&rss, "Nytrix Manual", root_url.data ? root_url.data : "",
                   "Nytrix manual, specification, examples, and source-linked "
                   "API reference.",
-                  "Documentation", latest);
+                  "Documentation", latest_date);
 
   for (size_t i = 0; i < docs.len; i++) {
     sb_t page_url = {0};
     append_doc_url(&page_url, site, docs.data[i].route);
     char *summary = rss_doc_summary(root, &docs.data[i]);
-    append_rss_item(&rss, docs.data[i].title ? docs.data[i].title : "",
-                    page_url.data ? page_url.data : "",
-                    summary ? summary : "Nytrix documentation page.",
-                    doc_feed_category(docs.data[i].route),
-                    docs.data[i].mtime > 0 ? docs.data[i].mtime : latest);
+    const char *description =
+        summary ? summary : "Nytrix documentation page.";
+    char date[64];
+    format_rss_date(docs.data[i].mtime > 0 ? docs.data[i].mtime : latest,
+                    date, sizeof(date));
+    const char *title = docs.data[i].title ? docs.data[i].title : "";
+    append_rss_item(&rss, title, page_url.data ? page_url.data : "",
+                    description, doc_feed_category_c(docs.data[i].route),
+                    date);
+    if (batch && (!ny_read_field(batch, docs.data[i].route
+                                         ? docs.data[i].route : "") ||
+                  !ny_read_field(batch, title) ||
+                  !ny_read_field(batch, description) ||
+                  !ny_read_field(batch, date))) {
+      fclose(batch);
+      batch = NULL;
+    }
     free(page_url.data);
     free(summary);
   }
   append_rss_item(
       &rss, "Nytrix Standard Library API", api_url.data ? api_url.data : "api/",
-      "Source-linked map for the bundled standard library.", "API", latest);
+      "Source-linked map for the bundled standard library.", "API", latest_date);
   sb_add(&rss, "  </channel>\n</rss>\n");
 
-  bool ok = ny_write_file(path, rss.data ? rss.data : "",
-                          rss.data ? strlen(rss.data) : 0) == 0;
+  const char *rss_page = rss.data ? rss.data : "";
+  if (batch) {
+    FILE *reference = tmpfile();
+    if (reference) {
+      int written = fputs(rss_page, reference) >= 0 &&
+                    fputc('\n', reference) != EOF;
+      char *validated =
+          written ? ny_read_verified(batch, "doc-feed", reference) : NULL;
+      if (validated) {
+        free(rss.data);
+        rss.data = validated;
+        rss.len = strlen(validated);
+        rss_page = validated;
+      }
+      fclose(reference);
+    }
+    fclose(batch);
+  }
+
+  bool ok = ny_write_file(path, rss_page, strlen(rss_page)) == 0;
   ny_doc_meta_list_free(&docs);
   free(root_url.data);
   free(api_url.data);
@@ -5657,8 +6778,10 @@ static bool write_rss_feed(const char *out_dir, const char *site,
   return ok;
 }
 
-/* The worker receives expanded Markdown and logical routes, never a
- * destination. Length framing preserves arbitrary newlines in the HTML. */
+/*
+ * The worker receives expanded Markdown and logical routes, never a
+ * destination. Length framing preserves arbitrary newlines in the HTML.
+ */
 static char *static_markdown_batch(const char *root, const char *docs_dir,
                                    char **paths, size_t len, char **pages) {
   FILE *batch = ny_read_begin();
@@ -5694,11 +6817,16 @@ static char *static_markdown_batch(const char *root, const char *docs_dir,
 static void generate_static_doc_file(const char *out_dir, const char *root,
                                      const char *docs_dir, const char *path,
                                      const char *site, sb_t *sitemap,
+                                     seo_sitemap_entries_t *sitemap_entries,
+                                     seo_manual_entries_t *manual_entries,
                                      sb_t *plain, sb_t *full, int *count,
-                                     const char *rendered_body) {
+                                     const char *rendered_body,
+                                     const char *planned_route,
+                                     const char *planned_safe) {
   if (!path_has_suffix(path, ".md"))
     return;
-  char *route = doc_route_name(docs_dir, path);
+  char *route = planned_route ? strdup(planned_route)
+                              : doc_route_name(docs_dir, path);
   char *title = doc_title_from_route(route);
   char *txt = ny_read_file_raw(path, NULL);
   char *expanded = prepare_markdown_doc_body(root, path, txt);
@@ -5706,12 +6834,15 @@ static void generate_static_doc_file(const char *out_dir, const char *root,
   char *native = render_markdown_static(expanded, route);
   const char *body = rendered_body && native && !strcmp(rendered_body, native)
                          ? rendered_body : native;
-  if (route && title && body &&
+  if (route && title && body && (!planned_safe || *planned_safe) &&
       write_static_doc_page(out_dir, site, route, title, summary, body)) {
     char safe[PATH_MAX];
-    if (site && *site && safe_route_path(safe, sizeof(safe), route))
-      append_sitemap_url(
-          sitemap, site, safe,
+    int have_safe = planned_safe
+                        ? snprintf(safe, sizeof(safe), "%s", planned_safe) > 0
+                        : safe_route_path(safe, sizeof(safe), route);
+    if (site && *site && have_safe)
+      append_sitemap_url_collect(
+          sitemap, sitemap_entries, site, safe,
           strstr(route, "learn/") || strstr(route, "spec/") ? "0.84" : "0.64");
   }
   if (route && title) {
@@ -5726,7 +6857,9 @@ static void generate_static_doc_file(const char *out_dir, const char *root,
     sb_add(full, title);
     sb_add(full, "\n\n");
     char *full_txt = splice_generated_bench_results(root, txt);
-    sb_add(full, full_txt ? full_txt : txt ? txt : "");
+    const char *full_body = full_txt ? full_txt : txt ? txt : "";
+    seo_manual_entries_push(manual_entries, route, title, summary, full_body);
+    sb_add(full, full_body);
     free(full_txt);
     if (count)
       (*count)++;
@@ -5742,6 +6875,8 @@ static void generate_static_doc_file(const char *out_dir, const char *root,
 static int generate_static_docs_from_ny(const char *out_dir, const char *root,
                                         const char *docs_dir, const char *dir,
                                         const char *site, sb_t *sitemap,
+                                        seo_sitemap_entries_t *sitemap_entries,
+                                        seo_manual_entries_t *manual_entries,
                                         sb_t *plain, sb_t *full, int *count);
 
 static char *json_read_string(const char **pp) {
@@ -6173,6 +7308,8 @@ static int ny_web_doc_paths_decode(const char *json, char ***out_paths,
 static int generate_static_docs_from_ny(const char *out_dir, const char *root,
                                         const char *docs_dir, const char *dir,
                                         const char *site, sb_t *sitemap,
+                                        seo_sitemap_entries_t *sitemap_entries,
+                                        seo_manual_entries_t *manual_entries,
                                         sb_t *plain, sb_t *full, int *count) {
   char *encoded_paths = ny_web_doc_collect_paths(dir);
   if (!encoded_paths)
@@ -6197,11 +7334,26 @@ static int generate_static_docs_from_ny(const char *out_dir, const char *root,
   if (ny_use_read_worker && len && len <= 100000) pages = calloc(len, sizeof(*pages));
 #endif
   char *data = pages ? static_markdown_batch(root, docs_dir, paths, len, pages) : NULL;
+  char **routes = NULL, **safes = NULL;
+  int planned = len ? web_route_plan(docs_dir, (const char **)paths, len,
+                                     &routes, &safes)
+                    : 1;
   for (size_t i = 0; i < len; i++) {
     generate_static_doc_file(out_dir, root, docs_dir, paths[i], site, sitemap,
-                             plain, full, count, data ? pages[i] : NULL);
+                             sitemap_entries, manual_entries, plain, full, count,
+                             data ? pages[i] : NULL,
+                             planned ? routes[i] : NULL,
+                             planned ? safes[i] : NULL);
     free(paths[i]);
   }
+  if (routes)
+    for (size_t i = 0; i < len; i++)
+      free(routes[i]);
+  if (safes)
+    for (size_t i = 0; i < len; i++)
+      free(safes[i]);
+  free(routes);
+  free(safes);
   free(data);
   free(pages);
   free(paths);
@@ -6250,6 +7402,7 @@ static int append_markdown_docs_from_ny(sb_t *json, const char *base_dir,
                                         const char *root, const char *dir,
                                         const char *overview_path, int *first,
                                         char **seen, int *seen_n,
+                                        seo_manifest_entries_t *entries,
                                         int seen_cap) {
   char *encoded_paths = ny_web_doc_collect_paths(dir);
   if (!encoded_paths)
@@ -6264,7 +7417,7 @@ static int append_markdown_docs_from_ny(sb_t *json, const char *base_dir,
     if (path_has_suffix(paths[i], ".md"))
       append_markdown_doc_json_item(json, base_dir, root, paths[i],
                                     overview_path, first, seen, seen_n,
-                                    seen_cap);
+                                    entries, seen_cap);
     free(paths[i]);
   }
   free(paths);
@@ -6273,6 +7426,7 @@ static int append_markdown_docs_from_ny(sb_t *json, const char *base_dir,
 
 static void write_api_seo_index(const char *out_dir, const char *site,
                                 const char *docs_json, sb_t *sitemap,
+                                seo_sitemap_entries_t *sitemap_entries,
                                 sb_t *plain, int module_count,
                                 int symbol_count) {
   char dir[PATH_MAX], path[PATH_MAX], txt_path[PATH_MAX];
@@ -6377,17 +7531,65 @@ static void write_api_seo_index(const char *out_dir, const char *site,
     sb_add(&html, "</a></li>");
     sb_add(&txt, name);
     sb_add(&txt, "\n");
-    free(name);
   }
-  free(names);
   sb_add(&html, "</ul>");
   append_static_site_end_html(&html, feed.data ? feed.data : "../feed.xml");
   sb_add(&html, "</main></body></html>");
-  ny_write_file(path, html.data ? html.data : "",
-                html.data ? strlen(html.data) : 0);
-  ny_write_file(txt_path, txt.data ? txt.data : "",
-                txt.data ? strlen(txt.data) : 0);
-  append_sitemap_url(sitemap, site, "api/", "0.8");
+  const char *api_page = html.data ? html.data : "";
+  FILE *batch = ny_read_begin();
+  if (batch) {
+    FILE *reference = tmpfile();
+    if (reference) {
+      int written = fputs(api_page, reference) >= 0 &&
+                    fputc('\n', reference) != EOF;
+      int ok = written &&
+               ny_read_field(batch, site && *site ? "1" : "0") &&
+               ny_read_field(batch, api_url.data ? api_url.data : "") &&
+               ny_read_field(batch, feed.data ? feed.data : "../feed.xml");
+      for (int i = 0; ok && i < names_n; i++)
+        ok = ny_read_field(batch, names[i] ? names[i] : "");
+      char *validated =
+          ok ? ny_read_verified(batch, "doc-api-index", reference) : NULL;
+      if (validated) {
+        free(html.data);
+        html.data = validated;
+        html.len = strlen(validated);
+        api_page = validated;
+      }
+      fclose(reference);
+    }
+    fclose(batch);
+  }
+  const char *api_txt = txt.data ? txt.data : "";
+  {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(api_txt, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written && ny_read_decimal(batch, names_n);
+        for (int i = 0; ok && i < names_n; i++)
+          ok = ny_read_field(batch, names[i] ? names[i] : "");
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-api-modules", reference) : NULL;
+        if (validated) {
+          free(txt.data);
+          txt.data = validated;
+          txt.len = strlen(validated);
+          api_txt = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
+  ny_write_file(path, api_page, strlen(api_page));
+  ny_write_file(txt_path, api_txt, strlen(api_txt));
+  for (int i = 0; i < names_n; i++)
+    free(names[i]);
+  free(names);
+  append_sitemap_url_collect(sitemap, sitemap_entries, site, "api/", "0.8");
   sb_add(plain, "- [Standard Library API](api/): source-linked map for the "
                 "bundled standard library.\n");
   free(api_url.data);
@@ -6401,11 +7603,13 @@ static bool write_seo_artifacts(const char *out_dir, const char *root,
                                 int symbol_count, const char *site) {
   int has_site = site && *site;
   sb_t sitemap = {0}, plain = {0}, full = {0}, robots = {0};
+  seo_sitemap_entries_t sitemap_entries = {0};
+  seo_manual_entries_t manual_entries = {0};
   if (has_site) {
     sb_add(&sitemap,
            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
            "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
-    append_sitemap_url(&sitemap, site, "", "1.0");
+    append_sitemap_url_collect(&sitemap, &sitemap_entries, site, "", "1.0");
   }
   sb_add(&plain, "# Nytrix\n\n");
   sb_add(&plain, "> Nytrix is a compact native programming language with "
@@ -6418,9 +7622,12 @@ static bool write_seo_artifacts(const char *out_dir, const char *root,
   int doc_count = 0;
   if (!join_path(docs_dir, sizeof(docs_dir), root, "etc/docs") ||
       !generate_static_docs_from_ny(out_dir, root, docs_dir, docs_dir, site,
-                                    has_site ? &sitemap : NULL, &plain, &full,
-                                    &doc_count)) {
+                                    has_site ? &sitemap : NULL,
+                                    has_site ? &sitemap_entries : NULL,
+                                    &manual_entries, &plain, &full, &doc_count)) {
     nyt_err("ny-doc", "Ny documentation path collection failed");
+    seo_sitemap_entries_free(&sitemap_entries);
+    seo_manual_entries_free(&manual_entries);
     free(sitemap.data);
     free(plain.data);
     free(full.data);
@@ -6430,14 +7637,69 @@ static bool write_seo_artifacts(const char *out_dir, const char *root,
 
   sb_add(&plain, "\n## API\n\n");
   write_api_seo_index(out_dir, site, docs_json, has_site ? &sitemap : NULL,
-                      &plain, module_count, symbol_count);
+                      has_site ? &sitemap_entries : NULL, &plain,
+                      module_count, symbol_count);
   sb_add(&plain, "\n## Feed and social\n\n"
                  "- [RSS](feed.xml): reader-ready feed for documentation, "
                  "release notes, and API index changes.\n"
                  "- [Discord](https://discord.gg/XQDR6DZWb)\n"
                  "- [Mastodon](https://mastodon.social/@nytrix)\n");
+  const char *manual_page = plain.data ? plain.data : "";
+  {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(manual_page, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written &&
+                 ny_read_decimal(batch, (long long)manual_entries.len);
+        for (size_t i = 0; ok && i < manual_entries.len; i++)
+          ok = ny_read_field(batch, manual_entries.data[i].route) &&
+               ny_read_field(batch, manual_entries.data[i].title) &&
+               ny_read_field(batch, manual_entries.data[i].summary);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-manual", reference) : NULL;
+        if (validated) {
+          free(plain.data);
+          plain.data = validated;
+          plain.len = strlen(validated);
+          manual_page = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
+  const char *full_page = full.data ? full.data : "";
+  {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(full_page, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written &&
+                 ny_read_decimal(batch, (long long)manual_entries.len);
+        for (size_t i = 0; ok && i < manual_entries.len; i++)
+          ok = ny_read_field(batch, manual_entries.data[i].title) &&
+               ny_read_field(batch, manual_entries.data[i].content);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-manual-full", reference) : NULL;
+        if (validated) {
+          free(full.data);
+          full.data = validated;
+          full.len = strlen(validated);
+          full_page = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
   if (has_site)
-    append_sitemap_url(&sitemap, site, "feed.xml", "0.5");
+    append_sitemap_url_collect(&sitemap, &sitemap_entries, site, "feed.xml",
+                               "0.5");
   if (has_site)
     sb_add(&sitemap, "</urlset>\n");
 
@@ -6448,19 +7710,66 @@ static bool write_seo_artifacts(const char *out_dir, const char *root,
     sb_add(&robots, sitemap_url.data ? sitemap_url.data : "");
     sb_add(&robots, "\n");
   }
+  const char *sitemap_page = sitemap.data ? sitemap.data : "";
+  const char *robots_page = robots.data ? robots.data : "";
+  if (has_site) {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(sitemap_page, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written && ny_read_field(batch, site);
+        for (size_t i = 0; ok && i < sitemap_entries.len; i++)
+          ok = ny_read_field(batch, sitemap_entries.data[i].rel) &&
+               ny_read_field(batch, sitemap_entries.data[i].priority);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-sitemap", reference) : NULL;
+        if (validated) {
+          free(sitemap.data);
+          sitemap.data = validated;
+          sitemap.len = strlen(validated);
+          sitemap_page = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
+  if (has_site) {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(robots_page, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written && ny_read_field(batch, site);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-robots", reference) : NULL;
+        if (validated) {
+          free(robots.data);
+          robots.data = validated;
+          robots.len = strlen(validated);
+          robots_page = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
+  }
 
   char path[PATH_MAX];
   if (has_site && join_path(path, sizeof(path), out_dir, "sitemap.xml"))
-    ny_write_file(path, sitemap.data ? sitemap.data : "",
-                  sitemap.data ? strlen(sitemap.data) : 0);
+    ny_write_file(path, sitemap_page, strlen(sitemap_page));
   else if (!has_site && join_path(path, sizeof(path), out_dir, "sitemap.xml"))
     unlink(path);
   if (has_site && join_path(path, sizeof(path), out_dir, "robots.txt"))
-    ny_write_file(path, robots.data ? robots.data : "",
-                  robots.data ? strlen(robots.data) : 0);
+    ny_write_file(path, robots_page, strlen(robots_page));
   else if (!has_site && join_path(path, sizeof(path), out_dir, "robots.txt"))
     unlink(path);
   if (!write_rss_feed(out_dir, site, root)) {
+    seo_sitemap_entries_free(&sitemap_entries);
+    seo_manual_entries_free(&manual_entries);
     free(sitemap_url.data);
     free(sitemap.data);
     free(plain.data);
@@ -6469,28 +7778,50 @@ static bool write_seo_artifacts(const char *out_dir, const char *root,
     return false;
   }
   if (join_path(path, sizeof(path), out_dir, "manual.txt"))
-    ny_write_file(path, plain.data ? plain.data : "",
-                  plain.data ? strlen(plain.data) : 0);
+    ny_write_file(path, manual_page, strlen(manual_page));
   if (join_path(path, sizeof(path), out_dir, "manual-full.txt"))
-    ny_write_file(path, full.data ? full.data : "",
-                  full.data ? strlen(full.data) : 0);
-  if (join_path(path, sizeof(path), out_dir, "site.txt")) {
-    sb_t site_txt = {0};
-    sb_add(&site_txt,
-           "Nytrix Lang native programming language documentation\n");
-    sb_add(&site_txt, "URL: ");
-    sb_add(&site_txt, has_site ? site : "local");
-    sb_add(&site_txt, "\nDocs pages: ");
-    char tmp[64];
-    snprintf(tmp, sizeof(tmp), "%d\nAPI index: source-linked\n", doc_count);
-    sb_add(&site_txt, tmp);
-    sb_add(&site_txt, "RSS feed: feed.xml\n");
-    sb_add(&site_txt, "Discord: https://discord.gg/XQDR6DZWb\n");
-    sb_add(&site_txt, "Mastodon: https://mastodon.social/@nytrix\n");
-    ny_write_file(path, site_txt.data ? site_txt.data : "",
-                  site_txt.data ? strlen(site_txt.data) : 0);
-    free(site_txt.data);
+    ny_write_file(path, full_page, strlen(full_page));
+  sb_t site_txt = {0};
+  sb_add(&site_txt,
+         "Nytrix Lang native programming language documentation\n");
+  sb_add(&site_txt, "URL: ");
+  sb_add(&site_txt, has_site ? site : "local");
+  sb_add(&site_txt, "\nDocs pages: ");
+  char tmp[64];
+  snprintf(tmp, sizeof(tmp), "%d\nAPI index: source-linked\n", doc_count);
+  sb_add(&site_txt, tmp);
+  sb_add(&site_txt, "RSS feed: feed.xml\n");
+  sb_add(&site_txt, "Discord: https://discord.gg/XQDR6DZWb\n");
+  sb_add(&site_txt, "Mastodon: https://mastodon.social/@nytrix\n");
+  const char *site_txt_page = site_txt.data ? site_txt.data : "";
+  {
+    FILE *batch = ny_read_begin();
+    if (batch) {
+      FILE *reference = tmpfile();
+      if (reference) {
+        int written = fputs(site_txt_page, reference) >= 0 &&
+                      fputc('\n', reference) != EOF;
+        int ok = written && ny_read_field(batch, has_site ? "1" : "0") &&
+                 ny_read_field(batch, has_site ? site : "") &&
+                 ny_read_decimal(batch, doc_count);
+        char *validated =
+            ok ? ny_read_verified(batch, "doc-site-txt", reference) : NULL;
+        if (validated) {
+          free(site_txt.data);
+          site_txt.data = validated;
+          site_txt.len = strlen(validated);
+          site_txt_page = validated;
+        }
+        fclose(reference);
+      }
+      fclose(batch);
+    }
   }
+  if (join_path(path, sizeof(path), out_dir, "site.txt"))
+    ny_write_file(path, site_txt_page, strlen(site_txt_page));
+  free(site_txt.data);
+  seo_sitemap_entries_free(&sitemap_entries);
+  seo_manual_entries_free(&manual_entries);
   free(sitemap_url.data);
   free(sitemap.data);
   free(plain.data);
@@ -6516,45 +7847,41 @@ static int read_file_bytes(const char *path, char **out, size_t *out_n) {
  * relative to opened directories, rejecting symlinks at every component.
  * On Windows verify the final opened handle's path, not the requested name.
  */
-static int read_published_file(const char *root, const char *rel, char **out,
-                               size_t *out_n) {
-  const size_t max_bytes = 64u * 1024u * 1024u;
-  if (!root || !rel || !*rel || !out || !out_n || strlen(rel) >= PATH_MAX ||
+static FILE *open_published_file(const char *root, const char *rel,
+                                 size_t max_bytes, size_t *out_n) {
+  if (!root || !rel || !*rel || !out_n || strlen(rel) >= PATH_MAX ||
       strchr(rel, '\\') || strchr(rel, ':'))
-    return 0;
-  *out = NULL;
+    return NULL;
   *out_n = 0;
   for (const char *p = rel; *p;) {
     const char *slash = strchr(p, '/');
     size_t n = slash ? (size_t)(slash - p) : strlen(p);
     if (!n || (n == 1 && p[0] == '.') ||
         (n == 2 && p[0] == '.' && p[1] == '.'))
-      return 0;
+      return NULL;
     if (!slash)
       break;
     p = slash + 1;
     if (!*p)
-      return 0;
+      return NULL;
   }
-  size_t size = 0, have = 0;
-  char *buf = NULL;
 #ifdef _WIN32
   char path[PATH_MAX], base[PATH_MAX], final[PATH_MAX];
   if (!join_path(path, sizeof(path), root, rel))
-    return 0;
+    return NULL;
   HANDLE dir = CreateFileA(root, FILE_READ_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
   if (dir == INVALID_HANDLE_VALUE)
-    return 0;
+    return NULL;
   DWORD base_n = GetFinalPathNameByHandleA(dir, base, sizeof(base), 0);
   CloseHandle(dir);
   if (!base_n || base_n >= sizeof(base))
-    return 0;
+    return NULL;
   HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
                             OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   if (file == INVALID_HANDLE_VALUE)
-    return 0;
+    return NULL;
   DWORD final_n = GetFinalPathNameByHandleA(file, final, sizeof(final), 0);
   BY_HANDLE_FILE_INFORMATION info;
   LARGE_INTEGER length;
@@ -6565,22 +7892,23 @@ static int read_published_file(const char *root, const char *rel, char **out,
       !GetFileInformationByHandle(file, &info) ||
       (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
       !GetFileSizeEx(file, &length) || length.QuadPart < 0 ||
-      (uint64_t)length.QuadPart > max_bytes)
-    goto close_file;
-  size = (size_t)length.QuadPart;
-  buf = malloc(size + 1);
-  while (buf && have < size) {
-    DWORD got = 0;
-    if (!ReadFile(file, buf + have, (DWORD)(size - have), &got, NULL) || !got)
-      break;
-    have += got;
+      (uint64_t)length.QuadPart > max_bytes) {
+    CloseHandle(file);
+    return NULL;
   }
-close_file:
-  CloseHandle(file);
+  *out_n = (size_t)length.QuadPart;
+  int fd = _open_osfhandle((intptr_t)file, _O_RDONLY | _O_BINARY);
+  if (fd < 0) {
+    CloseHandle(file);
+    return NULL;
+  }
+  FILE *stream = _fdopen(fd, "rb");
+  if (!stream)
+    _close(fd);
 #else
   int fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd < 0)
-    return 0;
+    return NULL;
   char parts[PATH_MAX];
   memcpy(parts, rel, strlen(rel) + 1);
   for (char *p = parts; p;) {
@@ -6591,26 +7919,37 @@ close_file:
                              (slash ? O_DIRECTORY : 0));
     close(fd);
     if (next < 0)
-      return 0;
+      return NULL;
     fd = next;
     p = slash ? slash + 1 : NULL;
   }
   struct stat st;
-  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
-      (uint64_t)st.st_size <= max_bytes) {
-    size = (size_t)st.st_size;
-    buf = malloc(size + 1);
-    while (buf && have < size) {
-      ssize_t got = read(fd, buf + have, size - have);
-      if (got < 0 && errno == EINTR)
-        continue;
-      if (got <= 0)
-        break;
-      have += (size_t)got;
-    }
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+      (uint64_t)st.st_size > max_bytes) {
+    close(fd);
+    return NULL;
   }
-  close(fd);
+  *out_n = (size_t)st.st_size;
+  FILE *stream = fdopen(fd, "rb");
+  if (!stream)
+    close(fd);
 #endif
+  return stream;
+}
+
+static int read_published_file(const char *root, const char *rel, char **out,
+                               size_t *out_n) {
+  if (!out || !out_n)
+    return 0;
+  *out = NULL;
+  *out_n = 0;
+  size_t size = 0;
+  FILE *stream = open_published_file(root, rel, 64u * 1024u * 1024u, &size);
+  if (!stream)
+    return 0;
+  char *buf = malloc(size + 1);
+  size_t have = buf ? fread(buf, 1, size, stream) : 0;
+  fclose(stream);
   if (!buf || have != size) {
     free(buf);
     return 0;
@@ -6640,6 +7979,10 @@ static const char *guess_mime(const char *path) {
     return "image/png";
   if (strcmp(dot, ".jpg") == 0 || strcmp(dot, ".jpeg") == 0)
     return "image/jpeg";
+  if (strcmp(dot, ".webm") == 0)
+    return "video/webm";
+  if (strcmp(dot, ".wasm") == 0)
+    return "application/wasm";
   if (strcmp(dot, ".gif") == 0)
     return "image/gif";
   if (strcmp(dot, ".txt") == 0)
@@ -6675,6 +8018,98 @@ static int send_all(ny_doc_socket_t fd, const char *buf, size_t n) {
     off += (size_t)wr;
   }
   return 1;
+}
+
+/*
+ * Parse one HTTP byte range header. Returns 1 for a valid range, 0 when
+ * absent, and -1 for an unsatisfiable or malformed range.
+ */
+static int ny_doc_parse_range(const char *req, const char *header_end,
+                              size_t total, size_t open_window,
+                              size_t *out_start, size_t *out_end) {
+  const char *nl = strstr(req, "\r\n");
+  if (!nl || nl >= header_end)
+    return 0;
+  const char *p = nl + 2;
+  while (p + 2 <= header_end) {
+    const char *line_end = strstr(p, "\r\n");
+    if (!line_end || line_end > header_end)
+      break;
+    if (line_end == p)
+      break;
+    if ((size_t)(line_end - p) >= 6 &&
+        strncasecmp(p, "Range:", 6) == 0) {
+      const char *v = p + 6;
+      while (v < line_end && (*v == ' ' || *v == '\t'))
+        v++;
+      if ((size_t)(line_end - v) < 6 || strncasecmp(v, "bytes=", 6) != 0)
+        return -1;
+      v += 6;
+      if (memchr(v, ',', (size_t)(line_end - v)) || total == 0)
+        return -1;
+      size_t start = 0, end = total - 1;
+      if (*v == '-') {
+        v++;
+        size_t suffix = 0;
+        if (v >= line_end)
+          return -1;
+        while (v < line_end) {
+          if (*v < '0' || *v > '9')
+            return -1;
+          size_t digit = (size_t)(*v - '0');
+          if (suffix > (SIZE_MAX - digit) / 10)
+            return -1;
+          suffix = suffix * 10 + digit;
+          v++;
+        }
+        if (suffix == 0)
+          return -1;
+        start = suffix >= total ? 0 : total - suffix;
+      } else {
+        if (v >= line_end || *v < '0' || *v > '9')
+          return -1;
+        while (v < line_end && *v >= '0' && *v <= '9') {
+          size_t digit = (size_t)(*v - '0');
+          if (start > (SIZE_MAX - digit) / 10)
+            return -1;
+          start = start * 10 + digit;
+          v++;
+        }
+        if (v < line_end) {
+          if (*v != '-')
+            return -1;
+          v++;
+          if (v < line_end) {
+            end = 0;
+            while (v < line_end) {
+              if (*v < '0' || *v > '9')
+                return -1;
+              size_t digit = (size_t)(*v - '0');
+              if (end > (SIZE_MAX - digit) / 10)
+                return -1;
+              end = end * 10 + digit;
+              v++;
+            }
+          }
+        }
+        if (start >= total || end < start)
+          return -1;
+        if (end >= total)
+          end = total - 1;
+        /*
+         * Bound open-ended browser reads so the serial server can answer
+         * seeks and other requests. Preserve explicit and suffix ranges.
+         */
+        if (open_window && line_end[-1] == '-' && total - start > open_window)
+          end = start + open_window - 1;
+      }
+      *out_start = start;
+      *out_end = end;
+      return 1;
+    }
+    p = line_end + 2;
+  }
+  return 0;
 }
 
 static int mcp_http_header_length(const char *headers, size_t header_n,
@@ -6820,6 +8255,14 @@ static void mcp_serve_client(ny_doc_socket_t cfd, const char *initial,
   free(response);
 }
 
+static int seek_published_file(FILE *file, size_t offset) {
+#ifdef _WIN32
+  return _fseeki64(file, (__int64)offset, SEEK_SET) == 0;
+#else
+  return fseeko(file, (off_t)offset, SEEK_SET) == 0;
+#endif
+}
+
 static void serve_client(ny_doc_socket_t cfd, const char *root) {
   char req[16384];
   ny_tick_t start = ny_ticks_now();
@@ -6913,10 +8356,17 @@ static void serve_client(ny_doc_socket_t cfd, const char *root) {
     (void)send_all(cfd, resp, strlen(resp));
     return;
   }
-  char *body = NULL;
+  const char *mime = guess_mime(rel);
+  /*
+   * The generated index embeds the entire manual and API. Like the film,
+   * it streams from the validated handle in bounded chunks.
+   */
+  const int video = !strcmp(mime, "video/webm");
+  const int stream = video || !strcmp(rel, "index.html");
+  size_t limit = stream ? SIZE_MAX : 64u * 1024u * 1024u;
   size_t body_n = 0;
-  int ok = read_published_file(root, rel, &body, &body_n);
-  if (!ok) {
+  FILE *asset = open_published_file(root, rel, limit, &body_n);
+  if (!asset) {
     const char *msg = "404 Not Found\n";
     char hdr[256];
     snprintf(hdr, sizeof(hdr),
@@ -6930,16 +8380,53 @@ static void serve_client(ny_doc_socket_t cfd, const char *root) {
     return;
   }
 
-  const char *mime = guess_mime(rel);
-  char hdr[512];
-  snprintf(hdr, sizeof(hdr),
-           "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: "
-           "%zu\r\nCache-Control: no-cache\r\n\r\n",
-           mime, body_n);
-  (void)send_all(cfd, hdr, strlen(hdr));
-  if (strcmp(method, "HEAD") != 0)
-    (void)send_all(cfd, body, body_n);
-  free(body);
+  size_t range_start = 0, range_end = body_n ? body_n - 1 : 0;
+  int range_state = ny_doc_parse_range(req, header_end, body_n,
+                                       video ? 4u * 1024u * 1024u : 0,
+                                       &range_start, &range_end);
+  if (range_state < 0) {
+    char hdr[320];
+    snprintf(hdr, sizeof(hdr),
+             "HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n"
+             "Accept-Ranges: bytes\r\nContent-Range: bytes */%zu\r\n"
+             "Content-Length: 0\r\n\r\n",
+             body_n);
+    (void)send_all(cfd, hdr, strlen(hdr));
+    fclose(asset);
+    return;
+  }
+  char hdr[640];
+  if (range_state > 0) {
+    size_t send_n = range_end - range_start + 1;
+    snprintf(hdr, sizeof(hdr),
+             "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\n"
+             "Accept-Ranges: bytes\r\nContent-Range: bytes %zu-%zu/%zu\r\n"
+             "Content-Length: %zu\r\nCache-Control: no-cache\r\n\r\n",
+             mime, range_start, range_end, body_n, send_n);
+  } else {
+    snprintf(hdr, sizeof(hdr),
+             "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nAccept-Ranges: bytes\r\n"
+             "Content-Length: %zu\r\nCache-Control: no-cache\r\n\r\n",
+             mime, body_n);
+  }
+  /*
+   * Seek on the validated handle. A metadata probe or scrub must not
+   * allocate or read the rest of the film. send_all and SO_SNDTIMEO
+   * bound stalled writes, even when a transfer takes over five seconds.
+   */
+  if (send_all(cfd, hdr, strlen(hdr)) && strcmp(method, "HEAD") &&
+      (!range_start || seek_published_file(asset, range_start))) {
+    size_t left = range_state > 0 ? range_end - range_start + 1 : body_n;
+    char chunk[64 * 1024];
+    ny_tick_t start = ny_ticks_now();
+    while (left && (stream || ny_ticks_elapsed_sec(start) < 5.0)) {
+      size_t n = fread(chunk, 1, left < sizeof(chunk) ? left : sizeof(chunk), asset);
+      if (!n || !send_all(cfd, chunk, n))
+        break;
+      left -= n;
+    }
+  }
+  fclose(asset);
 }
 
 static int serve_http_forever(const char *root, int port) {
@@ -7045,6 +8532,7 @@ typedef struct {
   const char *out_dir;
   const char *site_url;
   int serve;
+  int serve_only;
   int port;
 } web_opts_t;
 
@@ -7097,6 +8585,7 @@ static void web_print_usage(void) {
   nyt_kv("ny web|doc search", "Search documentation or exported symbols");
   nyt_kv("ny doc meta", "Read a source header or --collect DOCS_DIR");
   nyt_kv("ny web|doc get", "Print the best documentation or symbol match");
+  nyt_kv("--serve-only -o DIR", "Serve an existing manual without rebuilding it");
   nyt_kv("Search options", "--docs or --symbols selects the search catalog");
 }
 
@@ -7150,6 +8639,8 @@ static int web_parse_args(int argc, char **argv, web_opts_t *opts, char *err,
       }
     } else if (ny_arg_match(a, "--serve", "-s"))
       opts->serve = 1;
+    else if (ny_arg_match(a, "--serve-only", NULL))
+      opts->serve_only = 1;
     else if (a[0] == '-') {
       nyt_err("ny-doc", "unknown option: %s", a);
       return 2;
@@ -7341,13 +8832,13 @@ static int web_copy_output_assets(const web_paths_t *paths) {
     return 0;
   }
   if (!copy_regular_files_in_dir(paths->website_assets_dir,
-                                 paths->out_website_assets_dir, "web.html")) {
+                                 paths->out_website_assets_dir, "web.html", "rendering")) {
     nyt_err("ny-doc", "failed writing website assets: %s",
             paths->out_website_assets_dir);
     return 0;
   }
   if (!copy_regular_files_in_dir(paths->website_svg_dir,
-                                 paths->out_website_svg_dir, NULL)) {
+                                 paths->out_website_svg_dir, NULL, NULL)) {
     nyt_err("ny-doc", "failed writing website SVG assets: %s",
             paths->out_website_svg_dir);
     return 0;
@@ -7380,7 +8871,7 @@ static int web_copy_output_assets(const web_paths_t *paths) {
       unlink(target);
     }
   }
-  const char *retired[] = {"boot-logo.png", "generate-boot-logo.py"};
+  const char *retired[] = {"boot-logo.png", "generate-boot-logo.py", "boot-lockup.svg"};
   for (size_t i = 0; i < sizeof(retired) / sizeof(retired[0]); ++i) {
     char stale[PATH_MAX];
     if (join_path(stale, sizeof(stale), paths->out_website_assets_dir,

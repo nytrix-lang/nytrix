@@ -160,7 +160,7 @@ the change. For C and header files, `--check` reports missing file-purpose
 comments and continued-macro backslashes that are not column-aligned;
 `--fix` aligns those backslashes. `ny fmt --align-macros src` applies only the
 macro alignment pass to C and header files under `src`. See
-[Testing](testing.md).
+[Testing](debugging.md#testing).
 
 Optional C oracle adapters in `src/cmd/tools/fmt/` embed their tool profiles;
 no root-level Clang configuration files are required. Run
@@ -217,7 +217,7 @@ worker once with `ny-full`. Commands can run with an empty `PATH`.
 ```bash
 NYTRIX_TOOL_ENGINE=fmt ny fmt --check core/comp/tools
 NYTRIX_TOOL_ENGINE=fmt ny fmt --dupes --dupes-match all --json core/verify
-NYTRIX_TOOL_ENGINE=doc ny doc search --symbols --input core/verify.ny pick
+NYTRIX_TOOL_ENGINE=doc ny doc search --symbols --input core/verify/mod.ny pick
 NYTRIX_TOOL_ENGINE=test ny test --list --pattern scene.test.ny etc/labs/tests/code/probes/ui
 NYTRIX_TOOL_ENGINE=perf ny perf bench-compare before.json after.json
 NYTRIX_TOOL_ENGINE=fuzz ny-fuzz gen --profile va --seed 3
@@ -225,26 +225,93 @@ NYTRIX_TOOL_ENGINE=fuzz ny-fuzz gen --profile va --seed 3
 
 | Selector | What runs in Ny |
 | --- | --- |
-| `fmt` | Line counts, Texinfo conversion, brace checks, basic source layout previews, constant analysis and JSON finding records |
-| `fmt` with `--dupes` | Candidate groups, token extension, bounded alignment, baseline counts and JSON occurrence records |
-| `doc` | Metadata, search and Markdown bodies for static pages |
-| `test` | Path matching, fixture routing, signature prefixes, timing order and profile JSON |
-| `test` or `perf` with `bench-compare` | Reading benchmark keys from saved JSON arrays, sorting, checking row status and rendering comparisons |
-| `fuzz` where `ny-fuzz` is built | Varargs fixture generation and campaign summaries |
+| `fmt` | Line counts, cloc JSON reports, Texinfo conversion, brace checks, brace diagnostics and verified source layout, constant analysis, JSON finding records, audit pattern line counts (methods, legacy helpers, receiver rewrites, eager defaults, env truthiness), type-suggestion probes, batched stateful bug-helper classifications (frozen dicts, discarded list updates, receiver set calls) and audit summaries, file and function tables, findings and limit notices |
+| `fmt` with `--dupes` | Candidate groups, token extension, bounded alignment, near and structural family scores and recommendations, baseline counts and JSON occurrence records |
+| `doc` | Single and directory metadata collection, search, page summaries, Markdown bodies, static page templates, main page template assembly, hero/project-example JSON, markdown-docs manifest JSON, API index/modules.txt, RSS feed, SEO head, sitemap, robots.txt, site.txt and manual.txt/manual-full.txt renderers, plus route, href and feed-category helpers |
+| `test` | Path matching, fixture routing, signature inputs/prefixes, cache configuration hashing, dependency source scanning and graph fingerprint folding, timing order, profile JSON, fixture shape metadata reads (`--list-meta` and fixture metadata), generated-case and synth shape field extraction, program-shape validation errors, fixture declaration and shape-file classification, shape ranking, schedule selection and parameter derivation, fuzz failure classification, geomean table cells/rules/rows and full benchmark CSV/Markdown reports |
+| `test` and `perf` benchmark parsing | Output markers and checksums, elapsed/phase timings, compiler-profile label timings, report size fields, perf counters and spill/reload splits |
+| `test` or `perf` with `bench-compare` | Reading benchmark keys and saved environments from JSON, sorting, checking row status, configuration gates and rendering comparisons |
+| `perf` comparison reports | Rendering matrix and executable comparison CSV/Markdown reports from validated row fields |
+| `fuzz` where `ny-fuzz` is built | All builtin fixture generation profiles (int, struct, bits, va, atomic, alias, gnu, atomic-supported), synth print program-shape selection, reducer line splitting/joining/temporary-line prefixes, campaign summaries, failure reproduction reports, old Nytrix output-writer cmdline classification, old-path artifact kind/stale-reference classification and corpus case metadata (generator method, source kind, case prefix/name, emission shape, schedule) |
 
-The formatter keeps diagnostics, C/H handling and source edits in C. For
-`--optimize --diff` it accepts only a byte-identical preview. Near and
-structural matches use at most eight worker alignments per scan, each with
-at most 262,144 cells. C handles larger alignments and remaining candidates.
+With `NYTRIX_TOOL_ENGINE=fmt`, `--fix` stages Ny output for ordinary files
+when a second Ny pass is stable and the bytes match C. The host checks the
+source again before replacing it. Explicit legacy operator migration also
+checks Ny output against C for plain Ny files. C handles unsupported layouts,
+linked files during formatting, shape file migration and C/H formatting. Brace diagnostics and
+`--optimize --diff` previews must match native output byte for byte. Near and
+structural matches use up to eight worker batches per scan. Each batch
+contains up to 48 fragment pairs sharing a budget of 262,144 alignment
+cells. C handles oversized pairs and remaining candidates. The host checks
+family scores and recommendations against C before rendering the report.
 
-The host checks rendered Markdown, Texinfo and timing profiles against C
-before writing. It also checks fixture routes and signature prefixes.
+With `NYTRIX_TOOL_ENGINE=fmt`, `--py2ny` translates Python source in the Ny
+worker. For `--c2ny`, the native C frontend validates typed NYR and the worker
+lowers scalar functions to Ny. The host accepts a translation only when its
+bytes match the native converter. Unsupported cases such as C array programs
+use the native path. Both commands accept text up to 16 MiB. On POSIX, the
+host stages successful conversions beside the destination before renaming.
+Review and compile generated code before using it.
+
+With `NYTRIX_TOOL_ENGINE=doc`, the worker plans routes and orders asset and
+publication paths. Use a dedicated output directory. On POSIX the host
+builds a sibling directory, validates the completed tree and replaces the
+previous export. An existing output directory must be empty or contain
+both `index.html` and `manual.txt`. A successful rebuild replaces the entire
+directory, including any extra files. HTTP, MCP and image processing run
+in the native host.
+
+Run `NYTRIX_TOOL_ENGINE=test ny test fuzz selftest compiler-cache-classifier`
+to check how the Ny worker recognizes stale generated accessor symbols in
+linker diagnostics. Actual cache cleanup and retries remain native.
+
+The host checks rendered Markdown, static page templates, main page template
+assembly, hero/project-example JSON, markdown-docs manifest JSON, API index
+pages/modules.txt, RSS feeds, SEO heads, sitemap, robots.txt, site.txt,
+manual.txt/manual-full.txt and summaries, static route/href results, Texinfo,
+timing profiles, benchmark comparison and full benchmark
+CSV/Markdown reports, geomean cells/table rows, benchmark markers/checksums,
+timing and counter parsers, size fields and spill splits against C before
+using them. It also checks fixture routes, shape metadata, generated-case shape fields,
+shape rankings, schedules and parameter derivation, synth and program shape validation, fixture and file classification, synth shape fields and print shape selection, reducer line helpers, fuzz failure classifications, old-writer and artifact classifiers, corpus case metadata, formatter audit pattern counts, type suggestions, batched stateful bug-helper predicates and audit text/footer rendering, signature inputs and prefixes,
+cache configuration hashes, dependency import scans and graph fingerprints. Validated shape metadata and import scans are cached for the run
+so repeated fixture lookups do not spawn another worker.
 Both saved-report commands work without running benchmark targets. C
 validates report structure, checks sort order and decides regression gates.
 The Ny reader decodes escaped sorting fields with the same byte limits as
 the C reader. Both use the first duplicate field and map each four-digit
-Unicode escape to `?` for compatibility with saved comparisons. Profiling, child processes and file publication
-stay in C.
+Unicode escape to `?` for compatibility with saved comparisons. File publication remains native.
+
+On 64-bit Linux builds with the AOT workers enabled, the `perf`, `fuzz` and
+`test` selectors also enable `ny-tool-exec`. The host sets up descriptors,
+limits and process groups. Ny replaces the child process with the requested
+program using an argument array. Unset `NYTRIX_TOOL_ENGINE` to return to C.
+Use the same selector for both sides of a benchmark.
+
+- `perf` plans benchmark commands, builds Linux perf arguments and processes
+  compiler timings, reports and gate results. Recording collects user-space
+  call chains. Successful timed runs subtract the measured Ny launcher interval
+  when both timestamps are available. Timeouts still cover the whole launch.
+- `fuzz` plans campaign order and worker counts, evaluates reducer trials and
+  selects corpus files. The host stages promotions under a directory lock.
+  Standalone runs limit each output file to 64 MiB by default. Change this
+  with `--file-mib N`. On Linux, `--sandbox` runs generated programs in
+  bubblewrap with private PID and network namespaces. The command stops if
+  isolation is unavailable. Use trusted host compilers and generators.
+- `test` orders paths, estimates fixture resources, formats cache rows and
+  plans GDB and LLDB replays. On Linux it also checks socket availability
+  and indexes ELF sections. The host verifies object and archive offsets,
+  publishes cache files and supervises child process groups.
+
+Run these checks from the repository root on Linux. Each probe uses
+`ny-full` from the selected build to compile `parity_child.ny` in a temporary
+directory. The process probe also uses `cc` and `readelf` and checks AArch64
+objects when Clang is available.
+
+```sh
+build/release/ny etc/labs/tests/code/probes/tools/exec_parity.ny build/release
+build/release/ny etc/labs/tests/code/probes/tools/process_parity.ny build/release
+```
 
 The host clears the selector before starting children. Missing workers,
 requests over 16 MiB and worker timeouts after five seconds fall back to C.
@@ -258,8 +325,98 @@ permissions in two fresh output trees. Add `--bench` to measure median and
 p95 time. Process startup can outweigh the work for small inputs.
 
 ```bash
-python3 etc/labs/tests/code/probes/tools/worker_parity.py build/release --site --bench
+ny etc/labs/tests/code/probes/tools/worker_parity.ny build/release --site --bench
 ```
+
+## Persistent project builds
+
+Run the JSON-lines service from the repository root with `ny`.
+A trusted project manifest maps each name to an entry point or a group of
+inputs. Paths are relative to the manifest. For example, save this file as
+`games/project.json` next to the named sources and asset index.
+
+```json
+{
+  "assets": {"inputs": ["assets.json"]},
+  "game": {"source": "game.ny", "deps": ["assets"], "lto": true},
+  "editor": {"source": "editor.ny"}
+}
+```
+
+```bash
+ny core/comp/tools/project/serve.ny games/project.json --out build/game-server --jobs 2
+```
+
+Send one JSON object per line. `{}` builds all targets, `{"targets":["game"]}`
+builds a subset, and `{"force":true}` bypasses reuse. Use `--once` to build
+all targets and exit. Give each service a dedicated empty output directory.
+One server owns it across requests. It keeps a separate C incremental graph
+per target. Independent targets can compile concurrently. Use `--compiler`
+to point to a compatible ny-full.
+
+On Linux, declare a freestanding Ny kernel as an object to share it between
+programs. The service builds the object once and links it into each dependent
+program after its dependencies finish. Groups can forward objects. Multiple
+paths to the same object produce one linker input.
+
+```json
+{
+  "scale": {"source": "scale.ny", "object": true},
+  "viewer": {"source": "viewer.ny", "deps": ["scale"]},
+  "exporter": {"source": "exporter.ny", "deps": ["scale"]}
+}
+```
+
+For example, define `fn scale(i32 x) i32 { return x * 3 }` in `scale.ny`.
+Both programs can call the compiled kernel through its native symbol.
+
+```ny
+use core
+extern "" {
+   fn scale(i32 x) i32 as "ny_fn_scale"
+}
+print(scale(14))
+```
+
+Object targets use `-no-std`, `nm`, `objcopy` and an ELF linker supporting
+`-l:filename`. Use top-level functions with native scalar signatures.
+Object targets reject LTO. Ordinary `use` imports still compile with the
+entry point. A changed object invalidates dependent programs, and a failed
+link leaves the previous executable in place.
+
+Stamps cover the compiler, nearby core artifacts, environment, manifest
+settings, declared transitive inputs, reported module contents and executable.
+The compiler reports its input list to a new exclusive file when both
+`NYTRIX_INCREMENTAL=1` and `NYTRIX_INCREMENTAL_INPUTS` are set. Without that
+report the server builds without reusing the executable. Declare generated
+inputs and non-module files explicitly. Force a rebuild after changing
+external tools or module search order. A failure leaves earlier successful
+targets intact. Publication is per executable.
+
+### Profiles and analysis workers
+
+```bash
+build/release/ny-full --nyr-run-profile=build/hot.nyp2 sample.ny
+build/release/ny-full -O3 --native-backend=x86_64 --native-profile-use=build/hot.nyp2 sample.ny
+NYTRIX_TOOL_ENGINE=test build/release/ny-test fuzz analyze-ir build/sample.ll
+```
+
+Train and consume a NyP2 profile on the same program. Block and edge indices
+must be below 4,194,304. At most 2,097,152 edge records are accepted. The
+optional native Ny worker classifies IR blockers from twelve counters. C
+still collects the metrics, checks the result and supplies the default and
+fallback. The standalone binary workbench uses the JIT decoder, for example
+`build/release/ny-full --run=jit --warn=none -O1 etc/labs/tools/inspect.ny -- build/sample main CFG`.
+
+### Wasm memory
+
+Combine `--wasm` with `--wasm-simd` or `--no-wasm-simd`. Freestanding kernels
+can use `--wasm-freestanding -no-std`. Use `--wasm-threads` for atomics and
+shared linear memory. The host still needs to provide workers and support
+shared memory. `--no-wasm-threads` selects ordinary memory. Set
+`--wasm-max-memory=BYTES` to a multiple of 65,536 within wasm32 limits. The
+default is 1 GiB. The Museum browser build allows growth to 2 GiB and uses a
+640 × 360 software-renderer pixel budget.
 
 ## Find API documentation
 
@@ -355,7 +512,7 @@ not yet provide interactive move-declaration or change-signature refactors.
 First rerun the failing command without changing its route or flags. Then
 separate parse/type errors from runtime, linker, and host-capability failures.
 Use `ny --help` for diagnostics and NYIR options; use
-[Troubleshooting](troubleshooting.md) to identify the next owner to inspect.
+[Troubleshooting](debugging.md#troubleshooting) to identify the next owner to inspect.
 
 ## Compiler analysis tools
 
@@ -395,5 +552,5 @@ inspect those indexes before adding another cache. See
 Next:
 
 - [Build](build.md) — build and install the checkout.
-- [Testing](testing.md) — run a focused fixture.
-- [Troubleshooting](troubleshooting.md) — follow a failure to its owner.
+- [Testing](debugging.md#testing) — run a focused fixture.
+- [Troubleshooting](debugging.md#troubleshooting) — follow a failure to its owner.

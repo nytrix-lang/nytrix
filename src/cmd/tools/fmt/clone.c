@@ -277,7 +277,7 @@ typedef struct {
   uint32_t *align_row0;
   uint32_t *align_row1;
   size_t align_row_cap;
-  unsigned worker_alignments;
+  unsigned worker_batches;
   int verbose;
 } CClone;
 
@@ -496,7 +496,7 @@ static int clone_ny_keyword(const char *s, size_t n) {
       "use",     "goto",   "lambda",   "defer",   "break",  "continue",
       "asm",     "as",     "comptime", "struct",  "match",  "embed",
       "sizeof",  "extern", "def",      "mut",     "nil",    "none",
-      "del",     "module", "enum",     "case",    "layout", "quote",
+      "del",     "module", "enum",     "case",    "quote",
       "NULL",    NULL};
   for (size_t i = 0; words[i]; ++i) {
     size_t w = strlen(words[i]);
@@ -1058,7 +1058,7 @@ static uint64_t clone_keyword_class(const CClone *c, const CTok *tok) {
       strcmp(s, "import") == 0)
     return clone_mix(0x1100000000000008ULL);
   if (strcmp(s, "struct") == 0 || strcmp(s, "enum") == 0 ||
-      strcmp(s, "union") == 0 || strcmp(s, "layout") == 0 ||
+      strcmp(s, "union") == 0 ||
       strcmp(s, "typedef") == 0)
     return clone_mix(0x1100000000000009ULL);
   if (strcmp(s, "fn") == 0)
@@ -1835,8 +1835,10 @@ static int clone_write_key(FILE *batch, uint64_t key) {
   return fwrite(hex, 1, 16, batch) == 16;
 }
 
-/* Transmit the token tape once for all the windows in this profile. Bounds
- * are distances to the nearer file boundary on each side of the seed. */
+/*
+ * Transmit the token tape once for all the windows in this profile. Bounds
+ * are distances to the nearer file boundary on each side of the seed.
+ */
 static int *clone_extend_batch(const CClone *c, const uint64_t *keys, int kind,
                                const CSeed *pairs, size_t count, size_t w) {
   if (!count || count > 50000 || c->toks.len >= NY_READ_LIMIT / 17)
@@ -1927,9 +1929,11 @@ static int clone_try_profile_pair(CClone *c, const uint64_t *keys, int kind,
                             c->tok_file[b0], b0, b1, 1.0, content, NULL, 0);
 }
 
-/* Keep the rolling index and caps native. Send only collision buckets,
+/*
+ * Keep the rolling index and caps native. Send only collision buckets,
  * never file paths or source text. The worker sees the same prefix of
- * each chain as the fallback, even when a bucket hits the cap. */
+ * each chain as the fallback, even when a bucket hits the cap.
+ */
 static int *clone_group_batch(size_t buckets, const uint32_t *head,
                               const uint32_t *next, const uint64_t *wh) {
   FILE *batch = ny_read_begin();
@@ -1957,8 +1961,10 @@ static int *clone_group_batch(size_t buckets, const uint32_t *head,
   return groups;
 }
 
-/* Validate permutation, ordering and complete groups before using a bucket.
- * The wire indexes are relative to this bucket, never raw token offsets. */
+/*
+ * Validate permutation, ordering and complete groups before using a bucket.
+ * The wire indexes are relative to this bucket, never raw token offsets.
+ */
 static int clone_apply_groups(const int *ids, uint32_t *occ, size_t count,
                                const uint64_t *wh, uint32_t *leaders) {
   uint32_t ordered[CLONE_MAX_OCCURRENCES];
@@ -2179,27 +2185,14 @@ static size_t clone_lcs_rows(CClone *c, const uint64_t *ka, size_t na,
   return c->align_row0[nb];
 }
 
-/* Keep the process budget independent of the number of near candidates.
- * Decode only monotone edit positions within the two fragment spans. */
-static int clone_worker_alignment(CClone *c, const uint64_t *a, const uint64_t *b,
+/*
+ * Decode only monotone edit positions within the two fragment spans.
+ */
+static int clone_worker_alignment(CClone *c, const int *values,
                                   size_t na, size_t nb, size_t ta, size_t tb,
                                   CDiff *diffs, int *ndiff) {
-  if (c->worker_alignments >= 8 || na > 65534 || nb > 65534 ||
-      (na + 1) * (nb + 1) > 262144) return -1;
-  FILE *batch = ny_read_begin();
-  if (!batch) return -1;
-  ++c->worker_alignments;
-  int ok = 1;
-  for (size_t i = 0; ok && i < na; ++i) ok = clone_write_key(batch, a[i]);
-  ok = ok && fputc(0, batch) != EOF;
-  for (size_t i = 0; ok && i < nb; ++i) ok = clone_write_key(batch, b[i]);
-  ok = ok && fputc(0, batch) != EOF;
-  int *values = ok ? ny_read_numbers(batch, "clone-align", 7) : NULL;
-  fclose(batch);
-  if (!values) {
-    c->worker_alignments = 8;
-    return -1;
-  }
+  if (!values || values[0] < 0) return -1;
+  int ok;
   size_t u = na, v = nb;
   int score = values[0], n = 0;
   ok = (size_t)score <= na && (size_t)score <= nb;
@@ -2215,7 +2208,6 @@ static int clone_worker_alignment(CClone *c, const uint64_t *a, const uint64_t *
     clone_diff_set(&diffs[n++], c, op, ta + (op == 1 ? 0 : u),
                    tb + (op == 2 ? 0 : v));
   }
-  free(values);
   if (!ok) return -1;
   *ndiff = n;
   return score;
@@ -2224,7 +2216,8 @@ static int clone_worker_alignment(CClone *c, const uint64_t *a, const uint64_t *
 static double clone_align(CClone *c, const uint64_t *ka_base,
                           const uint64_t *kb_base, size_t na, size_t nb,
                           size_t ta0, size_t tb0, int want_diffs, CDiff *diffs,
-                          int max_diffs, int *moved, int *out_ndiff) {
+                          int max_diffs, int *moved, int *out_ndiff,
+                          const int *worker_result) {
   if (moved)
     *moved = 0;
   if (out_ndiff)
@@ -2241,7 +2234,7 @@ static double clone_align(CClone *c, const uint64_t *ka_base,
   size_t cells = 0;
   int ny_edits = 0;
   int ny_score = want_diffs && max_diffs == 6
-      ? clone_worker_alignment(c, ka, kb, na, nb, ta0, tb0, diffs, &ny_edits)
+      ? clone_worker_alignment(c, worker_result, na, nb, ta0, tb0, diffs, &ny_edits)
       : -1;
   if (ny_score >= 0) {
     lcs = (size_t)ny_score;
@@ -2365,6 +2358,54 @@ static int clone_frag_eligible(const CClone *c, const CFrag *f) {
 
 static size_t clone_frag_len(const CFrag *f) {
   return f->tok_end > f->tok_start ? f->tok_end - f->tok_start : 0;
+}
+
+/*
+ * Send one ordered shortlist per launch. The worker and adapter both
+ * enforce the cell budget. A skipped pair retains its native fallback.
+ */
+typedef struct { int edits[7]; } CAlignment;
+static void clone_batch(CClone *c, const uint64_t *keys, const CFrag *left,
+                        const CCand *candidates, size_t count, CAlignment *out) {
+  if (!count || count > CLONE_NEAR_CANDIDATES) return;
+  for (size_t i = 0; i < count; ++i) out[i].edits[0] = -1;
+  if (c->worker_batches >= 8)
+    return;
+  FILE *batch = ny_read_begin();
+  if (!batch) return;
+  size_t slots[CLONE_NEAR_CANDIDATES], used = 0, budget = 262144;
+  size_t na = clone_frag_len(left);
+  int ok = 1;
+  for (size_t i = 0; ok && i < count; ++i) {
+    const CFrag *right = &c->frags[candidates[i].frag];
+    size_t nb = clone_frag_len(right);
+    if (!na || !nb || na > 65534 || nb > 65534 ||
+        (na + 1) > budget / (nb + 1))
+      continue;
+    if (clone_have_pair(c, left->file, left->tok_start, left->tok_end,
+                        right->file, right->tok_start, right->tok_end))
+      continue;
+    budget -= (na + 1) * (nb + 1);
+    slots[used++] = i;
+    for (size_t j = 0; ok && j < na; ++j)
+      ok = clone_write_key(batch, keys[left->tok_start + j]);
+    ok = ok && fputc(0, batch) != EOF;
+    for (size_t j = 0; ok && j < nb; ++j)
+      ok = clone_write_key(batch, keys[right->tok_start + j]);
+    ok = ok && fputc(0, batch) != EOF;
+  }
+  if (used) {
+    ++c->worker_batches;
+    int *values = ok ? ny_read_numbers(batch, "clone-align", used * 7) : NULL;
+    if (values) {
+      for (size_t i = 0; i < used; ++i)
+        memcpy(out[slots[i]].edits, values + i * 7, sizeof(out[0].edits));
+      free(values);
+    } else {
+      c->worker_batches = 8;
+    }
+  }
+  fclose(batch);
 }
 
 static void clone_choose_rare(CClone *c, const CFrag *f, const uint32_t *freq,
@@ -2513,6 +2554,8 @@ static int clone_near_scan(CClone *c, int kind, int cross_language) {
       }
       qsort(cands, ncand, sizeof(cands[0]), clone_cand_cmp);
       size_t limit = ncand < CLONE_NEAR_CANDIDATES ? ncand : CLONE_NEAR_CANDIDATES;
+      CAlignment results[CLONE_NEAR_CANDIDATES];
+      clone_batch(c, keys, fa, cands, limit, results);
       for (size_t k = 0; k < limit && ok; ++k) {
         if (c->stats.alignments >= CLONE_MAX_ALIGNMENTS) {
           c->stats.incomplete = 1;
@@ -2529,7 +2572,7 @@ static int clone_near_scan(CClone *c, int kind, int cross_language) {
         double sim = clone_align(c, c->near_keys, c->near_keys, nta,
                                  clone_frag_len(fb), fa->tok_start,
                                  fb->tok_start, 1, diffs, 6, &moved,
-                                 &ndiff);
+                                 &ndiff, results[k].edits);
         c->stats.alignments++;
         c->stats.near_candidates++;
         if (sim < c->cfg.similarity)
@@ -2573,6 +2616,7 @@ static int clone_near_scan(CClone *c, int kind, int cross_language) {
         c->src[fa->file].lang != CLONE_LANG_C)
       continue;
     size_t nta = clone_frag_len(fa);
+    CCand candidates[24];
     size_t compared = 0;
     for (size_t j = 0; j < c->nfrags && compared < 24; ++j) {
       CFrag *fb = &c->frags[j];
@@ -2587,6 +2631,13 @@ static int clone_near_scan(CClone *c, int kind, int cross_language) {
       if (clone_have_pair(c, fa->file, fa->tok_start, fa->tok_end, fb->file,
                           fb->tok_start, fb->tok_end))
         continue;
+      candidates[compared++].frag = (uint32_t)j;
+    }
+    CAlignment results[24];
+    clone_batch(c, keys, fa, candidates, compared, results);
+    for (size_t k = 0; k < compared; ++k) {
+      CFrag *fb = &c->frags[candidates[k].frag];
+      size_t ntb = clone_frag_len(fb);
       if (c->stats.alignments >= CLONE_MAX_ALIGNMENTS) {
         c->stats.incomplete = 1;
         return 1;
@@ -2595,9 +2646,9 @@ static int clone_near_scan(CClone *c, int kind, int cross_language) {
       int moved = 0;
       int ndiff = 0;
       double sim = clone_align(c, keys, keys, nta, ntb, fa->tok_start,
-                               fb->tok_start, 1, diffs, 6, &moved, &ndiff);
+                               fb->tok_start, 1, diffs, 6, &moved, &ndiff,
+                               results[k].edits);
       c->stats.alignments++;
-      compared++;
       if (sim < c->cfg.similarity)
         continue;
       uint64_t ha = clone_hash_keys(keys + fa->tok_start, nta);
@@ -2764,6 +2815,37 @@ static void clone_detect_side_effects(CClone *c, CFamily *f) {
     }
 }
 
+/*
+ * Keep floating-point thresholds and report wording identical across engines.
+ */
+static int clone_band(const CFamily *f) {
+  return f->similarity < 0.92 ? 0 : f->similarity < 0.95 ? 1 : 2;
+}
+
+static int clone_reason(const CFamily *f) {
+  if (f->kind == CLK_STRUCTURAL) return 0;
+  if (f->divergence) return 1;
+  if (f->token_count < 60 && clone_band(f) == 0) return 2;
+  if (clone_band(f) == 2) return f->side_effects ? 3 : 4;
+  return 5;
+}
+
+static void clone_pair_recommend(CFamily *f, int reason) {
+  static const char *const why[] = {
+    "structural similarity alone does not establish semantic equivalence",
+    "the copies differ in error, cleanup, or control-flow behavior",
+    "the shared shape is not strong enough for a safe helper",
+    "side effects or resource handling must be reconciled first",
+    "extract the common region and parameterize the remaining changes",
+    "review the changed statements before deciding on a helper"
+  };
+  const char *action = reason == 0 || reason == 2 ? "KEEP_SEPARATE"
+                       : reason == 4 ? "EXTRACT_SHARED_HELPER"
+                                     : "INVESTIGATE_DIVERGENCE";
+  snprintf(f->action, sizeof(f->action), "%s", action);
+  snprintf(f->recommendation, sizeof(f->recommendation), "%s", why[reason]);
+}
+
 static void clone_family_recommend(CClone *c, CFamily *f) {
   (void)c;
   f->confidence = f->kind == CLK_EXACT ? 1.0
@@ -2779,6 +2861,8 @@ static void clone_family_recommend(CClone *c, CFamily *f) {
                                  : "structurally_related_unverified");
   snprintf(f->risk, sizeof(f->risk), "%s",
            f->side_effects ? "high" : f->ndeps > 0 ? "medium" : "low");
+  if (f->kind == CLK_NEAR || f->kind == CLK_STRUCTURAL)
+    return; /* Render these together after the metadata pass. */
   const char *action = "INVESTIGATE_DIVERGENCE";
   const char *why = "compare behavior and error paths before consolidating";
   if (f->kind == CLK_EXACT) {
@@ -2796,23 +2880,6 @@ static void clone_family_recommend(CClone *c, CFamily *f) {
   } else if (f->kind == CLK_RENAMED || f->kind == CLK_LITERAL) {
     action = "PARAMETERIZE_VARIATION";
     why = "parameterize the consistently varying identifiers or literals";
-  } else if (f->kind == CLK_NEAR) {
-    if (f->divergence) {
-      action = "INVESTIGATE_DIVERGENCE";
-      why = "the copies differ in error, cleanup, or control-flow behavior";
-    } else if (f->token_count < 60 && f->similarity < 0.92) {
-      action = "KEEP_SEPARATE";
-      why = "the shared shape is not strong enough for a safe helper";
-    } else if (f->similarity >= 0.95) {
-      action = "EXTRACT_SHARED_HELPER";
-      why = "extract the common region and parameterize the remaining changes";
-    } else {
-      action = "INVESTIGATE_DIVERGENCE";
-      why = "review the changed statements before deciding on a helper";
-    }
-  } else {
-    action = "KEEP_SEPARATE";
-    why = "structural similarity alone does not establish semantic equivalence";
   }
   if (f->side_effects && strcmp(action, "EXTRACT_SHARED_HELPER") == 0) {
     action = "INVESTIGATE_DIVERGENCE";
@@ -2903,6 +2970,45 @@ static void clone_copy_match_diffs(CFamily *f, const CMatch *m) {
   f->moved_candidate = m->moved_candidate;
 }
 
+static void clone_pair_quality(CClone *c) {
+  FILE *batch = NULL;
+  size_t count = 0;
+  int ok = 1;
+  for (size_t i = 0; i < c->nfams; ++i) {
+    CFamily *f = &c->fams[i];
+    if (f->nocc != 2 || (f->kind != CLK_NEAR && f->kind != CLK_STRUCTURAL))
+      continue;
+    if (!count) batch = ny_read_begin();
+    ++count;
+    if (batch && ok)
+      ok = fprintf(batch, "%d%c%zu%c%d%c%d%c%d%c%d%c",
+                   f->kind == CLK_STRUCTURAL, 0, f->token_count, 0,
+                   clone_band(f), 0, (int)(f->confidence * 300.0), 0,
+                   !!f->divergence, 0, !!f->side_effects, 0) > 0;
+  }
+  int *rows = batch && ok ? ny_read_numbers(batch, "clone-family", count * 2) : NULL;
+  if (batch) fclose(batch);
+  size_t k = 0;
+  for (size_t i = 0; i < c->nfams; ++i) {
+    CFamily *f = &c->fams[i];
+    if (f->nocc < 2 || (f->kind != CLK_NEAR && f->kind != CLK_STRUCTURAL))
+      continue;
+    int reason = clone_reason(f);
+    if (f->nocc == 2) {
+      /*
+       * A stale worker must never promote an unsafe extraction or reorder results.
+       */
+      if (rows && rows[k] == reason && rows[k + 1] == f->score) {
+        reason = rows[k];
+        f->score = rows[k + 1];
+      }
+      k += 2;
+    }
+    clone_pair_recommend(f, reason);
+  }
+  free(rows);
+}
+
 static int clone_build_families(CClone *c) {
   if (c->nmatches == 0)
     return 1;
@@ -2976,6 +3082,7 @@ static int clone_build_families(CClone *c) {
   free(sorted);
   for (size_t i = 0; i < c->nfams; ++i)
     clone_family_metadata(c, &c->fams[i]);
+  clone_pair_quality(c);
   return 1;
 }
 
@@ -4220,7 +4327,7 @@ static int clone_selftest_alignment(void) {
   int moved = 0;
   int ndiff = 0;
   double sim = clone_align(&c, keys, keys, a.len, b.len, 0, a.len, 1, diffs, 6,
-                           &moved, &ndiff);
+                           &moved, &ndiff, NULL);
   if (sim <= 0.5 || sim >= 1.0 || ndiff < 1) {
     fprintf(stderr,
             "ny-fmt clone selftest: near-miss similarity %.3f outside "

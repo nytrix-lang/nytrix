@@ -1,5 +1,5 @@
 ;; Candidate checks use opaque fingerprints. The adapter owns source ranges.
-module core.comp.tools.fmt.clones(extend, alignment, baseline)
+module core.comp.tools.fmt.clones(extend, alignment, baseline, family)
 use core
 use core.str (_substr)
 use core.iter (repeat)
@@ -37,8 +37,8 @@ fn extend(str tape, int a, int b, int width, int left, int right) list {
    "Returns one-based extension lengths, or two zeros for a rejected seed."
    def n = int(tape.len / 17)
    if tape.len % 17 != 0 || width < 1 || left < 0 || right < 0 ||
-      min(a,b) < left || max(a,b) > n || width > n || right > n ||
-      max(a,b)+width+right > n { return [] }
+   min(a,b) < left || max(a,b) > n || width > n || right > n ||
+   max(a,b)+width+right > n { return [] }
    def pairs = repeat(0,385)
    pairs[0] = 1
    mut i = 0
@@ -58,7 +58,7 @@ fn alignment(str x, str y) list {
    def n = x.len >> 4
    def m = y.len >> 4
    if n == 0 || m == 0 || x.len%16 != 0 || y.len%16 != 0 ||
-      (n+1)*(m+1) > 262144 { return [] }
+   (n+1)*(m+1) > 262144 { return [] }
    mut a = []
    mut b = []
    for i in range(n) { a = a.append(_substr(x,16*i,16*i+16)) }
@@ -115,4 +115,21 @@ fn baseline(list old, list current) list {
       if !live.get(id,false) { resolved += 1 }
    }
    [current.len-existing,existing,resolved]
+}
+
+;; One near/structural family is a single pair. The host quantizes the
+;; similarity band and confidence points using the original double values.
+;; Reasons: structural, divergent, weak, side effects, extract, review.
+fn family(list row) list {
+   if row.len!=6 { return [] }
+   def int structural=row[0], tokens=row[1], band=row[2], points=row[3]
+   def int divergent=row[4], effects=row[5]
+   if structural>1 || tokens<1 || band>2 || points>300 || divergent>1 || effects>1 { return [] }
+   mut int reason=5
+   if structural==1 { reason=0 }
+   elif divergent==1 { reason=1 }
+   elif tokens<60 && band==0 { reason=2 }
+   elif band==2 { reason=effects==1 ? 3 : 4 }
+   def int score=(tokens>1000000 ? 1000000 : tokens)+points+240+250*divergent-80*effects
+   [reason,score]
 }

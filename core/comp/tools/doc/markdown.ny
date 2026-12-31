@@ -3,7 +3,7 @@
 ;; References:
 ;; - core
 ;; - core.str
-module core.comp.tools.doc.markdown(render_static, render_static_batch)
+module core.comp.tools.doc.markdown(render_static, render_static_batch, summary)
 use core
 use core.str as str
 
@@ -288,6 +288,7 @@ fn _is_lang_byte(int byte) int {
 fn _raw_html(str line) int {
    if str.startswith(line, "<div") { return 1 }
    if str.startswith(line, "</div>") { return 1 }
+   if str.startswith(line, "<figure data-clip=") && str.endswith(line, "</figure>") { return 1 }
    if str.startswith(line, "<img ") { return 1 }
    if str.startswith(line, "<details>") { return 1 }
    if str.startswith(line, "</details>") { return 1 }
@@ -571,4 +572,68 @@ fn render_static_batch(any markdowns, any routes) any {
       i += 1
    }
    results
+}
+
+fn _summary_space(int byte) bool {
+   byte == 32 || (byte >= 9 && byte <= 13)
+}
+
+fn summary(str markdown) str {
+   "Returns the first plain prose line as a bounded page summary."
+   mut int limit = markdown.len
+   mut int scan = 0
+   while scan < limit {
+      if load8(markdown, scan) == 0 { limit = scan break }
+      scan += 1
+   }
+   mut int in_code = 0
+   mut int pos = 0
+   while pos < limit {
+      mut int next = pos
+      while next < limit && load8(markdown, next) != 10 { next += 1 }
+      mut int start = pos
+      mut int stop = next
+      while start < stop && _summary_space(load8(markdown, start)) { start += 1 }
+      while stop > start && _summary_space(load8(markdown, stop - 1)) { stop -= 1 }
+      if stop - start >= 3 && load8(markdown, start) == 96 &&
+      load8(markdown, start + 1) == 96 && load8(markdown, start + 2) == 96 {
+         in_code = in_code == 0 ? 1 : 0
+      } elif in_code == 0 && stop > start && load8(markdown, start) != 35 &&
+      load8(markdown, start) != 124 &&
+      !(stop - start >= 4 && load8(markdown, start) == 60 &&
+         load8(markdown, start + 1) == 33 && load8(markdown, start + 2) == 45 &&
+         load8(markdown, start + 3) == 45) &&
+      !(stop - start >= 2 && load8(markdown, start) == 45 &&
+         load8(markdown, start + 1) == 32) {
+         mut ptr out = str.Builder(190)
+         mut int bracket = 0
+         mut int paren = 0
+         mut int i = start
+         mut int written = 0
+         while i < stop && written < 190 {
+            def int byte = load8(markdown, i)
+            i += 1
+            if byte == 91 { bracket = 1 continue }
+            if byte == 93 { bracket = 0 continue }
+            if bracket == 0 && byte == 40 { paren = 1 continue }
+            if paren != 0 {
+               if byte == 41 { paren = 0 }
+               continue
+            }
+            if byte == 96 || byte == 42 || byte == 95 || byte == 126 { continue }
+            out = str.builder_append_byte(out, byte)
+            written += 1
+         }
+         if written > 0 {
+            def str result = str.builder_to_str(out)
+            str.builder_free(out)
+            return result
+         }
+         str.builder_free(out)
+         return "Nytrix documentation page."
+      }
+      if next >= limit { break }
+      pos = next + 1
+   }
+   "Nytrix documentation page."
 }

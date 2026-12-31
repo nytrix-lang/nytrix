@@ -22,9 +22,9 @@
 #include <time.h>
 #include <unistd.h>
 extern char **environ;
-extern int ny_use_read_worker;
+extern _Atomic int ny_use_read_worker;
 
-static FILE *ny_read_begin(void) {
+static inline FILE *ny_read_begin(void) {
   return ny_use_read_worker ? tmpfile() : NULL;
 }
 
@@ -127,7 +127,7 @@ static char *ny_read_run(FILE *input, const char *mode, size_t limit) {
   return out;
 }
 #else
-static FILE *ny_read_begin(void) { return NULL; }
+static inline FILE *ny_read_begin(void) { return NULL; }
 static char *ny_read_run(FILE *input, const char *mode, size_t limit) {
   (void)input;
   (void)mode;
@@ -274,5 +274,17 @@ static inline int ny_read_order(FILE *batch, const char *mode, void *rows,
   free(seen);
   free(ids);
   return ok;
+}
+/* Fixture discovery and bench packs share the same bytewise ordering. */
+static inline void ny_read_sort_paths(char **paths, size_t count,
+                                      int (*compare)(const void *, const void *)) {
+  if (count < 2) return;
+  FILE *batch = count <= 100000 ? ny_read_begin() : NULL;
+  int ok = batch != NULL;
+  for (size_t i = 0; ok && i < count; ++i)
+    ok = paths[i] && ny_read_field(batch, paths[i]);
+  if (!ok || !ny_read_order(batch, "path-order", paths, count, sizeof(*paths), compare))
+    qsort(paths, count, sizeof(*paths), compare);
+  if (batch) fclose(batch);
 }
 #endif

@@ -58,7 +58,7 @@ assert(is_ok(file_write(specialize,
    "      0 -> a()\n      1 -> b()\n      2 -> c()\n      3 -> d()\n" +
    "      4 -> e()\n      5 -> f()\n      6 -> g()\n      7 -> h()\n" +
    "      8 -> i()\n      9 -> j()\n      10 -> k()\n      11 -> l()\n   }\n}\n" +
-   "layout shape Input derive(load) { i64: alpha = 0 }\n")),
+   "@repr(c) struct shape Input derive(load) { i64: alpha = 0 }\n")),
    "write specialization audit source")
 def specialize_out = compare("--audit-mode=specialize|layout|contracts", specialize)
 for expected in ["NYAUD3101", "NYAUD3102", "NYAUD3103", "NYAUD3104",

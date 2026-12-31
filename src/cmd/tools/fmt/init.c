@@ -68,6 +68,23 @@ static void ny_fmt_selftest_ws(char *out, size_t cap, uint32_t *state) {
 }
 
 static int ny_fmt_ny_selftest(void) {
+  const char *protected_text =
+      "fn f() {\r\n\tprint(\"a\tb\")\r\n\t; ignored \"\"\"\r\n"
+      "\tprint(\"\"\"a\t\r\n\n  } ;{\n\tb\"\"\")\r\n"
+      "\t;{a\t\r\n\n  } \"\"\"\n\tb};\r\n}\r\n";
+  char *first = format_ny_text(protected_text);
+  char *second = first ? format_ny_text(first) : NULL;
+  int preserved = first && second && !strcmp(first, second) &&
+                  strstr(first, "\"a\tb\"") &&
+                  strstr(first, "\"\"\"a\t\r\n\n  } ;{\n\tb\"\"\"") &&
+                  strstr(first, "\n   ;{a\t\r\n\n  } \"\"\"\n\tb};");
+  free(first);
+  free(second);
+  if (!preserved) {
+    fprintf(stderr, "ny-fmt protected text changed\n");
+    return 1;
+  }
+
   static const char *const comptime_aliases =
       "use core\n"
       "def legacy = comptime { 2^5 }\n"
@@ -345,8 +362,7 @@ static int run_py2ny(const char *input_path, const char *output_path) {
       nyt_err("ny-fmt", "py2ny: %s", result.diagnostic);
     else
       nyt_err("ny-fmt",
-              "py2ny: unsupported constructs remain in %s; see markers in "
-              "output",
+              "py2ny: unsupported constructs in %s, output skipped",
               input_path);
   }
   if (result.text.len > 0)
@@ -375,14 +391,16 @@ static int run_c2ny(const char *input_path, const char *output_path) {
   return rc;
 }
 
-/* Only the native adapter publishes output. Keep link semantics and
+/*
+ * Only the native adapter publishes output. Keep link semantics and
  * unusual targets on the existing writer. For ordinary owned files use
- * an exclusive staging file in the same directory and a single rename. */
-static int conv_publish(const char *path, const char *text) {
+ * an exclusive staging file in the same directory and a single rename.
+ */
+static int fmt_publish(const char *path, const char *text, const char *original) {
 #ifdef NY_TOOL_READ_WORKER
   struct stat st;
   int exists = lstat(path, &st) == 0;
-  if ((!exists && errno == ENOENT) ||
+  if ((!original && !exists && errno == ENOENT) ||
       (exists && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
        st.st_uid == geteuid() && st.st_gid == getegid() &&
        !(st.st_mode & 07000) && access(path, W_OK) == 0)) {
@@ -401,6 +419,16 @@ static int conv_publish(const char *path, const char *text) {
       } else if (fd >= 0) {
         close(fd);
       }
+      if (ok && original) {
+        size_t nbytes = 0;
+        struct stat current;
+        char *fresh = ny_read_file_raw(path, &nbytes);
+        ok = fresh && nbytes == strlen(original) && !memcmp(fresh, original, nbytes) &&
+             !lstat(path, &current) && current.st_dev == st.st_dev &&
+             current.st_ino == st.st_ino && current.st_mode == st.st_mode &&
+             current.st_nlink == 1;
+        free(fresh);
+      }
       if (ok)
         ok = !rename(tmp, path);
       if (!ok)
@@ -410,6 +438,7 @@ static int conv_publish(const char *path, const char *text) {
     }
   }
 #endif
+  if (original) return -1;
   return ny_write_file(path, text, strlen(text));
 }
 
@@ -435,8 +464,10 @@ static int run_conv(const FmtOpts *o) {
       out = ny_read_run(batch, "conv", 3 * n + 513);
     fclose(batch);
   }
-  /* A complete frame alone cannot prove that the bytes are correct.
-   * Check write-producing conversions against the C oracle before commit. */
+  /*
+   * A complete frame alone cannot prove that the bytes are correct.
+   * Check write-producing conversions against the C oracle before commit.
+   */
   int publish = out && o->conv_output;
   if (!out || publish) {
     char *expected = convert_texi_basic(src, o->conv_name, fmt, section);
@@ -455,7 +486,7 @@ static int run_conv(const FmtOpts *o) {
   }
   int rc = 0;
   if (o->conv_output) {
-    if ((publish ? conv_publish(o->conv_output, out)
+    if ((publish ? fmt_publish(o->conv_output, out, NULL)
                  : ny_write_file(o->conv_output, out, strlen(out))) != 0) {
       nyt_err("ny-fmt", "conv: failed to write %s", o->conv_output);
       rc = 1;
@@ -920,7 +951,6 @@ static int parse_args(int argc, char **argv, FmtOpts *opts) {
   return state;
 }
 
-
 static int fmt_collect_wanted(const char *path, const char *mode) {
   if (nyt_ends_with(path, ".ny"))
     return strcmp(mode, "ny") == 0 || strcmp(mode, "fmt") == 0 ||
@@ -1086,7 +1116,6 @@ static int fmt_collect_via_library(const char *const *roots, size_t root_count,
   return 1;
 }
 
-
 static int fmt_migrate_operator_files(const StrVec *files, int assume_legacy,
                                       size_t *changed_files) {
   if (!files || !changed_files)
@@ -1103,9 +1132,11 @@ static int fmt_migrate_operator_files(const StrVec *files, int assume_legacy,
               path);
       return 0;
     }
-    /*
-     * This C implementation runs without compiling or invoking Ny code.
-     */
+    if (memchr(input, 0, input_len)) {
+      nyt_err("ny-fmt", "binary source for operator migration: %s", path);
+      free(input);
+      return 0;
+    }
     if (input_len > (SIZE_MAX - 1) / 2) {
       free(input);
       nyt_err("ny-fmt", "source is too large for operator migration: %s", path);
@@ -1133,7 +1164,7 @@ static int fmt_migrate_operator_files(const StrVec *files, int assume_legacy,
         if (start == input + pos ||
             (start && (size_t)(start - (input + pos)) < line_len)) {
           const char *q = start + strlen("source ny <<'");
-          const char *endq = memchr(q, '\'', (size_t)((input + line_len) - q));
+          const char *endq = memchr(q, '\'', (size_t)((input + line_end) - q));
           size_t mlen = endq ? (size_t)(endq - q) : 0;
           if (mlen > 0 && mlen < sizeof(marker)) {
             memcpy(marker, q, mlen);
@@ -1273,7 +1304,24 @@ static int fmt_migrate_operator_files(const StrVec *files, int assume_legacy,
     }
     output[out_len] = '\0';
     int ok = out_len == input_len ? memcmp(input, output, input_len) == 0 : 0;
-    if (!ok && ny_write_file(path, output, out_len) != 0) {
+    char *validated = NULL;
+    if (!ok && !in_nshape && input_len <= 262144) {
+      FILE *batch = ny_read_begin();
+      FILE *reference = batch ? tmpfile() : NULL;
+      if (reference) {
+        if (ny_read_field(batch, input) &&
+            fwrite(output, 1, out_len, reference) == out_len &&
+            fputc('\n', reference) != EOF)
+          validated = ny_read_verified(batch, "fmt-migrate", reference);
+        fclose(reference);
+      }
+      if (batch)
+        fclose(batch);
+    }
+    int failed = !ok && (validated ? fmt_publish(path, validated, input)
+                                   : ny_write_file(path, output, out_len));
+    free(validated);
+    if (failed) {
       nyt_err("ny-fmt", "could not write migrated source: %s", path);
       free(output);
       free(input);
@@ -1286,7 +1334,6 @@ static int fmt_migrate_operator_files(const StrVec *files, int assume_legacy,
   }
   return 1;
 }
-
 
 typedef struct {
   const StrVec *files;
@@ -1325,7 +1372,7 @@ static void *fmt_source_batch_worker(void *arg) {
      */
     const char *normalized = source;
     char *normalized_owned = NULL;
-    if (memchr(source, '\r', n)) {
+    if (!is_ny(path) && memchr(source, '\r', n)) {
       normalize_line_endings(source, &normalized_owned);
       if (!normalized_owned) {
         atomic_store_explicit(&batch->failed, 1, memory_order_relaxed);
@@ -1334,7 +1381,7 @@ static void *fmt_source_batch_worker(void *arg) {
       normalized = normalized_owned;
     }
     if (is_ny(path))
-      batch->formatted[index] = format_ny_text(normalized);
+      batch->formatted[index] = format_ny_text(source);
     else if (is_c_source(path))
       batch->formatted[index] = format_c_text(normalized);
     else
@@ -1443,7 +1490,6 @@ fail:
   return 0;
 }
 
-
 static int fmt_collect_selftest(void) {
   const char *roots[] = {"core"};
   StrVec files = {0};
@@ -1503,8 +1549,10 @@ static int fmt_collect_selftest(void) {
   return 0;
 }
 
-/* Batch clean-file checks. Native recovery owns source excerpts, color and
- * the legacy --fix behavior. A binary or unreadable file reverts its batch. */
+/*
+ * Batch clean-file checks. Native recovery owns source excerpts, color and
+ * the legacy --fix behavior. A binary or unreadable file reverts its batch.
+ */
 static int *fmt_check_batch(const StrVec *files, size_t start, size_t *end) {
   *end = files->len;
   FILE *batch = ny_read_begin();
@@ -1532,32 +1580,51 @@ static int *fmt_check_batch(const StrVec *files, size_t start, size_t *end) {
   return counts;
 }
 
-/* Source layout is experimental. Keep C's exact bytes on any discrepancy,
- * including malformed editor buffers and multiline literal recovery. */
-static void fmt_preview_batch(const StrVec *files, char **before, char **after,
-                              size_t count) {
+/*
+ * Source layout is experimental. Keep C's exact bytes on any discrepancy,
+ * including malformed editor buffers and multiline literal recovery.
+ */
+static void fmt_worker_batch(const StrVec *files, char **before, char **after,
+                             size_t count, unsigned char *verified) {
   if (!count || count != files->len || count > 100000) return;
   FILE *batch = ny_read_begin();
   if (!batch) return;
   char **blocks = calloc(count, sizeof(*blocks));
-  int ok = blocks != NULL;
-  size_t limit = 0;
+  size_t *indices = calloc(count, sizeof(*indices));
+  size_t limit = 0, used = 0;
+  int ok = blocks && indices;
   for (size_t i = 0; ok && i < count; ++i) {
-    ok = is_ny(files->items[i]) && ny_read_field(batch, before[i]);
+    if (!is_ny(files->items[i]) || strlen(before[i]) > 262144 ||
+        !strcmp(before[i], after[i])) continue;
+#ifdef NY_TOOL_READ_WORKER
+    if (verified) {
+      struct stat st;
+      if (lstat(files->items[i], &st) || !S_ISREG(st.st_mode) ||
+          st.st_nlink != 1 || st.st_uid != geteuid() || st.st_gid != getegid() ||
+          (st.st_mode & 07000))
+        continue;
+    }
+#endif
+    ok = ny_read_field(batch, before[i]);
+    indices[used++] = i;
     limit += strlen(after[i]) + 32;
   }
-  char *data = ok ? ny_read_blocks(batch, "format-source", blocks, count, limit) : NULL;
+  const char *mode = verified ? "format-fix" : "format-source";
+  char *data = ok && used ? ny_read_blocks(batch, mode, blocks, used, limit) : NULL;
   fclose(batch);
   if (data) {
-    for (size_t i = 0; i < count; ++i) {
-      if (!*blocks[i] || strcmp(blocks[i], after[i])) continue;
-      char *copy = strdup(blocks[i]);
+    for (size_t j = 0; j < used; ++j) {
+      size_t i = indices[j];
+      if (!*blocks[j] || strcmp(blocks[j], after[i])) continue;
+      char *copy = strdup(blocks[j]);
       if (copy) {
         free(after[i]);
         after[i] = copy;
+        if (verified) verified[i] = 1;
       }
     }
   }
+  free(indices);
   free(data);
   free(blocks);
 }
@@ -1773,7 +1840,7 @@ static int fmt_run_ny_structure(const FmtOpts *opts) {
 #ifdef NYTRIX_FMT_USE_LLVM_BACKEND
       args[n++] = "--native-backend=llvm";
 #endif
-      args[n++] = "src/cmd/tools/fmt/structure.ny";
+      args[n++] = "core/comp/tools/fmt/worker.ny";
       args[n++] = "--";
     }
     if (opts->source_analysis)
@@ -1949,6 +2016,9 @@ int ny_fmt_main(int argc, char **argv) {
       sv_free(&opts.paths);
       return 1;
     }
+    unsigned char *verified = calloc(ny_count, 1);
+    if (verified)
+      fmt_worker_batch(&files, ny_original, ny_formatted, ny_count, verified);
     int changed = 0;
     size_t ny_index = 0;
     for (size_t i = 0; i < files.len; i++) {
@@ -1961,6 +2031,7 @@ int ny_fmt_main(int argc, char **argv) {
             free(ny_formatted[j]);
           for (size_t j = 0; j < ny_count; ++j)
             free(ny_original[j]);
+          free(verified);
           free(ny_formatted);
           free(ny_original);
           nyt_err("ny-fmt", "Ny formatter result mismatch; formatting aborted");
@@ -1969,12 +2040,16 @@ int ny_fmt_main(int argc, char **argv) {
           return 1;
         }
         if (strcmp(before, ny_formatted[ny_index]) != 0) {
-          if (ny_write_file(files.items[i], ny_formatted[ny_index],
-                            strlen(ny_formatted[ny_index])) != 0) {
+          int rc = verified && verified[ny_index]
+                       ? fmt_publish(files.items[i], ny_formatted[ny_index], before)
+                       : ny_write_file(files.items[i], ny_formatted[ny_index],
+                                       strlen(ny_formatted[ny_index]));
+          if (rc != 0) {
             for (size_t j = 0; j < ny_count; ++j)
               free(ny_formatted[j]);
             for (size_t j = 0; j < ny_count; ++j)
               free(ny_original[j]);
+            free(verified);
             free(ny_formatted);
             free(ny_original);
             nyt_err("ny-fmt", "could not write formatted file: %s",
@@ -1997,6 +2072,7 @@ int ny_fmt_main(int argc, char **argv) {
       free(ny_formatted[i]);
     for (size_t i = 0; i < ny_count; ++i)
       free(ny_original[i]);
+    free(verified);
     free(ny_formatted);
     free(ny_original);
     nyt_msg("FMT", changed ? NYT_GREEN : NYT_GRAY,
@@ -2048,7 +2124,7 @@ int ny_fmt_main(int argc, char **argv) {
       return 1;
     }
     if (opts.diff && !opts.apply)
-      fmt_preview_batch(&files, ny_original, ny_formatted, ny_count);
+      fmt_worker_batch(&files, ny_original, ny_formatted, ny_count, NULL);
     size_t ny_index = 0;
     int changed = 0;
     int optimize_ok = 1;

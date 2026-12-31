@@ -6,6 +6,9 @@
 #include "core.h"
 #include "shape.h"
 #include "shared.h"
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+#endif
 
 typedef struct {
   char name[96];
@@ -30,6 +33,7 @@ typedef struct {
   char generator[32];
   char method[32];
   char source_kind[96];
+  char emission_shape[96];
   int seed;
   int index;
   int n;
@@ -47,6 +51,51 @@ static int rng_range(uint64_t *state, int lo, int hi) {
   uint64_t span = (uint64_t)(hi - lo + 1);
   return lo + (int)(ny_xorshift64star(state) % span);
 }
+
+#ifdef NY_TOOL_READ_WORKER
+static bool parse_shape_fields_checked(const char *data, const char *path,
+                                       gen_shape_t *s) {
+  if (!ny_use_read_worker || !data || !path)
+    return false;
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return false;
+  bool ok = ny_read_field(batch, data) && ny_read_field(batch, path);
+  char *raw = NULL;
+  char *blocks[11] = {0};
+  if (ok)
+    raw = ny_read_blocks(batch, "fuzz-shape", blocks, 11, 16384);
+  fclose(batch);
+  if (!raw)
+    return false;
+  char rank_b[32], weight_b[5][32];
+  snprintf(rank_b, sizeof(rank_b), "%d", s->fast_rank);
+  for (int i = 0; i < 5; ++i)
+    snprintf(weight_b[i], sizeof(weight_b[i]), "%d", s->weights[i]);
+  const char *expected[11] = {s->name, s->family, s->generator, s->features,
+                              rank_b, weight_b[0], weight_b[1], weight_b[2],
+                              weight_b[3], weight_b[4], s->source};
+  bool match = true;
+  for (int i = 0; i < 11; ++i) {
+    if (strcmp(blocks[i], expected[i]) != 0) {
+      match = false;
+      break;
+    }
+  }
+  if (match) {
+    snprintf(s->name, sizeof(s->name), "%s", blocks[0]);
+    snprintf(s->family, sizeof(s->family), "%s", blocks[1]);
+    snprintf(s->generator, sizeof(s->generator), "%s", blocks[2]);
+    snprintf(s->features, sizeof(s->features), "%s", blocks[3]);
+    s->fast_rank = atoi(blocks[4]);
+    for (int i = 0; i < 5; ++i)
+      s->weights[i] = atoi(blocks[5 + i]);
+    snprintf(s->source, sizeof(s->source), "%s", blocks[10]);
+  }
+  free(raw);
+  return match;
+}
+#endif
 
 static void parse_shape_for_gen(const char *path, gen_shapes_t *shapes) {
   if (shapes->count >= (int)(sizeof(shapes->items) / sizeof(shapes->items[0])))
@@ -78,6 +127,10 @@ static void parse_shape_for_gen(const char *path, gen_shapes_t *shapes) {
   s.fast_rank = fuzz_extract_int_after(f.data, "fast_rank", 100);
   for (int i = 0; i < 5; ++i)
     s.weights[i] = fuzz_extract_weight(f.data, profile_names[i]);
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker)
+    (void)parse_shape_fields_checked(f.data, path, &s);
+#endif
   shapes->items[shapes->count++] = s;
   free(f.data);
 }
@@ -168,8 +221,9 @@ static const char *emission_shape_name(const char *shape) {
   return shape;
 }
 
-static int select_shapes(const gen_shapes_t *all, gen_shape_t *out, int max_out,
-                         const char *generator, const char *shape_name) {
+static int collect_shapes(const gen_shapes_t *all, gen_shape_t *out,
+                          int max_out, const char *generator,
+                          const char *shape_name) {
   int n = 0;
   for (int i = 0; i < all->count && n < max_out; ++i) {
     if (shape_name && *shape_name &&
@@ -178,8 +232,11 @@ static int select_shapes(const gen_shapes_t *all, gen_shape_t *out, int max_out,
     if (generator_match(&all->items[i], generator))
       out[n++] = all->items[i];
   }
-  qsort(out, (size_t)n, sizeof(out[0]), shape_cmp);
   return n;
+}
+
+static void sort_shapes(gen_shape_t *out, int n) {
+  qsort(out, (size_t)n, sizeof(out[0]), shape_cmp);
 }
 
 static const gen_shape_t *choose_weighted_shape(const gen_shape_t *pool,
@@ -269,6 +326,146 @@ static const gen_shape_t *choose_shape(const gen_shape_t *pool, int pool_n,
   if (fast || idx < pool_n)
     return &pool[idx % pool_n];
   return choose_weighted_shape(pool, pool_n, idx, seed, profile);
+}
+
+#ifdef NY_TOOL_READ_WORKER
+static void rank_order_for_pool(const gen_shape_t *pool, int n, int *order) {
+  for (int i = 0; i < n; ++i)
+    order[i] = i;
+  for (int i = 1; i < n; ++i) {
+    int key = order[i];
+    int j = i - 1;
+    while (j >= 0 && shape_cmp(&pool[order[j]], &pool[key]) > 0) {
+      order[j + 1] = order[j];
+      --j;
+    }
+    order[j + 1] = key;
+  }
+}
+#endif
+
+static bool plan_shapes(gen_shape_t *pool, int pool_n, int cases, int seed,
+                        const char *profile, const char *generator,
+                        const char *schedule, bool fast, int *order_out,
+                        int *choices_out) {
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker || pool_n <= 0 || pool_n > 128 || cases <= 0 ||
+      cases > 100000)
+    return false;
+  int ref_order[128];
+  rank_order_for_pool(pool, pool_n, ref_order);
+  gen_shape_t ref_pool[128];
+  for (int i = 0; i < pool_n; ++i)
+    ref_pool[i] = pool[ref_order[i]];
+  FILE *reference = tmpfile();
+  if (!reference)
+    return false;
+  bool ok = true;
+  for (int i = 0; i < pool_n && ok; ++i)
+    ok = fprintf(reference, "%d\n", ref_order[i]) > 0;
+  for (int i = 0; i < cases && ok; ++i) {
+    const gen_shape_t *shape =
+        choose_shape(ref_pool, pool_n, i, seed, profile, fast, schedule, generator);
+    int pos = shape ? (int)(shape - ref_pool) : 0;
+    ok = fprintf(reference, "%d\n", pos) > 0;
+  }
+  FILE *batch = ok ? ny_read_begin() : NULL;
+  if (!batch) {
+    fclose(reference);
+    return false;
+  }
+  char fast_b[2], seed_b[32], cases_b[32], pool_b[32];
+  snprintf(fast_b, sizeof(fast_b), "%d", fast ? 1 : 0);
+  snprintf(seed_b, sizeof(seed_b), "%d", seed);
+  snprintf(cases_b, sizeof(cases_b), "%d", cases);
+  snprintf(pool_b, sizeof(pool_b), "%d", pool_n);
+  ok = ny_read_field(batch, schedule) && ny_read_field(batch, profile) &&
+       ny_read_field(batch, generator) && ny_read_field(batch, fast_b) &&
+       ny_read_field(batch, seed_b) && ny_read_field(batch, cases_b) &&
+       ny_read_field(batch, pool_b);
+  for (int i = 0; i < pool_n && ok; ++i) {
+    char rank_b[32], weight_b[5][32];
+    snprintf(rank_b, sizeof(rank_b), "%d", pool[i].fast_rank);
+    for (int k = 0; k < 5; ++k)
+      snprintf(weight_b[k], sizeof(weight_b[k]), "%d", pool[i].weights[k]);
+    ok = ny_read_field(batch, pool[i].name) &&
+         ny_read_field(batch, pool[i].generator) && ny_read_field(batch, rank_b);
+    for (int k = 0; k < 5 && ok; ++k)
+      ok = ny_read_field(batch, weight_b[k]);
+  }
+  char *out = ok ? ny_read_verified(batch, "fuzz-plan", reference) : NULL;
+  fclose(batch);
+  fclose(reference);
+  if (!out)
+    return false;
+  char *p = out;
+  bool parsed = true;
+  for (int i = 0; i < pool_n + cases; ++i) {
+    char *end = NULL;
+    long value = strtol(p, &end, 10);
+    if (end == p || value < 0 || value >= pool_n) {
+      parsed = false;
+      break;
+    }
+    if (i < pool_n)
+      order_out[i] = (int)value;
+    else
+      choices_out[i - pool_n] = (int)value;
+    if (*end == '\n')
+      p = end + 1;
+    else if (*end == '\0')
+      p = end;
+    else {
+      parsed = false;
+      break;
+    }
+  }
+  if (parsed && *p != '\0')
+    parsed = false;
+  free(out);
+  return parsed;
+#else
+  (void)pool;
+  (void)pool_n;
+  (void)cases;
+  (void)seed;
+  (void)profile;
+  (void)generator;
+  (void)schedule;
+  (void)fast;
+  (void)order_out;
+  (void)choices_out;
+  return false;
+#endif
+}
+
+static bool rank_or_sort_shapes(gen_shape_t *pool, int pool_n, int cases,
+                                int seed, const char *profile,
+                                const char *generator, const char *schedule,
+                                bool fast, int **choices_out) {
+  if (choices_out)
+    *choices_out = NULL;
+  if (pool_n <= 0)
+    return false;
+  if (cases > 0 && cases <= 100000) {
+    int order[128];
+    int *choices = malloc((size_t)cases * sizeof(*choices));
+    if (choices && plan_shapes(pool, pool_n, cases, seed, profile, generator,
+                               schedule, fast, order, choices)) {
+      gen_shape_t ranked[128];
+      for (int i = 0; i < pool_n; ++i)
+        ranked[i] = pool[order[i]];
+      memcpy(pool, ranked, (size_t)pool_n * sizeof(pool[0]));
+      if (choices_out)
+        *choices_out = choices;
+      else
+        free(choices);
+      return true;
+    }
+    free(choices);
+  }
+  sort_shapes(pool, pool_n);
+  return false;
 }
 
 static void print_shape_list_json(const gen_shapes_t *all,
@@ -363,7 +560,7 @@ static void emit_c_metadata(FILE *f, const gen_case_t *c) {
 }
 
 static void emit_c_case(FILE *f, const gen_case_t *c) {
-  const char *s = emission_shape_name(c->shape->name);
+  const char *s = c->emission_shape[0] ? c->emission_shape : emission_shape_name(c->shape->name);
   int n = c->n, rounds = c->rounds, salt = c->salt, bias = c->bias;
   emit_c_metadata(f, c);
   emit_c_prelude(f, shape_needs_get(s));
@@ -817,7 +1014,7 @@ static void emit_ny_metadata(FILE *f, const gen_case_t *c) {
 }
 
 static void emit_ny_case(FILE *f, const gen_case_t *c) {
-  const char *s = emission_shape_name(c->shape->name);
+  const char *s = c->emission_shape[0] ? c->emission_shape : emission_shape_name(c->shape->name);
   int n = c->n, rounds = c->rounds, salt = c->salt, bias = c->bias;
   emit_ny_metadata(f, c);
   fputs("use core\n\n", f);
@@ -1260,6 +1457,199 @@ static void safe_case_name(const char *prefix, const char *shape, int idx,
            idx, safe[0] ? safe : "case");
 }
 
+static void fuzz_worker_corpus_meta(const char *generator,
+                                    const gen_shape_t *shape, int idx,
+                                    const char *schedule, char *method_out,
+                                    size_t method_sz, char *source_out,
+                                    size_t source_sz, char *prefix_out,
+                                    size_t prefix_sz, char *name_out,
+                                    size_t name_sz, char *emission_out,
+                                    size_t emission_sz, char *schedule_out,
+                                    size_t schedule_sz) {
+  const char *method = fuzz_canonical_generator_method(generator);
+  if (strcmp(method, "mixed") == 0)
+    method = shape->generator;
+  const char *source = source_kind_for_method(method, shape);
+  const char *prefix = case_prefix_for_method(method);
+  char name[160] = {0};
+  safe_case_name(prefix, shape->name, idx, name, sizeof(name));
+  const char *emission = emission_shape_name(shape->name);
+  const char *sched = normalize_schedule(schedule);
+  snprintf(method_out, method_sz, "%s", method);
+  snprintf(source_out, source_sz, "%s", source);
+  snprintf(prefix_out, prefix_sz, "%s", prefix);
+  snprintf(name_out, name_sz, "%s", name);
+  snprintf(emission_out, emission_sz, "%s", emission);
+  snprintf(schedule_out, schedule_sz, "%s", sched);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker)
+    return;
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  char idx_b[32];
+  snprintf(idx_b, sizeof(idx_b), "%d", idx);
+  bool ok = reference && ny_read_field(batch, generator) &&
+            ny_read_field(batch, shape->generator) &&
+            ny_read_field(batch, shape->name) && ny_read_field(batch, idx_b) &&
+            ny_read_field(batch, schedule) &&
+            fprintf(reference, "%s\n%s\n%s\n%s\n%s\n%s\n", method, source,
+                    prefix, name, emission, sched) > 0;
+  char *validated =
+      ok ? ny_read_verified(batch, "fuzz-corpus-meta", reference) : NULL;
+  if (reference)
+    fclose(reference);
+  fclose(batch);
+  if (!validated)
+    return;
+  char *lines[6] = {0};
+  char *p = validated;
+  int count = 0;
+  while (count < 6) {
+    lines[count++] = p;
+    char *nl = strchr(p, '\n');
+    if (!nl)
+      break;
+    *nl = '\0';
+    p = nl + 1;
+  }
+  if (count == 6) {
+    snprintf(method_out, method_sz, "%s", lines[0]);
+    snprintf(source_out, source_sz, "%s", lines[1]);
+    snprintf(prefix_out, prefix_sz, "%s", lines[2]);
+    snprintf(name_out, name_sz, "%s", lines[3]);
+    snprintf(emission_out, emission_sz, "%s", lines[4]);
+    snprintf(schedule_out, schedule_sz, "%s", lines[5]);
+  }
+  free(validated);
+#else
+  (void)generator;
+  (void)idx;
+#endif
+}
+
+static const char *fuzz_worker_schedule(const char *schedule) {
+  static _Thread_local char buf[32];
+  gen_shape_t dummy;
+  memset(&dummy, 0, sizeof(dummy));
+  char method_b[32], source_b[96], prefix_b[32], name_b[160], emission_b[96],
+      schedule_b[32];
+  fuzz_worker_corpus_meta("", &dummy, 0, schedule, method_b,
+                          sizeof(method_b), source_b, sizeof(source_b), prefix_b,
+                          sizeof(prefix_b), name_b, sizeof(name_b), emission_b,
+                          sizeof(emission_b), schedule_b, sizeof(schedule_b));
+  snprintf(buf, sizeof(buf), "%s", schedule_b);
+  return buf;
+}
+
+static void derive_case_params_fallback(const char *name, int seed, int idx,
+                                        bool fast, bool insane, int *n_out,
+                                        int *rounds_out, int *values_out,
+                                        int *salt_out, int *bias_out) {
+  uint64_t state = fnv1a64(name, strlen(name));
+  state ^= (uint64_t)(seed + idx * 0x45D9F3B);
+  state ^= (uint64_t)idx << 33;
+  int n = insane ? rng_range(&state, 32, 96) : rng_range(&state, 5, 11);
+  int rounds = insane ? rng_range(&state, 512, 4096) : rng_range(&state, 24, 72);
+  if (fast && !insane && rounds > 32)
+    rounds = 32;
+  if (fast && insane && rounds > 1024)
+    rounds = 1024;
+  for (int i = 0; i < n; ++i)
+    values_out[i] = rng_range(&state, 1, 31);
+  *n_out = n;
+  *rounds_out = rounds;
+  *salt_out = rng_range(&state, 3, 47);
+  *bias_out = rng_range(&state, 2, 19);
+}
+
+static bool parse_case_params(const char *text, int *n_out, int *rounds_out,
+                              int *values_out, int *salt_out, int *bias_out) {
+  if (!text || !*text)
+    return false;
+  long parsed[100];
+  int count = 0;
+  const char *p = text;
+  while (*p) {
+    char *end = NULL;
+    long value = strtol(p, &end, 10);
+    if (end == p || value < -2147483647L || value > 2147483647L ||
+        count >= (int)(sizeof(parsed) / sizeof(parsed[0])))
+      return false;
+    parsed[count++] = value;
+    if (*end == '\n')
+      p = end + 1;
+    else if (*end == '\0')
+      p = end;
+    else
+      return false;
+  }
+  if (count < 4 || parsed[0] < 0 || parsed[0] > 96 ||
+      count != (int)parsed[0] + 4)
+    return false;
+  int n = (int)parsed[0];
+  if (parsed[1] < 0 || parsed[n + 2] < 0 || parsed[n + 3] < 0)
+    return false;
+  for (int i = 0; i < n; ++i)
+    values_out[i] = (int)parsed[2 + i];
+  *n_out = n;
+  *rounds_out = (int)parsed[1];
+  *salt_out = (int)parsed[n + 2];
+  *bias_out = (int)parsed[n + 3];
+  return true;
+}
+
+static void derive_case_params_checked(const char *name, int seed, int idx,
+                                       bool fast, bool insane, int *n_out,
+                                       int *rounds_out, int *values_out,
+                                       int *salt_out, int *bias_out) {
+  derive_case_params_fallback(name, seed, idx, fast, insane, n_out,
+                              rounds_out, values_out, salt_out, bias_out);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker || !name)
+    return;
+  FILE *reference = tmpfile();
+  if (!reference)
+    return;
+  bool ok = fprintf(reference, "%d\n%d\n", *n_out, *rounds_out) > 0;
+  for (int i = 0; i < *n_out && ok; ++i)
+    ok = fprintf(reference, "%d\n", values_out[i]) > 0;
+  ok = ok && fprintf(reference, "%d\n%d\n", *salt_out, *bias_out) > 0;
+  FILE *batch = ok ? ny_read_begin() : NULL;
+  if (!batch) {
+    fclose(reference);
+    return;
+  }
+  char seed_b[32], idx_b[32];
+  snprintf(seed_b, sizeof(seed_b), "%d", seed);
+  snprintf(idx_b, sizeof(idx_b), "%d", idx);
+  ok = ny_read_field(batch, name) && ny_read_field(batch, seed_b) &&
+       ny_read_field(batch, idx_b) && ny_read_field(batch, fast ? "1" : "0") &&
+       ny_read_field(batch, insane ? "1" : "0");
+  char *out = ok ? ny_read_verified(batch, "fuzz-case", reference) : NULL;
+  fclose(batch);
+  fclose(reference);
+  if (!out)
+    return;
+  int n = 0, rounds = 0, values[96], salt = 0, bias = 0;
+  bool parsed = parse_case_params(out, &n, &rounds, values, &salt, &bias);
+  free(out);
+  if (!parsed)
+    return;
+  *n_out = n;
+  *rounds_out = rounds;
+  for (int i = 0; i < n; ++i)
+    values_out[i] = values[i];
+  *salt_out = salt;
+  *bias_out = bias;
+#else
+  (void)name;
+  (void)seed;
+  (void)idx;
+  (void)fast;
+  (void)insane;
+#endif
+}
+
 static void init_gen_case(gen_case_t *c, const gen_shape_t *shape, int idx,
                           int seed, const char *profile,
                           const char *requested_generator, bool fast,
@@ -1269,29 +1659,18 @@ static void init_gen_case(gen_case_t *c, const gen_shape_t *shape, int idx,
   c->seed = seed + idx;
   c->index = idx;
   snprintf(c->profile, sizeof(c->profile), "%s", profile);
-  const char *method = fuzz_canonical_generator_method(requested_generator);
-  if (strcmp(method, "mixed") == 0)
-    method = shape->generator;
-  snprintf(c->generator, sizeof(c->generator), "%s", method);
-  snprintf(c->method, sizeof(c->method), "%s", method);
-  snprintf(c->source_kind, sizeof(c->source_kind), "%s",
-           source_kind_for_method(method, shape));
-  safe_case_name(case_prefix_for_method(method), shape->name, idx, c->name,
-                 sizeof(c->name));
-  uint64_t state = fnv1a64(shape->name, strlen(shape->name));
-  state ^= (uint64_t)(seed + idx * 0x45D9F3B);
-  state ^= (uint64_t)idx << 33;
+  char method_b[32], source_b[96], prefix_b[32], emission_b[96], sched_b[32];
+  fuzz_worker_corpus_meta(requested_generator, shape, idx, "smart", method_b,
+                          sizeof(method_b), source_b, sizeof(source_b), prefix_b,
+                          sizeof(prefix_b), c->name, sizeof(c->name), emission_b,
+                          sizeof(emission_b), sched_b, sizeof(sched_b));
+  snprintf(c->generator, sizeof(c->generator), "%s", method_b);
+  snprintf(c->method, sizeof(c->method), "%s", method_b);
+  snprintf(c->source_kind, sizeof(c->source_kind), "%s", source_b);
+  snprintf(c->emission_shape, sizeof(c->emission_shape), "%s", emission_b);
   c->insane = insane;
-  c->n = insane ? rng_range(&state, 32, 96) : rng_range(&state, 5, 11);
-  c->rounds = insane ? rng_range(&state, 512, 4096) : rng_range(&state, 24, 72);
-  if (fast && !insane && c->rounds > 32)
-    c->rounds = 32;
-  if (fast && insane && c->rounds > 1024)
-    c->rounds = 1024;
-  for (int i = 0; i < c->n; ++i)
-    c->values[i] = rng_range(&state, 1, 31);
-  c->salt = rng_range(&state, 3, 47);
-  c->bias = rng_range(&state, 2, 19);
+  derive_case_params_checked(shape->name, seed, idx, fast, insane, &c->n,
+                             &c->rounds, c->values, &c->salt, &c->bias);
 }
 
 static bool write_case_file(const char *path,
@@ -1383,7 +1762,7 @@ int cmd_generate_batch(int argc, char **argv) {
   const char *generator = arg_value(argc, argv, "--generator", "mixed");
   const char *shape_name = arg_value(argc, argv, "--shape", "");
   const char *schedule =
-      normalize_schedule(arg_value(argc, argv, "--schedule", "smart"));
+      fuzz_worker_schedule(arg_value(argc, argv, "--schedule", "smart"));
   const char *method = fuzz_canonical_generator_method(generator);
   int seed = atoi(arg_value(argc, argv, "--seed", "1337"));
   int cases = atoi(arg_value(argc, argv, "--cases", "8"));
@@ -1397,8 +1776,10 @@ int cmd_generate_batch(int argc, char **argv) {
   memset(&all, 0, sizeof(all));
   fuzz_walk_shape_files(shape_dir, visit_gen_shape, &all);
   gen_shape_t pool[128];
-  int pool_n = select_shapes(&all, pool, 128, generator, shape_name);
+  int pool_n = collect_shapes(&all, pool, 128, generator, shape_name);
   if (list_shapes) {
+    (void)rank_or_sort_shapes(pool, pool_n, 1, seed, profile, generator,
+                              schedule, fast, NULL);
     print_shape_list_json(&all, pool, pool_n, shape_dir, profile, generator,
                           shape_name, method, schedule);
     return 0;
@@ -1436,10 +1817,13 @@ int cmd_generate_batch(int argc, char **argv) {
   json_str(stdout, schedule);
   printf(",\"seed\":%d,\"insane\":%s,\"cases\":[", seed,
          insane ? "true" : "false");
+  int *choices = NULL;
+  (void)rank_or_sort_shapes(pool, pool_n, cases, seed, profile, generator,
+                            schedule, fast, &choices);
   int emitted = 0;
   for (int i = 0; i < cases; ++i) {
-    const gen_shape_t *shape =
-        choose_shape(pool, pool_n, i, seed, profile, fast, schedule, generator);
+    const gen_shape_t *shape = choices ? &pool[choices[i]]
+        : choose_shape(pool, pool_n, i, seed, profile, fast, schedule, generator);
     if (!shape)
       continue;
     gen_case_t c;
@@ -1507,5 +1891,6 @@ int cmd_generate_batch(int argc, char **argv) {
   }
   printf("],\"generated\":%d,\"selected_shape_count\":%d,\"shape_count\":%d}\n",
          emitted, pool_n, all.count);
+  free(choices);
   return 0;
 }

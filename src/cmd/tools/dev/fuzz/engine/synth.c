@@ -5,6 +5,9 @@
 #include "core.h"
 #include "shape.h"
 #include "shared.h"
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+#endif
 
 #include <stdarg.h>
 
@@ -317,6 +320,130 @@ static void synth_shape_defaults(synth_program_shape_t *s) {
   s->pointer_chance = 10;
 }
 
+#ifdef NY_TOOL_READ_WORKER
+static bool synth_parse_fields_checked(const char *data, const char *path,
+                                       synth_program_shape_t *s) {
+  if (!ny_use_read_worker || !data || !path)
+    return false;
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return false;
+  bool ok = ny_read_field(batch, data) && ny_read_field(batch, path);
+  char *raw = NULL;
+  char *blocks[37] = {0};
+  if (ok)
+    raw = ny_read_blocks(batch, "fuzz-synth-fields", blocks, 37, 32768);
+  fclose(batch);
+  if (!raw)
+    return false;
+  char nums[29][32];
+  int ni = 0;
+#define SYNTH_NUM(v)                                                           \
+  do {                                                                         \
+    snprintf(nums[ni], sizeof(nums[ni]), "%d", (v));                           \
+    ++ni;                                                                      \
+  } while (0)
+  SYNTH_NUM(s->fast_rank);
+  for (int i = 0; i < 5; ++i)
+    SYNTH_NUM(s->weights[i]);
+  SYNTH_NUM(s->globals.lo);
+  SYNTH_NUM(s->globals.hi);
+  SYNTH_NUM(s->arrays.lo);
+  SYNTH_NUM(s->arrays.hi);
+  SYNTH_NUM(s->structs.lo);
+  SYNTH_NUM(s->structs.hi);
+  SYNTH_NUM(s->functions.lo);
+  SYNTH_NUM(s->functions.hi);
+  SYNTH_NUM(s->statements.lo);
+  SYNTH_NUM(s->statements.hi);
+  SYNTH_NUM(s->expression_depth.lo);
+  SYNTH_NUM(s->expression_depth.hi);
+  SYNTH_NUM(s->loop_depth.lo);
+  SYNTH_NUM(s->loop_depth.hi);
+  SYNTH_NUM(s->locals.lo);
+  SYNTH_NUM(s->locals.hi);
+  SYNTH_NUM(s->params.lo);
+  SYNTH_NUM(s->params.hi);
+  SYNTH_NUM(s->array_dims.lo);
+  SYNTH_NUM(s->array_dims.hi);
+  SYNTH_NUM(s->call_chance);
+  SYNTH_NUM(s->switch_chance);
+  SYNTH_NUM(s->pointer_chance);
+#undef SYNTH_NUM
+  const char *expected[37] = {
+      s->name,
+      s->family,
+      s->generator,
+      s->features,
+      nums[0],
+      nums[1],
+      nums[2],
+      nums[3],
+      nums[4],
+      nums[5],
+      nums[6],
+      nums[7],
+      nums[8],
+      nums[9],
+      nums[10],
+      nums[11],
+      nums[12],
+      nums[13],
+      nums[14],
+      nums[15],
+      nums[16],
+      nums[17],
+      nums[18],
+      nums[19],
+      nums[20],
+      nums[21],
+      nums[22],
+      nums[23],
+      nums[24],
+      nums[25],
+      s->scalar_widths,
+      s->statement_mix,
+      s->helper_mix,
+      nums[26],
+      nums[27],
+      nums[28],
+      s->source};
+  bool match = true;
+  for (int i = 0; i < 37; ++i) {
+    if (strcmp(blocks[i], expected[i]) != 0) {
+      match = false;
+      break;
+    }
+  }
+  if (match) {
+    snprintf(s->name, sizeof(s->name), "%s", blocks[0]);
+    snprintf(s->family, sizeof(s->family), "%s", blocks[1]);
+    snprintf(s->generator, sizeof(s->generator), "%s", blocks[2]);
+    snprintf(s->features, sizeof(s->features), "%s", blocks[3]);
+    s->fast_rank = atoi(blocks[4]);
+    for (int i = 0; i < 5; ++i)
+      s->weights[i] = atoi(blocks[5 + i]);
+    synth_range_t *ranges[] = {
+        &s->globals, &s->arrays,      &s->structs, &s->functions,
+        &s->statements, &s->expression_depth, &s->loop_depth, &s->locals,
+        &s->params, &s->array_dims};
+    for (int i = 0; i < 10; ++i) {
+      ranges[i]->lo = atoi(blocks[10 + i * 2]);
+      ranges[i]->hi = atoi(blocks[11 + i * 2]);
+    }
+    snprintf(s->scalar_widths, sizeof(s->scalar_widths), "%s", blocks[30]);
+    snprintf(s->statement_mix, sizeof(s->statement_mix), "%s", blocks[31]);
+    snprintf(s->helper_mix, sizeof(s->helper_mix), "%s", blocks[32]);
+    s->call_chance = atoi(blocks[33]);
+    s->switch_chance = atoi(blocks[34]);
+    s->pointer_chance = atoi(blocks[35]);
+    snprintf(s->source, sizeof(s->source), "%s", blocks[36]);
+  }
+  free(raw);
+  return match;
+}
+#endif
+
 static void synth_parse_shape_file(const char *path,
                                    synth_program_shapes_t *shapes) {
   if (shapes->count >= (int)(sizeof(shapes->items) / sizeof(shapes->items[0])))
@@ -372,6 +499,10 @@ static void synth_parse_shape_file(const char *path,
       fuzz_extract_int_after(block, "pointer_chance", s.pointer_chance);
   fuzz_source_from_path(path, s.source, sizeof(s.source));
   snprintf(s.hash, sizeof(s.hash), "%016" PRIx64, fnv1a64(f.data, f.len));
+#ifdef NY_TOOL_READ_WORKER
+  if (ny_use_read_worker)
+    (void)synth_parse_fields_checked(f.data, path, &s);
+#endif
   shapes->items[shapes->count++] = s;
   free(f.data);
 }
@@ -380,18 +511,18 @@ static void visit_synth_shape(const char *path, void *context) {
   synth_parse_shape_file(path, context);
 }
 
-static const synth_program_shape_t *
-synth_choose_shape(const synth_program_shapes_t *shapes, const char *shape_name,
-                   const char *profile, int seed, const char *generator) {
+static int synth_choose_shape_index(const synth_program_shapes_t *shapes,
+                                    const char *shape_name, const char *profile,
+                                    int seed, const char *generator) {
   if (shape_name && *shape_name) {
     for (int i = 0; i < shapes->count; ++i) {
       if (strcmp(shapes->items[i].name, shape_name) == 0)
-        return &shapes->items[i];
+        return i;
     }
-    return NULL;
+    return -1;
   }
   if (shapes->count <= 0)
-    return NULL;
+    return -1;
   int pi = synth_profile_index(profile);
   int total = 0;
   for (int i = 0; i < shapes->count; ++i)
@@ -403,7 +534,7 @@ synth_choose_shape(const synth_program_shapes_t *shapes, const char *shape_name,
       (fnv1a64(generator ? generator : "", strlen(generator ? generator : ""))
        << 1);
   if (total <= 0)
-    return &shapes->items[(int)(state % (uint64_t)shapes->count)];
+    return (int)(state % (uint64_t)shapes->count);
   state ^= state >> 12;
   state ^= state << 25;
   state ^= state >> 27;
@@ -411,10 +542,63 @@ synth_choose_shape(const synth_program_shapes_t *shapes, const char *shape_name,
   for (int i = 0; i < shapes->count; ++i) {
     int w = shapes->items[i].weights[pi] > 0 ? shapes->items[i].weights[pi] : 0;
     if (pick < w)
-      return &shapes->items[i];
+      return i;
     pick -= w;
   }
-  return &shapes->items[shapes->count - 1];
+  return shapes->count - 1;
+}
+
+static int synth_choose_shape_checked(const synth_program_shapes_t *shapes,
+                                      const char *shape_name,
+                                      const char *profile, int seed,
+                                      const char *generator) {
+  int fallback =
+      synth_choose_shape_index(shapes, shape_name, profile, seed, generator);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker || fallback < 0 || shapes->count <= 0 ||
+      shapes->count > 64)
+    return fallback;
+  FILE *reference = tmpfile();
+  if (!reference)
+    return fallback;
+  bool ok = fprintf(reference, "%d\n", fallback) > 0;
+  FILE *batch = ok ? ny_read_begin() : NULL;
+  if (!batch) {
+    fclose(reference);
+    return fallback;
+  }
+  char seed_b[32], count_b[32];
+  snprintf(seed_b, sizeof(seed_b), "%d", seed);
+  snprintf(count_b, sizeof(count_b), "%d", shapes->count);
+  ok = ny_read_field(batch, shape_name ? shape_name : "") &&
+       ny_read_field(batch, profile ? profile : "") &&
+       ny_read_field(batch, seed_b) &&
+       ny_read_field(batch, generator ? generator : "") &&
+       ny_read_field(batch, count_b);
+  for (int i = 0; i < shapes->count && ok; ++i) {
+    char weight_b[5][32];
+    for (int k = 0; k < 5; ++k)
+      snprintf(weight_b[k], sizeof(weight_b[k]), "%d",
+               shapes->items[i].weights[k]);
+    ok = ny_read_field(batch, shapes->items[i].name);
+    for (int k = 0; k < 5 && ok; ++k)
+      ok = ny_read_field(batch, weight_b[k]);
+  }
+  char *out =
+      ok ? ny_read_verified(batch, "fuzz-synth-shape", reference) : NULL;
+  fclose(batch);
+  fclose(reference);
+  if (!out)
+    return fallback;
+  char *end = NULL;
+  long value = strtol(out, &end, 10);
+  bool parsed =
+      end != out && value >= 0 && value < shapes->count && *end == '\0';
+  free(out);
+  return parsed ? (int)value : fallback;
+#else
+  return fallback;
+#endif
 }
 
 static void synth_indent(synth_emit_t *s) {
@@ -1137,8 +1321,11 @@ int nytrix_synth_print_c_program(FILE *out, const char *shape_dir,
   fuzz_walk_shape_files(shape_dir, visit_synth_shape, &shapes);
   qsort(shapes.items, (size_t)shapes.count, sizeof(shapes.items[0]),
         synth_shape_cmp);
+  int shape_index =
+      synth_choose_shape_checked(&shapes, shape_name, profile, seed, generator);
   const synth_program_shape_t *shape =
-      synth_choose_shape(&shapes, shape_name, profile, seed, generator);
+      shape_index >= 0 && shape_index < shapes.count ? &shapes.items[shape_index]
+                                                     : NULL;
   if (!shape) {
     fprintf(out, "{\"ok\":false,\"error\":\"no-program-shape\",\"shape_dir\":");
     json_str(out, shape_dir ? shape_dir : "");

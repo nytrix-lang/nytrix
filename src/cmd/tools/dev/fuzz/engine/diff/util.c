@@ -9,9 +9,14 @@
  */
 #include "../json.h"
 #include "../shared.h"
+#ifdef NY_TOOL_READ_WORKER
+#include "cmd/tools/read.h"
+#endif
 #include <limits.h>
 #ifndef _WIN32
 #include <sys/resource.h>
+#include <sys/file.h>
+#include <fcntl.h>
 #endif
 
 static char g_self_path[4096];
@@ -1467,6 +1472,40 @@ static const char *worker_failure_kind(const char *phase, int rc,
   return crash ? "compiler_crash" : "prepare_error";
 }
 
+static const char *worker_failure_kind_checked(const char *phase, int rc,
+                                               const char *out,
+                                               const char *err) {
+  const char *fallback = worker_failure_kind(phase, rc, out, err);
+#ifdef NY_TOOL_READ_WORKER
+  if (!ny_use_read_worker)
+    return fallback;
+  FILE *batch = ny_read_begin();
+  if (!batch)
+    return fallback;
+  char rc_text[32];
+  snprintf(rc_text, sizeof(rc_text), "%d", rc);
+  bool ok = ny_read_field(batch, phase) && ny_read_field(batch, rc_text) &&
+            ny_read_field(batch, out) && ny_read_field(batch, err);
+  FILE *reference = ok ? tmpfile() : NULL;
+  if (!reference) {
+    fclose(batch);
+    return fallback;
+  }
+  ok = fprintf(reference, "%s\n", fallback) > 0;
+  char *validated = ok ? ny_read_verified(batch, "fuzz-worker-classify", reference)
+                       : NULL;
+  fclose(reference);
+  fclose(batch);
+  if (!validated)
+    return fallback;
+  const char *kind = fuzz_canonical_failure_kind(validated);
+  free(validated);
+  return kind ? kind : fallback;
+#else
+  return fallback;
+#endif
+}
+
 static char *make_worker_failure_row(const char *case_name, const char *phase,
                                      int rc, const char *out, const char *err) {
   str_buf_t b = {0};
@@ -1475,7 +1514,8 @@ static char *make_worker_failure_row(const char *case_name, const char *phase,
   (void)sb_append(
       &b, ",\"features\":[],\"variants\":[],\"ratios\":{},\"shape_counts\":{},"
           "\"ir_analysis\":{},\"failures\":[{\"failure_kind\":");
-  (void)sb_append_json_str(&b, worker_failure_kind(phase, rc, out, err));
+  (void)sb_append_json_str(&b,
+                           worker_failure_kind_checked(phase, rc, out, err));
   (void)sb_append(&b, ",\"tool\":\"nytrix_core\",\"phase\":");
   (void)sb_append_json_str(&b, phase ? phase : "worker");
   (void)sb_appendf(&b, ",\"engine\":\"nytrix_core\",\"rc\":%d,\"reason\":", rc);
@@ -2621,6 +2661,21 @@ static char *make_native_entry_id(const char *row) {
 
 static bool manifest_contains_id(const manifest_entry_list_t *entries,
                                  const char *id) {
+#ifdef NY_TOOL_READ_WORKER
+  FILE *batch = entries->count <= 100000 ? ny_read_begin() : NULL;
+  if (batch) {
+    bool ok = ny_read_field(batch, id);
+    for (int i = 0; ok && i < entries->count; ++i)
+      ok = ny_read_field(batch, entries->items[i].id);
+    int *duplicate = ok ? ny_read_numbers(batch, "fuzz-duplicate", 1) : NULL;
+    fclose(batch);
+    if (duplicate) {
+      int value = *duplicate;
+      free(duplicate);
+      if (value == 0 || value == 1) return value;
+    }
+  }
+#endif
   for (int i = 0; i < entries->count; ++i) {
     if (strcmp(entries->items[i].id ? entries->items[i].id : "",
                id ? id : "") == 0)
@@ -2809,12 +2864,86 @@ static bool load_manifest_entries(const char *corpus_dir,
   file_buf_t manifest = {0};
   bool ok = true;
   if (exists_path(manifest_to_read)) {
-    ok = read_file(manifest_to_read, &manifest) &&
+#ifndef _WIN32
+    struct stat st;
+    ok = !lstat(manifest_to_read, &st) && S_ISREG(st.st_mode);
+#endif
+    ok = ok && read_file(manifest_to_read, &manifest) &&
          parse_manifest_entries_raw(manifest.data, entries);
   }
   free(manifest.data);
   free(manifest_path);
   free(legacy_manifest_path);
+  return ok;
+}
+
+/*
+ * Stage all files before publishing the entry. Only the coordinator writes
+ * the manifest. A failed promotion must leave no partially visible case.
+ */
+static bool corpus_stage(const char *root, const char *id, const char *dest,
+                         const char *c, const char *ny, const char *ir) {
+  if (!fuzz_entry_id_valid(id)) return false;
+  const char *sources[] = {c, ny, ir};
+  const char *leaves[] = {"case.c", "case.ny", "case.nytrix.json"};
+  int count = ny ? 3 : 1;
+  char *plan = NULL;
+#ifdef NY_TOOL_READ_WORKER
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  if (reference) {
+    for (int i = 0; i < count; ++i) fprintf(reference, "%s\n", leaves[i]);
+    if (ny_read_field(batch, id) && ny_read_field(batch, ny ? "generated" : "creal"))
+      plan = ny_read_verified(batch, "fuzz-promote", reference);
+    fclose(reference);
+  }
+  if (batch) fclose(batch);
+  if (plan) {
+    char *next = plan;
+    for (int i = 0; i < count; ++i) {
+      leaves[i] = next;
+      if (i + 1 < count) {
+        char *end = strchr(next, '\n');
+        *end = 0;
+        next = end + 1;
+      }
+    }
+  }
+#endif
+  bool ok = false;
+  char *parent = NULL, *stage = NULL;
+  char *targets[3] = {NULL, NULL, NULL};
+  if (asprintf(&parent, "%s/cases", root) < 0 || !ny_mkdir_p(root)) goto done;
+#ifndef _WIN32
+  struct stat st;
+  if (lstat(root, &st) || !S_ISDIR(st.st_mode) ||
+      (mkdir(parent, 0700) && errno != EEXIST) ||
+      lstat(parent, &st) || !S_ISDIR(st.st_mode) ||
+      !lstat(dest, &st) || errno != ENOENT) goto done;
+  for (int i = 0; i < count; ++i)
+    if (!sources[i] || lstat(sources[i], &st) || !S_ISREG(st.st_mode) ||
+        st.st_size > 16 * 1024 * 1024) goto done;
+  if (asprintf(&stage, "%s/.promote-XXXXXX", parent) < 0 || !mkdtemp(stage))
+    goto done;
+#else
+  if (!ny_mkdir_p(parent) || asprintf(&stage, "%s.tmp.%ld", dest, (long)getpid()) < 0 ||
+      _mkdir(stage)) goto done;
+#endif
+  for (int i = 0; i < count; ++i) {
+    if (asprintf(&targets[i], "%s/%s", stage, leaves[i]) < 0 ||
+        !copy_file_bytes(sources[i], targets[i])) goto cleanup;
+  }
+  ok = rename(stage, dest) == 0;
+cleanup:
+  if (!ok) {
+    for (int i = 0; i < count; ++i) if (targets[i]) remove(targets[i]);
+    rmdir(stage);
+  }
+done:
+  for (int i = 0; i < count; ++i) free(targets[i]);
+  free(stage);
+  free(parent);
+  free(plan);
   return ok;
 }
 
@@ -2824,7 +2953,26 @@ static bool save_manifest_entries(const char *corpus_dir,
   if (asprintf(&manifest_path, "%s/nytrix_corpus.json", corpus_dir) < 0)
     return false;
   char *json = build_manifest_json(entries);
+#ifndef _WIN32
+  char *tmp = NULL;
+  bool ok = false;
+  if (json && asprintf(&tmp, "%s.tmp.XXXXXX", manifest_path) >= 0) {
+    int fd = mkstemp(tmp);
+    if (fd >= 0) {
+      FILE *file = fdopen(fd, "wb");
+      if (file) {
+        size_t n = strlen(json);
+        ok = fwrite(json, 1, n, file) == n;
+        if (fclose(file)) ok = false;
+      } else close(fd);
+      if (ok) ok = !rename(tmp, manifest_path);
+      if (!ok) unlink(tmp);
+    }
+  }
+  free(tmp);
+#else
   bool ok = json && write_file_text(manifest_path, json);
+#endif
   free(json);
   free(manifest_path);
   return ok;
@@ -2948,9 +3096,7 @@ static char *build_promotion_result_json(const char *row,
                  asprintf(&dst_c, "%s/case.c", case_dir) >= 0 &&
                  asprintf(&dst_ny, "%s/case.ny", case_dir) >= 0 &&
                  asprintf(&dst_ir, "%s/case.nytrix.json", case_dir) >= 0;
-  if (!path_ok || !ny_mkdir_p(case_dir) || !copy_file_bytes(c_source, dst_c) ||
-      !copy_file_bytes(ny_source, dst_ny) ||
-      !copy_file_bytes(ir_source, dst_ir)) {
+  if (!path_ok || !corpus_stage(corpus_dir, id, case_dir, c_source, ny_source, ir_source)) {
     str_buf_t fail = {0};
     (void)sb_append(
         &fail,
@@ -3122,6 +3268,8 @@ static char *build_promotion_result_json(const char *row,
   char *entry_json = sb_take(&entry);
   if (!manifest_entry_list_push_take(&entries, strdup(id), entry_json) ||
       !save_manifest_entries(corpus_dir, &entries)) {
+    remove(dst_c); remove(dst_ny); remove(dst_ir);
+    rmdir(case_dir);
     str_buf_t fail = {0};
     (void)sb_append(&fail, "{\"ok\":false,\"promoted\":false,\"reason\":"
                            "\"manifest-write-failed\",\"id\":");
@@ -3298,7 +3446,7 @@ static char *build_creal_promotion_result_json(const char *row,
   char *case_dir = NULL, *dst_c = NULL;
   bool path_ok = asprintf(&case_dir, "%s/cases/%s", corpus_dir, id) >= 0 &&
                  asprintf(&dst_c, "%s/case.c", case_dir) >= 0;
-  if (!path_ok || !ny_mkdir_p(case_dir) || !copy_file_bytes(c_source, dst_c)) {
+  if (!path_ok || !corpus_stage(corpus_dir, id, case_dir, c_source, NULL, NULL)) {
     str_buf_t fail = {0};
     (void)sb_append(
         &fail,
@@ -3412,6 +3560,8 @@ static char *build_creal_promotion_result_json(const char *row,
   if (!entry_json ||
       !manifest_entry_list_push_take(&entries, strdup(id), entry_json) ||
       !save_manifest_entries(corpus_dir, &entries)) {
+    remove(dst_c);
+    rmdir(case_dir);
     str_buf_t fail = {0};
     (void)sb_append(&fail, "{\"ok\":false,\"promoted\":false,\"reason\":"
                            "\"manifest-write-failed\",\"id\":");
@@ -5628,7 +5778,7 @@ static const char *find_manifest_to_read(const char *corpus_dir,
 static char *entry_default_path(const char *corpus_dir, const char *id,
                                 const char *leaf) {
   char *path = NULL;
-  if (asprintf(&path, "%s/cases/%s/%s", corpus_dir, id ? id : "", leaf) < 0)
+  if (!fuzz_entry_id_valid(id) || asprintf(&path, "%s/cases/%s/%s", corpus_dir, id, leaf) < 0)
     return NULL;
   return path;
 }
@@ -6068,6 +6218,32 @@ static int cmd_public_corpus_replay(int argc, char **argv,
   return rc;
 }
 
+/*
+ * Serialize duplicate detection, entry publication and manifest replacement
+ * under one directory lock, including concurrent invocations of the CLI.
+ */
+static char *corpus_promote_locked(bool creal, const char *row, const char *root,
+                                   const char *note, bool *ok, bool *promoted,
+                                   bool *duplicate) {
+#ifndef _WIN32
+  int fd = ny_mkdir_p(root) ? open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+  if (fd < 0 || flock(fd, LOCK_EX)) {
+    if (fd >= 0) close(fd);
+    if (ok) *ok = false;
+    if (promoted) *promoted = false;
+    if (duplicate) *duplicate = false;
+    return strdup("{\"ok\":false,\"promoted\":false,\"reason\":\"corpus-lock-failed\"}");
+  }
+#endif
+  char *result = creal
+      ? build_creal_promotion_result_json(row, root, note, ok, promoted, duplicate)
+      : build_promotion_result_json(row, root, note, ok, promoted, duplicate);
+#ifndef _WIN32
+  close(fd);
+#endif
+  return result;
+}
+
 static char *build_corpus_build_report_json(const string_list_t *promotions,
                                             const string_list_t *failures,
                                             const char *generator_report,
@@ -6208,7 +6384,7 @@ static int cmd_public_corpus_build(int argc, char **argv,
   for (int i = 0; i < rows.count; ++i) {
     bool ok = false, did_promote = false, duplicate = false;
     char *result =
-        build_promotion_result_json(rows.items[i], corpus_dir, "corpus-build",
+        corpus_promote_locked(false, rows.items[i], corpus_dir, "corpus-build",
                                     &ok, &did_promote, &duplicate);
     if (!result)
       result = strdup(
@@ -6295,9 +6471,9 @@ static int cmd_public_corpus_promote(int argc, char **argv,
   char *result = NULL;
   if (row) {
     result = creal_mode
-                 ? build_creal_promotion_result_json(row, corpus_dir, note, &ok,
+                 ? corpus_promote_locked(true, row, corpus_dir, note, &ok,
                                                      &promoted, &duplicate)
-                 : build_promotion_result_json(row, corpus_dir, note, &ok,
+                 : corpus_promote_locked(false, row, corpus_dir, note, &ok,
                                                &promoted, &duplicate);
   }
   if (!result)

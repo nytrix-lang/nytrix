@@ -626,15 +626,17 @@ static int issue_visible_for_min(const Issue *it, const char *min_sev) {
   return issue_sev_rank(it ? it->sev : "warning") <= min_sev_rank(min_sev);
 }
 
-static void json_str(const char *s) {
-  putchar('"');
+static void json_str_file(FILE *out, const char *s) {
+  fputc('"', out);
   for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
     char escaped[7];
     size_t n = ny_json_escape_byte(*p, escaped);
-    (void)fwrite(escaped, 1, n, stdout);
+    (void)fwrite(escaped, 1, n, out);
   }
-  putchar('"');
+  fputc('"', out);
 }
+
+static void json_str(const char *s) { json_str_file(stdout, s); }
 
 static int is_ny(const char *p) { return nyt_ends_with(p, ".ny"); }
 static int is_c_source(const char *p) { return nyt_ends_with(p, ".c"); }
@@ -1697,7 +1699,7 @@ static int reversed_layout_field_col(const char *s) {
     buf[comment] = '\0';
   trim_trailing_ws(buf);
   const char *p = lstrip_ws(buf);
-  if (!*p || *p == '}' || starts_with_word(p, "layout") ||
+  if (!*p || *p == '}' || starts_with_word(p, "struct") ||
       starts_with_word(p, "derive") || starts_with_word(p, "pack") ||
       starts_with_word(p, "align"))
     return -1;
@@ -2139,7 +2141,7 @@ static enum NyTopKind ny_top_kind(const char *line, int eff_indent) {
     return NY_TOP_MODULE;
   if (starts_with_word(line, "use"))
     return NY_TOP_USE;
-  if (starts_with_word(line, "layout") || starts_with_word(line, "struct") ||
+  if (starts_with_word(line, "@repr(c)") || starts_with_word(line, "struct") ||
       starts_with_word(line, "enum") || starts_with_word(line, "impl") ||
       starts_with_word(line, "operator"))
     return NY_TOP_DECL;
@@ -2186,24 +2188,34 @@ static int ny_wants_blank_before(enum NyTopKind prev, enum NyTopKind cur) {
 }
 
 /*
- * Triple-quoted strings hold other languages (GLSL, WGSL, HTML) whose text
- * must survive formatting byte for byte. Scans `line` (a line of Ny source,
- * starting inside a triple string when `in_triple`) and returns whether it
- * ends inside one. When it opens one it does not close, `*open_at` is the
- * offset of that opening quote run; otherwise SIZE_MAX.
+ * Track multiline strings (1) and block comments (2) across physical
+ * lines. Only the prefix before an unmatched opener is code to format.
  */
-static int ny_fmt_triple_scan(const char *line, int in_triple,
-                              size_t *open_at) {
+static int ny_fmt_span_scan(const char *line, int span, size_t *open_at,
+                            int *delta) {
   *open_at = SIZE_MAX;
   int quote = 0;
   for (size_t i = 0; line[i]; ++i) {
-    if (in_triple) {
+    if (span == 2) {
+      if (line[i] == '}') {
+        size_t tail = i + 1;
+        while (line[tail] == ' ' || line[tail] == '\t' || line[tail] == '\r')
+          ++tail;
+        if (line[tail] == ';') {
+          span = 0;
+          *open_at = SIZE_MAX;
+          i = tail;
+        }
+      }
+      continue;
+    }
+    if (span) {
       if (line[i] == '\\' && line[i + 1]) {
         ++i;
         continue;
       }
       if (strncmp(line + i, "\"\"\"", 3) == 0) {
-        in_triple = 0;
+        span = 0;
         *open_at = SIZE_MAX;
         i += 2;
       }
@@ -2216,27 +2228,34 @@ static int ny_fmt_triple_scan(const char *line, int in_triple,
         quote = 0;
       continue;
     }
-    if (line[i] == ';' && line[i + 1] == ';')
-      break; /* comment */
+    if (line[i] == ';') {
+      if (line[i + 1] != '{')
+        break;
+      span = 2;
+      *open_at = i++;
+      continue;
+    }
     if (strncmp(line + i, "\"\"\"", 3) == 0) {
-      in_triple = 1;
+      span = 1;
       *open_at = i;
       i += 2;
       continue;
     }
     if (line[i] == '"' || line[i] == '\'')
       quote = line[i];
+    else if (is_open_delim(line[i]))
+      ++*delta;
+    else if (is_close_delim(line[i]))
+      --*delta;
   }
-  return in_triple;
+  return span;
 }
 
 static char *format_ny_text(const char *in) {
-  char *norm = NULL;
-  normalize_line_endings(in, &norm);
-  if (!norm)
-    return NULL;
-  char *work = strdup(norm);
-  free(norm);
+  /*
+   * Normalize indentation only after locating byte-sensitive spans.
+   */
+  char *work = strdup(in);
   if (!work)
     return NULL;
 
@@ -2251,7 +2270,7 @@ static char *format_ny_text(const char *in) {
 
   char *code = NULL, *comment = NULL, *code_stripped = NULL, *merged = NULL;
   size_t line_cap = 0;
-  int in_triple = 0;
+  int span = 0;
   char *next_line = NULL;
   for (char *ln = work; ln; ln = next_line) {
     next_line = strchr(ln, '\n');
@@ -2260,35 +2279,36 @@ static char *format_ny_text(const char *in) {
       if (!*next_line)
         next_line = NULL;
     }
-    /*
-     * Inside a triple-quoted string: the text is not Ny, keep it as is
-     * (blank lines too) and only follow where the string ends.
-     */
-    if (in_triple) {
-      size_t ignored = SIZE_MAX;
-      in_triple = ny_fmt_triple_scan(ln, 1, &ignored);
+    size_t open_at;
+    int continued = span;
+    int suffix_delta = 0;
+    span = ny_fmt_span_scan(ln, span, &open_at, &suffix_delta);
+    if (!span) {
+      size_t n = strlen(ln);
+      if (n && ln[n - 1] == '\r')
+        ln[n - 1] = '\0';
+    }
+    if (continued) {
+      /*
+       * A closing delimiter after the literal can finish a call.
+       */
+      indent += suffix_delta;
+      if (indent < 0)
+        indent = 0;
       buf_append_str(&out, &out_len, &out_cap, ln);
       buf_append_char(&out, &out_len, &out_cap, '\n');
       wrote_any = 1;
       pending_blank = 0;
       continue;
     }
-    /*
-     * A line that opens a triple string it does not close: format the code
-     * before the quotes, then append the string's first line untouched.
-     */
-    char *triple_tail = NULL;
-    {
-      size_t open_at = SIZE_MAX;
-      if (ny_fmt_triple_scan(ln, 0, &open_at) && open_at != SIZE_MAX) {
-        in_triple = 1;
-        triple_tail = strdup(ln + open_at);
-        if (!triple_tail)
-          abort();
-        ln[open_at] = '\0';
-      }
+    char *span_tail = NULL;
+    if (span && open_at != SIZE_MAX) {
+      span_tail = strdup(ln + open_at);
+      if (!span_tail)
+        abort();
+      ln[open_at] = '\0';
     }
-    if (!*ln && !triple_tail)
+    if (!*ln && !span_tail)
       continue; /* blank code lines: spacing comes from the layout rules */
     int cidx = split_comment_index(ln);
     {
@@ -2338,15 +2358,15 @@ static char *format_ny_text(const char *in) {
     trim_trailing_ws(merged);
 
     int blank = (merged[0] == '\0');
-    if (blank && triple_tail) {
+    if (blank && span_tail) {
       /*
        * The line is only the opening quotes (a continued expression).
        */
       for (int j = 0; j < indent; j++)
         buf_append_str(&out, &out_len, &out_cap, "   ");
-      buf_append_str(&out, &out_len, &out_cap, triple_tail);
+      buf_append_str(&out, &out_len, &out_cap, span_tail);
       buf_append_char(&out, &out_len, &out_cap, '\n');
-      free(triple_tail);
+      free(span_tail);
       wrote_any = 1;
       pending_blank = 0;
       continue;
@@ -2380,14 +2400,14 @@ static char *format_ny_text(const char *in) {
       for (int j = 0; j < eff; j++)
         buf_append_str(&out, &out_len, &out_cap, "   ");
       buf_append_str(&out, &out_len, &out_cap, logical.items[i]);
-      if (triple_tail && i + 1 == logical.len) {
+      if (span_tail && i + 1 == logical.len) {
         /*
          * Keep `= """` spelled as written before the string body.
          */
-        if (out_len && out[out_len - 1] != ' ' && triple_tail[0] == '"' &&
+        if (out_len && out[out_len - 1] != ' ' &&
             ln[0] && ln[strlen(ln) - 1] == ' ')
           buf_append_char(&out, &out_len, &out_cap, ' ');
-        buf_append_str(&out, &out_len, &out_cap, triple_tail);
+        buf_append_str(&out, &out_len, &out_cap, span_tail);
       }
       buf_append_char(&out, &out_len, &out_cap, '\n');
       if (cur_top != NY_TOP_OTHER)
@@ -2395,7 +2415,7 @@ static char *format_ny_text(const char *in) {
       wrote_any = 1;
     }
     sv_free(&logical);
-    free(triple_tail);
+    free(span_tail);
     indent += delta;
     if (indent < 0)
       indent = 0;
@@ -3213,14 +3233,15 @@ static int format_file_mode(const char *path, int *changed, int write_back,
   if (!before)
     return 0;
   char *norm = NULL;
-  normalize_line_endings(before, &norm);
-  if (!norm) {
+  if (!is_ny(path))
+    normalize_line_endings(before, &norm);
+  if (!is_ny(path) && !norm) {
     free(before);
     return 0;
   }
   char *after = NULL;
   if (is_ny(path))
-    after = format_ny_text(norm);
+    after = format_ny_text(before);
   else if (is_c_family(path)) {
     if (nyt_ends_with(path, ".c"))
       after = format_c_text(norm);
@@ -3262,6 +3283,24 @@ typedef struct {
   int net;
   char ctx[160];
 } Swallow;
+
+static void fmt_brace_report(FILE *out, const char *path, const Swallow *sw,
+                             int real_swallows, int stack_depth, int extra) {
+  fprintf(out, "\n%sISSUE%s %s\n", nyt_clr(NYT_RED), nyt_clr(NYT_RESET), path);
+  if (real_swallows > 0) {
+    fprintf(out, "  %s%d%s semicolon-swallow bug(s):\n", nyt_clr(NYT_YELLOW),
+           real_swallows, nyt_clr(NYT_RESET));
+    for (int i = 0; i < real_swallows && i < 6; i++)
+      fprintf(out, "    %sline %d:%d%s hides %d '}'  %s\n", nyt_clr(NYT_CYAN),
+             sw[i].line, sw[i].col, nyt_clr(NYT_RESET), sw[i].net, sw[i].ctx);
+  }
+  if (stack_depth > 0)
+    fprintf(out, "  %s%d%s unclosed '{'\n", nyt_clr(NYT_YELLOW), stack_depth,
+           nyt_clr(NYT_RESET));
+  if (extra > 0)
+    fprintf(out, "  %s%d%s extra '}'\n", nyt_clr(NYT_YELLOW), extra,
+           nyt_clr(NYT_RESET));
+}
 
 static int brace_check_file(const char *path, int fix, int verbose,
                             int *has_issue) {
@@ -3370,20 +3409,27 @@ static int brace_check_file(const char *path, int fix, int verbose,
   }
 
   *has_issue = 1;
-  printf("\n%sISSUE%s %s\n", nyt_clr(NYT_RED), nyt_clr(NYT_RESET), path);
-  if (real_swallows > 0) {
-    printf("  %s%d%s semicolon-swallow bug(s):\n", nyt_clr(NYT_YELLOW),
-           real_swallows, nyt_clr(NYT_RESET));
-    for (int i = 0; i < real_swallows && i < 6; i++)
-      printf("    %sline %d:%d%s hides %d '}'  %s\n", nyt_clr(NYT_CYAN),
-             sw[i].line, sw[i].col, nyt_clr(NYT_RESET), sw[i].net, sw[i].ctx);
+  FILE *batch = !fix && n == strlen(txt) ? ny_read_begin() : NULL;
+  FILE *reference = batch ? tmpfile() : NULL;
+  char *validated = NULL;
+  if (reference) {
+    fmt_brace_report(reference, path, sw, real_swallows, stack_depth, extra);
+    if (ny_read_field(batch, txt) && ny_read_field(batch, path) &&
+        ny_read_field(batch, nyt_clr(NYT_RED)) &&
+        ny_read_field(batch, nyt_clr(NYT_YELLOW)) &&
+        ny_read_field(batch, nyt_clr(NYT_CYAN)) &&
+        ny_read_field(batch, nyt_clr(NYT_RESET)))
+      validated = ny_read_verified(batch, "fmt-diagnostic", reference);
+    fclose(reference);
   }
-  if (stack_depth > 0)
-    printf("  %s%d%s unclosed '{'\n", nyt_clr(NYT_YELLOW), stack_depth,
-           nyt_clr(NYT_RESET));
-  if (extra > 0)
-    printf("  %s%d%s extra '}'\n", nyt_clr(NYT_YELLOW), extra,
-           nyt_clr(NYT_RESET));
+  if (batch)
+    fclose(batch);
+  if (validated) {
+    puts(validated);
+    free(validated);
+  } else {
+    fmt_brace_report(stdout, path, sw, real_swallows, stack_depth, extra);
+  }
 
   if (fix && real_swallows > 0) {
     char *fixed = strdup(txt);
@@ -3502,7 +3548,6 @@ static int cmp_fn_file_name_line(const void *a, const void *b) {
     return c;
   return fa < fb ? -1 : fa > fb;
 }
-
 
 static int ny_fn_has_type_infer_audit_directive(StrVec *lines, size_t fn_idx) {
   if (!lines || fn_idx == 0)
@@ -4232,7 +4277,8 @@ static void analyze_file(const char *path, FnVec *fns, IssueVec *issues,
     int starts_impl = is_ny_file && starts_with_word(stripped, "impl");
     int starts_template = is_ny_file && starts_with_ny_template_line(stripped);
     int starts_main_guard = is_ny_file && starts_with_main_guard(stripped);
-    int starts_layout = is_ny_file && starts_with_word(stripped, "layout");
+    int starts_layout = is_ny_file && (starts_with_word(stripped, "@repr(c)") ||
+        (starts_with_word(stripped, "struct") && !starts_with_word(stripped, "struct guard")));
     int in_layout = starts_layout || ny_layout_depth > 0;
     int in_impl = starts_impl || ny_impl_depth > 0;
     int in_template = starts_template || ny_template_depth > 0;
@@ -4908,13 +4954,71 @@ static int audit_line_zero_arg_method_properties(const char *line) {
   return count;
 }
 
+/*
+ * One worker batch evaluates the pure line predicates for a whole file. The
+ * native fallback table doubles as the reference before any result is used.
+ */
+static int *audit_pattern_counts_batch(const StrVec *lines) {
+  if (!lines || !lines->len || lines->len > 100000)
+    return NULL;
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  int *counts = reference ? calloc(lines->len * 5, sizeof(int)) : NULL;
+  if (!counts) {
+    if (reference)
+      fclose(reference);
+    if (batch)
+      fclose(batch);
+    return NULL;
+  }
+  int ok = 1;
+  for (size_t i = 0; ok && i < lines->len; ++i) {
+    const char *line = lines->items[i];
+    int *row = counts + i * 5;
+    row[0] = audit_line_has_truthy_env(line);
+    row[1] = audit_line_eager_default(line);
+    row[2] = audit_line_legacy_calls(line);
+    row[3] = audit_line_receiver_rewrite_calls(line);
+    row[4] = audit_line_zero_arg_method_properties(line);
+    ok = ny_read_field(batch, line);
+    for (int k = 0; ok && k < 5; ++k)
+      ok = fprintf(reference, "%d\n", row[k]) > 0;
+  }
+  char *validated =
+      ok ? ny_read_verified(batch, "fmt-audit-pattern-lines", reference) : NULL;
+  fclose(reference);
+  fclose(batch);
+  if (!validated) {
+    free(counts);
+    return NULL;
+  }
+  char *cursor = validated;
+  for (size_t i = 0; i < lines->len * 5; ++i) {
+    char *end = NULL;
+    long value = strtol(cursor, &end, 10);
+    if (end == cursor || value < 0 || value > INT_MAX ||
+        *end != (i + 1 == lines->len * 5 ? '\0' : '\n')) {
+      free(validated);
+      free(counts);
+      return NULL;
+    }
+    counts[i] = (int)value;
+    cursor = end + 1;
+  }
+  free(validated);
+  return counts;
+}
+
 static void audit_add_method_syntax_findings(const char *path, StrVec *lines,
                                              IssueVec *issues,
-                                             AuditStats *stats) {
+                                             AuditStats *stats,
+                                             const int *pattern_counts) {
   int count = 0;
   int first_line = 0;
   for (size_t i = 0; i < lines->len; i++) {
-    int hits = audit_line_zero_arg_method_properties(lines->items[i]);
+    int hits = pattern_counts
+                   ? pattern_counts[i * 5 + 4]
+                   : audit_line_zero_arg_method_properties(lines->items[i]);
     if (hits > 0 && !first_line)
       first_line = (int)i + 1;
     count += hits;
@@ -5155,7 +5259,7 @@ static int audit_parse_decl_name(const char *line, const char *kw, char *name,
   p += strlen(kw);
   while (*p == ' ' || *p == '\t')
     p++;
-  if (strcmp(kw, "layout") == 0 &&
+  if (strcmp(kw, "@repr(c) struct") == 0 &&
       (starts_with_word(p, "record") || starts_with_word(p, "shape"))) {
     p += starts_with_word(p, "record") ? 6 : 5;
     while (*p == ' ' || *p == '\t')
@@ -5360,11 +5464,11 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
           layout_alloc_first = ln;
         layout_allocs++;
       }
-      if (starts_with_word(line, "layout guard"))
+      if (starts_with_word(line, "struct guard"))
         layout_guard_lines++;
-      if (starts_with_word(line, "layout shape"))
+      if (starts_with_word(line, "@repr(c) struct shape"))
         layout_shape_lines++;
-      if (starts_with_word(line, "layout record"))
+      if (starts_with_word(line, "@repr(c) struct record"))
         layout_record_lines++;
       if (starts_with_word(line, "extern fn")) {
         if (!extern_first)
@@ -5408,13 +5512,13 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         dict_key_gets >= 24 ? "warning" : "note",
         "shape/record boundary candidate",
         "many string-key reads; declare a layout shape with defaults and use "
-        "layout guard Shape: value = input else { ... } at the boundary");
+        "struct guard Shape value = input else { ... } at the boundary");
   }
   if (is_ny_file && dict_key_gets >= 5 && dict_type_guards >= 3) {
     audit_push_trim(issues, stats, path, dict_key_first, "NYAUD4102", "note",
                     "typed boundary guard candidate",
-                    "clustered type checks and dict reads should become layout "
-                    "guard Shape: value = input else { ... } once the boundary "
+                    "clustered type checks and dict reads should become struct "
+                    "guard Shape value = input else { ... } once the boundary "
                     "shape is declared");
   }
   if (is_ny_file && layout_allocs >= 2 && store_layouts >= 2) {
@@ -5422,7 +5526,7 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
         issues, stats, path, layout_alloc_first, "NYAUD4103", "note",
         "layout record constructor candidate",
         "repeated malloc(__layout_size) plus store_layout can usually become "
-        "layout record Type derive(default, store) with typed defaults");
+        "@repr(c) struct record Type derive(default, store) with typed defaults");
   }
   if (is_ny_file && load_layouts >= 10 && layout_shape_lines == 0 &&
       layout_record_lines == 0) {
@@ -5435,9 +5539,9 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
   if (is_ny_file && dict_key_gets >= 5 && layout_shape_lines > 0 &&
       layout_guard_lines == 0) {
     audit_push_trim(issues, stats, path, dict_key_first, "NYAUD4105", "note",
-                    "missing layout guard boundary",
+                    "missing struct guard boundary",
                     "this file declares layout shapes but still does manual "
-                    "dict reads; use layout guard Shape: value = input else { "
+                    "dict reads; use struct guard Shape value = input else { "
                     "... } near the input edge");
   }
   if (is_ny_file && mallocs >= 2 && frees >= 1 && resource_blocks == 0) {
@@ -5554,7 +5658,7 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
     for (size_t i = 0; i < lines->len; i++) {
       char decl[128];
       const char *line = lines->items[i];
-      if (!audit_parse_decl_name(line, "layout", decl, sizeof(decl)) &&
+      if (!audit_parse_decl_name(line, "@repr(c) struct", decl, sizeof(decl)) &&
           !audit_parse_decl_name(line, "struct", decl, sizeof(decl)))
         continue;
       const char *leaf = audit_leaf_name(decl);
@@ -5579,9 +5683,9 @@ static void audit_add_metaprog_findings(const char *path, const char *txt,
           audit_push_trim(
               issues, stats, path, (int)i + 1, "NYAUD4801", "note",
               "derive block candidate",
-              "layout/struct has repeated helper functions; use "
-              "layout record Type derive(default, eq, hash, "
-              "debug_str) or layout Type derive(load, store, zero)");
+              "struct has repeated helper functions; use "
+              "@repr(c) struct record Type derive(default, eq, hash, "
+              "debug_str) or @repr(c) struct Type derive(load, store, zero)");
         break;
       }
     }
@@ -7331,6 +7435,180 @@ static int audit_ny_receiver_set_call(const char *line, const char *name) {
          strncmp(s + n, ".set(", 5) == 0;
 }
 
+typedef struct {
+  char empty[64];
+  unsigned char discarded;
+  char receiver[128];
+  char method[16];
+  char *frozen;
+} AuditBugHelper;
+
+static void audit_bug_helpers_free(AuditBugHelper *helpers, size_t count) {
+  if (!helpers)
+    return;
+  for (size_t i = 0; i < count; ++i)
+    free(helpers[i].frozen);
+  free(helpers);
+}
+
+static int audit_bug_helpers_parse(char *validated, const int *active,
+                                   size_t active_count,
+                                   AuditBugHelper *helpers) {
+  char *p = validated;
+  for (size_t k = 0; k < active_count; ++k) {
+    char *limit = strchr(p, '\n');
+    if (!limit && k + 1 < active_count)
+      return 0;
+    int has_nl = limit != NULL;
+    if (has_nl)
+      *limit = '\0';
+    else
+      limit = p + strlen(p);
+    char *fields[5] = {p, NULL, NULL, NULL, NULL};
+    int fi = 0;
+    for (char *q = p; q < limit; ++q) {
+      if (*q == '\t') {
+        if (fi + 1 >= 5)
+          return 0;
+        *q = '\0';
+        fields[++fi] = q + 1;
+      }
+    }
+    if (fi != 4)
+      return 0;
+    AuditBugHelper *h = &helpers[active[k]];
+    snprintf(h->empty, sizeof(h->empty), "%s",
+             strcmp(fields[0], "-") == 0 ? "" : fields[0]);
+    h->discarded = strcmp(fields[1], "1") == 0;
+    snprintf(h->receiver, sizeof(h->receiver), "%s",
+             strcmp(fields[2], "-") == 0 ? "" : fields[2]);
+    snprintf(h->method, sizeof(h->method), "%s",
+             strcmp(fields[3], "-") == 0 ? "" : fields[3]);
+    free(h->frozen);
+    h->frozen = strcmp(fields[4], "-") == 0 ? NULL : strdup(fields[4]);
+    if (strcmp(fields[4], "-") != 0 && !h->frozen)
+      return 0;
+    p = has_nl ? limit + 1 : limit;
+  }
+  return *p == '\0';
+}
+
+/*
+ * Batch the pure Ny bug-helper predicates for one Ny source file. The
+ * native helpers below build the reference and remain the fallback.
+ */
+static AuditBugHelper *audit_bug_helper_batch(const StrVec *lines) {
+  if (!lines || !lines->len || lines->len > 100000)
+    return NULL;
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  AuditBugHelper *helpers = calloc(lines->len, sizeof(*helpers));
+  int *active = malloc(lines->len * sizeof(*active));
+  if (!batch || !reference || !helpers || !active) {
+    if (reference)
+      fclose(reference);
+    if (batch)
+      fclose(batch);
+    audit_bug_helpers_free(helpers, lines->len);
+    free(active);
+    return NULL;
+  }
+  int quote_state = 0, esc_state = 0;
+  int frozen_count = 0;
+  struct {
+    char name[64];
+    int line;
+    int reported;
+  } frozen[32];
+  memset(frozen, 0, sizeof(frozen));
+  size_t active_count = 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < lines->len; ++i) {
+    int quote_before = quote_state;
+    int starts_close = 0;
+    count_brace_delta_state(lines->items[i], &starts_close, &quote_state,
+                            &esc_state);
+    char code[4096];
+    audit_code_line(lines->items[i], 1, code, sizeof(code));
+    const char *s = lstrip_ws(code);
+    if (!*s || quote_before || quote_state)
+      continue;
+    int ln = (int)i + 1;
+    char empty[64] = {0};
+    if (audit_ny_empty_dict_binding(code, empty, sizeof(empty)) &&
+        frozen_count < (int)(sizeof(frozen) / sizeof(frozen[0]))) {
+      snprintf(frozen[frozen_count].name, sizeof(frozen[frozen_count].name),
+               "%s", empty);
+      frozen[frozen_count].line = ln;
+      frozen_count++;
+    }
+    char hits[4096] = {0};
+    size_t hits_len = 0;
+    for (int k = 0; k < frozen_count; ++k) {
+      if (!frozen[k].reported &&
+          audit_ny_receiver_set_call(code, frozen[k].name)) {
+        if (hits_len < sizeof(hits)) {
+          int wrote = snprintf(hits + hits_len, sizeof(hits) - hits_len,
+                               "%s%s:%d", hits_len ? "," : "",
+                               frozen[k].name, frozen[k].line);
+          if (wrote > 0)
+            hits_len += (size_t)wrote;
+          if (hits_len >= sizeof(hits))
+            hits_len = sizeof(hits) - 1;
+        }
+        frozen[k].reported = 1;
+      }
+    }
+    const char *following = i + 1 < lines->len ? lines->items[i + 1] : "";
+    while (*following == ' ' || *following == '\t')
+      ++following;
+    char receiver[128] = {0}, method[16] = {0};
+    int discarded = following[0] != '}' &&
+                    audit_ny_discarded_list_update(
+                        code, receiver, sizeof(receiver), method, sizeof(method));
+    AuditBugHelper *h = &helpers[i];
+    snprintf(h->empty, sizeof(h->empty), "%s", empty);
+    h->discarded = discarded ? 1 : 0;
+    snprintf(h->receiver, sizeof(h->receiver), "%s", receiver);
+    snprintf(h->method, sizeof(h->method), "%s", method);
+    h->frozen = hits[0] ? strdup(hits) : NULL;
+    if (hits[0] && !h->frozen) {
+      ok = 0;
+      break;
+    }
+    active[active_count++] = (int)i;
+    char ln_b[32];
+    snprintf(ln_b, sizeof(ln_b), "%d", ln);
+    ok = ny_read_field(batch, ln_b) && ny_read_field(batch, code) &&
+         ny_read_field(batch, following[0] == '}' ? "1" : "0") &&
+         fprintf(reference, "%s\t%s\t%s\t%s\t%s\n",
+                 h->empty[0] ? h->empty : "-",
+                 h->discarded ? "1" : "0",
+                 h->receiver[0] ? h->receiver : "-",
+                 h->method[0] ? h->method : "-",
+                 h->frozen ? h->frozen : "-") > 0;
+  }
+  char *validated =
+      ok && active_count ? ny_read_verified(batch, "fmt-audit-bug-lines", reference)
+                         : NULL;
+  fclose(reference);
+  fclose(batch);
+  if (!validated) {
+    free(active);
+    goto fail;
+  }
+  int parsed =
+      audit_bug_helpers_parse(validated, active, active_count, helpers);
+  free(validated);
+  free(active);
+  if (!parsed)
+    goto fail;
+  return helpers;
+fail:
+  audit_bug_helpers_free(helpers, lines->len);
+  return NULL;
+}
+
 static int audit_patterns_selftest(void) {
   char receiver[64] = {0};
   char method[16] = {0};
@@ -7397,6 +7675,8 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
   int frozen_dict_count = 0;
   memset(&last_write, 0, sizeof(last_write));
   memset(frozen_dicts, 0, sizeof(frozen_dicts));
+  AuditBugHelper *bug_helpers =
+      is_ny_file ? audit_bug_helper_batch(lines) : NULL;
 
   for (size_t i = 0; i < lines->len; i++) {
     int quote_before = ny_quote_state;
@@ -7422,46 +7702,88 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
       continue;
 
     if (is_ny_file) {
-      char empty_dict_name[64];
-      if (audit_ny_empty_dict_binding(code, empty_dict_name,
-                                      sizeof(empty_dict_name)) &&
-          frozen_dict_count <
-              (int)(sizeof(frozen_dicts) / sizeof(frozen_dicts[0]))) {
-        snprintf(frozen_dicts[frozen_dict_count].name,
-                 sizeof(frozen_dicts[frozen_dict_count].name), "%s",
-                 empty_dict_name);
-        frozen_dicts[frozen_dict_count].line = ln;
-        frozen_dict_count++;
-      }
-      for (int k = 0; k < frozen_dict_count; k++) {
-        if (!frozen_dicts[k].reported &&
-            audit_ny_receiver_set_call(code, frozen_dicts[k].name)) {
-          char msg[320];
-          snprintf(msg, sizeof(msg),
-                   "'%s' was initialized as frozen {} on line %d",
-                   frozen_dicts[k].name, frozen_dicts[k].line);
-          audit_push_bug(issues, stats, path, ln, "NYAUD1119", "warning", msg,
-                         "use dict() for a mutable accumulator, or seed/clone "
-                         "a mutable dictionary before set()");
-          frozen_dicts[k].reported = 1;
+      if (bug_helpers) {
+        AuditBugHelper *h = &bug_helpers[i];
+        if (h->frozen && *h->frozen) {
+          char *copy = strdup(h->frozen);
+          if (copy) {
+            char *item = copy;
+            while (*item) {
+              char *comma = strchr(item, ',');
+              if (comma)
+                *comma = '\0';
+              char *colon = strchr(item, ':');
+              int at = 1;
+              if (colon) {
+                *colon = '\0';
+                at = atoi(colon + 1);
+              }
+              char msg[320];
+              snprintf(msg, sizeof(msg),
+                       "'%s' was initialized as frozen {} on line %d", item,
+                       at);
+              audit_push_bug(
+                  issues, stats, path, ln, "NYAUD1119", "warning", msg,
+                  "use dict() for a mutable accumulator, or seed/clone a "
+                  "mutable dictionary before set()");
+              if (!comma)
+                break;
+              item = comma + 1;
+            }
+            free(copy);
+          }
         }
-      }
-      char receiver[128], method[16];
-      /*
-       * A closing brace next means this expression is the block's value.
-       */
-      const char *following = i + 1 < lines->len ? lines->items[i + 1] : "";
-      while (*following == ' ' || *following == '\t')
-        ++following;
-      if (following[0] != '}' &&
-          audit_ny_discarded_list_update(code, receiver, sizeof(receiver),
-                                         method, sizeof(method))) {
-        char msg[320];
-        snprintf(msg, sizeof(msg), "discarded list.%s result for '%s'", method,
-                 receiver);
-        audit_push_bug(issues, stats, path, ln, "NYAUD1120", "warning", msg,
-                       "lists are value-typed; reassign the returned list (for "
-                       "example, xs = xs.append(value))");
+        if (h->discarded) {
+          char msg[320];
+          snprintf(msg, sizeof(msg), "discarded list.%s result for '%s'",
+                   h->method, h->receiver);
+          audit_push_bug(issues, stats, path, ln, "NYAUD1120", "warning", msg,
+                         "lists are value-typed; reassign the returned list (for "
+                         "example, xs = xs.append(value))");
+        }
+      } else {
+        char empty_dict_name[64];
+        if (audit_ny_empty_dict_binding(code, empty_dict_name,
+                                        sizeof(empty_dict_name)) &&
+            frozen_dict_count <
+                (int)(sizeof(frozen_dicts) / sizeof(frozen_dicts[0]))) {
+          snprintf(frozen_dicts[frozen_dict_count].name,
+                   sizeof(frozen_dicts[frozen_dict_count].name), "%s",
+                   empty_dict_name);
+          frozen_dicts[frozen_dict_count].line = ln;
+          frozen_dict_count++;
+        }
+        for (int k = 0; k < frozen_dict_count; k++) {
+          if (!frozen_dicts[k].reported &&
+              audit_ny_receiver_set_call(code, frozen_dicts[k].name)) {
+            char msg[320];
+            snprintf(msg, sizeof(msg),
+                     "'%s' was initialized as frozen {} on line %d",
+                     frozen_dicts[k].name, frozen_dicts[k].line);
+            audit_push_bug(issues, stats, path, ln, "NYAUD1119", "warning", msg,
+                           "use dict() for a mutable accumulator, or seed/clone "
+                           "a mutable dictionary before set()");
+            frozen_dicts[k].reported = 1;
+          }
+        }
+        char receiver[128], method[16];
+        /*
+         * A closing brace next means this expression is the block's value.
+         */
+        const char *following = i + 1 < lines->len ? lines->items[i + 1] : "";
+        while (*following == ' ' || *following == '\t')
+          ++following;
+        if (following[0] != '}' &&
+            audit_ny_discarded_list_update(code, receiver, sizeof(receiver),
+                                           method, sizeof(method))) {
+          char msg[320];
+          snprintf(msg, sizeof(msg), "discarded list.%s result for '%s'", method,
+                   receiver);
+          audit_push_bug(
+              issues, stats, path, ln, "NYAUD1120", "warning", msg,
+              "lists are value-typed; reassign the returned list (for "
+              "example, xs = xs.append(value))");
+        }
       }
       NySimpleAssign write;
       int write_is_decl = 0;
@@ -7696,6 +8018,7 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
     previous_code_line = ln;
   }
 
+  audit_bug_helpers_free(bug_helpers, lines->len);
   if (is_ny_file) {
     audit_add_duplicate_dict_key_findings(path, lines, issues, stats);
     audit_add_duplicate_case_arm_findings(path, lines, issues, stats);
@@ -7703,13 +8026,14 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
 }
 
 static void audit_add_battery_findings(const char *path, StrVec *lines,
-                                       IssueVec *issues, AuditStats *stats) {
+                                       IssueVec *issues, AuditStats *stats,
+                                       const int *pattern_counts) {
   for (size_t i = 0; i < lines->len; i++) {
     const char *line = lstrip_ws(lines->items[i]);
     int ln = (int)i + 1;
     if (!*line)
       continue;
-    if (audit_line_has_truthy_env(line)) {
+    if (pattern_counts ? pattern_counts[i * 5] : audit_line_has_truthy_env(line)) {
       issue_push(issues, path, ln, 1, "NYAUD2001", "warning",
                  "manual env truthy/falsey comparison",
                  "use a shared cached env bool helper so hot code avoids "
@@ -7891,8 +8215,10 @@ typedef struct {
   uint64_t *hashes;
 } ConstantAudit;
 
-/* Start one process before the parallel file scan. A source edited between
- * the two reads must be reclassified from the new contents. */
+/*
+ * Start one process before the parallel file scan. A source edited between
+ * the two reads must be reclassified from the new contents.
+ */
 static ConstantAudit audit_constant_batch(const StrVec *scan, const char *mode) {
   ConstantAudit result = {0};
   if (!scan->len || scan->len > 100000 ||
@@ -8120,10 +8446,10 @@ static int audit_std_math_integer_contract_fn(const char *fn_name) {
   return audit_name_is_any(fn_name, names);
 }
 
-static const char *audit_suggest_param_type(const char *fn_name,
-                                            const char *name,
-                                            const char *fn_src,
-                                            const char **reason) {
+static const char *audit_suggest_param_type_fallback(const char *fn_name,
+                                                     const char *name,
+                                                     const char *fn_src,
+                                                     const char **reason) {
   static const char *bool_names[] = {"ok",   "valid", "enabled", "done",
                                      "flag", "found", NULL};
   static const char *str_names[] = {
@@ -8227,8 +8553,8 @@ static const char *audit_suggest_param_type(const char *fn_name,
   return NULL;
 }
 
-static const char *audit_suggest_return_type(const char *fn_name,
-                                             const char **reason) {
+static const char *audit_suggest_return_type_fallback(const char *fn_name,
+                                                       const char **reason) {
   if (!fn_name || !*fn_name)
     return NULL;
   if (strncmp(fn_name, "is_", 3) == 0 || strncmp(fn_name, "has_", 4) == 0 ||
@@ -8253,6 +8579,66 @@ static const char *audit_suggest_return_type(const char *fn_name,
     return "str";
   }
   return NULL;
+}
+
+static const char *audit_worker_type_suggestion(
+    const char *mode, const char *fn_name, const char *name, const char *fn_src,
+    const char *fallback, const char *fallback_reason, const char **reason) {
+  if (reason)
+    *reason = fallback_reason;
+  FILE *batch = ny_read_begin();
+  FILE *reference = batch ? tmpfile() : NULL;
+  if (!reference) {
+    if (batch)
+      fclose(batch);
+    return fallback;
+  }
+  bool ok = ny_read_field(batch, fn_name);
+  if (ok && mode && strcmp(mode, "fmt-audit-param-type") == 0)
+    ok = ny_read_field(batch, name) && ny_read_field(batch, fn_src);
+  if (ok)
+    ok = fprintf(reference, "%s\n%s\n", fallback ? fallback : "-",
+                 fallback_reason ? fallback_reason : "") > 0;
+  char *validated = ok ? ny_read_verified(batch, mode, reference) : NULL;
+  fclose(reference);
+  fclose(batch);
+  if (!validated)
+    return fallback;
+  char *nl = strchr(validated, '\n');
+  if (!nl) {
+    free(validated);
+    return fallback;
+  }
+  *nl = '\0';
+  static _Thread_local char type_buf[32];
+  static _Thread_local char reason_buf[256];
+  snprintf(type_buf, sizeof(type_buf), "%s", validated);
+  snprintf(reason_buf, sizeof(reason_buf), "%s", nl + 1);
+  free(validated);
+  if (reason)
+    *reason = reason_buf;
+  return type_buf[0] == '-' && type_buf[1] == '\0' ? NULL : type_buf;
+}
+
+static const char *audit_suggest_param_type(const char *fn_name,
+                                            const char *name,
+                                            const char *fn_src,
+                                            const char **reason) {
+  const char *fallback_reason = NULL;
+  const char *fallback = audit_suggest_param_type_fallback(
+      fn_name, name, fn_src, &fallback_reason);
+  return audit_worker_type_suggestion("fmt-audit-param-type", fn_name, name,
+                                      fn_src, fallback, fallback_reason,
+                                      reason);
+}
+
+static const char *audit_suggest_return_type(const char *fn_name,
+                                             const char **reason) {
+  const char *fallback_reason = NULL;
+  const char *fallback = audit_suggest_return_type_fallback(
+      fn_name, &fallback_reason);
+  return audit_worker_type_suggestion("fmt-audit-return-type", fn_name, NULL,
+                                      NULL, fallback, fallback_reason, reason);
 }
 
 static void audit_add_type_findings_for_fn(const char *path, const Fn *fn,
@@ -8841,6 +9227,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
     return;
   StrVec lines = {0};
   split_lines_keep_empty(txt, &lines);
+  int *pattern_counts = audit_pattern_counts_batch(&lines);
   if (calls && audit_wants(mode, "calls"))
     audit_scan_calls_lines(path, fns, &lines, calls);
   size_t issue_start = issues->len;
@@ -8884,15 +9271,22 @@ static void audit_scan_file(const char *path, FnVec *fns,
     fp.appends += audit_count_named_call(line, "append", 1, 0);
     fp.env_reads += count_substr(line, "env(");
     fp.mallocs += count_substr(line, "malloc(");
-    int receiver_hits = audit_line_receiver_rewrite_calls(line);
+    int receiver_hits = pattern_counts
+                            ? pattern_counts[i * 5 + 3]
+                            : audit_line_receiver_rewrite_calls(line);
     if (receiver_hits > 0 && !receiver_rewrite_first)
       receiver_rewrite_first = (int)i + 1;
     receiver_rewrites += receiver_hits;
-    int legacy_hits = audit_line_legacy_calls(line) + receiver_hits;
+    int legacy_hits =
+        (pattern_counts ? pattern_counts[i * 5 + 2]
+                        : audit_line_legacy_calls(line)) +
+        receiver_hits;
     if (debug_legacy && legacy_hits > 0)
       fprintf(stderr, "[legacy] %s:%zu: %s\n", path, i + 1, line);
     fp.legacy_calls += legacy_hits;
-    fp.eager_defaults += audit_line_eager_default(line);
+    fp.eager_defaults += pattern_counts
+                             ? pattern_counts[i * 5 + 1]
+                             : audit_line_eager_default(line);
     fp.eager_ternaries += (strstr(line, " ? ") && strstr(line, " : ")) ? 1 : 0;
     if (nyt_ends_with(path, ".ny")) {
       if (starts_with_word(s, "#main") &&
@@ -8985,9 +9379,15 @@ static void audit_scan_file(const char *path, FnVec *fns,
       f.appends += audit_count_named_call(line, "append", 1, 0);
       f.loops += count_substr(line, "while(") + count_substr(line, "for(");
       f.mallocs += count_substr(line, "malloc(");
-      f.legacy_calls += audit_line_legacy_calls(line) +
-                        audit_line_receiver_rewrite_calls(line);
-      f.eager_defaults += audit_line_eager_default(line);
+      f.legacy_calls +=
+          pattern_counts
+              ? pattern_counts[(size_t)(ln - 1) * 5 + 2] +
+                    pattern_counts[(size_t)(ln - 1) * 5 + 3]
+              : audit_line_legacy_calls(line) +
+                    audit_line_receiver_rewrite_calls(line);
+      f.eager_defaults +=
+          pattern_counts ? pattern_counts[(size_t)(ln - 1) * 5 + 1]
+                         : audit_line_eager_default(line);
       f.eager_ternaries += (strstr(line, " ? ") && strstr(line, " : ")) ? 1 : 0;
     }
     f.score = audit_fn_score(&f);
@@ -9042,7 +9442,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
   if (audit_wants(mode, "bugs"))
     audit_add_bug_findings(path, &lines, issues, stats);
   if (audit_wants(mode, "batteries"))
-    audit_add_battery_findings(path, &lines, issues, stats);
+    audit_add_battery_findings(path, &lines, issues, stats, pattern_counts);
   if (audit_wants(mode, "ffi"))
     audit_add_ffi_findings(path, &lines, issues, stats);
   if (audit_wants(mode, "dead"))
@@ -9059,7 +9459,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
   if (audit_wants(mode, "meta"))
     audit_add_metaprog_findings(path, txt, fns, &lines, issues, stats);
   if (audit_wants(mode, "methods"))
-    audit_add_method_syntax_findings(path, &lines, issues, stats);
+    audit_add_method_syntax_findings(path, &lines, issues, stats, pattern_counts);
   if (audit_wants(mode, "trim"))
     audit_add_prealloc_append_findings(path, &lines, issues, stats);
   if (audit_wants(mode, "trim") || audit_wants(mode, "legacy") ||
@@ -9141,7 +9541,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
                get_literal_total, get_keys[best], get_counts[best]);
       issue_push(issues, path, get_firsts[best] ? get_firsts[best] : 1, 1,
                  "NYAUD3005", get_literal_total >= 32 ? "warning" : "note", msg,
-                 "promote repeated dict shapes to layout guards/records or "
+                 "promote repeated dict shapes to struct guards/records or "
                  "unpack once at the boundary");
       stats->findings++;
       stats->trim_targets++;
@@ -9188,6 +9588,7 @@ static void audit_scan_file(const char *path, FnVec *fns,
   }
 
   audit_apply_accepts(issues, stats, &lines, issue_start);
+  free(pattern_counts);
   sv_free(&seen);
   sv_free(&lines);
   free(txt);
@@ -9327,6 +9728,132 @@ static int cmp_callseq_count(const void *a, const void *b) {
   return strcmp(aa->seq, bb->seq);
 }
 
+static void print_audit_summary(AuditStats stats, int bugs) {
+  const char *labels[9];
+  char values[9][256];
+  size_t rows = 0;
+#define AUDIT_ROW(label, ...) do {                             \
+    labels[rows] = (label);                                    \
+    snprintf(values[rows], sizeof(values[rows]), __VA_ARGS__); \
+    ++rows;                                                    \
+  } while (0)
+  AUDIT_ROW("files", "%d", stats.files);
+  AUDIT_ROW("pressure",
+         "%d hot file(s), %d hot function(s), %d repeated source line(s)",
+         stats.hot_files, stats.hot_functions, stats.repeated_lines);
+  AUDIT_ROW("similarity", "%d repeated call sequence(s)",
+         stats.repeated_calls);
+  AUDIT_ROW("findings", "%d audit finding(s), %d trim target(s)",
+         stats.findings, stats.trim_targets);
+  if (bugs)
+    AUDIT_ROW("bugs", "%d likely bug/check finding(s)", stats.bug_findings);
+  AUDIT_ROW(
+      "syntax",
+      "%d legacy/free helper call(s), %d receiver rewrite(s), %d property "
+      "opportunity(s)",
+      stats.legacy_calls, stats.receiver_rewrites, stats.method_syntax);
+  AUDIT_ROW("types",
+         "%d untyped param(s), %d missing return annotation(s), %d "
+         "suggestion(s)",
+         stats.untyped_params, stats.missing_returns,
+         stats.type_suggestions);
+  AUDIT_ROW("smells",
+         "%d append builder(s), %d dense table(s), %d repeated dict "
+         "shape(s), %d trivial main wrapper(s)",
+         stats.append_builders, stats.literal_tables,
+         stats.repeated_get_shapes, stats.trivial_main_wrappers);
+  if (stats.accepted_findings > 0)
+    AUDIT_ROW("accepted",
+           "%d justified audit finding(s) hidden by ny-fmt accept comments",
+           stats.accepted_findings);
+#undef AUDIT_ROW
+  FILE *batch = ny_read_begin();
+  char *result = NULL;
+  if (batch) {
+    FILE *reference = tmpfile();
+    const int counters[] = {
+      stats.files, stats.hot_files, stats.hot_functions,
+      stats.repeated_lines, stats.repeated_calls, stats.findings,
+      stats.trim_targets, stats.bug_findings, stats.legacy_calls,
+      stats.receiver_rewrites, stats.method_syntax, stats.untyped_params,
+      stats.missing_returns, stats.type_suggestions, stats.append_builders,
+      stats.literal_tables, stats.repeated_get_shapes, stats.trivial_main_wrappers,
+      stats.accepted_findings, !!bugs
+    };
+    int ok = reference != NULL;
+    for (size_t i = 0; ok && i < sizeof(counters)/sizeof(counters[0]); ++i)
+      ok = ny_read_decimal(batch, counters[i]);
+    for (size_t i = 0; ok && i < rows; ++i)
+      ok = fprintf(reference, "%s\n", values[i]) > 0;
+    if (ok) result = ny_read_verified(batch, "fmt-audit-summary", reference);
+    if (reference) fclose(reference);
+    fclose(batch);
+  }
+  char *cursor = result;
+  for (size_t i = 0; i < rows; ++i) {
+    char *end = cursor ? strchr(cursor, '\n') : NULL;
+    if (end) *end++ = 0;
+    nyt_kv(labels[i], "%s", cursor ? cursor : values[i]);
+    cursor = end;
+  }
+  free(result);
+}
+
+/*
+ * Share the bounded batch transport for the two eleven-column tables.
+ * Each table is verified before publication, including whitespace and paths.
+ */
+static void print_pressure_rows(const FilePressure *files,
+                                const FunctionPressure *functions, size_t count,
+                                int by_size) {
+  FILE *batch = count && count <= 10000 ? ny_read_begin() : NULL;
+  FILE *reference = batch ? tmpfile() : NULL;
+  if (batch && !reference) {
+    fclose(batch);
+    batch = NULL;
+  }
+  for (;;) {
+    int ok = batch != NULL;
+    FILE *out = reference ? reference : stdout;
+    for (size_t i = 0; i < count; ++i) {
+      const FilePressure *a = files ? &files[i] : NULL;
+      const FunctionPressure *b = functions ? &functions[i] : NULL;
+      char name[PATH_MAX + 130];
+      if (b) snprintf(name, sizeof(name), "%s:%s", b->file, b->name);
+      const char *label = a ? a->file : name;
+      const int row[] = {
+        a ? (by_size ? a->bytes : a->score) : b->score,
+        a ? a->lines : b->lines, a ? a->bytes / 1024 : b->dict_gets,
+        a ? a->dict_gets : b->dict_sets, a ? a->dict_sets : b->appends,
+        a ? a->appends : b->loops, a ? a->env_reads : b->mallocs,
+        a ? a->legacy_calls : b->legacy_calls,
+        a ? a->untyped_params : b->untyped_params,
+        a ? a->missing_returns : b->missing_returns,
+        a ? a->repeated_lines : b->line
+      };
+      if (ok) ok = ny_read_field(batch, a ? "file" : "function");
+      for (size_t j = 0; j < 11; ++j) {
+        int width = j < 2 || (a && (j == 2 || j == 10)) ? 6 : 5;
+        fprintf(out, "%-*d ", width, row[j]);
+        if (ok) ok = ny_read_decimal(batch, row[j]);
+      }
+      fprintf(out, "%s\n", label);
+      if (ok) ok = ny_read_field(batch, label) && ftell(batch) <= NY_READ_LIMIT;
+      if (batch && !ok) break;
+    }
+    if (!batch) return;
+    char *text = ok ? ny_read_verified(batch, "fmt-audit-pressure", reference) : NULL;
+    fclose(batch);
+    fclose(reference);
+    if (text) {
+      puts(text);
+      free(text);
+      return;
+    }
+    batch = reference = NULL;
+  }
+}
+
 static void print_file_pressure(const FilePressureVec *v, int limit,
                                 int by_size) {
   size_t n = v->len;
@@ -9336,14 +9863,7 @@ static void print_file_pressure(const FilePressureVec *v, int limit,
          nyt_clr(NYT_GRAY), by_size ? "bytes" : "score", "lines", "kb", "get",
          "set", "app", "env", "old", "typ", "ret", "repeat", "file",
          nyt_clr(NYT_RESET));
-  for (size_t i = 0; i < n; i++) {
-    const FilePressure *f = &v->items[i];
-    printf("%-6d %-6d %-6d %-5d %-5d %-5d %-5d %-5d %-5d %-5d %-6d %s\n",
-           by_size ? f->bytes : f->score, f->lines, f->bytes / 1024,
-           f->dict_gets, f->dict_sets, f->appends, f->env_reads,
-           f->legacy_calls, f->untyped_params, f->missing_returns,
-           f->repeated_lines, f->file);
-  }
+  print_pressure_rows(v->items, NULL, n, by_size);
 }
 
 static void print_debloat_priorities(const AuditStats *s) {
@@ -9464,7 +9984,7 @@ static const AuditHint k_audit_hints[] = {
     {3003, "indexed-assignment", "x[i] = value"},
     {3004, "preallocated-builder", "def out = list(n), then out[i] = value"},
     {3005, "layout-boundary-unpack",
-     "layout guard Shape: row = input else { ... }, then row.field"},
+     "struct guard Shape row = input else { ... }, then row.field"},
     {3006, "data-module-or-generated-table",
      "def rows = load_table(\"asset\") or comptime{ emit_rows(spec) }"},
     {3009, "preallocated-list-fill",
@@ -9478,15 +9998,15 @@ static const AuditHint k_audit_hints[] = {
      "comptime fields(Type) as f { emit accessor(f) }"},
     {3105, "comptime-match-keyword", "comptime match Table(value, fallback)"},
     {4101, "layout-shape-boundary",
-     "layout shape Shape derive(load) { T: field = default }"},
+     "@repr(c) struct shape Shape derive(load) { T: field = default }"},
     {4102, "layout-guard-boundary",
-     "layout guard Shape: v = input else { return nil }, then v.field"},
+     "struct guard Shape v = input else { return nil }, then v.field"},
     {4103, "layout-record-constructor",
-     "layout record Type derive(default, store) { T: field = default }"},
+     "@repr(c) struct record Type derive(default, store) { T: field = default }"},
     {4104, "layout-record-accessors",
-     "layout record/shape Type derive(load, store), then value.field"},
+     "@repr(c) struct record Type derive(load, store), then value.field"},
     {4105, "layout-guard-boundary",
-     "layout guard Shape: v = input else { fallback }"},
+     "struct guard Shape v = input else { fallback }"},
     {4201, "with-ptr-resource", "with ptr p = alloc { ... }"},
     {4202, "with-ptr-defer-free", "with ptr p = alloc { ... }"},
     {4203, "with-closeable-resource", "with Type r = create { ... close(r) }"},
@@ -9504,13 +10024,13 @@ static const AuditHint k_audit_hints[] = {
     {4701, "comptime-template-family",
      "for name in comptime [...] { emit make(name) }"},
     {4801, "derive-block",
-     "layout record Type derive(default, eq, hash, debug_str) { ... }"},
+     "@repr(c) struct record Type derive(default, eq, hash, debug_str) { ... }"},
     {4901, "main-guard", "#main { ... }"},
     {4902, "inline-trivial-main",
      "#main { body() } only when body is also a public entry"},
     {5001, "extern-block", "extern \"lib\" { fn a(...) fn b(...) }"},
     {6001, "typed-layout-accessors",
-     "layout shape Row derive(load, store) { T: field = default }"},
+     "@repr(c) struct shape Row derive(load, store) { T: field = default }"},
     {6101, "backend-contract", "layout BackendContract pack(4) { i32: caps }"},
     {7001, "delete-or-wire-private-helper",
      "delete unused helper or wire it into the call path"},
@@ -9657,15 +10177,8 @@ static void print_fn_pressure(const FunctionPressureVec *v, int limit) {
   printf("%s%-6s %-6s %-5s %-5s %-5s %-5s %-5s %-5s %-5s %-5s %-5s %s%s\n",
          nyt_clr(NYT_GRAY), "score", "lines", "get", "set", "app", "loop",
          "malloc", "old", "typ", "ret", "line", "function", nyt_clr(NYT_RESET));
-  for (size_t i = 0; i < n; i++) {
-    const FunctionPressure *f = &v->items[i];
-    printf("%-6d %-6d %-5d %-5d %-5d %-5d %-5d %-5d %-5d %-5d %-5d %s:%s\n",
-           f->score, f->lines, f->dict_gets, f->dict_sets, f->appends, f->loops,
-           f->mallocs, f->legacy_calls, f->untyped_params, f->missing_returns,
-           f->line, f->file, f->name);
-  }
+  print_pressure_rows(NULL, v->items, n, 0);
 }
-
 
 static char *audit_issue_batch(IssueVec *issues, const char *min_sev) {
   FILE *batch = issues->len ? ny_read_begin() : NULL;
@@ -9823,7 +10336,6 @@ static void *audit_worker_run(void *arg) {
 }
 
 static void print_issues(IssueVec *issues, int limit, const char *min_sev);
-
 
 static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
                             int limit, const char *min_sev, int types_strict) {
@@ -10007,38 +10519,7 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
     nyt_msg("AUDIT", NYT_CYAN, "mode=%s scanning %zu file(s)",
             mode && *mode ? mode : "all", scan.len);
     nyt_heading("Nytrix Native Audit");
-    int summary_rendered = 0;
-    if (!summary_rendered) {
-      nyt_kv("files", "%d", stats.files);
-      nyt_kv("pressure",
-             "%d hot file(s), %d hot function(s), %d repeated source line(s)",
-             stats.hot_files, stats.hot_functions, stats.repeated_lines);
-      nyt_kv("similarity", "%d repeated call sequence(s)",
-             stats.repeated_calls);
-      nyt_kv("findings", "%d audit finding(s), %d trim target(s)",
-             stats.findings, stats.trim_targets);
-      if (audit_wants(mode, "bugs"))
-        nyt_kv("bugs", "%d likely bug/check finding(s)", stats.bug_findings);
-      nyt_kv(
-          "syntax",
-          "%d legacy/free helper call(s), %d receiver rewrite(s), %d property "
-          "opportunity(s)",
-          stats.legacy_calls, stats.receiver_rewrites, stats.method_syntax);
-      nyt_kv("types",
-             "%d untyped param(s), %d missing return annotation(s), %d "
-             "suggestion(s)",
-             stats.untyped_params, stats.missing_returns,
-             stats.type_suggestions);
-      nyt_kv("smells",
-             "%d append builder(s), %d dense table(s), %d repeated dict "
-             "shape(s), %d trivial main wrapper(s)",
-             stats.append_builders, stats.literal_tables,
-             stats.repeated_get_shapes, stats.trivial_main_wrappers);
-      if (stats.accepted_findings > 0)
-        nyt_kv("accepted",
-               "%d justified audit finding(s) hidden by ny-fmt accept comments",
-               stats.accepted_findings);
-    }
+    print_audit_summary(stats, audit_wants(mode, "bugs"));
     fputc('\n', stdout);
 
     if (audit_wants(mode, "trim") || audit_wants(mode, "legacy") ||
@@ -10136,26 +10617,26 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
   return 0;
 }
 
-static void print_issue(const Issue *it) {
+static void print_issue(FILE *out, const Issue *it) {
   const char *sc = nyt_clr(sev_color(it->sev));
   const char *code_c = nyt_clr(NYT_MAGENTA);
   const char *path_c = nyt_clr(NYT_CYAN);
   const char *gray = nyt_clr(NYT_GRAY);
   const char *rs = nyt_clr(NYT_RESET);
-  printf("%s%s%s:%d:%d: %s[%s]%s %s%s:%s %s\n", path_c, it->file, rs, it->line,
-         it->col, code_c, it->code, rs, sc, it->sev, rs, it->msg);
+  fprintf(out, "%s%s%s:%d:%d: %s[%s]%s %s%s:%s %s\n", path_c, it->file, rs,
+          it->line, it->col, code_c, it->code, rs, sc, it->sev, rs, it->msg);
   if (issue_is_audit(it)) {
     char id[512];
     audit_issue_id(it, id, sizeof(id));
-    printf("    %saudit-id:%s %s\n", gray, rs, id);
-    printf("    %srewrite:%s %s\n", gray, rs,
-           audit_rewrite_shape_for_code(it->code));
+    fprintf(out, "    %saudit-id:%s %s\n", gray, rs, id);
+    fprintf(out, "    %srewrite:%s %s\n", gray, rs,
+            audit_rewrite_shape_for_code(it->code));
     const char *syntax = audit_syntax_hint_for_code(it->code);
     if (syntax && *syntax)
-      printf("    %ssyntax:%s %s\n", gray, rs, syntax);
+      fprintf(out, "    %ssyntax:%s %s\n", gray, rs, syntax);
   }
   if (it->note[0])
-    printf("    %snote:%s %s\n", gray, rs, it->note);
+    fprintf(out, "    %snote:%s %s\n", gray, rs, it->note);
 }
 
 static void print_issues(IssueVec *issues, int limit, const char *min_sev) {
@@ -10164,19 +10645,83 @@ static void print_issues(IssueVec *issues, int limit, const char *min_sev) {
     if (issue_visible_for_min(&issues->items[i], min_sev))
       visible++;
   size_t shown = 0;
-  for (size_t i = 0; i < issues->len; i++) {
-    if (!issue_visible_for_min(&issues->items[i], min_sev))
+  FILE *batch = visible ? ny_read_begin() : NULL;
+  FILE *reference = batch ? tmpfile() : NULL;
+  int worker_ok = batch && reference;
+  for (size_t i = 0; worker_ok && i < issues->len; i++) {
+    Issue *it = &issues->items[i];
+    if (!issue_visible_for_min(it, min_sev))
       continue;
     if (limit > 0 && shown >= (size_t)limit)
       break;
-    print_issue(&issues->items[i]);
+    char id[512];
+    audit_issue_id(it, id, sizeof(id));
+    worker_ok = ny_read_field(batch, id) && ny_read_field(batch, it->code) &&
+                ny_read_field(batch, it->sev) && ny_read_field(batch, it->file) &&
+                ny_read_decimal(batch, it->line) &&
+                ny_read_decimal(batch, it->col) &&
+                ny_read_field(batch, it->msg) &&
+                ny_read_field(batch, audit_rewrite_shape_for_code(it->code)) &&
+                ny_read_field(batch, audit_syntax_hint_for_code(it->code)) &&
+                ny_read_field(batch, it->note) &&
+                ny_read_field(batch, nyt_clr(NYT_CYAN)) &&
+                ny_read_field(batch, nyt_clr(NYT_MAGENTA)) &&
+                ny_read_field(batch, nyt_clr(sev_color(it->sev))) &&
+                ny_read_field(batch, nyt_clr(NYT_GRAY)) &&
+                ny_read_field(batch, nyt_clr(NYT_RESET));
+    if (worker_ok)
+      print_issue(reference, it);
     shown++;
   }
-  if (limit > 0 && visible > shown)
-    printf("%s... %zu more issue(s); rerun with --limit 0 to show all%s\n",
-           nyt_clr(NYT_GRAY), visible - shown, nyt_clr(NYT_RESET));
+  char *rendered =
+      worker_ok && shown ? ny_read_verified(batch, "fmt-audit-issue-text", reference)
+                         : NULL;
+  if (reference)
+    fclose(reference);
+  if (batch)
+    fclose(batch);
+  if (rendered) {
+    printf("%s\n", rendered);
+    free(rendered);
+  } else {
+    shown = 0;
+    for (size_t i = 0; i < issues->len; i++) {
+      if (!issue_visible_for_min(&issues->items[i], min_sev))
+        continue;
+      if (limit > 0 && shown >= (size_t)limit)
+        break;
+      print_issue(stdout, &issues->items[i]);
+      shown++;
+    }
+  }
+  if (limit > 0 && visible > shown) {
+    char *footer = NULL;
+    FILE *more_batch = ny_read_begin();
+    FILE *more_reference = more_batch ? tmpfile() : NULL;
+    char visible_b[32], shown_b[32];
+    snprintf(visible_b, sizeof(visible_b), "%zu", visible);
+    snprintf(shown_b, sizeof(shown_b), "%zu", shown);
+    if (more_reference &&
+        ny_read_field(more_batch, visible_b) && ny_read_field(more_batch, shown_b) &&
+        ny_read_field(more_batch, nyt_clr(NYT_GRAY)) &&
+        ny_read_field(more_batch, nyt_clr(NYT_RESET)) &&
+        fprintf(more_reference,
+                "%s... %zu more issue(s); rerun with --limit 0 to show all%s\n",
+                nyt_clr(NYT_GRAY), visible - shown, nyt_clr(NYT_RESET)) > 0)
+      footer = ny_read_verified(more_batch, "fmt-audit-more-text", more_reference);
+    if (more_reference)
+      fclose(more_reference);
+    if (more_batch)
+      fclose(more_batch);
+    if (footer) {
+      printf("%s\n", footer);
+      free(footer);
+    } else {
+      printf("%s... %zu more issue(s); rerun with --limit 0 to show all%s\n",
+             nyt_clr(NYT_GRAY), visible - shown, nyt_clr(NYT_RESET));
+    }
+  }
 }
-
 
 static void print_analyze_json(const AnalyzeStats *s, IssueVec *issues) {
   printf("{\n");
@@ -10213,7 +10758,6 @@ static void print_analyze_json(const AnalyzeStats *s, IssueVec *issues) {
   printf("  ]\n");
   printf("}\n");
 }
-
 
 static int run_analyze_simple(StrVec *paths, int json_mode, int limit) {
   FnVec fns = {0};
@@ -10661,54 +11205,67 @@ static void cloc_attach_git_diff(const char *repo_root, ClocStats *stats,
   free(out);
 }
 
-static void print_cloc_json(const ClocStats *s, const ClocRow *rows,
-                            size_t row_count, int top_n, int full_rows) {
+static void print_cloc_json_file(FILE *out, const ClocStats *s,
+                                 const ClocRow *rows, size_t row_count,
+                                 int top_n, int full_rows) {
   int lim = top_n;
   if (lim < 1)
     lim = 1;
   if ((size_t)lim > row_count)
     lim = (int)row_count;
 
-  printf("{\n");
-  printf("  \"files\": %d,\n", s->files);
-  printf("  \"loc_total\": %d,\n", s->loc_total);
-  printf("  \"loc\": {\"src\": %d, \"core\": %d, \"projects\": %d, \"tests\": "
-         "%d, \"other\": %d},\n",
-         s->loc_src, s->loc_lib, s->loc_projects, s->loc_tests, s->loc_other);
-  printf(
-      "  \"diff\": {\"files\": %d, \"add\": %d, \"del\": %d, \"net\": %d},\n",
-      s->diff_files, s->diff_add, s->diff_del, s->diff_add - s->diff_del);
-  printf("  \"ext\": {\n");
-  printf("    \"ny\": {\"files\": %d, \"loc\": %d},\n", s->ny_files, s->ny_loc);
-  printf("    \"nyt\": {\"files\": %d, \"loc\": %d},\n", s->nyt_files,
-         s->nyt_loc);
-  printf("    \"c\": {\"files\": %d, \"loc\": %d},\n", s->c_files, s->c_loc);
-  printf("    \"h\": {\"files\": %d, \"loc\": %d}\n", s->h_files, s->h_loc);
-  printf("  },\n");
-  printf("  \"top\": [\n");
+  fprintf(out, "{\n");
+  fprintf(out, "  \"files\": %d,\n", s->files);
+  fprintf(out, "  \"loc_total\": %d,\n", s->loc_total);
+  fprintf(out,
+          "  \"loc\": {\"src\": %d, \"core\": %d, \"projects\": %d, "
+          "\"tests\": %d, \"other\": %d},\n",
+          s->loc_src, s->loc_lib, s->loc_projects, s->loc_tests, s->loc_other);
+  fprintf(out,
+          "  \"diff\": {\"files\": %d, \"add\": %d, \"del\": %d, \"net\": %d},\n",
+          s->diff_files, s->diff_add, s->diff_del,
+          s->diff_add - s->diff_del);
+  fprintf(out, "  \"ext\": {\n");
+  fprintf(out, "    \"ny\": {\"files\": %d, \"loc\": %d},\n", s->ny_files,
+          s->ny_loc);
+  fprintf(out, "    \"nyt\": {\"files\": %d, \"loc\": %d},\n", s->nyt_files,
+          s->nyt_loc);
+  fprintf(out, "    \"c\": {\"files\": %d, \"loc\": %d},\n", s->c_files,
+          s->c_loc);
+  fprintf(out, "    \"h\": {\"files\": %d, \"loc\": %d}\n", s->h_files,
+          s->h_loc);
+  fprintf(out, "  },\n");
+  fprintf(out, "  \"top\": [\n");
   for (int i = 0; i < lim; i++) {
-    printf("    {\"path\": ");
-    json_str(rows[i].path ? rows[i].path : "");
-    printf(", \"loc\": %d, \"add\": %d, \"del\": %d, \"net\": %d}%s\n",
-           rows[i].loc, rows[i].add, rows[i].del, rows[i].add - rows[i].del,
-           (i + 1 == lim) ? "" : ",");
+    fprintf(out, "    {\"path\": ");
+    json_str_file(out, rows[i].path ? rows[i].path : "");
+    fprintf(out, ", \"loc\": %d, \"add\": %d, \"del\": %d, \"net\": %d}%s\n",
+            rows[i].loc, rows[i].add, rows[i].del,
+            rows[i].add - rows[i].del, (i + 1 == lim) ? "" : ",");
   }
-  printf("  ]");
+  fprintf(out, "  ]");
 
   if (full_rows) {
-    printf(",\n  \"rows\": [\n");
+    fprintf(out, ",\n  \"rows\": [\n");
     for (size_t i = 0; i < row_count; i++) {
-      printf("    {\"path\": ");
-      json_str(rows[i].path ? rows[i].path : "");
-      printf(", \"loc\": %d, \"add\": %d, \"del\": %d, \"net\": %d}%s\n",
-             rows[i].loc, rows[i].add, rows[i].del, rows[i].add - rows[i].del,
-             (i + 1 == row_count) ? "" : ",");
+      fprintf(out, "    {\"path\": ");
+      json_str_file(out, rows[i].path ? rows[i].path : "");
+      fprintf(out,
+              ", \"loc\": %d, \"add\": %d, \"del\": %d, \"net\": %d}%s\n",
+              rows[i].loc, rows[i].add, rows[i].del,
+              rows[i].add - rows[i].del,
+              (i + 1 == row_count) ? "" : ",");
     }
-    printf("  ]\n");
+    fprintf(out, "  ]\n");
   } else {
-    printf("\n");
+    fprintf(out, "\n");
   }
-  printf("}\n");
+  fprintf(out, "}\n");
+}
+
+static void print_cloc_json(const ClocStats *s, const ClocRow *rows,
+                            size_t row_count, int top_n, int full_rows) {
+  print_cloc_json_file(stdout, s, rows, row_count, top_n, full_rows);
 }
 static int run_cloc_mode(const FmtOpts *o) {
   static const char *default_roots[] = {"src", "core", "etc/labs",
@@ -10840,7 +11397,57 @@ static int run_cloc_mode(const FmtOpts *o) {
     top_n = stats.diff_files;
 
   if (o->json) {
-    print_cloc_json(&stats, top, files.len, top_n, o->cloc_full);
+    FILE *reference = tmpfile();
+    if (!reference) {
+      print_cloc_json(&stats, top, files.len, top_n, o->cloc_full);
+    } else {
+      print_cloc_json_file(reference, &stats, top, files.len, top_n, o->cloc_full);
+      char *out = NULL;
+      FILE *batch = ny_read_begin();
+      if (batch) {
+        const int values[18] = {
+            stats.files,       stats.loc_total,   stats.loc_src,
+            stats.loc_lib,     stats.loc_projects, stats.loc_tests,
+            stats.loc_other,   stats.ny_files,    stats.nyt_files,
+            stats.c_files,     stats.h_files,     stats.ny_loc,
+            stats.nyt_loc,     stats.c_loc,       stats.h_loc,
+            stats.diff_files,  stats.diff_add,    stats.diff_del};
+        int ok = 1;
+        for (size_t i = 0; ok && i < sizeof(values) / sizeof(values[0]); ++i) {
+          char dec[32];
+          snprintf(dec, sizeof(dec), "%d", values[i]);
+          ok = ny_read_field(batch, dec);
+        }
+        char count[32], limit_s[32], full_s[2];
+        snprintf(count, sizeof(count), "%zu", files.len);
+        snprintf(limit_s, sizeof(limit_s), "%d", top_n);
+        snprintf(full_s, sizeof(full_s), "%d", o->cloc_full ? 1 : 0);
+        ok = ok && ny_read_field(batch, count) && ny_read_field(batch, limit_s) &&
+             ny_read_field(batch, full_s);
+        for (size_t i = 0; ok && i < files.len; ++i) {
+          char loc_s[32], add_s[32], del_s[32];
+          snprintf(loc_s, sizeof(loc_s), "%d", top[i].loc);
+          snprintf(add_s, sizeof(add_s), "%d", top[i].add);
+          snprintf(del_s, sizeof(del_s), "%d", top[i].del);
+          ok = ny_read_field(batch, top[i].path) && ny_read_field(batch, loc_s) &&
+               ny_read_field(batch, add_s) && ny_read_field(batch, del_s);
+        }
+        if (ok)
+          out = ny_read_verified(batch, "cloc-json", reference);
+        fclose(batch);
+      }
+      if (out) {
+        puts(out);
+        free(out);
+      } else {
+        rewind(reference);
+        char buf[8192];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof(buf), reference)))
+          fwrite(buf, 1, got, stdout);
+      }
+      fclose(reference);
+    }
   } else {
     nyt_msg("CLOC", NYT_CYAN, "scanning %zu file(s)", files.len);
     nyt_heading("Nytrix CLOC");

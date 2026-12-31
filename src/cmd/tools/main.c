@@ -104,7 +104,11 @@ static int ny_tool_filter_global_args(int *argc, char **argv) {
   return 1;
 }
 
+#ifdef NY_TOOL_READ_WORKER
+_Atomic int ny_use_read_worker;
+#else
 int ny_use_read_worker;
+#endif
 
 int main(int argc, char **argv) {
   if (!ny_tool_filter_global_args(&argc, argv))

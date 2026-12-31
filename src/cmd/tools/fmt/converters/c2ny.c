@@ -4571,6 +4571,7 @@ int cny_convert_nyc_ny(const char *src, size_t n,
     free(intermediate.data);
     return 1;
   }
+  ny_convert_verified("c2ny", intermediate.data, intermediate.len, out);
   nyr_text_module_free(module);
   free(accepted);
   free(intermediate.data);

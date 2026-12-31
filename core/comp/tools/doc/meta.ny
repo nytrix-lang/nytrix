@@ -4,7 +4,7 @@
 ;; - core
 ;; - core.str
 module core.comp.tools.doc.meta(parse, extract, collect, resolve, render_entry,
-   render_matches, render_missing)
+   render_matches, render_missing, route_name, title_from_route)
 use core
 use core.str as str
 use core.os (file_read, file_exists)
@@ -144,6 +144,16 @@ fn _route_title(str route) str {
    def result = builder_to_str(title)
    builder_free(title)
    result
+}
+
+fn route_name(str base, str file) str {
+   "Return the logical documentation route for a source path."
+   str.cstr_to_str(_route(base, file))
+}
+
+fn title_from_route(str route) str {
+   "Derive the fallback display title from a logical route."
+   _route_title(route)
 }
 
 fn _compare_bytes(str left, str right) int {

@@ -296,6 +296,15 @@ int nytrix_synth_print_c_program(FILE *out, const char *shape_dir,
                                  bool insane);
 int cmd_convert_cbridge(int argc, char **argv);
 int cmd_compare_case(int argc, char **argv);
+static inline bool fuzz_entry_id_valid(const char *id) {
+  if (!id || !*id || strlen(id) > 255 || !strcmp(id, ".") || !strcmp(id, ".."))
+    return false;
+  for (const unsigned char *p = (const unsigned char *)id; *p; ++p)
+    if (*p < 32 || *p == 127 || *p == '/' || *p == '\\' || *p == ':')
+      return false;
+  return true;
+}
+
 int cmd_replay_corpus_entry(int argc, char **argv);
 
 #endif

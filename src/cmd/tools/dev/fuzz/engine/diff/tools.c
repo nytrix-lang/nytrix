@@ -959,7 +959,7 @@ static bool nytrix_generated_layout_symbol_name(const char *sym, size_t len) {
          symbol_suffix_match(sym, len, "_debug_str");
 }
 
-static bool nytrix_stale_layout_cache_error_text(const char *err) {
+static bool nytrix_native_cache_error(const char *err) {
   const char *p = err;
   const char *needle = "undefined symbol:";
   if (!p)
@@ -979,8 +979,24 @@ static bool nytrix_stale_layout_cache_error_text(const char *err) {
   return false;
 }
 
+/*
+ * The read-only classifier can be exercised independently by the selftest.
+ * Keep destructive cache cleanup decisions in the native host.
+ */
+static bool nytrix_stale_layout_cache_error_text(const char *err) {
+  FILE *batch = err && *err && strlen(err) < NY_READ_LIMIT ? ny_read_begin() : NULL;
+  if (!batch)
+    return nytrix_native_cache_error(err);
+  int *result = ny_read_field(batch, err)
+                    ? ny_read_numbers(batch, "fuzz-cache", 1) : NULL;
+  fclose(batch);
+  bool stale = result && *result <= 1 ? *result != 0 : nytrix_native_cache_error(err);
+  free(result);
+  return stale;
+}
+
 static bool nytrix_stale_layout_cache_failure(const proc_result_t *pr) {
-  return nytrix_stale_layout_cache_error_text(pr ? pr->err : NULL);
+  return nytrix_native_cache_error(pr ? pr->err : NULL);
 }
 
 static bool nytrix_clean_cache_for_retry(const char *root, const char *ny_bin,
@@ -6986,7 +7002,7 @@ static char *make_snippet_source(const char *mode, int idx) {
     char *s = NULL;
     (void)asprintf(&s,
                    "use core\n"
-                   "layout Point {\n"
+                   "@repr(c) struct Point {\n"
                    "   x: i64,\n"
                    "   y: i64\n"
                    "}\n"

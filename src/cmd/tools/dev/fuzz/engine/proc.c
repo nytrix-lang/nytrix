@@ -4,6 +4,7 @@
  */
 #include "core.h"
 #include "shared.h"
+#include "../../../execute.h"
 #include <strings.h>
 
 #ifdef _WIN32
@@ -111,12 +112,21 @@ static void set_nonblock(int fd) {
     (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
-static void drain_fd(int fd, str_buf_t *buf, bool *open_flag) {
+static void drain_fd(int fd, str_buf_t *buf, bool *open_flag, bool *overflow) {
   char tmp[4096];
-  for (;;) {
+  /*
+   * Yield to the timeout check even if a writer never stops.
+   */
+  for (int chunk = 0; chunk < 64; ++chunk) {
     ssize_t n = read(fd, tmp, sizeof(tmp));
     if (n > 0) {
-      (void)sb_append_n(buf, tmp, (size_t)n);
+      if (buf->len > 16u * 1024u * 1024u - (size_t)n ||
+          !sb_append_n(buf, tmp, (size_t)n)) {
+        *overflow = true;
+        close(fd);
+        *open_flag = false;
+        return;
+      }
       continue;
     }
     if (n == 0) {
@@ -420,6 +430,8 @@ proc_result_t run_proc(char *const argv[], const char *cwd, double timeout_s) {
       child_scratch, sizeof(child_scratch), child_xdg, sizeof(child_xdg),
       child_nytrix_cache, sizeof(child_nytrix_cache));
   if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
+    if (out_pipe[0] >= 0) close(out_pipe[0]);
+    if (out_pipe[1] >= 0) close(out_pipe[1]);
     (void)sb_append(&err, "pipe failed");
     result.err = sb_take(&err);
     result.out = sb_take(&out);
@@ -428,7 +440,7 @@ proc_result_t run_proc(char *const argv[], const char *cwd, double timeout_s) {
   }
   pid_t pid = fork();
   if (pid == 0) {
-    (void)setpgid(0, 0);
+    if (setpgid(0, 0) != 0) _exit(127);
 #ifdef __linux__
     /*
      * If the fuzz controller is interrupted or killed, do not orphan the
@@ -457,14 +469,18 @@ proc_result_t run_proc(char *const argv[], const char *cwd, double timeout_s) {
       (void)setenv("XDG_CACHE_HOME", child_xdg, 1);
     if (child_nytrix_cache[0])
       (void)setenv("NYTRIX_CACHE_DIR", child_nytrix_cache, 1);
-    if (cwd && *cwd && chdir(cwd) == 0) {
+    if (cwd && *cwd) {
+      if (chdir(cwd) != 0) {
+        perror(cwd);
+        _exit(127);
+      }
       char actual_cwd[4096];
       if (getcwd(actual_cwd, sizeof(actual_cwd)))
         (void)setenv("PWD", actual_cwd, 1);
       else
         (void)setenv("PWD", cwd, 1);
     }
-    execvp(argv[0], argv);
+    ny_tool_exec(argv[0], argv, NY_FUZZ);
     perror(argv[0]);
     _exit(127);
   }
@@ -485,14 +501,37 @@ proc_result_t run_proc(char *const argv[], const char *cwd, double timeout_s) {
   bool out_open = true, err_open = true, exited = false, term_sent = false;
   int status = 0;
   double deadline = start + timeout_s * 1000.0;
-  double term_deadline = 0.0;
+  double term_deadline = 0.0, drain_deadline = 0.0;
+  bool overflow = false, wait_failed = false;
   while (out_open || err_open || !exited) {
     if (!exited) {
-      pid_t got = waitpid(pid, &status, WNOHANG);
-      if (got == pid)
+      /*
+       * Keep the leader unreaped while terminating descendants that
+       * inherited capture descriptors. Its group ID cannot be reused yet.
+       */
+      siginfo_t info = {0};
+      int observed = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
+      if (observed == 0 && info.si_pid == pid) {
+        (void)kill(-pid, SIGKILL);
+        pid_t got;
+        do {
+          got = waitpid(pid, &status, 0);
+        } while (got < 0 && errno == EINTR);
+        wait_failed = got != pid;
         exited = true;
+        drain_deadline = now_ms() + 250.0;
+      } else if (observed < 0 && errno != EINTR) {
+        wait_failed = exited = true;
+      }
     }
     double now = now_ms();
+    if (exited && now >= drain_deadline) {
+      if (out_open) close(out_pipe[0]);
+      if (err_open) close(err_pipe[0]);
+      break;
+    }
+    if (overflow && !exited)
+      (void)kill(-pid, SIGKILL);
     if (!exited && timeout_s > 0.0 && now >= deadline && !term_sent) {
       result.timed_out = true;
       term_sent = true;
@@ -522,13 +561,17 @@ proc_result_t run_proc(char *const argv[], const char *cwd, double timeout_s) {
     if (nfds)
       (void)poll(fds, nfds, 20);
     if (out_open)
-      drain_fd(out_pipe[0], &out, &out_open);
+      drain_fd(out_pipe[0], &out, &out_open, &overflow);
     if (err_open)
-      drain_fd(err_pipe[0], &err, &err_open);
+      drain_fd(err_pipe[0], &err, &err_open, &overflow);
     if (!nfds && !exited)
       usleep(10000);
   }
-  if (result.timed_out) {
+  if (overflow || wait_failed) {
+    result.rc = 127;
+    (void)sb_append(&err, overflow ? "\n[nytrix] child output limit exceeded" :
+                                    "\n[nytrix] child wait failed");
+  } else if (result.timed_out) {
     result.rc = 124;
     char note[160];
     snprintf(note, sizeof(note),
